@@ -135,6 +135,32 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
                 if np.all(np.diff(snapped) >= min_dt):
                     core_beats = snapped
 
+                target_period = 60.0 / global_bpm
+                min_period_allowed = target_period / 1.12
+                max_period_allowed = target_period / 0.88
+
+                periods = np.diff(core_beats)
+                smoothed_periods = np.convolve(periods, np.ones(4)/4.0, mode='same')
+
+                clamped_periods = np.clip(smoothed_periods, min_period_allowed, max_period_allowed)
+
+                new_core_beats = np.zeros_like(core_beats)
+                new_core_beats[0] = core_beats[0]
+                for i in range(1, len(core_beats)):
+                    new_core_beats[i] = new_core_beats[i-1] + clamped_periods[i-1]
+
+                for i in range(1, len(core_beats)):
+                    drift = new_core_beats[i] - core_beats[i]
+                    new_core_beats[i] = 0.8 * new_core_beats[i] + 0.2 * core_beats[i]
+
+                final_periods = np.diff(new_core_beats)
+                final_periods = np.clip(final_periods, min_period_allowed, max_period_allowed)
+
+                for i in range(1, len(core_beats)):
+                    new_core_beats[i] = new_core_beats[i-1] + final_periods[i-1]
+
+                core_beats = new_core_beats
+
     # 3. Proper Bar-Aligned Lead-In (to 0.0s) & Outro Extrapolation (past track_duration)
     min_period = 60.0 / MAX_BPM
     max_period = 60.0 / MIN_BPM
@@ -159,13 +185,23 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
 
         anchor_time = float(core_beats[anchor_idx])
         if anchor_time > 0.0:
-            n_lead_measures = max(1, int(round(anchor_time / (4.0 * lead_period))))
-            while (anchor_time / (4.0 * n_lead_measures)) < min_period and n_lead_measures > 1:
-                n_lead_measures -= 1
-            while (anchor_time / (4.0 * n_lead_measures)) > max_period:
-                n_lead_measures += 1
+            anchor_bpm = 60.0 / lead_period
+            if anchor_bpm <= 160.0:
+                target_lead_measures = 2
+            elif anchor_bpm <= 210.0:
+                target_lead_measures = 3
+            else:
+                target_lead_measures = 4
+
+            n_lead_measures = max(target_lead_measures, int(np.ceil(anchor_time / (4.0 * lead_period))))
             n_lead_beats = 4 * n_lead_measures
-            lead_in_beats = np.linspace(0.0, anchor_time, n_lead_beats, endpoint=False, dtype=np.float64)
+
+            lead_in_beats = anchor_time - np.arange(n_lead_beats, 0, -1, dtype=np.float64) * lead_period
+            for k in range(len(lead_in_beats)):
+                if lead_in_beats[k] <= 0.001 * (k + 1):
+                    lead_in_beats[k] = 0.001 * k
+            lead_in_beats[0] = 0.0
+
             full_beat_times = np.concatenate([lead_in_beats, core_beats[anchor_idx:]])
         else:
             full_beat_times = core_beats.copy()
@@ -280,12 +316,12 @@ def is_onset_audible(
     if mix_rms is not None and len(mix_rms) > 0:
         f_start = max(0, min(frame, len(mix_rms) - 1))
         f_end = min(len(mix_rms), f_start + 4)
-        if float(np.max(mix_rms[f_start:f_end])) < mix_floor:
+        if float(np.max(mix_rms[f_start:f_end])) < mix_floor * 1.15:
             return False
     if band_rms is not None and len(band_rms) > 0:
         f_start = max(0, min(frame, len(band_rms) - 1))
         f_end = min(len(band_rms), f_start + 4)
-        if float(np.max(band_rms[f_start:f_end])) < band_floor:
+        if float(np.max(band_rms[f_start:f_end])) < band_floor * 1.25:
             return False
     return True
 
@@ -377,7 +413,7 @@ def detect_multiband_drums(
 
     # 1. KICK (< 120 Hz) + Single-Pedal Fatigue Filter (drop 4th consecutive 16th-note kick)
     kick_times = librosa.onset.onset_detect(
-        y=y_kick, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.20, wait=4
+        y=y_kick, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.28, wait=4
     )
     kick_times = np.array(
         [t for t in kick_times if is_onset_audible(float(t), sr, mix_rms, mix_floor, rms_kick, floor_kick)]
@@ -405,7 +441,7 @@ def detect_multiband_drums(
 
     # 2. SNARE (180 - 2500 Hz)
     snare_times = librosa.onset.onset_detect(
-        y=y_snare, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.18, wait=4
+        y=y_snare, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
     )
     snare_times = np.array(
         [t for t in snare_times if is_onset_audible(float(t), sr, mix_rms, mix_floor, rms_snare, floor_snare)]
@@ -415,7 +451,7 @@ def detect_multiband_drums(
 
     # 3. CYMBALS (> 5000 Hz) & PRO DRUM TOMS (110 - 600 Hz tonal band)
     cym_times = librosa.onset.onset_detect(
-        y=y_cym, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.15, wait=3
+        y=y_cym, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.22, wait=3
     )
     cym_by_tick = {}
     for t_sec in cym_times:
@@ -438,7 +474,7 @@ def detect_multiband_drums(
     )
 
     tom_cand_times = librosa.onset.onset_detect(
-        y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.20, wait=4
+        y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
     )
     tom_hits = []
     for t_sec in tom_cand_times:
@@ -529,6 +565,20 @@ def detect_multiband_drums(
         emit(kt, PITCH_KICK)
     for st in snare_ticks:
         emit(st, PITCH_SNARE)
+    tom_filtered = {}
+    for tt, (gem_p, marker_p, label) in tom_assignments.items():
+        if tt in filtered_kick_ticks and label == "Tom_G":
+            continue
+        tom_filtered[tt] = (gem_p, marker_p, label)
+    tom_assignments = tom_filtered
+
+    final_hihats = []
+    for ht in hihat_ticks:
+        if ht in crash_ticks:
+            continue
+        final_hihats.append(ht)
+    hihat_ticks = final_hihats
+
     for ht in hihat_ticks:
         emit(ht, PITCH_HIHAT)
     for ct in crash_ticks:

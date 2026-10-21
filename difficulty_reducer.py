@@ -81,7 +81,7 @@ def reduce_5lane_difficulties(
             lanes = sorted(list(set(int(np.clip(l, b_min, b_max)) for l in ev["lanes"])))
             if len(lanes) > 2:
                 lanes = [lanes[0], lanes[-1]]
-            if len(lanes) == 2 and lanes[0] == 0 and lanes[1] == 4:
+            if len(lanes) >= 2 and lanes[0] == 0 and lanes[-1] == 4:
                 lanes = [0, 3]
             # Smooth fast single-note fret jumps on Hard to adjacent +/-1 finger movement
             if len(lanes) == 1:
@@ -99,7 +99,7 @@ def reduce_5lane_difficulties(
                 {
                     "tick": t,
                     "lanes": lanes,
-                    "raw_dur": ev.get("raw_dur", ev["L"]),
+                    "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
                     "was_hopo": ev.get("is_hopo", False),
                 }
             )
@@ -201,6 +201,15 @@ def reduce_5lane_difficulties(
         if is_quarter_slot or is_folk_banjo_pickup:
             if is_folk_banjo_pickup and not is_quarter_slot:
                 eighths_in_measure[meas_idx] = eighths_in_measure.get(meas_idx, 0) + 1
+
+            if len(orig_lanes) > 2:
+                orig_lanes = [orig_lanes[0], orig_lanes[-1]]
+            if len(orig_lanes) >= 2:
+                if orig_lanes[0] == 0 and orig_lanes[-1] == 4:
+                    orig_lanes = [0, 2]
+                if orig_lanes[-1] - orig_lanes[0] >= 3:
+                    orig_lanes = [orig_lanes[0], orig_lanes[0] + 2]
+
             if len(orig_lanes) > 1 and (t - last_med_chord_tick) < GRID_4TH:
                 orig_lanes = [orig_lanes[0]]
             elif len(orig_lanes) > 1:
@@ -209,7 +218,7 @@ def reduce_5lane_difficulties(
                 {
                     "tick": t,
                     "orig_lanes": orig_lanes,
-                    "raw_dur": ev.get("raw_dur", ev["L"]),
+                    "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
                 }
             )
             last_med_tick = t
@@ -232,9 +241,14 @@ def reduce_5lane_difficulties(
                 isolated_orange_idx = idx
                 break
 
+    import pytakt as pt
     MED_SUSTAIN_GAP = 480 if medium_mode == "quarter" else 240
     prev_med_single_lane = None
     prev_med_t = -999999
+
+    current_med_shift = None
+    all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 1 1]", tk=tk, ch=ch))
+
     for i, mev in enumerate(med_candidates):
         t = mev["tick"]
         orig = mev["orig_lanes"]
@@ -263,6 +277,17 @@ def reduce_5lane_difficulties(
             lanes = [l1, l2]
             prev_med_single_lane = l1
         prev_med_t = t
+
+        lanes_check = orig
+        if lanes_check == [4] or (len(lanes_check) > 0 and min(lanes_check) >= 1 and max(lanes_check) <= 4):
+            new_shift = 2
+        else:
+            new_shift = 1
+
+        if new_shift != current_med_shift and t > 0:
+            import pytakt as pt
+            all_reduced_events.append(pt.MetaEvent(t, pt.M_TEXT, f"[ld_range_shift 1 {new_shift}]", tk=tk, ch=ch))
+            current_med_shift = new_shift
 
         if dur < min_sustain_ticks:
             final_L = TAP_GATE_TICKS
@@ -313,16 +338,31 @@ def reduce_5lane_difficulties(
                 {
                     "tick": t,
                     "lane": easy_lane,
-                    "raw_dur": ev.get("raw_dur", ev["L"]),
+                    "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
                 }
             )
             last_easy_tick = t
 
+    import pytakt as pt
     EASY_SUSTAIN_GAP = 480
+
+    current_easy_shift = None
+    all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 0 1]", tk=tk, ch=ch))
+
     for i, eev in enumerate(easy_candidates):
         t = eev["tick"]
         lane = eev["lane"]
         dur = eev["raw_dur"]
+
+        if eev["lane"] >= 2:
+            new_shift = 3
+        else:
+            new_shift = 1
+
+        if new_shift != current_easy_shift and t > 0:
+            import pytakt as pt
+            all_reduced_events.append(pt.MetaEvent(t, pt.M_TEXT, f"[ld_range_shift 0 {new_shift}]", tk=tk, ch=ch))
+            current_easy_shift = new_shift
 
         if dur < min_sustain_ticks:
             final_L = TAP_GATE_TICKS
@@ -508,7 +548,7 @@ def reduce_keys_difficulties(
                 {
                     "tick": t,
                     "lanes": lanes,
-                    "raw_dur": ev.get("raw_dur", ev["L"]),
+                    "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
                 }
             )
             last_med_tick = t
@@ -581,12 +621,17 @@ def reduce_keys_difficulties(
                 {
                     "tick": t,
                     "lane": top_lane,
-                    "raw_dur": ev.get("raw_dur", ev["L"]),
+                    "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
                 }
             )
             last_easy_tick = t
 
+    import pytakt as pt
     EASY_SUSTAIN_GAP = 480
+
+    current_easy_shift = None
+    all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 0 1]", tk=tk, ch=ch))
+
     for i, eev in enumerate(easy_candidates):
         t = eev["tick"]
         lane = eev["lane"]
@@ -700,6 +745,10 @@ def reduce_drum_difficulties(
             has_kick = 0 in lanes
             hand_lanes = [l for l in lanes if l > 0]
 
+            # Veto 3-limb hits
+            if has_kick and len(hand_lanes) >= 2:
+                has_kick = False
+
             if has_kick and hand_lanes:
                 if t % TICKS_PER_MEASURE == 0 and (1 not in hand_lanes):
                     out_lanes = [0, hand_lanes[0]]
@@ -737,10 +786,17 @@ def reduce_drum_difficulties(
     for t in sorted_ticks:
         if (t % GRID_HALF == 0 and t > last_easy_t) or (t - last_easy_t >= GRID_HALF):
             lanes = sorted(by_tick[t])
-            if 1 in lanes:
+
+            # Never pair any gem with a Kick
+            if 0 in lanes:
+                if len(lanes) > 1 and 1 in lanes:
+                    chosen_lane = 1
+                elif len(lanes) > 1:
+                    chosen_lane = 2
+                else:
+                    chosen_lane = 0
+            elif 1 in lanes:
                 chosen_lane = 1  # Snare (Red, 61)
-            elif 0 in lanes and (t % TICKS_PER_MEASURE == 0):
-                chosen_lane = 0  # Downbeat Kick (60) alone
             elif any(l >= 2 for l in lanes):
                 chosen_lane = 2  # Cymbal/Tom collapsed to Yellow (62) alone
             else:
