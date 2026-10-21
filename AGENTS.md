@@ -7,6 +7,13 @@
 
 ## Architecture
 - **Pipeline**: 100% deterministic offline symbolic audio-to-chart pipeline.
+- **Active Pipeline Files** (root workspace):
+  - `autocharter.py` — Interactive CLI wizard & batch pipeline orchestrator (Demucs separation + Stages 2–4)
+  - `tempo_and_drums.py` — Stage 2: Beat grid extraction (`.npz`), Track 0 dynamic tempo conductor, and multiband Pro Drums
+  - `guitar_and_bass.py` — Stage 3: Melodic CQT transcription (`PART GUITAR`, `PART BASS`, `PART KEYS`), 5-lane mapping, and SMF export
+  - `difficulty_reducer.py` — Rule-based RB3 difficulty reducer (Hard, Medium, Easy) for 5-lane Guitar/Bass, Keys, and Drums
+  - `package_song.py` — Stage 4: Drum Fills, `EVENTS` & `BEAT` tracks, `.ogg` stem encoding, and `song.ini` packaging
+- **Legacy Directory (`legacy/`)**: Contains inactive early prototypes (`chart_compiler.py`, `auto_charter.py`, `vibe_prototype.py`). Ignore `legacy/` unless explicitly requested.
 - **Core Libraries**:
   - `librosa` — audio loading, beat tracking, onset detection, spectral analysis
   - `scipy` — zero-phase Butterworth filtering (`scipy.signal.butter` + `sosfiltfilt`), signal processing
