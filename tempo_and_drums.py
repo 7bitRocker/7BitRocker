@@ -50,34 +50,142 @@ PITCH_OVERDRIVE = Pitch(116)
 
 def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
     """
-    Extract beat grid with start_bpm=148.0, extrapolate anchors to 0.0s and track end,
-    fix half-time detection (<90 BPM -> double BPM and insert midpoint beats), and save .npz.
+    Extract beat grid with start_bpm=148.0, fix half-time detection (<90 BPM -> double BPM
+    and insert midpoint beats), refine BPM and beat phase via circular statistics on the
+    percussive onset envelope, extrapolate bar-aligned lead-in beats to 0.0s (so the first
+    musical downbeat lands on tick % 1920 == 0) and trailing beats past track end, and save .npz.
     """
     tempo_est, beat_times = librosa.beat.beat_track(
         y=y, sr=sr, start_bpm=148.0, units="time", trim=False
     )
     global_bpm = float(np.atleast_1d(tempo_est)[0])
-    full_beat_times = np.asarray(beat_times, dtype=np.float64)
-
+    core_beats = np.asarray(beat_times, dtype=np.float64)
     track_duration = float(len(y)) / float(sr)
 
-    # Extrapolate beat anchor to 0.0s
-    if full_beat_times.size == 0 or full_beat_times[0] > 0.0:
-        full_beat_times = np.insert(full_beat_times, 0, 0.0)
-
-    # Extrapolate beat anchor to end of track
-    if full_beat_times[-1] < track_duration:
-        full_beat_times = np.append(full_beat_times, track_duration)
-
-    # Fix half-time tempo (< 90 BPM -> double BPM and subdivide beat intervals with midpoints)
-    if global_bpm < 90.0 and len(full_beat_times) >= 2:
+    # 1. Fix half-time tempo (< 90 BPM -> double BPM and subdivide beat intervals with midpoints)
+    if global_bpm < 90.0 and len(core_beats) >= 2:
         global_bpm *= 2.0
-        midpoints = 0.5 * (full_beat_times[:-1] + full_beat_times[1:])
-        doubled = np.empty(2 * len(full_beat_times) - 1, dtype=np.float64)
-        doubled[0::2] = full_beat_times
+        midpoints = 0.5 * (core_beats[:-1] + core_beats[1:])
+        doubled = np.empty(2 * len(core_beats) - 1, dtype=np.float64)
+        doubled[0::2] = core_beats
         doubled[1::2] = midpoints
-        full_beat_times = doubled
+        core_beats = doubled
 
+    # 2. Circular-Statistics BPM & Phase Refinement against percussive transient peaks
+    oenv = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP_LENGTH)
+    env_times = librosa.times_like(oenv, sr=sr, hop_length=HOP_LENGTH)
+    peak_frames = librosa.onset.onset_detect(
+        onset_envelope=oenv,
+        sr=sr,
+        hop_length=HOP_LENGTH,
+        backtrack=False,
+        delta=0.12,
+        wait=3,
+        units="frames",
+    )
+
+    if len(peak_frames) >= 4:
+        peak_times = env_times[peak_frames]
+        peak_weights = oenv[peak_frames].astype(np.float64)
+        w_sum = float(np.sum(peak_weights))
+        if w_sum > 1e-8:
+            cand_bpms = np.arange(
+                max(MIN_BPM, global_bpm - 5.0),
+                min(MAX_BPM, global_bpm + 5.0) + 1e-6,
+                0.1,
+            )
+            phases = 2.0 * np.pi * np.outer(cand_bpms / 60.0, peak_times)
+            resultant = np.abs(np.sum((peak_weights / w_sum) * np.exp(1j * phases), axis=1))
+            prior = np.exp(-0.5 * ((cand_bpms - global_bpm) / 3.5) ** 2)
+            best_idx = int(np.argmax(resultant * prior))
+            global_bpm = round(float(cand_bpms[best_idx]), 2)
+
+            if len(core_beats) >= 2:
+                in_span = (peak_times >= core_beats[0]) & (peak_times <= core_beats[-1])
+                if np.any(in_span):
+                    pt_span = peak_times[in_span]
+                    pw_span = peak_weights[in_span]
+                    beat_pos = np.interp(
+                        pt_span, core_beats, np.arange(len(core_beats), dtype=np.float64)
+                    )
+                    frac_err = beat_pos - np.round(beat_pos)
+                    near_beat = np.abs(frac_err) <= 0.22
+                    if np.any(near_beat) and float(np.sum(pw_span[near_beat])) > 1e-8:
+                        angles = 2.0 * np.pi * frac_err[near_beat]
+                        w_nb = pw_span[near_beat]
+                        mean_angle = float(
+                            np.arctan2(np.sum(w_nb * np.sin(angles)), np.sum(w_nb * np.cos(angles)))
+                        )
+                        med_period = float(np.median(np.diff(core_beats)))
+                        phase_shift_sec = (mean_angle / (2.0 * np.pi)) * med_period
+                        core_beats = np.clip(
+                            core_beats + phase_shift_sec, 1e-4, max(1e-3, track_duration - 1e-4)
+                        )
+
+                # Snap individual beats toward local transient peaks within +/- 30ms
+                snapped = core_beats.copy()
+                min_dt = 60.0 / MAX_BPM
+                for idx_b, bt_val in enumerate(core_beats):
+                    cand_mask = np.abs(peak_times - bt_val) <= 0.030
+                    if np.any(cand_mask):
+                        c_times = peak_times[cand_mask]
+                        c_weights = peak_weights[cand_mask]
+                        best_peak_t = float(c_times[int(np.argmax(c_weights))])
+                        snapped[idx_b] = 0.70 * best_peak_t + 0.30 * bt_val
+                if np.all(np.diff(snapped) >= min_dt):
+                    core_beats = snapped
+
+    # 3. Proper Bar-Aligned Lead-In (to 0.0s) & Outro Extrapolation (past track_duration)
+    min_period = 60.0 / MAX_BPM
+    max_period = 60.0 / MIN_BPM
+    default_period = float(np.clip(60.0 / max(global_bpm, 1e-6), min_period, max_period))
+
+    if core_beats.size == 0:
+        n_total = max(4, int(np.ceil(track_duration / default_period)) + 1)
+        full_beat_times = np.arange(n_total, dtype=np.float64) * default_period
+    else:
+        lead_Slice = core_beats[: min(len(core_beats), 9)]
+        lead_period = (
+            float(np.clip(np.median(np.diff(lead_Slice)), min_period, max_period))
+            if len(lead_Slice) >= 2
+            else default_period
+        )
+
+        # Find the first 4-beat downbeat anchor in core_beats that leaves room for >= 1 full 4-beat lead-in bar
+        anchor_idx = 0
+        min_measure_sec = max(4.0 * min_period, 2.0 * lead_period)
+        while anchor_idx + 4 < len(core_beats) and core_beats[anchor_idx] < min_measure_sec:
+            anchor_idx += 4
+
+        anchor_time = float(core_beats[anchor_idx])
+        if anchor_time > 0.0:
+            n_lead_measures = max(1, int(round(anchor_time / (4.0 * lead_period))))
+            while (anchor_time / (4.0 * n_lead_measures)) < min_period and n_lead_measures > 1:
+                n_lead_measures -= 1
+            while (anchor_time / (4.0 * n_lead_measures)) > max_period:
+                n_lead_measures += 1
+            n_lead_beats = 4 * n_lead_measures
+            lead_in_beats = np.linspace(0.0, anchor_time, n_lead_beats, endpoint=False, dtype=np.float64)
+            full_beat_times = np.concatenate([lead_in_beats, core_beats[anchor_idx:]])
+        else:
+            full_beat_times = core_beats.copy()
+            full_beat_times[0] = 0.0
+
+        tail_slice = full_beat_times[-min(len(full_beat_times), 9) :]
+        tail_period = (
+            float(np.clip(np.median(np.diff(tail_slice)), min_period, max_period))
+            if len(tail_slice) >= 2
+            else default_period
+        )
+        if full_beat_times[-1] < track_duration:
+            rem_sec = track_duration - float(full_beat_times[-1])
+            n_tail = max(1, int(np.ceil(rem_sec / tail_period)))
+            tail_beats = float(full_beat_times[-1]) + np.arange(1, n_tail + 1, dtype=np.float64) * tail_period
+            full_beat_times = np.concatenate([full_beat_times, tail_beats])
+
+    # Quantize beat timestamps to exact integer microseconds so SMF 24-bit integer tempo events integrate with 0 drift
+    full_beat_times = np.round(full_beat_times * 1e6) / 1e6
+    full_beat_times[0] = 0.0
     full_beat_ticks = np.arange(len(full_beat_times), dtype=np.int64) * TICKS_PER_BEAT
 
     os.makedirs(os.path.dirname(os.path.abspath(grid_out)), exist_ok=True)
@@ -100,7 +208,11 @@ def build_dynamic_conductor(
     song_title: str = DEFAULT_TITLE,
     track_headers: list[tuple[str, int, int]] | None = None,
 ) -> EventList:
-    """Build Pytakt Track 0 conductor score with headers and smoothed 4-beat tempo updates clamped to [40, 300] BPM."""
+    """
+    Build Pytakt Track 0 conductor score with headers and exact integrable tempo events
+    computed directly from the microsecond-aligned dt of beat_times (60.0 / dt) so that
+    integrating Track 0's tempo map matches np.interp(t_sec, beat_times, beat_ticks) with <1ms drift.
+    """
     if track_headers is None:
         track_headers = [
             ("PART GUITAR", 1, 1),
@@ -116,21 +228,22 @@ def build_dynamic_conductor(
     num_intervals = len(beat_times) - 1
     clamped_global = float(np.clip(global_bpm, MIN_BPM, MAX_BPM))
 
-    for i in range(0, num_intervals, 4):
-        end_idx = min(i + 4, num_intervals)
-        beats_in_measure = end_idx - i
-        dt = float(beat_times[end_idx] - beat_times[i])
+    # Track cumulative SMF integer microseconds across beats so even 1us rounding never accumulates
+    cum_target_us = 0
+    cum_actual_us = 0
+    for i in range(num_intervals):
+        dt = float(beat_times[i + 1] - beat_times[i])
+        target_step_us = int(round(dt * 1e6))
+        cum_target_us += target_step_us
+        needed_us = cum_target_us - cum_actual_us
 
-        if dt > 1e-6:
-            measure_bpm = (beats_in_measure * 60.0) / dt
-            local_bpm = round(
-                float(np.clip(0.8 * measure_bpm + 0.2 * clamped_global, MIN_BPM, MAX_BPM)),
-                2,
-            )
-        else:
-            local_bpm = round(clamped_global, 2)
+        min_us = int(round(6e7 / MAX_BPM))
+        max_us = int(round(6e7 / MIN_BPM))
+        step_us = int(np.clip(needed_us, min_us, max_us))
+        cum_actual_us += step_us
 
-        tempo_score += tempo(local_bpm, duration=beats_in_measure * TICKS_PER_BEAT)
+        local_bpm = 6e7 / float(step_us) if step_us > 0 else clamped_global
+        tempo_score += tempo(local_bpm, duration=TICKS_PER_BEAT)
 
     return headers & tempo_score
 
