@@ -182,6 +182,10 @@ def run_pipeline_for_song(
     ]
     subprocess.run(cmd_stage4, check=True)
 
+    if "--audit" in sys.argv:
+        print(f"\n--- Auditing '{song_id}' ---", flush=True)
+        subprocess.run([PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out], check=True)
+
 
 def interactive_menu():
     """Interactive terminal wizard for selecting Song, Genre preset, and Instruments."""
@@ -295,6 +299,11 @@ def parse_args():
         "--batch-all",
         action="store_true",
         help="Run non-interactively on all discovered songs using their auto-detected genre & active stems",
+    )
+    parser.add_argument(
+        "--audit",
+        action="store_true",
+        help="Run playability auditor after packaging.",
     )
     return parser.parse_args()
 

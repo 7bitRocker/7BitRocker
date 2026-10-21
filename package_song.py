@@ -138,16 +138,32 @@ def build_drum_fills_events_and_beat(
     # 2. Drum Fills (on PART DRUMS if included): Every 8 measures starting at measure 8, stopping 4 measures before end
     drum_fill_events = []
     drum_fill_count = 0
+
+    activation_ticks = set()
     if drums_tk is not None:
-        for m in range(8, max(8, total_measures - 4), 8):
+        for ev in playable_notes:
+            if getattr(ev, "tk", 0) == drums_tk and int(ev.n) in [96, 100]:
+                activation_ticks.add(int(ev.t))
+
+    if drums_tk is not None:
+        for m in range(8, max(8, total_measures - 4), 4):
             fill_start = m * TICKS_PER_MEASURE
-            guard_start = (m - 1) * TICKS_PER_MEASURE
-            guard_end = (m + 2) * TICKS_PER_MEASURE
+
+            fill_end = fill_start + TICKS_PER_MEASURE
+            possible_activations = [t for t in activation_ticks if t > fill_start and t <= fill_start + TICKS_PER_MEASURE + 960]
+            if possible_activations:
+                fill_end = min(possible_activations)
+            else:
+                fill_end = fill_start + TICKS_PER_MEASURE
+
+            guard_start = fill_start - 240
+            guard_end = fill_end + 240
 
             touches_od = any(
                 not (od_end <= guard_start or od_start >= guard_end)
                 for od_start, od_end in drum_od_intervals
             )
+
             if not touches_od:
                 drum_fill_count += 1
                 for p_fill in DRUM_FILL_PITCHES:
@@ -155,7 +171,7 @@ def build_drum_fills_events_and_beat(
                         NoteEvent(
                             t=fill_start,
                             n=p_fill,
-                            L=TICKS_PER_MEASURE,
+                            L=max(120, fill_end - fill_start),
                             v=NOTE_VELOCITY,
                             tk=drums_tk,
                             ch=DRUMS_CHANNEL,
@@ -215,6 +231,7 @@ def build_drum_fills_events_and_beat(
     # 4. BEAT Track (tk=beat_tk, ch=1)
     beat_list = [MetaEvent(0, M_TRACKNAME, "BEAT", tk=beat_tk, ch=BEAT_CHANNEL)]
     beat_note_count = 0
+    # Ensure BEAT ends 1 beat before [end] in EVENTS
     max_beat_tick = end_tick - TICKS_PER_BEAT
     for b_tick in range(0, max_beat_tick + 1, TICKS_PER_BEAT):
         p_beat = PITCH_BEAT_DOWNBEAT if (b_tick % TICKS_PER_MEASURE == 0) else PITCH_BEAT_SUBBEAT
