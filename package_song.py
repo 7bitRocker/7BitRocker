@@ -1,0 +1,415 @@
+import os
+import sys
+import shutil
+import argparse
+import subprocess
+import numpy as np
+import soundfile as sf
+import pytakt as pt
+from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_TEXT
+
+# ==========================================
+# DEFAULT CONSTANTS & PATHS
+# ==========================================
+DEFAULT_GRID_NPZ = r"C:\AutoCharter\agape_beat_grid.npz"
+DEFAULT_MIDI_IN = r"C:\AutoCharter\notes.mid"
+DEFAULT_STEM_DIR = r"C:\AutoCharter\stems_demucs\htdemucs_6s\01 - Agape"
+DEFAULT_OUTPUT_DIR = r"C:\AutoCharter\Output\Bear's Den - Agape"
+
+TICKS_PER_BEAT = 480
+TICKS_PER_MEASURE = 1920  # 4 beats * 480 ticks
+BEAT_NOTE_LEN = 60
+NOTE_VELOCITY = 100
+FIRST_GEM_MIN_SEC = 2.50
+
+DRUMS_TRACK = 3
+DRUMS_CHANNEL = 10
+KEYS_TRACK = 4
+KEYS_CHANNEL = 3
+EVENTS_TRACK = 5
+EVENTS_CHANNEL = 1
+BEAT_TRACK = 6
+BEAT_CHANNEL = 1
+
+PITCH_OVERDRIVE = 116
+DRUM_FILL_PITCHES = [Pitch(120), Pitch(121), Pitch(122), Pitch(123), Pitch(124)]
+PITCH_BEAT_DOWNBEAT = Pitch(12)
+PITCH_BEAT_SUBBEAT = Pitch(13)
+
+PRACTICE_SECTIONS = [
+    "[prc_intro]",
+    "[prc_verse_1]",
+    "[prc_chorus_1]",
+    "[prc_verse_2]",
+    "[prc_chorus_2]",
+    "[prc_bridge]",
+    "[prc_horn_solo]",
+    "[prc_outro]",
+]
+
+
+def find_ffmpeg_executable() -> str | None:
+    """Locate ffmpeg executable on PATH or common Windows/Conda locations."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+
+    candidates = [
+        r"C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe",
+        r"C:\Users\aebur\miniconda3\Library\bin\ffmpeg.exe",
+        r"C:\ffmpeg\bin\ffmpeg.exe",
+        r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def build_drum_fills_events_and_beat(
+    base_score: EventList,
+    beat_times: np.ndarray,
+    beat_ticks: np.ndarray,
+) -> tuple[EventList, dict]:
+    """
+    Dynamically detect active instrument tracks (PART GUITAR, PART BASS, PART DRUMS, PART KEYS)
+    in `base_score`, add Drum Fill lanes (Pitches 120-124) if PART DRUMS is present, and append
+    EVENTS track and BEAT track on the next sequential track indices.
+    """
+    end_tick = int(beat_ticks[-1])
+    total_measures = end_tick // TICKS_PER_MEASURE
+
+    # 1. Discover track names and track numbers from base_score
+    track_name_by_tk = {}
+    for ev in base_score.stream():
+        if getattr(ev, "mtype", None) == M_TRACKNAME:
+            val = str(getattr(ev, "value", "")).strip()
+            tk_num = int(getattr(ev, "tk", 0))
+            if val in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART KEYS", "EVENTS", "BEAT"):
+                track_name_by_tk[tk_num] = val
+
+    inst_tks = {
+        tk_num: name
+        for tk_num, name in track_name_by_tk.items()
+        if name in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART KEYS")
+    }
+    drums_tk = next((tk_num for tk_num, name in inst_tks.items() if name == "PART DRUMS"), None)
+    max_inst_tk = max(inst_tks.keys()) if inst_tks else 3
+    events_tk = max_inst_tk + 1
+    beat_tk = max_inst_tk + 2
+
+    cleaned_events = []
+    playable_notes = []
+    drum_od_intervals = []
+
+    for ev in base_score.stream():
+        tk_num = int(getattr(ev, "tk", 0))
+        t_name = track_name_by_tk.get(tk_num, "")
+        if t_name in ("EVENTS", "BEAT") or tk_num > max_inst_tk:
+            continue
+        if (
+            getattr(ev, "mtype", None) == M_TRACKNAME
+            and str(getattr(ev, "value", "")).strip() in ("EVENTS", "BEAT")
+        ):
+            continue
+        if isinstance(ev, NoteEvent) and drums_tk is not None and tk_num == drums_tk and 120 <= int(ev.n) <= 124:
+            continue
+        if getattr(ev, "mtype", None) == pt.M_EOT:
+            continue
+
+        if int(ev.t) >= end_tick:
+            continue
+        if isinstance(ev, NoteEvent):
+            if int(ev.t + ev.L) > end_tick:
+                ev.L = max(1, end_tick - int(ev.t))
+            p = int(ev.n)
+            if tk_num in inst_tks and 60 <= p <= 100:
+                playable_notes.append(ev)
+            if drums_tk is not None and tk_num == drums_tk and p == PITCH_OVERDRIVE:
+                drum_od_intervals.append((int(ev.t), int(ev.t + ev.L)))
+
+        cleaned_events.append(ev)
+
+    # 2. Drum Fills (on PART DRUMS if included): Every 8 measures starting at measure 8, stopping 4 measures before end
+    drum_fill_events = []
+    drum_fill_count = 0
+    if drums_tk is not None:
+        for m in range(8, max(8, total_measures - 4), 8):
+            fill_start = m * TICKS_PER_MEASURE
+            guard_start = (m - 1) * TICKS_PER_MEASURE
+            guard_end = (m + 2) * TICKS_PER_MEASURE
+
+            touches_od = any(
+                not (od_end <= guard_start or od_start >= guard_end)
+                for od_start, od_end in drum_od_intervals
+            )
+            if not touches_od:
+                drum_fill_count += 1
+                for p_fill in DRUM_FILL_PITCHES:
+                    drum_fill_events.append(
+                        NoteEvent(
+                            t=fill_start,
+                            n=p_fill,
+                            L=TICKS_PER_MEASURE,
+                            v=NOTE_VELOCITY,
+                            tk=drums_tk,
+                            ch=DRUMS_CHANNEL,
+                        )
+                    )
+
+    # 3. EVENTS Track (tk=events_tk, ch=1)
+    if playable_notes:
+        first_note_tick = min(int(ev.t) for ev in playable_notes)
+        last_note_start_tick = max(int(ev.t) for ev in playable_notes)
+        last_note_end_tick = max(int(ev.t + ev.L) for ev in playable_notes)
+    else:
+        first_note_tick = TICKS_PER_MEASURE
+        last_note_start_tick = end_tick - 2 * TICKS_PER_MEASURE
+        last_note_end_tick = end_tick - TICKS_PER_MEASURE
+
+    min_tick_250s = int(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))
+    first_measure_tick = (first_note_tick // TICKS_PER_MEASURE) * TICKS_PER_MEASURE
+    while first_measure_tick < min_tick_250s:
+        first_measure_tick += TICKS_PER_MEASURE
+
+    crowd_noclap_tick = max(
+        first_measure_tick + TICKS_PER_MEASURE,
+        ((last_note_start_tick // TICKS_PER_MEASURE) - 1) * TICKS_PER_MEASURE,
+    )
+    music_end_tick = min(end_tick - 120, max(crowd_noclap_tick + 120, last_note_end_tick))
+
+    events_list = [
+        MetaEvent(0, M_TRACKNAME, "EVENTS", tk=events_tk, ch=EVENTS_CHANNEL),
+        MetaEvent(first_measure_tick, M_TEXT, "[music_start]", tk=events_tk, ch=EVENTS_CHANNEL),
+        MetaEvent(first_measure_tick, M_TEXT, "[crowd_normal]", tk=events_tk, ch=EVENTS_CHANNEL),
+    ]
+
+    first_prc_m = first_measure_tick // TICKS_PER_MEASURE
+    last_prc_m = max(first_prc_m + len(PRACTICE_SECTIONS), (music_end_tick // TICKS_PER_MEASURE) - 2)
+    prc_measures = np.linspace(first_prc_m, last_prc_m, len(PRACTICE_SECTIONS), dtype=int)
+    seen_prc_m = set()
+    for sec_name, m_idx in zip(PRACTICE_SECTIONS, prc_measures):
+        m_int = int(m_idx)
+        while m_int in seen_prc_m:
+            m_int += 1
+        seen_prc_m.add(m_int)
+        sec_tick = min(end_tick - TICKS_PER_MEASURE, m_int * TICKS_PER_MEASURE)
+        events_list.append(
+            MetaEvent(sec_tick, M_TEXT, sec_name, tk=events_tk, ch=EVENTS_CHANNEL)
+        )
+
+    events_list.extend(
+        [
+            MetaEvent(crowd_noclap_tick, M_TEXT, "[crowd_noclap]", tk=events_tk, ch=EVENTS_CHANNEL),
+            MetaEvent(music_end_tick, M_TEXT, "[music_end]", tk=events_tk, ch=EVENTS_CHANNEL),
+            MetaEvent(end_tick, M_TEXT, "[end]", tk=events_tk, ch=EVENTS_CHANNEL),
+        ]
+    )
+    events_list.sort(key=lambda e: int(e.t))
+
+    # 4. BEAT Track (tk=beat_tk, ch=1)
+    beat_list = [MetaEvent(0, M_TRACKNAME, "BEAT", tk=beat_tk, ch=BEAT_CHANNEL)]
+    beat_note_count = 0
+    max_beat_tick = end_tick - TICKS_PER_BEAT
+    for b_tick in range(0, max_beat_tick + 1, TICKS_PER_BEAT):
+        p_beat = PITCH_BEAT_DOWNBEAT if (b_tick % TICKS_PER_MEASURE == 0) else PITCH_BEAT_SUBBEAT
+        beat_list.append(
+            NoteEvent(
+                t=b_tick,
+                n=p_beat,
+                L=BEAT_NOTE_LEN,
+                v=NOTE_VELOCITY,
+                tk=beat_tk,
+                ch=BEAT_CHANNEL,
+            )
+        )
+        beat_note_count += 1
+
+    all_events = cleaned_events + drum_fill_events + events_list + beat_list
+    all_events.sort(key=lambda e: (int(e.t), getattr(e, "tk", 0)))
+    final_score = EventList(all_events, duration=end_tick)
+
+    active_names = set(inst_tks.values())
+    summary = {
+        "drum_fills": drum_fill_count,
+        "drum_fill_notes": len(drum_fill_events),
+        "events_count": len(events_list) - 1,
+        "practice_sections": len(PRACTICE_SECTIONS),
+        "beat_markers": beat_note_count,
+        "end_tick": end_tick,
+        "events_tk": events_tk,
+        "beat_tk": beat_tk,
+        "total_tracks": beat_tk + 1,
+        "active_tracks": active_names,
+    }
+    return final_score, summary
+
+
+def convert_stems_to_ogg(stem_dir: str, out_dir: str) -> int:
+    """
+    Export guitar.ogg, bass.ogg, drums.ogg, keys.ogg (from piano.wav),
+    vocals.ogg, and song.ogg (from other.wav).
+    Returns exact song duration in milliseconds.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    ffmpeg_exe = find_ffmpeg_executable()
+
+    stem_mappings = [
+        ("guitar.wav", "guitar.ogg"),
+        ("bass.wav", "bass.ogg"),
+        ("drums.wav", "drums.ogg"),
+        ("piano.wav", "keys.ogg"),
+        ("vocals.wav", "vocals.ogg"),
+        ("other.wav", "song.ogg"),
+    ]
+
+    info = sf.info(os.path.join(stem_dir, "drums.wav"))
+    song_length_ms = int(round(info.duration * 1000.0))
+
+    if ffmpeg_exe:
+        print(f"Using ffmpeg at '{ffmpeg_exe}' to encode Ogg Vorbis (-q:a 6)...", flush=True)
+        for src_name, dst_name in stem_mappings:
+            src_path = os.path.join(stem_dir, src_name)
+            dst_path = os.path.join(out_dir, dst_name)
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                src_path,
+                "-c:a",
+                "libvorbis",
+                "-q:a",
+                "6",
+                dst_path,
+            ]
+            subprocess.run(cmd, check=True)
+    else:
+        print("ffmpeg not found on PATH; encoding Ogg Vorbis directly via libsndfile (soundfile)...", flush=True)
+        for src_name, dst_name in stem_mappings:
+            src_path = os.path.join(stem_dir, src_name)
+            dst_path = os.path.join(out_dir, dst_name)
+            data, sr = sf.read(src_path, dtype="float32")
+            sf.write(dst_path, data, sr, format="OGG", subtype="VORBIS")
+
+    return song_length_ms
+
+
+def write_song_ini(
+    out_dir: str,
+    song_length_ms: int,
+    name: str,
+    artist: str,
+    album: str,
+    genre: str,
+    year: str,
+    active_tracks: set[str] | None = None,
+):
+    """Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks."""
+    if active_tracks is None:
+        active_tracks = {"PART GUITAR", "PART BASS", "PART DRUMS", "PART KEYS"}
+    diff_g = 3 if "PART GUITAR" in active_tracks else -1
+    diff_b = 2 if "PART BASS" in active_tracks else -1
+    diff_d = 3 if "PART DRUMS" in active_tracks else -1
+    diff_k = 3 if "PART KEYS" in active_tracks else -1
+
+    ini_path = os.path.join(out_dir, "song.ini")
+    ini_content = f"""[song]
+name = {name}
+artist = {artist}
+album = {album}
+genre = {genre}
+year = {year}
+charter = AutoCharter
+song_length = {song_length_ms}
+preview_start_time = 45000
+pro_drums = True
+diff_guitar = {diff_g}
+diff_bass = {diff_b}
+diff_drums = {diff_d}
+diff_drums_real = {diff_d}
+diff_keys = {diff_k}
+diff_band = 3
+"""
+    with open(ini_path, "w", encoding="utf-8") as f:
+        f.write(ini_content)
+    return ini_path, diff_k
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Stage 4: Add Drum Fills, EVENTS & BEAT tracks, encode .ogg stems, and package song.ini"
+    )
+    parser.add_argument("--stem-dir", default=DEFAULT_STEM_DIR, help="Path to separated 6-stem directory")
+    parser.add_argument("--grid-out", default=DEFAULT_GRID_NPZ, help="Path to beat grid .npz file")
+    parser.add_argument("--midi-in", default=DEFAULT_MIDI_IN, help="Input MIDI path")
+    parser.add_argument("--out-dir", default=DEFAULT_OUTPUT_DIR, help="Output Clone Hero / YARG song folder")
+    parser.add_argument("--name", default="Agape", help="Song title for song.ini")
+    parser.add_argument("--artist", default="Bear's Den", help="Artist name for song.ini")
+    parser.add_argument("--album", default="Islands", help="Album name for song.ini")
+    parser.add_argument("--genre", default="Indie Folk", help="Genre for song.ini")
+    parser.add_argument("--year", default="2014", help="Release year for song.ini")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    os.makedirs(args.out_dir, exist_ok=True)
+    output_notes_mid = os.path.join(args.out_dir, "notes.mid")
+
+    print(f"1. Loading beat grid ('{args.grid_out}') and MIDI ('{args.midi_in}')...", flush=True)
+    grid_data = np.load(args.grid_out)
+    beat_times = grid_data["beat_times"]
+    beat_ticks = grid_data["beat_ticks"]
+    base_score = pt.readsmf(args.midi_in)
+
+    print("2. Adding Drum Fills (120-124), EVENTS track, and BEAT track...", flush=True)
+    final_score, midi_summary = build_drum_fills_events_and_beat(base_score, beat_times, beat_ticks)
+
+    if os.path.abspath(args.midi_in) != os.path.abspath(output_notes_mid):
+        final_score.writesmf(args.midi_in)
+    final_score.writesmf(output_notes_mid)
+    print(
+        f"   Saved {midi_summary['total_tracks']}-track Format-1 SMF to '{output_notes_mid}'\n"
+        f"   - Active Instruments       : {', '.join(sorted(midi_summary['active_tracks']))}\n"
+        f"   - Drum Fill Lanes (120-124): {midi_summary['drum_fills']} fills ({midi_summary['drum_fill_notes']} NoteEvents)\n"
+        f"   - EVENTS Track (tk={midi_summary['events_tk']})      : {midi_summary['events_count']} text events ({midi_summary['practice_sections']} practice sections)\n"
+        f"   - BEAT Track (tk={midi_summary['beat_tk']})        : {midi_summary['beat_markers']} beat markers (Pitch 12/13)",
+        flush=True,
+    )
+
+    print("3. Converting separated stems to multi-track Ogg Vorbis files...", flush=True)
+    song_length_ms = convert_stems_to_ogg(args.stem_dir, args.out_dir)
+
+    ini_path, diff_k = write_song_ini(
+        out_dir=args.out_dir,
+        song_length_ms=song_length_ms,
+        name=args.name,
+        artist=args.artist,
+        album=args.album,
+        genre=args.genre,
+        year=args.year,
+        active_tracks=midi_summary["active_tracks"],
+    )
+    print(f"4. Generated '{ini_path}' (song_length = {song_length_ms} ms, diff_keys = {diff_k})...", flush=True)
+
+    print(f"\n=== PACKAGED SONG DIRECTORY: {args.out_dir} ===", flush=True)
+    for fname in sorted(os.listdir(args.out_dir)):
+        fpath = os.path.join(args.out_dir, fname)
+        size_bytes = os.path.getsize(fpath)
+        size_kb = size_bytes / 1024.0
+        size_mb = size_kb / 1024.0
+        if size_mb >= 1.0:
+            print(f"  - {fname:<15} : {size_bytes:>10,} bytes ({size_mb:.2f} MB)", flush=True)
+        else:
+            print(f"  - {fname:<15} : {size_bytes:>10,} bytes ({size_kb:.2f} KB)", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,34 @@
+# Audio, Stems, and Output Folders
+Test Songs/
+stems_demucs/
+stems_uvr5/
+stem_cache/
+temp_stems/
+Output/
+Agape/
+Agape_Vibe/
+Alberts_Shuffle/
+Alberts_Shuffle_v2/
+Campus/
+
+# Audio, Chart, PDF, and Grid Extensions
+*.npz
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.opus
+*.sng
+*.chart
+*.mid
+*.pdf
+*.json
+
+# Python & IDE Caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+.vscode/
