@@ -159,13 +159,23 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
 
         anchor_time = float(core_beats[anchor_idx])
         if anchor_time > 0.0:
-            n_lead_measures = max(1, int(round(anchor_time / (4.0 * lead_period))))
-            while (anchor_time / (4.0 * n_lead_measures)) < min_period and n_lead_measures > 1:
-                n_lead_measures -= 1
-            while (anchor_time / (4.0 * n_lead_measures)) > max_period:
-                n_lead_measures += 1
+            anchor_bpm = 60.0 / lead_period
+            if anchor_bpm <= 160.0:
+                target_lead_measures = 2
+            elif anchor_bpm <= 210.0:
+                target_lead_measures = 3
+            else:
+                target_lead_measures = 4
+
+            n_lead_measures = max(target_lead_measures, int(np.ceil(anchor_time / (4.0 * lead_period))))
             n_lead_beats = 4 * n_lead_measures
-            lead_in_beats = np.linspace(0.0, anchor_time, n_lead_beats, endpoint=False, dtype=np.float64)
+
+            lead_in_beats = anchor_time - np.arange(n_lead_beats, 0, -1, dtype=np.float64) * lead_period
+            for k in range(len(lead_in_beats)):
+                if lead_in_beats[k] <= 0.001 * (k + 1):
+                    lead_in_beats[k] = 0.001 * k
+            lead_in_beats[0] = 0.0
+
             full_beat_times = np.concatenate([lead_in_beats, core_beats[anchor_idx:]])
         else:
             full_beat_times = core_beats.copy()
@@ -186,6 +196,9 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
     # Quantize beat timestamps to exact integer microseconds so SMF 24-bit integer tempo events integrate with 0 drift
     full_beat_times = np.round(full_beat_times * 1e6) / 1e6
     full_beat_times[0] = 0.0
+    for i in range(1, len(full_beat_times)):
+        if full_beat_times[i] <= full_beat_times[i-1]:
+            full_beat_times[i] = full_beat_times[i-1] + 0.001
     full_beat_ticks = np.arange(len(full_beat_times), dtype=np.int64) * TICKS_PER_BEAT
 
     os.makedirs(os.path.dirname(os.path.abspath(grid_out)), exist_ok=True)
@@ -529,6 +542,20 @@ def detect_multiband_drums(
         emit(kt, PITCH_KICK)
     for st in snare_ticks:
         emit(st, PITCH_SNARE)
+    tom_filtered = {}
+    for tt, (gem_p, marker_p, label) in tom_assignments.items():
+        if tt in filtered_kick_ticks and label == "Tom_G":
+            continue
+        tom_filtered[tt] = (gem_p, marker_p, label)
+    tom_assignments = tom_filtered
+
+    final_hihats = []
+    for ht in hihat_ticks:
+        if ht in crash_ticks:
+            continue
+        final_hihats.append(ht)
+    hihat_ticks = final_hihats
+
     for ht in hihat_ticks:
         emit(ht, PITCH_HIHAT)
     for ct in crash_ticks:

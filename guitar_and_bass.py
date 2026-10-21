@@ -876,6 +876,112 @@ def build_5lane_track(
         q_edges = section_quantiles.get(sec_idx, global_quantiles)
         return int(np.clip(np.searchsorted(q_edges, midi_p, side="right"), 0, 4))
 
+    def get_lane_prior_fn(midi_p, tick):
+        return pitch_to_section_lane(midi_p, tick // SECTION_WINDOW_TICKS)
+
+    # Apply Viterbi
+    n_events = len(events)
+    if n_events > 0:
+        dp = np.full((n_events, 5), np.inf)
+        ptr = np.zeros((n_events, 5), dtype=int)
+        alpha = 1.5
+        wrap_discount = 0.4
+        epsilon = 60.0
+
+        for s in range(5):
+            pitches = events[0]["pitches"]
+            if len(pitches) == 1:
+                dp[0, s] = abs(s - get_lane_prior_fn(pitches[0], events[0]["tick"]))
+            else:
+                p_low = min(pitches)
+                p_high = max(pitches)
+                span = 1 if (p_high - p_low) <= 4 else (2 if (p_high - p_low) <= 7 else 3)
+                if s + span <= 4:
+                    dp[0, s] = abs(s - get_lane_prior_fn(p_low, events[0]["tick"]))
+
+        for t in range(1, n_events):
+            dt = events[t]["tick"] - events[t-1]["tick"]
+            dt_pen = max(dt, epsilon)
+
+            pitches = events[t]["pitches"]
+            prev_pitches = events[t-1]["pitches"]
+
+            is_single = len(pitches) == 1
+            prev_is_single = len(prev_pitches) == 1
+
+            if is_single:
+                p_t = pitches[0]
+                span_t = 0
+                prior_s = get_lane_prior_fn(p_t, events[t]["tick"])
+            else:
+                p_low = min(pitches)
+                p_high = max(pitches)
+                p_t = p_low
+                span_t = 1 if (p_high - p_low) <= 4 else (2 if (p_high - p_low) <= 7 else 3)
+                prior_s = get_lane_prior_fn(p_low, events[t]["tick"])
+
+            if prev_is_single:
+                p_prev = prev_pitches[0]
+            else:
+                p_prev = min(prev_pitches)
+
+            dp_pitch = p_t - p_prev
+            local_span = abs(p_t - p_prev)
+
+            for s in range(5):
+                if s + span_t > 4:
+                    continue
+
+                unary_cost = abs(s - prior_s)
+
+                for prev_s in range(5):
+                    if dp[t-1, prev_s] == np.inf:
+                        continue
+
+                    trans_cost = alpha * ((s - prev_s)**2) / dt_pen
+
+                    if dp_pitch == 0:
+                        if s == prev_s:
+                            trans_cost = 0.0
+                        else:
+                            trans_cost += 1000.0
+                    elif dp_pitch > 0:
+                        if s <= prev_s:
+                            if prev_s == 4 and s in [1, 2]:
+                                trans_cost = wrap_discount * ((s - prev_s)**2) / dt_pen
+                            else:
+                                trans_cost += 50.0
+                                if s == prev_s:
+                                    trans_cost += 500.0
+                    elif dp_pitch < 0:
+                        if s >= prev_s:
+                            if prev_s == 0 and s in [2, 3]:
+                                trans_cost = wrap_discount * ((s - prev_s)**2) / dt_pen
+                            else:
+                                trans_cost += 50.0
+                                if s == prev_s:
+                                    trans_cost += 500.0
+
+                    if local_span <= 3 and dp_pitch != 0:
+                        if abs(s - prev_s) > 1:
+                            trans_cost += 200.0
+
+                    cost = dp[t-1, prev_s] + unary_cost + trans_cost
+                    if cost < dp[t, s]:
+                        dp[t, s] = cost
+                        ptr[t, s] = prev_s
+
+        best_last_s = int(np.argmin(dp[n_events-1]))
+        path = []
+        curr_s = best_last_s
+        for t in range(n_events-1, -1, -1):
+            path.append(curr_s)
+            curr_s = ptr[t, curr_s]
+        path.reverse()
+        viterbi_lanes = path
+    else:
+        viterbi_lanes = []
+
     note_events = []
     resolved_events = []
     single_note_count = 0
@@ -888,22 +994,12 @@ def build_5lane_track(
     prev_tick = 0
     prev_lanes = []
     prev_attack_rms = 0.0
-    prev_was_hopo = False
     consec_hopos = 0
-    MAX_CONSECUTIVE_HOPOS = 3  # Old-school cap: 2-3 note hammer-on/pull-off trip, then fresh strum
-
-    prev_sec_idx = None
-    prev_single_pitch = None
-    prev_single_lane = None
+    MAX_CONSECUTIVE_HOPOS = 3
 
     for i, note in enumerate(events):
         t_cur = note["tick"]
         dur = note["raw_dur"]
-        sec_idx = t_cur // SECTION_WINDOW_TICKS
-
-        if sec_idx != prev_sec_idx:
-            prev_sec_idx = sec_idx
-            # Keep prev_single_lane across section boundaries so hand position doesn't teleport at barlines
 
         if dur < min_sustain_ticks:
             final_L = TAP_GATE_TICKS
@@ -925,53 +1021,20 @@ def build_5lane_track(
         pitches = note["pitches"]
         dt_from_prev = (t_cur - prev_tick) if i > 0 else 999999
         dp_semitones = 0
+        s_lane = viterbi_lanes[i]
 
         if len(pitches) == 1:
-            p = pitches[0]
-            target_lane = pitch_to_section_lane(p, sec_idx)
-
-            if prev_single_pitch is not None and prev_single_lane is not None:
-                dp = p - prev_single_pitch
-                dp_semitones = dp
-                if abs(dp) <= 1 and target_lane == prev_single_lane:
-                    # 1-semitone hysteresis deadband: ignore tiny CQT pitch wobble within the same lane
-                    target_lane = prev_single_lane
-                elif dp >= 2 and target_lane <= prev_single_lane:
-                    target_lane = min(4, prev_single_lane + 1)
-                elif dp <= -2 and target_lane >= prev_single_lane:
-                    target_lane = max(0, prev_single_lane - 1)
-
-                # Ergonomic Fret Smoothing: on fast consecutive steps (dt <= 240 ticks),
-                # move by at most +/- 1 adjacent fret (or 2 frets on a >= 6-semitone leap)
-                if dt_from_prev <= GRID_8TH:
-                    diff_l = target_lane - prev_single_lane
-                    max_jump = 2 if abs(dp) >= 6 else 1
-                    if abs(diff_l) > max_jump:
-                        step_dir = 1 if diff_l > 0 else -1
-                        target_lane = int(np.clip(prev_single_lane + step_dir * max_jump, 0, 4))
-                elif dt_from_prev <= GRID_4TH and abs(target_lane - prev_single_lane) > 2:
-                    step_dir = 1 if target_lane > prev_single_lane else -1
-                    target_lane = int(np.clip(prev_single_lane + step_dir * 2, 0, 4))
-
-            lanes = [target_lane]
-            prev_single_pitch = p
-            prev_single_lane = target_lane
+            lanes = [s_lane]
             single_note_count += 1
+            if i > 0:
+                prev_p = events[i-1]["pitches"]
+                if len(prev_p) == 1:
+                    dp_semitones = pitches[0] - prev_p[0]
         else:
-            p_low, p_high = pitches[0], pitches[-1]
-            interval = abs(p_high - p_low)
-            if interval <= 4:
-                span = 1
-            elif interval <= 7:
-                span = 2
-            else:
-                span = 3
-
-            l1 = min(pitch_to_section_lane(p_low, sec_idx), 4 - span)
-            l2 = l1 + span
-            lanes = [l1, l2]
-            prev_single_pitch = p_low
-            prev_single_lane = l1
+            p_low = min(pitches)
+            p_high = max(pitches)
+            span = 1 if (p_high - p_low) <= 4 else (2 if (p_high - p_low) <= 7 else 3)
+            lanes = [s_lane, s_lane + span]
             chord_count += 1
 
         if is_sustain:
@@ -1108,7 +1171,7 @@ def build_5lane_track(
     trill_count = 0
     strum_lane_count = 0
 
-    note_events.sort(key=lambda e: (e.t, int(e.n)))
+    note_events.sort(key=lambda e: (e.t, int(getattr(e, 'n', 0))))
     track_score = EventList(note_events, duration=max_tick)
 
     stats = {
@@ -1170,6 +1233,124 @@ def build_5lane_keys_track(
         q_edges = section_quantiles.get(sec_idx, global_quantiles)
         return int(np.clip(np.searchsorted(q_edges, midi_p, side="right"), 0, 4))
 
+    def get_lane_prior_fn(midi_p, tick):
+        return pitch_to_section_lane(midi_p, tick // SECTION_WINDOW_TICKS)
+
+    # Apply Viterbi
+    n_events = len(events)
+    if n_events > 0:
+        dp = np.full((n_events, 5), np.inf)
+        ptr = np.zeros((n_events, 5), dtype=int)
+        alpha = 1.5
+        wrap_discount = 0.4
+        epsilon = 60.0
+
+        for s in range(5):
+            pitches = events[0]["pitches"]
+            if len(pitches) == 1:
+                dp[0, s] = abs(s - get_lane_prior_fn(pitches[0], events[0]["tick"]))
+            elif len(pitches) == 2:
+                p_low = min(pitches)
+                p_high = max(pitches)
+                span = 1 if (p_high - p_low) <= 4 else (2 if (p_high - p_low) <= 7 else (3 if (p_high - p_low) <= 10 else 4))
+                if s + span <= 4:
+                    dp[0, s] = abs(s - get_lane_prior_fn(p_low, events[0]["tick"]))
+            else:
+                p1 = pitches[0]
+                total_span = pitches[-1] - p1
+                if total_span >= 7:
+                    span = 4
+                else:
+                    span = 2
+                if s + span <= 4:
+                    dp[0, s] = abs(s - get_lane_prior_fn(p1, events[0]["tick"]))
+
+        for t in range(1, n_events):
+            dt = events[t]["tick"] - events[t-1]["tick"]
+            dt_pen = max(dt, epsilon)
+
+            pitches = events[t]["pitches"]
+            prev_pitches = events[t-1]["pitches"]
+
+            if len(pitches) == 1:
+                p_t = pitches[0]
+                span_t = 0
+                prior_s = get_lane_prior_fn(p_t, events[t]["tick"])
+            elif len(pitches) == 2:
+                p_low = min(pitches)
+                p_high = max(pitches)
+                p_t = p_low
+                span_t = 1 if (p_high - p_low) <= 4 else (2 if (p_high - p_low) <= 7 else (3 if (p_high - p_low) <= 10 else 4))
+                prior_s = get_lane_prior_fn(p_low, events[t]["tick"])
+            else:
+                p1 = min(pitches)
+                p_t = p1
+                total_span = max(pitches) - p1
+                span_t = 4 if total_span >= 7 else 2
+                prior_s = get_lane_prior_fn(p1, events[t]["tick"])
+
+            if len(prev_pitches) == 1:
+                p_prev = prev_pitches[0]
+            else:
+                p_prev = min(prev_pitches)
+
+            dp_pitch = p_t - p_prev
+            local_span = abs(p_t - p_prev)
+
+            for s in range(5):
+                if s + span_t > 4:
+                    continue
+
+                unary_cost = abs(s - prior_s)
+
+                for prev_s in range(5):
+                    if dp[t-1, prev_s] == np.inf:
+                        continue
+
+                    trans_cost = alpha * ((s - prev_s)**2) / dt_pen
+
+                    if dp_pitch == 0:
+                        if s == prev_s:
+                            trans_cost = 0.0
+                        else:
+                            trans_cost += 1000.0
+                    elif dp_pitch > 0:
+                        if s <= prev_s:
+                            if prev_s == 4 and s in [1, 2]:
+                                trans_cost = wrap_discount * ((s - prev_s)**2) / dt_pen
+                            else:
+                                trans_cost += 50.0
+                                if s == prev_s:
+                                    trans_cost += 500.0
+                    elif dp_pitch < 0:
+                        if s >= prev_s:
+                            if prev_s == 0 and s in [2, 3]:
+                                trans_cost = wrap_discount * ((s - prev_s)**2) / dt_pen
+                            else:
+                                trans_cost += 50.0
+                                if s == prev_s:
+                                    trans_cost += 500.0
+
+                    if local_span <= 3 and dp_pitch != 0:
+                        if abs(s - prev_s) > 1:
+                            trans_cost += 200.0
+
+                    cost = dp[t-1, prev_s] + unary_cost + trans_cost
+                    if cost < dp[t, s]:
+                        dp[t, s] = cost
+                        ptr[t, s] = prev_s
+
+        best_last_s = int(np.argmin(dp[n_events-1]))
+        path = []
+        curr_s = best_last_s
+        for t in range(n_events-1, -1, -1):
+            path.append(curr_s)
+            curr_s = ptr[t, curr_s]
+        path.reverse()
+        viterbi_lanes = path
+    else:
+        viterbi_lanes = []
+
     note_events = []
     resolved_events = []
     active_arpeggio_sustains = []
@@ -1187,61 +1368,21 @@ def build_5lane_keys_track(
     prev_attack_rms = 0.0
     prev_was_hopo = False
 
-    prev_sec_idx = None
-    prev_single_pitch = None
-    prev_single_lane = None
-
     for i, note in enumerate(events):
         t_cur = note["tick"]
         dur = note["raw_dur"]
-        sec_idx = t_cur // SECTION_WINDOW_TICKS
-
-        if sec_idx != prev_sec_idx:
-            prev_sec_idx = sec_idx
-            prev_single_pitch = None
-            prev_single_lane = None
-
         pitches = note["pitches"]
+        s_lane = viterbi_lanes[i]
+
         if len(pitches) == 1:
-            p = pitches[0]
-            target_lane = pitch_to_section_lane(p, sec_idx)
-
-            if prev_single_pitch is not None and prev_single_lane is not None:
-                dp = p - prev_single_pitch
-                if dp == 0:
-                    target_lane = prev_single_lane
-                elif dp > 0 and target_lane <= prev_single_lane:
-                    if prev_single_lane < 4:
-                        target_lane = prev_single_lane + 1
-                    else:
-                        target_lane = 2
-                elif dp < 0 and target_lane >= prev_single_lane:
-                    if prev_single_lane > 0:
-                        target_lane = prev_single_lane - 1
-                    else:
-                        target_lane = 2
-
-            lanes = [target_lane]
-            prev_single_pitch = p
-            prev_single_lane = target_lane
+            lanes = [s_lane]
             single_note_count += 1
         elif len(pitches) == 2:
-            p_low, p_high = pitches[0], pitches[1]
+            p_low = min(pitches)
+            p_high = max(pitches)
             interval = abs(p_high - p_low)
-            if interval <= 4:
-                span = 1
-            elif interval <= 7:
-                span = 2
-            elif interval <= 10:
-                span = 3
-            else:
-                span = 4
-
-            l1 = min(pitch_to_section_lane(p_low, sec_idx), 4 - span)
-            l2 = l1 + span
-            lanes = [l1, l2]
-            prev_single_pitch = None
-            prev_single_lane = None
+            span = 1 if interval <= 4 else (2 if interval <= 7 else (3 if interval <= 10 else 4))
+            lanes = [s_lane, s_lane + span]
             dyad_count += 1
         else:
             p1, p2, p3 = pitches[0], pitches[1], pitches[2]
@@ -1249,16 +1390,13 @@ def build_5lane_keys_track(
             if total_span >= 7:
                 ratio = (p2 - p1) / max(float(total_span), 1.0)
                 if ratio < 0.38:
-                    lanes = [0, 1, 4]
+                    lanes = [s_lane, s_lane + 1, s_lane + 4]
                 elif ratio > 0.62:
-                    lanes = [0, 3, 4]
+                    lanes = [s_lane, s_lane + 3, s_lane + 4]
                 else:
-                    lanes = [0, 2, 4]
+                    lanes = [s_lane, s_lane + 2, s_lane + 4]
             else:
-                base_l = min(pitch_to_section_lane(p1, sec_idx), 2)
-                lanes = [base_l, base_l + 1, base_l + 2]
-            prev_single_pitch = None
-            prev_single_lane = None
+                lanes = [s_lane, s_lane + 1, s_lane + 2]
             triad_count += 1
 
         active_arpeggio_sustains = [
@@ -1442,7 +1580,7 @@ def build_5lane_keys_track(
     )
     note_events.extend(freeform_events)
 
-    note_events.sort(key=lambda e: (e.t, int(e.n)))
+    note_events.sort(key=lambda e: (e.t, int(getattr(e, 'n', 0))))
     track_score = EventList(note_events, duration=max_tick)
 
     total_chords = dyad_count + triad_count
