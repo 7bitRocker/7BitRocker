@@ -5,7 +5,7 @@ import argparse
 from guitar_and_bass import GENRE_PRESETS, inspect_stem_activity, auto_detect_genre
 from package_song import find_ffmpeg_executable
 
-ROOT_DIR = r"C:\AutoCharter"
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 TEST_SONGS_DIR = os.path.join(ROOT_DIR, "Test Songs")
 DEMUCS_OUT_ROOT = os.path.join(ROOT_DIR, "stems_demucs")
 DEMUCS_6S_DIR = os.path.join(DEMUCS_OUT_ROOT, "htdemucs_6s")
@@ -102,6 +102,8 @@ def run_pipeline_for_song(
     genre_key: str,
     instruments: list[str],
     auto_skip_empty: bool = True,
+    tag: str = "",
+    keep_versions: bool = True,
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
     song_id = song_entry["id"]
@@ -109,7 +111,27 @@ def run_pipeline_for_song(
     meta = KNOWN_METADATA.get(song_id, {})
 
     grid_npz = meta.get("grid_npz", os.path.join(ROOT_DIR, f"{song_id}_beat_grid.npz"))
+
+    import datetime
+    now = datetime.datetime.now()
+    timestamp_str = now.strftime("%Y-%m-%d %H:%M")
+    timestamp_safe = now.strftime("%Y%m%d_%H%M")
+
     out_folder = meta.get("out_folder", song_id)
+
+    import sys
+    is_audit = "--audit" in sys.argv
+    global_tag = ""
+    if "--tag" in sys.argv:
+        idx = sys.argv.index("--tag")
+        if idx + 1 < len(sys.argv):
+            global_tag = sys.argv[idx + 1]
+
+    final_tag = tag or global_tag or genre_key
+
+    if keep_versions:
+        out_folder = f"{out_folder} [{timestamp_safe}_{final_tag}]"
+
     out_dir = os.path.join(OUTPUT_ROOT, out_folder)
     os.makedirs(out_dir, exist_ok=True)
     midi_out = os.path.join(out_dir, "notes.mid")
@@ -155,9 +177,42 @@ def run_pipeline_for_song(
         cmd_stage3.append("--no-auto-skip-empty")
 
     print(f"\n--- Stage 3: Compiling Chart for '{song_id}' (Genre={genre_key}, Instruments={inst_arg}) ---", flush=True)
-    subprocess.run(cmd_stage3, check=True)
+
+    import numpy as np
+    global_bpm = 120.0
+    if os.path.exists(grid_npz):
+        try:
+            grid_data = np.load(grid_npz)
+            global_bpm = float(grid_data["global_bpm"])
+        except:
+            pass
+
+    res3 = subprocess.run(cmd_stage3, capture_output=True, text=True, check=True)
+    print(res3.stdout)
+
+    import re
+    import json
+    gem_counts = {}
+
+    # Try to parse gem counts from stage 3 output
+    # Look for "PART GUITAR ... Expert (96-100): 123 gems"
+    for line in res3.stdout.split("\n"):
+        if "PART GUITAR" in line:
+            if "Expert" in line:
+                m = re.search(r'Expert.*?(\d+)\s+gems', line)
+                if m: gem_counts["Expert"] = int(m.group(1))
+            if "Hard" in line:
+                m = re.search(r'Hard.*?(\d+)\s+gems', line)
+                if m: gem_counts["Hard"] = int(m.group(1))
+            if "Medium" in line:
+                m = re.search(r'Medium.*?(\d+)\s+gems', line)
+                if m: gem_counts["Medium"] = int(m.group(1))
+            if "Easy" in line:
+                m = re.search(r'Easy.*?(\d+)\s+gems', line)
+                if m: gem_counts["Easy"] = int(m.group(1))
 
     print(f"\n--- Stage 4: Packaging Clone Hero / YARG Folder for '{song_id}' ---", flush=True)
+
     cmd_stage4 = [
         PYTHON_EXE,
         os.path.join(ROOT_DIR, "package_song.py"),
@@ -179,12 +234,38 @@ def run_pipeline_for_song(
         meta.get("genre_ini", GENRE_PRESETS[genre_key]["label"].split("(")[0].strip()),
         "--year",
         meta.get("year", "2026"),
+        "--timestamp",
+        timestamp_str,
+        "--tag",
+        final_tag,
+        "--bpm",
+        str(global_bpm),
+        "--gem-counts",
+        json.dumps(gem_counts),
+        "--song-id",
+        song_id,
     ]
     subprocess.run(cmd_stage4, check=True)
 
-    if "--audit" in sys.argv:
+    if is_audit:
         print(f"\n--- Auditing '{song_id}' ---", flush=True)
-        subprocess.run([PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out], check=True)
+        res = subprocess.run([PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out], capture_output=True, text=True)
+        print(res.stdout)
+
+        with open(os.path.join(out_dir, "audit_report.txt"), "w") as f:
+            f.write(res.stdout)
+
+        hist_path = os.path.join(OUTPUT_ROOT, "benchmark_history.csv")
+        if not os.path.exists(hist_path):
+            with open(hist_path, "w") as f:
+                f.write("timestamp,song,genre,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,transition_familiarity\n")
+
+        t_fam = 1.0
+        m = re.search(r"transition_familiarity:\s*([0-9.]+)", res.stdout)
+        if m: t_fam = float(m.group(1))
+
+        with open(hist_path, "a") as f:
+            f.write(f"{timestamp_str},{song_id},{genre_key},{global_bpm:.1f},{gem_counts.get('Expert', 0)},{gem_counts.get('Hard', 0)},{gem_counts.get('Medium', 0)},{gem_counts.get('Easy', 0)},{t_fam:.2f}\n")
 
 
 def interactive_menu():
@@ -304,6 +385,11 @@ def parse_args():
         "--audit",
         action="store_true",
         help="Run playability auditor after packaging.",
+    )
+    parser.add_argument(
+        "--tag",
+        default="",
+        help="Tag for versioning",
     )
     return parser.parse_args()
 

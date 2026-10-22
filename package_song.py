@@ -11,9 +11,9 @@ from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_TEXT
 # ==========================================
 # DEFAULT CONSTANTS & PATHS
 # ==========================================
-DEFAULT_GRID_NPZ = r"C:\AutoCharter\agape_beat_grid.npz"
-DEFAULT_MIDI_IN = r"C:\AutoCharter\notes.mid"
-DEFAULT_STEM_DIR = r"C:\AutoCharter\stems_demucs\htdemucs_6s\01 - Agape"
+DEFAULT_GRID_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agape_beat_grid.npz")
+DEFAULT_MIDI_IN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notes.mid")
+DEFAULT_STEM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stems_demucs", "htdemucs_6s", "01 - Agape")
 DEFAULT_OUTPUT_DIR = r"C:\AutoCharter\Output\Bear's Den - Agape"
 
 TICKS_PER_BEAT = 480
@@ -267,7 +267,7 @@ def build_drum_fills_events_and_beat(
     return final_score, summary
 
 
-def convert_stems_to_ogg(stem_dir: str, out_dir: str) -> int:
+def convert_stems_to_ogg(stem_dir: str, out_dir: str, song_id: str = "") -> int:
     """
     Export guitar.ogg, bass.ogg, drums.ogg, keys.ogg (from piano.wav),
     vocals.ogg, and song.ogg (from other.wav).
@@ -287,6 +287,30 @@ def convert_stems_to_ogg(stem_dir: str, out_dir: str) -> int:
 
     info = sf.info(os.path.join(stem_dir, "drums.wav"))
     song_length_ms = int(round(info.duration * 1000.0))
+
+    import glob
+    import shutil
+    parent_dir = os.path.dirname(os.path.abspath(out_dir))
+    existing_dir = None
+    if song_id:
+        for d in glob.glob(os.path.join(parent_dir, "*")):
+            if os.path.isdir(d) and d != os.path.abspath(out_dir):
+                if song_id.lower() in os.path.basename(d).lower() or os.path.basename(d).lower().startswith(song_id.lower()):
+                    if os.path.exists(os.path.join(d, "drums.ogg")):
+                        existing_dir = d
+                        break
+
+    if existing_dir:
+        print(f"Reusing existing .ogg stems from '{existing_dir}'...", flush=True)
+        for _, dst_name in stem_mappings:
+            old_ogg = os.path.join(existing_dir, dst_name)
+            new_ogg = os.path.join(out_dir, dst_name)
+            if os.path.exists(old_ogg):
+                try:
+                    os.link(old_ogg, new_ogg)
+                except Exception:
+                    shutil.copy2(old_ogg, new_ogg)
+        return song_length_ms
 
     if ffmpeg_exe:
         print(f"Using ffmpeg at '{ffmpeg_exe}' to encode Ogg Vorbis (-q:a 6)...", flush=True)
@@ -327,6 +351,10 @@ def write_song_ini(
     genre: str,
     year: str,
     active_tracks: set[str] | None = None,
+    timestamp: str = "",
+    tag: str = "",
+    bpm: float = 120.0,
+    gem_counts: dict = None,
 ):
     """Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks."""
     if active_tracks is None:
@@ -336,14 +364,28 @@ def write_song_ini(
     diff_d = 3 if "PART DRUMS" in active_tracks else -1
     diff_k = 3 if "PART KEYS" in active_tracks else -1
 
+    full_name = name
+    charter = "AutoCharter"
+    loading_phrase = "AutoCharter Generated Chart"
+
+    if timestamp and tag:
+        full_name = f"{name} [{timestamp} | {tag}]"
+        charter = f"AutoCharter ({tag} | {timestamp})"
+
+        if gem_counts:
+            counts_str = " | ".join(f"{k}: {v}" for k, v in gem_counts.items() if k in ["Expert", "Hard", "Medium", "Easy"])
+            loading_phrase = f"Build: {timestamp} | BPM: {bpm:.1f}\nGems: {counts_str}"
+        else:
+            loading_phrase = f"Build: {timestamp} | BPM: {bpm:.1f}"
+
     ini_path = os.path.join(out_dir, "song.ini")
     ini_content = f"""[song]
-name = {name}
+name = {full_name}
 artist = {artist}
 album = {album}
 genre = {genre}
 year = {year}
-charter = AutoCharter
+charter = {charter}
 song_length = {song_length_ms}
 preview_start_time = 45000
 pro_drums = True
@@ -353,6 +395,7 @@ diff_drums = {diff_d}
 diff_drums_real = {diff_d}
 diff_keys = {diff_k}
 diff_band = 3
+loading_phrase = {loading_phrase}
 """
     with open(ini_path, "w", encoding="utf-8") as f:
         f.write(ini_content)
@@ -372,6 +415,11 @@ def parse_args():
     parser.add_argument("--album", default="Islands", help="Album name for song.ini")
     parser.add_argument("--genre", default="Indie Folk", help="Genre for song.ini")
     parser.add_argument("--year", default="2014", help="Release year for song.ini")
+    parser.add_argument("--timestamp", default="", help="Build timestamp")
+    parser.add_argument("--tag", default="", help="Build tag")
+    parser.add_argument("--bpm", default=120.0, type=float, help="Global BPM")
+    parser.add_argument("--gem-counts", default="", help="JSON string of gem counts")
+    parser.add_argument("--song-id", default="", help="Original Song ID for ogg reuse")
     return parser.parse_args()
 
 
@@ -402,7 +450,15 @@ def main():
     )
 
     print("3. Converting separated stems to multi-track Ogg Vorbis files...", flush=True)
-    song_length_ms = convert_stems_to_ogg(args.stem_dir, args.out_dir)
+    song_length_ms = convert_stems_to_ogg(args.stem_dir, args.out_dir, song_id=args.song_id)
+
+    import json
+    gem_counts = {}
+    if args.gem_counts:
+        try:
+            gem_counts = json.loads(args.gem_counts)
+        except:
+            pass
 
     ini_path, diff_k = write_song_ini(
         out_dir=args.out_dir,
@@ -413,6 +469,10 @@ def main():
         genre=args.genre,
         year=args.year,
         active_tracks=midi_summary["active_tracks"],
+        timestamp=args.timestamp,
+        tag=args.tag,
+        bpm=args.bpm,
+        gem_counts=gem_counts,
     )
     print(f"4. Generated '{ini_path}' (song_length = {song_length_ms} ms, diff_keys = {diff_k})...", flush=True)
 

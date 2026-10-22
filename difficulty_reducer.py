@@ -105,6 +105,40 @@ def reduce_5lane_difficulties(
             )
             last_hard_tick = t
 
+    # Enforce RB3 continuous 8th-note rule at >= 145 BPM (drop last 8th note of measure)
+    # Also strip fast pickup notes before chords
+    filtered_hard_candidates = []
+    consecutive_8ths = 0
+
+    # We don't have BPM here but min_sustain_ticks > 240 means > 70 BPM.
+    # Actually, min_sustain_ticks is 360 for 71-160 BPM, 600 for >160.
+    # We can just apply it always to ensure breathing room on Hard.
+    for i, hev in enumerate(hard_candidates):
+        t = hev["tick"]
+
+        if i + 1 < len(hard_candidates):
+            dt_next = hard_candidates[i+1]["tick"] - t
+            if dt_next <= 120 and len(hard_candidates[i+1]["lanes"]) > 1 and len(hev["lanes"]) == 1:
+                # Pickup note before chord -> skip
+                continue
+
+        if i > 0 and (t - hard_candidates[i-1]["tick"]) <= 240:
+            consecutive_8ths += 1
+        else:
+            consecutive_8ths = 0
+
+        if consecutive_8ths >= 3 and (t % 1920) == 1680: # last 8th note of the measure
+            consecutive_8ths = 0
+            continue # drop it
+
+        if consecutive_8ths >= 7: # every 4th 8th note in sustained streams
+            consecutive_8ths = 0
+            continue
+
+        filtered_hard_candidates.append(hev)
+
+    hard_candidates = filtered_hard_candidates
+
     prev_hard_t = -999999
     prev_hard_lanes = []
     consec_hard_hopos = 0
@@ -249,10 +283,85 @@ def reduce_5lane_difficulties(
     current_med_shift = None
     all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 1 1]", tk=tk, ch=ch))
 
+
+    filtered_med_candidates = []
+    last_med_tick_filter = -999999
+    for i, ev in enumerate(resolved_events):
+        t = ev["tick"]
+        orig_lanes = sorted(list(set(ev["lanes"])))
+        meas_idx = t // TICKS_PER_MEASURE
+
+        is_quarter_slot = (t % GRID_4TH == 0 and t > last_med_tick_filter) or (t - last_med_tick_filter >= GRID_4TH)
+        # In "folk_balanced" mode on PART GUITAR (tk==1), allow at most 2 off-beat 8th-note banjo pickups per measure
+        is_folk_banjo_pickup = (
+            medium_mode == "folk_balanced"
+            and tk == 1
+            and ev.get("is_banjo", False)
+            and len(orig_lanes) == 1
+            and (t % GRID_8TH == 0)
+            and (t - last_med_tick_filter >= GRID_8TH)
+            and eighths_in_measure.get(meas_idx, 0) < 2
+        )
+
+        # Preserve prominent syncopated 8th-note upbeats when followed by at least a quarter-note rest
+        is_syncopated_8th = False
+        if not is_quarter_slot and (t % GRID_8TH == 0) and (t - last_med_tick_filter >= GRID_8TH):
+            dt_next = resolved_events[i+1]["tick"] - t if i + 1 < len(resolved_events) else 9999
+            if dt_next >= GRID_4TH:
+                is_syncopated_8th = True
+
+        if is_quarter_slot or is_folk_banjo_pickup or is_syncopated_8th:
+            if is_folk_banjo_pickup and not is_quarter_slot:
+                eighths_in_measure[meas_idx] = eighths_in_measure.get(meas_idx, 0) + 1
+
+            if len(orig_lanes) > 2:
+                orig_lanes = [orig_lanes[0], orig_lanes[-1]]
+            if len(orig_lanes) >= 2:
+                if orig_lanes[0] == 0 and orig_lanes[-1] == 4:
+                    orig_lanes = [0, 2]
+                if orig_lanes[-1] - orig_lanes[0] >= 3:
+                    orig_lanes = [orig_lanes[0], orig_lanes[0] + 2]
+
+            if len(orig_lanes) > 1 and (t - last_med_chord_tick) < GRID_4TH:
+                orig_lanes = [orig_lanes[0]]
+            elif len(orig_lanes) > 1:
+                last_med_chord_tick = t
+
+            filtered_med_candidates.append(
+                {
+                    "tick": t,
+                    "orig_lanes": orig_lanes,
+                    "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
+                }
+            )
+            last_med_tick_filter = t
+
+    med_candidates = filtered_med_candidates
+
+    # Re-find orange
+    isolated_orange_idx = None
+    for idx, mev in enumerate(med_candidates):
+        if mev["orig_lanes"] == [4]:
+            prev_ok = idx == 0 or (mev["tick"] - med_candidates[idx - 1]["tick"]) >= GRID_4TH
+            next_ok = (
+                idx + 1 == len(med_candidates)
+                or (med_candidates[idx + 1]["tick"] - mev["tick"]) >= GRID_4TH
+            )
+            if prev_ok and next_ok:
+                isolated_orange_idx = idx
+                break
+    if isolated_orange_idx is None and len(med_candidates) >= 4:
+        mid_start = len(med_candidates) // 3
+        for idx in range(mid_start, len(med_candidates)):
+            if med_candidates[idx]["orig_lanes"] == [3]:
+                isolated_orange_idx = idx
+                break
+
     for i, mev in enumerate(med_candidates):
         t = mev["tick"]
         orig = mev["orig_lanes"]
         dur = mev["raw_dur"]
+
 
         if i == isolated_orange_idx:
             lanes = [4]

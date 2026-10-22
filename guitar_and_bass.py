@@ -23,7 +23,7 @@ from difficulty_reducer import reduce_5lane_difficulties, reduce_keys_difficulti
 # ==========================================
 # DEFAULT CONSTANTS & PATHS (RB3 CUSTOMS SPEC)
 # ==========================================
-DEFAULT_OUTPUT_MID = r"C:\AutoCharter\notes.mid"
+DEFAULT_OUTPUT_MID = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notes.mid")
 
 CQT_SR = 22050
 DRUMS_SR = 44100
@@ -234,22 +234,22 @@ def detect_cqt_pitch_trills(
 GENRE_PRESETS = {
     "indie_rock": {
         "label": "Indie Rock / Pop Rock (e.g., Campus)",
-        "guitar_delta": 0.14,
+        "guitar_delta": 0.22,
         "guitar_wait": 3,
         "banjo_mode": False,
         "lead_blend_piano": True,
-        "bass_delta": 0.065,
+        "bass_delta": 0.10,
         "bass_wait": 3,
         "medium_mode": "quarter",
         "force_include_keys": False,
     },
     "folk_banjo": {
         "label": "Folk / Acoustic / Banjo (e.g., Agape)",
-        "guitar_delta": 0.14,
+        "guitar_delta": 0.20,
         "guitar_wait": 3,
         "banjo_mode": True,
         "lead_blend_piano": False,
-        "bass_delta": 0.075,
+        "bass_delta": 0.12,
         "bass_wait": 4,
         "medium_mode": "folk_balanced",
         "force_include_keys": False,

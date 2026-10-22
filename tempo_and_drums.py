@@ -12,10 +12,10 @@ from difficulty_reducer import reduce_drum_difficulties
 # ==========================================
 # DEFAULT CONSTANTS & PATHS (RB3 CUSTOMS SPEC)
 # ==========================================
-DEFAULT_STEM_DIR = r"C:\AutoCharter\stems_demucs\htdemucs_6s\01 - Agape"
-DEFAULT_MIX_WAV = r"C:\AutoCharter\Test Songs\agape_fixed.wav"
-DEFAULT_GRID_NPZ = r"C:\AutoCharter\agape_beat_grid.npz"
-DEFAULT_OUTPUT_MID = r"C:\AutoCharter\agape_drums_and_tempo.mid"
+DEFAULT_STEM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stems_demucs", "htdemucs_6s", "01 - Agape")
+DEFAULT_MIX_WAV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Test Songs", "agape_fixed.wav")
+DEFAULT_GRID_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agape_beat_grid.npz")
+DEFAULT_OUTPUT_MID = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agape_drums_and_tempo.mid")
 DEFAULT_TITLE = "01 - Agape"
 
 SR = 44100
