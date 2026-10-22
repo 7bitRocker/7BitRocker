@@ -23,7 +23,7 @@ from difficulty_reducer import reduce_5lane_difficulties, reduce_keys_difficulti
 # ==========================================
 # DEFAULT CONSTANTS & PATHS (RB3 CUSTOMS SPEC)
 # ==========================================
-DEFAULT_OUTPUT_MID = r"C:\AutoCharter\notes.mid"
+DEFAULT_OUTPUT_MID = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notes.mid")
 
 CQT_SR = 22050
 DRUMS_SR = 44100
@@ -159,10 +159,9 @@ def apply_magnetic_grid_gravity(raw_events: list[dict]) -> list[dict]:
 
     for i, ev in enumerate(raw_Events_sorted):
         q_t = q16_ticks[i]
-        if (q_t % GRID_8TH == GRID_16TH) and not in_16th_chain[i] and not ev.get("is_banjo_or_trill", False):
+        if (q_t % GRID_8TH == GRID_16TH) and not ev.get("is_banjo_or_trill", False):
             nearest_8th = int(round(ev["tick_raw"] / GRID_8TH) * GRID_8TH)
-            # If reasonably close to an 8th-note boundary, snap to 8th-note grid
-            if abs(ev["tick_raw"] - nearest_8th) <= 78.0:
+            if abs(ev["tick_raw"] - nearest_8th) <= 25.0 and ev.get("attack_rms", 1.0) < 0.8:
                 q_t = nearest_8th
         ev["tick"] = q_t
 
@@ -235,22 +234,22 @@ def detect_cqt_pitch_trills(
 GENRE_PRESETS = {
     "indie_rock": {
         "label": "Indie Rock / Pop Rock (e.g., Campus)",
-        "guitar_delta": 0.14,
+        "guitar_delta": 0.22,
         "guitar_wait": 3,
         "banjo_mode": False,
         "lead_blend_piano": True,
-        "bass_delta": 0.065,
+        "bass_delta": 0.10,
         "bass_wait": 3,
         "medium_mode": "quarter",
         "force_include_keys": False,
     },
     "folk_banjo": {
         "label": "Folk / Acoustic / Banjo (e.g., Agape)",
-        "guitar_delta": 0.14,
+        "guitar_delta": 0.20,
         "guitar_wait": 3,
         "banjo_mode": True,
         "lead_blend_piano": False,
-        "bass_delta": 0.075,
+        "bass_delta": 0.12,
         "bass_wait": 4,
         "medium_mode": "folk_balanced",
         "force_include_keys": False,
@@ -675,6 +674,24 @@ def extract_cqt_notes(
     raw_events.extend(trill_injected_events)
     raw_events = apply_magnetic_grid_gravity(raw_events)
 
+    thinned_events = []
+    if raw_events:
+        thinned_events.append(raw_events[0])
+        consecutive_16ths = 0
+        for i in range(1, len(raw_events)):
+            ev = raw_events[i]
+            prev_ev = thinned_events[-1]
+            dt = ev["tick"] - prev_ev["tick"]
+            if dt == GRID_16TH and not ev.get("is_banjo_or_trill", False):
+                consecutive_16ths += 1
+                if consecutive_16ths >= 2 and ev.get("attack_rms", 1.0) < 0.6 * prev_ev.get("attack_rms", 1.0):
+                    consecutive_16ths = 0
+                    continue
+            else:
+                consecutive_16ths = 0
+            thinned_events.append(ev)
+    raw_events = thinned_events
+
     by_tick = {}
     for ev in raw_events:
         t = ev["tick"]
@@ -902,13 +919,13 @@ def build_5lane_track(
         for t in range(1, n_events):
             dt = events[t]["tick"] - events[t-1]["tick"]
             dt_pen = max(dt, epsilon)
-
+            
             pitches = events[t]["pitches"]
             prev_pitches = events[t-1]["pitches"]
-
+            
             is_single = len(pitches) == 1
             prev_is_single = len(prev_pitches) == 1
-
+            
             if is_single:
                 p_t = pitches[0]
                 span_t = 0
@@ -919,27 +936,27 @@ def build_5lane_track(
                 p_t = p_low
                 span_t = 1 if (p_high - p_low) <= 4 else (2 if (p_high - p_low) <= 7 else 3)
                 prior_s = get_lane_prior_fn(p_low, events[t]["tick"])
-
+                
             if prev_is_single:
                 p_prev = prev_pitches[0]
             else:
                 p_prev = min(prev_pitches)
-
+                
             dp_pitch = p_t - p_prev
             local_span = abs(p_t - p_prev)
-
+            
             for s in range(5):
                 if s + span_t > 4:
                     continue
-
+                    
                 unary_cost = abs(s - prior_s)
-
+                
                 for prev_s in range(5):
                     if dp[t-1, prev_s] == np.inf:
                         continue
-
+                        
                     trans_cost = alpha * ((s - prev_s)**2) / dt_pen
-
+                    
                     if dp_pitch == 0:
                         if s == prev_s:
                             trans_cost = 0.0
@@ -950,7 +967,7 @@ def build_5lane_track(
                             if prev_s == 4 and s in [1, 2]:
                                 trans_cost = wrap_discount * ((s - prev_s)**2) / dt_pen
                             else:
-                                trans_cost += 50.0
+                                trans_cost += 50.0 
                                 if s == prev_s:
                                     trans_cost += 500.0
                     elif dp_pitch < 0:
@@ -1000,7 +1017,7 @@ def build_5lane_track(
     for i, note in enumerate(events):
         t_cur = note["tick"]
         dur = note["raw_dur"]
-
+        
         if dur < min_sustain_ticks:
             final_L = TAP_GATE_TICKS
             is_sustain = False
@@ -1268,10 +1285,10 @@ def build_5lane_keys_track(
         for t in range(1, n_events):
             dt = events[t]["tick"] - events[t-1]["tick"]
             dt_pen = max(dt, epsilon)
-
+            
             pitches = events[t]["pitches"]
             prev_pitches = events[t-1]["pitches"]
-
+            
             if len(pitches) == 1:
                 p_t = pitches[0]
                 span_t = 0
@@ -1288,27 +1305,27 @@ def build_5lane_keys_track(
                 total_span = max(pitches) - p1
                 span_t = 4 if total_span >= 7 else 2
                 prior_s = get_lane_prior_fn(p1, events[t]["tick"])
-
+                
             if len(prev_pitches) == 1:
                 p_prev = prev_pitches[0]
             else:
                 p_prev = min(prev_pitches)
-
+                
             dp_pitch = p_t - p_prev
             local_span = abs(p_t - p_prev)
-
+            
             for s in range(5):
                 if s + span_t > 4:
                     continue
-
+                    
                 unary_cost = abs(s - prior_s)
-
+                
                 for prev_s in range(5):
                     if dp[t-1, prev_s] == np.inf:
                         continue
-
+                        
                     trans_cost = alpha * ((s - prev_s)**2) / dt_pen
-
+                    
                     if dp_pitch == 0:
                         if s == prev_s:
                             trans_cost = 0.0
@@ -1319,7 +1336,7 @@ def build_5lane_keys_track(
                             if prev_s == 4 and s in [1, 2]:
                                 trans_cost = wrap_discount * ((s - prev_s)**2) / dt_pen
                             else:
-                                trans_cost += 50.0
+                                trans_cost += 50.0 
                                 if s == prev_s:
                                     trans_cost += 500.0
                     elif dp_pitch < 0:

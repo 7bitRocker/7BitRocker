@@ -12,10 +12,10 @@ from difficulty_reducer import reduce_drum_difficulties
 # ==========================================
 # DEFAULT CONSTANTS & PATHS (RB3 CUSTOMS SPEC)
 # ==========================================
-DEFAULT_STEM_DIR = r"C:\AutoCharter\stems_demucs\htdemucs_6s\01 - Agape"
-DEFAULT_MIX_WAV = r"C:\AutoCharter\Test Songs\agape_fixed.wav"
-DEFAULT_GRID_NPZ = r"C:\AutoCharter\agape_beat_grid.npz"
-DEFAULT_OUTPUT_MID = r"C:\AutoCharter\agape_drums_and_tempo.mid"
+DEFAULT_STEM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stems_demucs", "htdemucs_6s", "01 - Agape")
+DEFAULT_MIX_WAV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Test Songs", "agape_fixed.wav")
+DEFAULT_GRID_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agape_beat_grid.npz")
+DEFAULT_OUTPUT_MID = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agape_drums_and_tempo.mid")
 DEFAULT_TITLE = "01 - Agape"
 
 SR = 44100
@@ -135,6 +135,30 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
                 if np.all(np.diff(snapped) >= min_dt):
                     core_beats = snapped
 
+                target_period = 60.0 / global_bpm
+                min_period_allowed = target_period / 1.12
+                max_period_allowed = target_period / 0.88
+
+                periods = np.diff(core_beats)
+                smoothed_periods = np.convolve(periods, np.ones(4) / 4.0, mode="same")
+                clamped_periods = np.clip(smoothed_periods, min_period_allowed, max_period_allowed)
+
+                new_core_beats = np.zeros_like(core_beats)
+                new_core_beats[0] = core_beats[0]
+                for i in range(1, len(core_beats)):
+                    new_core_beats[i] = new_core_beats[i - 1] + clamped_periods[i - 1]
+
+                for i in range(1, len(core_beats)):
+                    new_core_beats[i] = 0.8 * new_core_beats[i] + 0.2 * core_beats[i]
+
+                final_periods = np.diff(new_core_beats)
+                final_periods = np.clip(final_periods, min_period_allowed, max_period_allowed)
+
+                for i in range(1, len(core_beats)):
+                    new_core_beats[i] = new_core_beats[i - 1] + final_periods[i - 1]
+
+                core_beats = new_core_beats
+
     # 3. Proper Bar-Aligned Lead-In (to 0.0s) & Outro Extrapolation (past track_duration)
     min_period = 60.0 / MAX_BPM
     max_period = 60.0 / MIN_BPM
@@ -197,8 +221,8 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
     full_beat_times = np.round(full_beat_times * 1e6) / 1e6
     full_beat_times[0] = 0.0
     for i in range(1, len(full_beat_times)):
-        if full_beat_times[i] <= full_beat_times[i-1]:
-            full_beat_times[i] = full_beat_times[i-1] + 0.001
+        if full_beat_times[i] <= full_beat_times[i - 1]:
+            full_beat_times[i] = full_beat_times[i - 1] + 0.001
     full_beat_ticks = np.arange(len(full_beat_times), dtype=np.int64) * TICKS_PER_BEAT
 
     os.makedirs(os.path.dirname(os.path.abspath(grid_out)), exist_ok=True)
@@ -293,12 +317,12 @@ def is_onset_audible(
     if mix_rms is not None and len(mix_rms) > 0:
         f_start = max(0, min(frame, len(mix_rms) - 1))
         f_end = min(len(mix_rms), f_start + 4)
-        if float(np.max(mix_rms[f_start:f_end])) < mix_floor:
+        if float(np.max(mix_rms[f_start:f_end])) < mix_floor * 1.15:
             return False
     if band_rms is not None and len(band_rms) > 0:
         f_start = max(0, min(frame, len(band_rms) - 1))
         f_end = min(len(band_rms), f_start + 4)
-        if float(np.max(band_rms[f_start:f_end])) < band_floor:
+        if float(np.max(band_rms[f_start:f_end])) < band_floor * 1.25:
             return False
     return True
 
@@ -390,7 +414,7 @@ def detect_multiband_drums(
 
     # 1. KICK (< 120 Hz) + Single-Pedal Fatigue Filter (drop 4th consecutive 16th-note kick)
     kick_times = librosa.onset.onset_detect(
-        y=y_kick, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.20, wait=4
+        y=y_kick, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.28, wait=4
     )
     kick_times = np.array(
         [t for t in kick_times if is_onset_audible(float(t), sr, mix_rms, mix_floor, rms_kick, floor_kick)]
@@ -418,7 +442,7 @@ def detect_multiband_drums(
 
     # 2. SNARE (180 - 2500 Hz)
     snare_times = librosa.onset.onset_detect(
-        y=y_snare, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.18, wait=4
+        y=y_snare, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
     )
     snare_times = np.array(
         [t for t in snare_times if is_onset_audible(float(t), sr, mix_rms, mix_floor, rms_snare, floor_snare)]
@@ -428,7 +452,7 @@ def detect_multiband_drums(
 
     # 3. CYMBALS (> 5000 Hz) & PRO DRUM TOMS (110 - 600 Hz tonal band)
     cym_times = librosa.onset.onset_detect(
-        y=y_cym, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.15, wait=3
+        y=y_cym, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.22, wait=3
     )
     cym_by_tick = {}
     for t_sec in cym_times:
@@ -451,7 +475,7 @@ def detect_multiband_drums(
     )
 
     tom_cand_times = librosa.onset.onset_detect(
-        y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.20, wait=4
+        y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
     )
     tom_hits = []
     for t_sec in tom_cand_times:
