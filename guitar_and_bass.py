@@ -234,7 +234,7 @@ def detect_cqt_pitch_trills(
 GENRE_PRESETS = {
     "indie_rock": {
         "label": "Indie Rock / Pop Rock (e.g., Campus)",
-        "guitar_delta": 0.22,
+        "guitar_delta": 0.165,
         "guitar_wait": 3,
         "banjo_mode": False,
         "lead_blend_piano": True,
@@ -245,7 +245,7 @@ GENRE_PRESETS = {
     },
     "folk_banjo": {
         "label": "Folk / Acoustic / Banjo (e.g., Agape)",
-        "guitar_delta": 0.20,
+        "guitar_delta": 0.165,
         "guitar_wait": 3,
         "banjo_mode": True,
         "lead_blend_piano": False,

@@ -163,6 +163,8 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
     min_period = 60.0 / MAX_BPM
     max_period = 60.0 / MIN_BPM
     default_period = float(np.clip(60.0 / max(global_bpm, 1e-6), min_period, max_period))
+    min_period_allowed = max(min_period, default_period / 1.12)
+    max_period_allowed = min(max_period, default_period / 0.88)
 
     if core_beats.size == 0:
         n_total = max(4, int(np.ceil(track_duration / default_period)) + 1)
@@ -170,36 +172,38 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
     else:
         lead_Slice = core_beats[: min(len(core_beats), 9)]
         lead_period = (
-            float(np.clip(np.median(np.diff(lead_Slice)), min_period, max_period))
+            float(np.clip(np.median(np.diff(lead_Slice)), min_period_allowed, max_period_allowed))
             if len(lead_Slice) >= 2
             else default_period
         )
 
-        # Find the first 4-beat downbeat anchor in core_beats that leaves room for >= 1 full 4-beat lead-in bar
+        # Find the first 4-beat downbeat anchor in core_beats that accommodates an integer number of
+        # 4-beat lead-in measures with a beat period strictly within [min_period_allowed, max_period_allowed]
         anchor_idx = 0
-        min_measure_sec = max(4.0 * min_period, 2.0 * lead_period)
-        while anchor_idx + 4 < len(core_beats) and core_beats[anchor_idx] < min_measure_sec:
-            anchor_idx += 4
+        chosen_n_measures = 1
+        found_anchor = False
+        for cand_idx in range(0, len(core_beats), 4):
+            a_time = float(core_beats[cand_idx])
+            if a_time < 4.0 * min_period_allowed:
+                continue
+            n_meas = max(1, int(round(a_time / (4.0 * lead_period))))
+            p_lead = a_time / (4.0 * n_meas)
+            if min_period_allowed <= p_lead <= max_period_allowed:
+                anchor_idx = cand_idx
+                chosen_n_measures = n_meas
+                found_anchor = True
+                break
+
+        if not found_anchor:
+            while anchor_idx + 4 < len(core_beats) and core_beats[anchor_idx] < 4.0 * min_period_allowed:
+                anchor_idx += 4
+            a_time = float(core_beats[anchor_idx])
+            chosen_n_measures = max(1, int(round(a_time / (4.0 * lead_period))))
 
         anchor_time = float(core_beats[anchor_idx])
         if anchor_time > 0.0:
-            anchor_bpm = 60.0 / lead_period
-            if anchor_bpm <= 160.0:
-                target_lead_measures = 2
-            elif anchor_bpm <= 210.0:
-                target_lead_measures = 3
-            else:
-                target_lead_measures = 4
-
-            n_lead_measures = max(target_lead_measures, int(np.ceil(anchor_time / (4.0 * lead_period))))
-            n_lead_beats = 4 * n_lead_measures
-
-            lead_in_beats = anchor_time - np.arange(n_lead_beats, 0, -1, dtype=np.float64) * lead_period
-            for k in range(len(lead_in_beats)):
-                if lead_in_beats[k] <= 0.001 * (k + 1):
-                    lead_in_beats[k] = 0.001 * k
-            lead_in_beats[0] = 0.0
-
+            n_lead_beats = 4 * chosen_n_measures
+            lead_in_beats = np.linspace(0.0, anchor_time, n_lead_beats, endpoint=False, dtype=np.float64)
             full_beat_times = np.concatenate([lead_in_beats, core_beats[anchor_idx:]])
         else:
             full_beat_times = core_beats.copy()
@@ -207,7 +211,7 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
 
         tail_slice = full_beat_times[-min(len(full_beat_times), 9) :]
         tail_period = (
-            float(np.clip(np.median(np.diff(tail_slice)), min_period, max_period))
+            float(np.clip(np.median(np.diff(tail_slice)), min_period_allowed, max_period_allowed))
             if len(tail_slice) >= 2
             else default_period
         )
@@ -216,6 +220,13 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
             n_tail = max(1, int(np.ceil(rem_sec / tail_period)))
             tail_beats = float(full_beat_times[-1]) + np.arange(1, n_tail + 1, dtype=np.float64) * tail_period
             full_beat_times = np.concatenate([full_beat_times, tail_beats])
+
+    # Enforce strict [0.88 * global_bpm, 1.12 * global_bpm] beat period bounds across all beats
+    if len(full_beat_times) >= 2:
+        diffs = np.diff(full_beat_times)
+        if np.any((diffs < min_period_allowed) | (diffs > max_period_allowed)):
+            clamped_diffs = np.clip(diffs, min_period_allowed, max_period_allowed)
+            full_beat_times = np.concatenate([[0.0], np.cumsum(clamped_diffs)])
 
     # Quantize beat timestamps to exact integer microseconds so SMF 24-bit integer tempo events integrate with 0 drift
     full_beat_times = np.round(full_beat_times * 1e6) / 1e6
@@ -264,6 +275,10 @@ def build_dynamic_conductor(
     tempo_score = EventList()
     num_intervals = len(beat_times) - 1
     clamped_global = float(np.clip(global_bpm, MIN_BPM, MAX_BPM))
+    low_bpm = max(MIN_BPM, 0.88 * clamped_global)
+    high_bpm = min(MAX_BPM, 1.12 * clamped_global)
+    min_us = int(round(6e7 / high_bpm))
+    max_us = int(round(6e7 / low_bpm))
 
     # Track cumulative SMF integer microseconds across beats so even 1us rounding never accumulates
     cum_target_us = 0
@@ -274,8 +289,6 @@ def build_dynamic_conductor(
         cum_target_us += target_step_us
         needed_us = cum_target_us - cum_actual_us
 
-        min_us = int(round(6e7 / MAX_BPM))
-        max_us = int(round(6e7 / MIN_BPM))
         step_us = int(np.clip(needed_us, min_us, max_us))
         cum_actual_us += step_us
 
@@ -658,8 +671,8 @@ def parse_args():
     )
     parser.add_argument(
         "--midi-out",
-        default=DEFAULT_OUTPUT_MID,
-        help="Output MIDI path for conductor + drums SMF",
+        default=None,
+        help="Output MIDI path for conductor + drums SMF (defaults to <song_slug>_drums_and_tempo.mid)",
     )
     parser.add_argument(
         "--title",
@@ -681,6 +694,13 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if not args.midi_out:
+        if args.grid_out and args.grid_out.endswith("_beat_grid.npz"):
+            args.midi_out = args.grid_out[: -len("_beat_grid.npz")] + "_drums_and_tempo.mid"
+        else:
+            import re
+            slug = re.sub(r"[^a-z0-9]+", "_", args.title.lower()).strip("_") or "song"
+            args.midi_out = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{slug}_drums_and_tempo.mid")
     drums_wav = os.path.join(args.stem_dir, "drums.wav")
 
     print(f"Loading '{drums_wav}' at {SR} Hz mono...", flush=True)

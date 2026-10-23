@@ -105,38 +105,64 @@ def reduce_5lane_difficulties(
             )
             last_hard_tick = t
 
-    # Enforce RB3 continuous 8th-note rule at >= 145 BPM (drop last 8th note of measure)
-    # Also strip fast pickup notes before chords
-    filtered_hard_candidates = []
-    consecutive_8ths = 0
-    
-    # We don't have BPM here but min_sustain_ticks > 240 means > 70 BPM.
-    # Actually, min_sustain_ticks is 360 for 71-160 BPM, 600 for >160.
-    # We can just apply it always to ensure breathing room on Hard.
+    # Enforce RB3 continuous 8th-note rule (in any bar with >= 6 eighth notes, drop the 4th and 8th eighth-notes)
+    # and strip fast 16th pickup notes before chords
+    pickup_filtered = []
     for i, hev in enumerate(hard_candidates):
         t = hev["tick"]
-        
         if i + 1 < len(hard_candidates):
-            dt_next = hard_candidates[i+1]["tick"] - t
-            if dt_next <= 120 and len(hard_candidates[i+1]["lanes"]) > 1 and len(hev["lanes"]) == 1:
-                # Pickup note before chord -> skip
+            dt_next = hard_candidates[i + 1]["tick"] - t
+            if dt_next <= 120 and len(hard_candidates[i + 1]["lanes"]) > 1 and len(hev["lanes"]) == 1:
                 continue
-                
-        if i > 0 and (t - hard_candidates[i-1]["tick"]) <= 240:
-            consecutive_8ths += 1
+        pickup_filtered.append(hev)
+
+    by_measure = {}
+    for hev in pickup_filtered:
+        m = hev["tick"] // TICKS_PER_MEASURE
+        by_measure.setdefault(m, []).append(hev)
+
+    filtered_hard_candidates = []
+    for m in sorted(by_measure.keys()):
+        m_events = by_measure[m]
+        if len(m_events) >= 6:
+            for idx_m, mev in enumerate(m_events):
+                offset = mev["tick"] % TICKS_PER_MEASURE
+                if offset in (720, 1680) or idx_m in (3, 7):
+                    if len(mev["lanes"]) == 1 or offset == 1680:
+                        continue
+                filtered_hard_candidates.append(mev)
         else:
-            consecutive_8ths = 0
-            
-        if consecutive_8ths >= 3 and (t % 1920) == 1680: # last 8th note of the measure
-            consecutive_8ths = 0
-            continue # drop it
-            
-        if consecutive_8ths >= 7: # every 4th 8th note in sustained streams
-            consecutive_8ths = 0
-            continue
-            
-        filtered_hard_candidates.append(hev)
-    
+            filtered_hard_candidates.extend(m_events)
+
+    # Actively target 75-80% of Expert onsets (strictly <= 82% whenever Expert has > 150 onsets)
+    if len(resolved_events) > 20:
+        target_hard_max = int(round(len(resolved_events) * 0.78))
+        if len(resolved_events) > 150:
+            target_hard_max = min(target_hard_max, int(len(resolved_events) * 0.80))
+        if len(filtered_hard_candidates) > target_hard_max:
+            n_drop = len(filtered_hard_candidates) - target_hard_max
+            # Prioritize dropping: (1) off-beat single 8th notes, (2) weak-beat single quarter notes,
+            # (3) other non-downbeat single notes, (4) any non-downbeat note
+            tier1 = [idx for idx, e in enumerate(filtered_hard_candidates) if len(e["lanes"]) == 1 and (e["tick"] % GRID_4TH != 0)]
+            tier2 = [idx for idx, e in enumerate(filtered_hard_candidates) if len(e["lanes"]) == 1 and (e["tick"] % GRID_4TH == 0) and (e["tick"] % GRID_HALF != 0)]
+            tier3 = [idx for idx, e in enumerate(filtered_hard_candidates) if len(e["lanes"]) == 1 and (e["tick"] % TICKS_PER_MEASURE != 0) and idx not in set(tier1 + tier2)]
+            tier4 = [idx for idx, e in enumerate(filtered_hard_candidates) if (e["tick"] % TICKS_PER_MEASURE != 0) and idx not in set(tier1 + tier2 + tier3)]
+
+            drop_indices = set()
+            for pool in (tier1, tier2, tier3, tier4):
+                rem = n_drop - len(drop_indices)
+                if rem <= 0 or not pool:
+                    continue
+                if len(pool) <= rem:
+                    drop_indices.update(pool)
+                else:
+                    pick_pos = np.round(np.linspace(0, len(pool) - 1, rem)).astype(int)
+                    for p_idx in pick_pos:
+                        drop_indices.add(pool[int(p_idx)])
+            filtered_hard_candidates = [
+                e for idx, e in enumerate(filtered_hard_candidates) if idx not in drop_indices
+            ]
+
     hard_candidates = filtered_hard_candidates
 
     prev_hard_t = -999999
@@ -210,82 +236,19 @@ def reduce_5lane_difficulties(
     # ------------------------------------------
     # 2. MEDIUM (MIDI 72-76, Genre-Aware Rhythm Skeleton, GRYB + 1 isolated Orange)
     # ------------------------------------------
-    med_candidates = []
-    last_med_tick = -999999
-    last_med_chord_tick = -999999
-    eighths_in_measure = {}
-
-    for ev in resolved_events:
-        t = ev["tick"]
-        orig_lanes = sorted(list(set(ev["lanes"])))
-        meas_idx = t // TICKS_PER_MEASURE
-
-        is_quarter_slot = (t % GRID_4TH == 0 and t > last_med_tick) or (t - last_med_tick >= GRID_4TH)
-        # In "folk_balanced" mode on PART GUITAR (tk==1), allow at most 2 off-beat 8th-note banjo pickups per measure
-        is_folk_banjo_pickup = (
-            medium_mode == "folk_balanced"
-            and tk == 1
-            and ev.get("is_banjo", False)
-            and len(orig_lanes) == 1
-            and (t % GRID_8TH == 0)
-            and (t - last_med_tick >= GRID_8TH)
-            and eighths_in_measure.get(meas_idx, 0) < 2
-        )
-
-        if is_quarter_slot or is_folk_banjo_pickup:
-            if is_folk_banjo_pickup and not is_quarter_slot:
-                eighths_in_measure[meas_idx] = eighths_in_measure.get(meas_idx, 0) + 1
-                
-            if len(orig_lanes) > 2:
-                orig_lanes = [orig_lanes[0], orig_lanes[-1]]
-            if len(orig_lanes) >= 2:
-                if orig_lanes[0] == 0 and orig_lanes[-1] == 4:
-                    orig_lanes = [0, 2]
-                if orig_lanes[-1] - orig_lanes[0] >= 3:
-                    orig_lanes = [orig_lanes[0], orig_lanes[0] + 2]
-
-            if len(orig_lanes) > 1 and (t - last_med_chord_tick) < GRID_4TH:
-                orig_lanes = [orig_lanes[0]]
-            elif len(orig_lanes) > 1:
-                last_med_chord_tick = t
-            med_candidates.append(
-                {
-                    "tick": t,
-                    "orig_lanes": orig_lanes,
-                    "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
-                }
-            )
-            last_med_tick = t
-
-    isolated_orange_idx = None
-    for idx, mev in enumerate(med_candidates):
-        if mev["orig_lanes"] == [4]:
-            prev_ok = idx == 0 or (mev["tick"] - med_candidates[idx - 1]["tick"]) >= GRID_4TH
-            next_ok = (
-                idx + 1 == len(med_candidates)
-                or (med_candidates[idx + 1]["tick"] - mev["tick"]) >= GRID_4TH
-            )
-            if prev_ok and next_ok:
-                isolated_orange_idx = idx
-                break
-    if isolated_orange_idx is None and len(med_candidates) >= 4:
-        mid_start = len(med_candidates) // 3
-        for idx in range(mid_start, len(med_candidates)):
-            if med_candidates[idx]["orig_lanes"] == [3]:
-                isolated_orange_idx = idx
-                break
-
     import pytakt as pt
     MED_SUSTAIN_GAP = 480 if medium_mode == "quarter" else 240
     prev_med_single_lane = None
     prev_med_t = -999999
-    
+
     current_med_shift = None
     all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 1 1]", tk=tk, ch=ch))
-    
 
     filtered_med_candidates = []
     last_med_tick_filter = -999999
+    last_med_chord_tick = -999999
+    eighths_in_measure = {}
+
     for i, ev in enumerate(resolved_events):
         t = ev["tick"]
         orig_lanes = sorted(list(set(ev["lanes"])))
@@ -302,18 +265,18 @@ def reduce_5lane_difficulties(
             and (t - last_med_tick_filter >= GRID_8TH)
             and eighths_in_measure.get(meas_idx, 0) < 2
         )
-        
-        # Preserve prominent syncopated 8th-note upbeats when followed by at least a quarter-note rest
+
+        # Preserve prominent syncopated 8th-note upbeats (and off-beat chords) when followed by >= quarter-note rest
         is_syncopated_8th = False
         if not is_quarter_slot and (t % GRID_8TH == 0) and (t - last_med_tick_filter >= GRID_8TH):
-            dt_next = resolved_events[i+1]["tick"] - t if i + 1 < len(resolved_events) else 9999
-            if dt_next >= GRID_4TH:
+            dt_next = resolved_events[i + 1]["tick"] - t if i + 1 < len(resolved_events) else 9999
+            if dt_next >= GRID_4TH or (len(orig_lanes) > 1 and (t - last_med_chord_tick) >= GRID_4TH):
                 is_syncopated_8th = True
 
         if is_quarter_slot or is_folk_banjo_pickup or is_syncopated_8th:
             if is_folk_banjo_pickup and not is_quarter_slot:
                 eighths_in_measure[meas_idx] = eighths_in_measure.get(meas_idx, 0) + 1
-                
+
             if len(orig_lanes) > 2:
                 orig_lanes = [orig_lanes[0], orig_lanes[-1]]
             if len(orig_lanes) >= 2:
@@ -326,7 +289,7 @@ def reduce_5lane_difficulties(
                 orig_lanes = [orig_lanes[0]]
             elif len(orig_lanes) > 1:
                 last_med_chord_tick = t
-                
+
             filtered_med_candidates.append(
                 {
                     "tick": t,
@@ -335,8 +298,27 @@ def reduce_5lane_difficulties(
                 }
             )
             last_med_tick_filter = t
-            
+
     med_candidates = filtered_med_candidates
+    if len(hard_candidates) > 20 and len(med_candidates) > int(round(len(hard_candidates) * 0.85)):
+        target_med_max = int(round(len(hard_candidates) * 0.85))
+        n_drop_med = len(med_candidates) - target_med_max
+        pool_med = [
+            idx for idx, e in enumerate(med_candidates)
+            if len(e["orig_lanes"]) == 1 and e["tick"] % GRID_HALF != 0
+        ]
+        if len(pool_med) < n_drop_med:
+            pool_med = [
+                idx for idx, e in enumerate(med_candidates)
+                if len(e["orig_lanes"]) == 1 and e["tick"] % TICKS_PER_MEASURE != 0
+            ]
+        if pool_med and n_drop_med > 0:
+            if len(pool_med) <= n_drop_med:
+                drop_med = set(pool_med)
+            else:
+                pick_pos = np.round(np.linspace(0, len(pool_med) - 1, n_drop_med)).astype(int)
+                drop_med = set(pool_med[int(p)] for p in pick_pos)
+            med_candidates = [e for idx, e in enumerate(med_candidates) if idx not in drop_med]
     
     # Re-find orange
     isolated_orange_idx = None
@@ -454,7 +436,18 @@ def reduce_5lane_difficulties(
 
     import pytakt as pt
     EASY_SUSTAIN_GAP = 480
-    
+
+    if len(med_candidates) > 10 and len(easy_candidates) > int(round(len(med_candidates) * 0.80)):
+        target_easy_max = int(round(len(med_candidates) * 0.80))
+        n_drop_easy = len(easy_candidates) - target_easy_max
+        pool_easy = [idx for idx, e in enumerate(easy_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
+        if len(pool_easy) < n_drop_easy:
+            pool_easy = list(range(len(easy_candidates)))
+        if pool_easy and n_drop_easy > 0:
+            pick_pos = np.round(np.linspace(0, len(pool_easy) - 1, n_drop_easy)).astype(int)
+            drop_easy = set(pool_easy[int(p)] for p in pick_pos)
+            easy_candidates = [e for idx, e in enumerate(easy_candidates) if idx not in drop_easy]
+
     current_easy_shift = None
     all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 0 1]", tk=tk, ch=ch))
     
@@ -566,8 +559,8 @@ def reduce_keys_difficulties(
             )
             last_hard_tick = t
 
-    # At >= 160 BPM, drop the last 8th note (offset 1680) of continuous 8th-note measures (>= 7 8th notes in measure)
-    if global_bpm >= 160.0 and hard_raw:
+    # In any measure with >= 6 eighth notes, drop the 4th and 8th eighth-notes
+    if hard_raw:
         by_measure = {}
         for hev in hard_raw:
             m = hev["tick"] // TICKS_PER_MEASURE
@@ -576,12 +569,41 @@ def reduce_keys_difficulties(
         hard_candidates = []
         for m in sorted(by_measure.keys()):
             m_events = by_measure[m]
-            if len(m_events) >= 7 and (m_events[-1]["tick"] % TICKS_PER_MEASURE == 1680):
-                hard_candidates.extend(m_events[:-1])
+            if len(m_events) >= 6:
+                for idx_m, mev in enumerate(m_events):
+                    offset = mev["tick"] % TICKS_PER_MEASURE
+                    if offset in (720, 1680) or idx_m in (3, 7):
+                        continue
+                    hard_candidates.append(mev)
             else:
                 hard_candidates.extend(m_events)
     else:
         hard_candidates = hard_raw
+
+    # Actively target 75-80% of Expert onsets on Hard Keys (strictly <= 82% whenever Expert has > 150 onsets)
+    if len(resolved_events) > 20:
+        target_hard_max = int(round(len(resolved_events) * 0.78))
+        if len(resolved_events) > 150:
+            target_hard_max = min(target_hard_max, int(len(resolved_events) * 0.80))
+        if len(hard_candidates) > target_hard_max:
+            n_drop = len(hard_candidates) - target_hard_max
+            tier1 = [idx for idx, e in enumerate(hard_candidates) if e["tick"] % GRID_4TH != 0]
+            tier2 = [idx for idx, e in enumerate(hard_candidates) if (e["tick"] % GRID_4TH == 0) and (e["tick"] % GRID_HALF != 0)]
+            tier3 = [idx for idx, e in enumerate(hard_candidates) if (e["tick"] % TICKS_PER_MEASURE != 0) and idx not in set(tier1 + tier2)]
+            drop_indices = set()
+            for pool in (tier1, tier2, tier3):
+                rem = n_drop - len(drop_indices)
+                if rem <= 0 or not pool:
+                    continue
+                if len(pool) <= rem:
+                    drop_indices.update(pool)
+                else:
+                    pick_pos = np.round(np.linspace(0, len(pool) - 1, rem)).astype(int)
+                    for p_idx in pick_pos:
+                        drop_indices.add(pool[int(p_idx)])
+            hard_candidates = [
+                e for idx, e in enumerate(hard_candidates) if idx not in drop_indices
+            ]
 
     prev_hard_t = -999999
     prev_hard_lanes = []
@@ -662,6 +684,20 @@ def reduce_keys_difficulties(
             )
             last_med_tick = t
 
+    if len(hard_candidates) > 20 and len(med_candidates) > int(round(len(hard_candidates) * 0.85)):
+        target_med_max = int(round(len(hard_candidates) * 0.85))
+        n_drop_med = len(med_candidates) - target_med_max
+        pool_med = [idx for idx, e in enumerate(med_candidates) if e["tick"] % GRID_HALF != 0]
+        if not pool_med:
+            pool_med = [idx for idx, e in enumerate(med_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
+        if pool_med and n_drop_med > 0:
+            if len(pool_med) <= n_drop_med:
+                drop_med = set(pool_med)
+            else:
+                pick_pos = np.round(np.linspace(0, len(pool_med) - 1, n_drop_med)).astype(int)
+                drop_med = set(pool_med[int(p)] for p in pick_pos)
+            med_candidates = [e for idx, e in enumerate(med_candidates) if idx not in drop_med]
+
     MED_SUSTAIN_GAP = 480
     prev_med_t = -999999
     prev_med_lanes = []
@@ -737,7 +773,18 @@ def reduce_keys_difficulties(
 
     import pytakt as pt
     EASY_SUSTAIN_GAP = 480
-    
+
+    if len(med_candidates) > 10 and len(easy_candidates) > int(round(len(med_candidates) * 0.80)):
+        target_easy_max = int(round(len(med_candidates) * 0.80))
+        n_drop_easy = len(easy_candidates) - target_easy_max
+        pool_easy = [idx for idx, e in enumerate(easy_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
+        if len(pool_easy) < n_drop_easy:
+            pool_easy = list(range(len(easy_candidates)))
+        if pool_easy and n_drop_easy > 0:
+            pick_pos = np.round(np.linspace(0, len(pool_easy) - 1, n_drop_easy)).astype(int)
+            drop_easy = set(pool_easy[int(p)] for p in pick_pos)
+            easy_candidates = [e for idx, e in enumerate(easy_candidates) if idx not in drop_easy]
+
     current_easy_shift = None
     all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 0 1]", tk=tk, ch=ch))
     

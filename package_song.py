@@ -290,14 +290,16 @@ def convert_stems_to_ogg(stem_dir: str, out_dir: str, song_id: str = "") -> int:
 
     import glob
     parent_dir = os.path.dirname(os.path.abspath(out_dir))
+    base_prefix = os.path.basename(os.path.abspath(out_dir)).split(" [")[0].lower()
     existing_dir = None
-    if song_id:
-        for d in glob.glob(os.path.join(parent_dir, "*")):
-            if os.path.isdir(d) and os.path.abspath(d) != os.path.abspath(out_dir):
-                if song_id.lower() in os.path.basename(d).lower() or os.path.basename(d).lower().startswith(song_id.lower()):
-                    if os.path.exists(os.path.join(d, "drums.ogg")):
-                        existing_dir = d
-                        break
+    for d in glob.glob(os.path.join(parent_dir, "*")):
+        if os.path.isdir(d) and os.path.abspath(d) != os.path.abspath(out_dir):
+            d_base = os.path.basename(d).lower()
+            match_id = bool(song_id) and (song_id.lower() in d_base or d_base.startswith(song_id.lower()))
+            match_prefix = bool(base_prefix) and d_base.startswith(base_prefix)
+            if (match_id or match_prefix) and os.path.exists(os.path.join(d, "drums.ogg")):
+                existing_dir = d
+                break
 
     if existing_dir:
         print(f"Reusing existing .ogg stems from '{existing_dir}'...", flush=True)
