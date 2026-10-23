@@ -10,7 +10,7 @@ from auditor import (
     get_chart_gen_eval_metrics,
 )
 from tempo_and_drums import extract_beat_grid, build_dynamic_conductor
-from guitar_and_bass import build_5lane_track
+from guitar_and_bass import build_5lane_track, auto_calibrate_onsets
 from difficulty_reducer import reduce_drum_difficulties
 
 
@@ -212,3 +212,62 @@ def test_drum_reductions():
     events = [NoteEvent(t=0, n=96, L=60, v=100, tk=3, ch=10)]
     reduced, counts = reduce_drum_difficulties(events)
     assert counts["Hard"]["gems"] == 1
+
+
+def test_auto_calibrate_onsets():
+    sr = 44100
+    hop_length = 512
+    duration_sec = 40.0
+    n_frames = int(duration_sec * sr / hop_length)
+    beat_times = np.arange(0.0, duration_sec, 0.5, dtype=np.float64)
+
+    # 1. Soft / round bass envelope: a few accent peaks (1.0) while most bass notes have subtle prominence (0.045 - 0.095)
+    soft_env = np.full(n_frames, 0.05, dtype=np.float64)
+    soft_env[int(4.0 * sr / hop_length)] = 1.05  # occasional loud transient
+    for idx_n, t_sec in enumerate(np.arange(3.0, duration_sec - 1.0, 0.35)):
+        f_idx = int(t_sec * sr / hop_length)
+        if 1 <= f_idx < n_frames - 1:
+            prom = 0.045 + 0.050 * ((idx_n % 4) / 3.0)
+            soft_env[f_idx] = max(soft_env[f_idx], 0.05 + prom)
+    soft_rms = soft_env * 0.02
+
+    frames_soft, delta_soft, prof_soft = auto_calibrate_onsets(
+        soft_env,
+        sr,
+        hop_length,
+        beat_times,
+        role="bass",
+        intensity="standard",
+        wait=3,
+        rms=soft_rms,
+    )
+
+    # 2. High-density noisy guitar envelope: frequent chatter spikes (0.06 - 0.16) plus true melodic attacks (0.25 - 0.95)
+    noisy_env = np.full(n_frames, 0.04, dtype=np.float64)
+    for f_idx in range(10, n_frames - 10, 5):  # ~17 chatter spikes per second
+        chatter = 0.06 + 0.10 * ((f_idx // 5) % 4) / 3.0
+        noisy_env[f_idx] = 0.04 + chatter
+    for idx_n, t_sec in enumerate(np.arange(3.0, duration_sec - 0.5, 0.36)):  # ~2.8 true notes per second
+        f_idx = int(t_sec * sr / hop_length)
+        if 1 <= f_idx < n_frames - 1:
+            noisy_env[f_idx] = 0.30 + 0.65 * ((idx_n % 5) / 4.0)
+    noisy_rms = noisy_env * 0.08
+
+    frames_noisy, delta_noisy, prof_noisy = auto_calibrate_onsets(
+        noisy_env,
+        sr,
+        hop_length,
+        beat_times,
+        role="guitar",
+        intensity="standard",
+        wait=3,
+        rms=noisy_rms,
+    )
+
+    assert delta_soft < 0.075, f"Expected low delta on soft bass envelope, got {delta_soft}"
+    assert delta_noisy > 0.15, f"Expected higher delta on noisy envelope, got {delta_noisy}"
+    assert delta_noisy > delta_soft
+    assert 1.0 <= prof_soft["active_nps"] <= 2.9
+    assert 2.0 <= prof_noisy["active_nps"] <= 3.8
+    assert prof_soft["stem_floor"] > 0.0 and prof_noisy["stem_floor"] > prof_soft["stem_floor"]
+

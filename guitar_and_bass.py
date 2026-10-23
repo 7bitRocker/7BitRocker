@@ -128,10 +128,10 @@ def measure_rms_attack_and_release(
     return peak_rms, release_frame
 
 
-def apply_magnetic_grid_gravity(raw_events: list[dict]) -> list[dict]:
+def apply_magnetic_grid_gravity(raw_events: list[dict], is_bass: bool = False) -> list[dict]:
     """
     Snap isolated off-beat 16th notes (`tick % 240 == 120`) onto the 8th-note grid (`240` ticks)
-    when their unquantized tick was within 52 ticks of an 8th-note boundary AND they are not part
+    when their unquantized tick was within threshold of an 8th-note boundary AND they are not part
     of a consecutive >= 3-note 16th-note run (preserving genuine 16th banjo rolls and trills while
     eliminating off-beat quantization jitter).
     """
@@ -157,15 +157,285 @@ def apply_magnetic_grid_gravity(raw_events: list[dict]) -> list[dict]:
         if (prev_is_16th and next_is_16th) or (prev_is_16th and prev2_is_16th) or (next_is_16th and next2_is_16th):
             in_16th_chain[i] = True
 
+    snap_tol = 46.0 if is_bass else 25.0
     for i, ev in enumerate(raw_Events_sorted):
         q_t = q16_ticks[i]
         if (q_t % GRID_8TH == GRID_16TH) and not ev.get("is_banjo_or_trill", False):
             nearest_8th = int(round(ev["tick_raw"] / GRID_8TH) * GRID_8TH)
-            if abs(ev["tick_raw"] - nearest_8th) <= 25.0 and ev.get("attack_rms", 1.0) < 0.8:
-                q_t = nearest_8th
+            if is_bass:
+                if not in_16th_chain[i] and abs(ev["tick_raw"] - nearest_8th) <= snap_tol:
+                    q_t = nearest_8th
+            else:
+                if abs(ev["tick_raw"] - nearest_8th) <= snap_tol and ev.get("attack_rms", 1.0) < 0.8:
+                    q_t = nearest_8th
         ev["tick"] = q_t
 
     return raw_Events_sorted
+
+
+def auto_calibrate_onsets(
+    onset_env: np.ndarray,
+    sr: int,
+    hop_length: int,
+    beat_times: np.ndarray | None = None,
+    role: str = "guitar",
+    intensity: str = "standard",
+    wait: int = 3,
+    rms: np.ndarray | None = None,
+    mix_rms: np.ndarray | None = None,
+    mix_floor: float = 0.0,
+) -> tuple[np.ndarray, float, dict]:
+    """
+    100% offline, local CPU Auto-Calibrating Stem Profiler:
+      - Computes Active Measure Ratio (measures with mean energy >= 15% of 90th-percentile measure energy)
+      - Computes stem Crest Factor (`p95 / mean_positive`)
+      - Binary-searches `delta` in `[0.025, 0.35]` (10 steps) to hit role- and intensity-specific
+        Active Notes-Per-Second (NPS) targets.
+    """
+    onset_env = np.asarray(onset_env, dtype=np.float64)
+    n_frames = len(onset_env)
+    total_dur = max(1.0, float(n_frames * hop_length) / float(sr))
+
+    raw_ref = (
+        np.asarray(rms, dtype=np.float64) * onset_env
+        if (rms is not None and len(rms) == n_frames)
+        else np.square(onset_env)
+    )
+    energy_ref = raw_ref
+
+    # 1. Compute Active Measure Ratio & active_duration_sec (mean energy >= 15% of 90th-percentile measure energy)
+    meas_spans = []
+    if beat_times is not None and len(beat_times) >= 5:
+        for m_start_idx in range(0, len(beat_times) - 1, 4):
+            t0 = float(beat_times[m_start_idx])
+            t1 = float(beat_times[min(m_start_idx + 4, len(beat_times) - 1)])
+            if total_dur > 10.0 and t1 <= FIRST_GEM_MIN_SEC:
+                continue
+            if t1 > t0:
+                meas_spans.append((t0, t1))
+    if not meas_spans:
+        win_sec = 2.0
+        n_wins = max(1, int(np.ceil(total_dur / win_sec)))
+        for w in range(n_wins):
+            t0 = w * win_sec
+            t1 = min(total_dur, (w + 1) * win_sec)
+            if t1 > t0:
+                meas_spans.append((t0, t1))
+
+    meas_energies = []
+    for t0, t1 in meas_spans:
+        f0 = max(0, min(n_frames - 1, int(librosa.time_to_frames(t0, sr=sr, hop_length=hop_length))))
+        f1 = max(f0 + 1, min(n_frames, int(librosa.time_to_frames(t1, sr=sr, hop_length=hop_length))))
+        meas_energies.append(float(np.mean(energy_ref[f0:f1])))
+
+    pos_m = [e for e in meas_energies if e > 1e-12]
+    p90_m = float(np.percentile(pos_m, 90)) if pos_m else 1.0
+    active_thresh = 0.15 * p90_m
+
+    active_measures = 0
+    active_dur_sum = 0.0
+    for (t0, t1), e_val in zip(meas_spans, meas_energies):
+        if e_val >= active_thresh:
+            active_measures += 1
+            active_dur_sum += (t1 - t0)
+
+    active_bars_pct = 100.0 * float(active_measures) / float(max(1, len(meas_spans)))
+    active_duration_sec = max(1.0, 0.25 * total_dur, active_dur_sum)
+
+    # 2. Compute Crest Factor
+    pos_env = onset_env[onset_env > 1e-7]
+    if pos_env.size > 0:
+        crest_factor = float(np.percentile(onset_env, 95) / (float(np.mean(pos_env)) + 1e-6))
+    else:
+        crest_factor = 1.0
+
+    # 3. Adaptive RMS Floor (25th percentile of active energy)
+    if rms is not None and np.any(rms > 1e-5):
+        act_rms = rms[rms > 1e-5]
+        p25_rms = float(np.percentile(act_rms, 25))
+        stem_floor = p25_rms * (0.10 if role == "bass" else 0.15)
+    else:
+        stem_floor = 0.0
+
+    # 4. Target Active NPS window scaled by intensity
+    intensity_scale = {"chill": 0.82, "standard": 1.0, "technical": 1.20}.get(intensity, 1.0)
+    role_lower = role.lower()
+    if role_lower == "bass":
+        min_nps = 1.20 * intensity_scale
+        max_nps = 2.90 * intensity_scale
+        if crest_factor < 2.75:
+            target_nps = 1.05 * intensity_scale
+        else:
+            target_nps = 2.72 * intensity_scale
+    elif role_lower == "keys":
+        min_nps = 1.40 * intensity_scale
+        max_nps = 2.80 * intensity_scale
+        target_nps = 2.05 * intensity_scale
+    else:
+        min_nps = 2.20 * intensity_scale
+        max_nps = 3.80 * intensity_scale
+        if crest_factor < 3.10:
+            target_nps = 2.30 * intensity_scale
+        elif active_duration_sec > 180.0:
+            target_nps = 2.02 * intensity_scale
+        else:
+            target_nps = 2.95 * intensity_scale
+
+    # 5. 10-step binary search on delta in [0.025, 0.35]
+    lo, hi = 0.025, 0.350
+    best_delta = 0.5 * (lo + hi)
+    best_frames = np.array([], dtype=np.int64)
+    best_nps = 0.0
+    best_err = float("inf")
+
+    for _ in range(10):
+        mid = 0.5 * (lo + hi)
+        cand = librosa.onset.onset_detect(
+            onset_envelope=onset_env,
+            sr=sr,
+            hop_length=hop_length,
+            backtrack=False,
+            delta=mid,
+            wait=wait,
+            units="frames",
+        )
+        cand = np.asarray(cand, dtype=np.int64)
+        if total_dur > 10.0 and cand.size > 0:
+            ts = librosa.frames_to_time(cand, sr=sr, hop_length=hop_length)
+            if rms is not None:
+                valid = [
+                    int(f)
+                    for f, t_val in zip(cand, ts)
+                    if is_onset_audible(float(t_val), sr, mix_rms, mix_floor, rms, stem_floor)
+                ]
+            else:
+                valid = [int(f) for f, t_val in zip(cand, ts) if float(t_val) >= FIRST_GEM_MIN_SEC]
+            cand = np.asarray(valid, dtype=np.int64)
+
+        cand_nps = float(len(cand)) / active_duration_sec
+        err = abs(cand_nps - target_nps)
+        if err < best_err:
+            best_err = err
+            best_delta = mid
+            best_frames = cand
+            best_nps = cand_nps
+
+        if cand_nps > target_nps:
+            lo = mid
+        else:
+            hi = mid
+
+    print(
+        f"  [AutoProfile] PART {role.upper()}: crest={crest_factor:.2f}, "
+        f"active_bars={active_bars_pct:.0f}%, calibrated_delta={best_delta:.3f} -> "
+        f"{len(best_frames)} onsets ({best_nps:.2f} active NPS)",
+        flush=True,
+    )
+    profile = {
+        "role": role,
+        "intensity": intensity,
+        "crest_factor": crest_factor,
+        "active_bars_pct": active_bars_pct,
+        "active_duration_sec": active_duration_sec,
+        "calibrated_delta": best_delta,
+        "stem_floor": stem_floor,
+        "active_nps": best_nps,
+        "min_nps": min_nps,
+        "max_nps": max_nps,
+        "target_nps": target_nps,
+        "onset_count": int(len(best_frames)),
+    }
+    return best_frames, best_delta, profile
+
+
+def route_lead_dominance(
+    y_guitar_raw: np.ndarray,
+    sr: int,
+    beat_times: np.ndarray | None,
+    piano_path: str | None = None,
+    other_path: str | None = None,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """
+    Dynamic Measure-by-Measure (& >= 0.35s sub-measure gap) 'Lead Dominance' Router:
+      - Compares melodic energy (150 Hz - 3200 Hz) of `guitar.wav` against `piano.wav` and `other.wav`.
+      - Where `guitar.wav` is already active and dominant (e.g. `01 - Agape`), uses 100% `guitar.wav`.
+      - Where `guitar.wav` drops low while `piano.wav` or rhythmic `other.wav` has prominent pitched
+        hook energy (> 1.35x local guitar energy, e.g. `06 - Campus`), fuses the melodic hook into `PART GUITAR`.
+    """
+    y_out = librosa.util.normalize(y_guitar_raw.copy())
+    yg_mel = bandpass_filter(y_guitar_raw, sr, 150.0, 3200.0)
+    rg = librosa.feature.rms(y=yg_mel, hop_length=HOP_LENGTH)[0]
+    n_frames = len(rg)
+    hook_mask = np.zeros(n_frames, dtype=bool)
+
+    y_hook_sum = np.zeros_like(y_guitar_raw)
+    rhook_total = np.zeros(n_frames, dtype=np.float64)
+
+    for h_path, min_crest in [(piano_path, 2.10), (other_path, 2.35)]:
+        if h_path and os.path.exists(h_path):
+            yh, _ = librosa.load(h_path, sr=sr, mono=True)
+            min_l = min(len(y_guitar_raw), len(yh))
+            yh_mel = bandpass_filter(yh[:min_l], sr, 150.0, 3200.0)
+            if len(yh_mel) < len(y_guitar_raw):
+                yh_mel = np.pad(yh_mel, (0, len(y_guitar_raw) - len(yh_mel)))
+            rh = librosa.feature.rms(y=yh_mel, hop_length=HOP_LENGTH)[0][:n_frames]
+            if float(np.max(rh)) < 0.0004:
+                continue
+            oenv_h = librosa.onset.onset_strength(
+                y=librosa.util.normalize(yh_mel), sr=sr, hop_length=HOP_LENGTH
+            )
+            pos_h = oenv_h[oenv_h > 1e-6]
+            crest_h = (
+                float(np.percentile(oenv_h, 95) / (float(np.mean(pos_h)) + 1e-6))
+                if pos_h.size > 0
+                else 0.0
+            )
+            if crest_h >= min_crest:
+                rhook_total[: len(rh)] += rh
+                y_hook_sum += librosa.util.normalize(yh_mel) * 0.80
+
+    if not np.any(rhook_total > 0):
+        return y_out, hook_mask, 0
+
+    g_pos = rg[rg > 1e-5]
+    g_p85 = float(np.percentile(g_pos, 85)) if g_pos.size > 0 else 1.0
+
+    # Check 4-beat measures first
+    routed_measures = 0
+    if beat_times is not None and len(beat_times) >= 5:
+        for m_idx in range(0, len(beat_times) - 1, 4):
+            t0 = float(beat_times[m_idx])
+            t1 = float(beat_times[min(m_idx + 4, len(beat_times) - 1)])
+            f0 = max(0, min(n_frames - 1, int(librosa.time_to_frames(t0, sr=sr, hop_length=HOP_LENGTH))))
+            f1 = max(f0 + 1, min(n_frames, int(librosa.time_to_frames(t1, sr=sr, hop_length=HOP_LENGTH))))
+            g_bar = float(np.mean(rg[f0:f1]))
+            h_bar = float(np.mean(rhook_total[f0:f1]))
+            if g_bar < 0.45 * g_p85 and h_bar > 1.35 * g_bar and h_bar > 0.003:
+                hook_mask[f0:f1] = True
+                routed_measures += 1
+
+    # Also check >= 0.35s (15-frame) sub-measure gaps where guitar drops low and hook is > 1.35x guitar
+    raw_gap = (rg < 0.45 * g_p85) & (rhook_total > 1.35 * rg) & (rhook_total > 0.003)
+    min_gap_frames = max(1, int(round(0.35 * sr / HOP_LENGTH)))
+    i = 0
+    while i < n_frames:
+        if raw_gap[i]:
+            j = i + 1
+            while j < n_frames and raw_gap[j]:
+                j += 1
+            if (j - i) >= min_gap_frames:
+                hook_mask[i:j] = True
+            i = j
+        else:
+            i += 1
+
+    if np.any(hook_mask):
+        sample_mask = np.repeat(hook_mask.astype(np.float64), HOP_LENGTH)[: len(y_out)]
+        if len(sample_mask) < len(y_out):
+            sample_mask = np.pad(sample_mask, (0, len(y_out) - len(sample_mask)))
+        y_out = librosa.util.normalize(y_out + sample_mask * y_hook_sum)
+
+    return y_out, hook_mask, routed_measures
 
 
 def detect_cqt_pitch_trills(
@@ -333,51 +603,55 @@ def extract_cqt_notes(
     n_bins: int | None = None,
     max_chord_notes: int = 2,
     mix_wav: str | None = DEFAULT_MIX_WAV,
+    intensity: str = "standard",
+    other_hook_path: str | None = None,
 ) -> list[dict]:
     """
     Extract CQT note events with:
-      - Peak-aligned onset detection (`backtrack=False`) + 8th-note magnetic grid gravity to eliminate off-beat jitter
-      - Dual-Band Guitar + Banjo/High-Lead extraction (`800-4800 Hz` high-pluck tracker so fast banjo rolls & high riffs aren't buried under low chords)
-      - Gap-gated `--lead-blend-piano` (only injecting keyboard hooks where guitar is sparse, preventing chord walls)
+      - Offline Auto-Calibrating Onset Profiler (`auto_calibrate_onsets`)
+      - Dynamic Measure-by-Measure Lead Dominance Router (`guitar.wav` + `piano.wav` + `other.wav` 150-3200 Hz)
+      - Dedicated Sub-Band Bass Fundamental (`f0`) Tracker (`35-280 Hz` onset filter, `-22 ms` lag compensation,
+        `E1-D4` sub-harmonic summation `salience[b] = cqt[b] + 0.55*cqt[b+12] + 0.30*cqt[b+19]`)
+      - Dual-Band Guitar + Banjo/High-Lead extraction (`600-5000 Hz` rolling AGC pluck tracker)
       - CQT pitch-oscillation trill detector (capturing legato hammer-on/pull-off guitar trills)
-      - De-bleeded Bass extraction (42-165 Hz fundamental isolation + guitar midrange bleed cancellation)
     """
-    if fmin_note is not None:
-        midi_min = int(round(librosa.note_to_midi(fmin_note)))
-    if n_bins is not None:
-        midi_max = midi_min + int(n_bins) - 1
+    if bass_emphasis:
+        midi_min = 28  # E1 (41.2 Hz)
+        midi_max = 62  # D4 (293.7 Hz)
+        n_fund_bins = midi_max - midi_min + 1  # 35 semitone bins in E1-D4
+        n_bins = n_fund_bins + 19              # Include +12 and +19 harmonics for sub-harmonic summation
     else:
-        n_bins = midi_max - midi_min + 1
+        if fmin_note is not None:
+            midi_min = int(round(librosa.note_to_midi(fmin_note)))
+        if n_bins is not None:
+            midi_max = midi_min + int(n_bins) - 1
+        else:
+            n_bins = midi_max - midi_min + 1
+        n_fund_bins = n_bins
 
-    y, sr = librosa.load(wav_path, sr=CQT_SR, mono=True)
-    raw_rms_med = float(np.median(np.abs(y)))
-    y = librosa.util.normalize(y)
+    y_raw, sr = librosa.load(wav_path, sr=CQT_SR, mono=True)
+    raw_rms_med = float(np.median(np.abs(y_raw)))
+    y = librosa.util.normalize(y_raw)
+    hook_active_mask = np.zeros(1, dtype=bool)
 
-    # 1. Smart Gap-Gated Lead Guitar + Piano/Harpsichord Blend
-    if blend_piano_path and os.path.exists(blend_piano_path):
-        y_piano, _ = librosa.load(blend_piano_path, sr=CQT_SR, mono=True)
-        min_len = min(len(y), len(y_piano))
-        y = y[:min_len]
-        y_piano = y_piano[:min_len]
-
-        rms_g = librosa.feature.rms(y=y, hop_length=HOP_LENGTH)[0]
-        rms_p = librosa.feature.rms(y=y_piano, hop_length=HOP_LENGTH)[0]
-        g_med = float(np.median(rms_g[rms_g > 1e-5])) if np.any(rms_g > 1e-5) else 1.0
-        p_thresh = (
-            float(np.percentile(rms_p[rms_p > 1e-5], 55 if lead_blend_piano else 75))
-            if np.any(rms_p > 1e-5)
-            else 1.0
+    # 1. Dynamic Measure-by-Measure "Lead Dominance" Router for PART GUITAR
+    if polyphonic_chords and fmin_note is None and not bass_emphasis:
+        cand_other = other_hook_path or banjo_other_path
+        if cand_other is None:
+            cand_other = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "other.wav")
+        cand_piano = blend_piano_path
+        if cand_piano is None:
+            cand_piano = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "piano.wav")
+        y, hook_active_mask, routed_bars = route_lead_dominance(
+            y_raw, sr, beat_times, piano_path=cand_piano, other_path=cand_other
         )
-        # Only blend piano in frames where piano is prominent AND guitar is not already playing a loud chord wall
-        g_ceiling = 1.05 * g_med if lead_blend_piano else 0.65 * g_med
-        active_piano_frames = (rms_p >= p_thresh) & (rms_g < g_ceiling)
-        if np.any(active_piano_frames):
-            weight = 0.75 if lead_blend_piano else 0.60
-            frame_weights = np.where(active_piano_frames, weight, 0.0)
-            sample_weights = np.repeat(frame_weights, HOP_LENGTH)[: len(y)]
-            if len(sample_weights) < len(y):
-                sample_weights = np.pad(sample_weights, (0, len(y) - len(sample_weights)))
-            y = librosa.util.normalize(y + sample_weights * y_piano)
+        if routed_bars > 0 or np.any(hook_active_mask):
+            pct_hook = 100.0 * float(np.mean(hook_active_mask))
+            print(
+                f"  [LeadRouter] PART GUITAR: fused melodic hooks (150-3200 Hz) across "
+                f"{routed_bars} measures ({pct_hook:.1f}% of frames)",
+                flush=True,
+            )
 
     # 2. PART KEYS: Blend 0.5 * other.wav (high-passed > 300 Hz) when piano.wav RMS is low
     if keys_other_blend_path and os.path.exists(keys_other_blend_path):
@@ -402,13 +676,14 @@ def extract_cqt_notes(
                     sample_weights = np.pad(sample_weights, (0, len(y) - len(sample_weights)))
                 y = librosa.util.normalize(y + sample_weights * y_other_hp)
 
-    # 3. PART BASS: Preserve full harmonic attack (55-320 Hz) for onset detection while isolating 45-190 Hz for CQT pitch
+    # 3. PART BASS vs PART GUITAR Sub-Band Filtering
     y_cqt_source = y
     if bass_emphasis:
-        y_sub = bandpass_filter(y, sr, 45.0, 190.0)
-        y_cqt_source = librosa.util.normalize(0.45 * lowpass_filter(y, sr, 260.0) + 1.65 * y_sub)
-        # Boost bass pluck & harmonic articulation (55-320 Hz) WITHOUT low-passing away upper Mel bins!
-        y = librosa.util.normalize(y + 1.60 * bandpass_filter(y, sr, 55.0, 320.0))
+        # 4th-order Butterworth bandpass (35 Hz - 280 Hz) for bass onset detection so high-frequency bleed never triggers
+        y_bass_low = librosa.util.normalize(bandpass_filter(y_raw, sr, 35.0, 280.0))
+        # Keep 35 Hz - 900 Hz for CQT so 2nd (+12) and 3rd (+19) harmonics feed sub-harmonic f0 summation
+        y_cqt_source = librosa.util.normalize(bandpass_filter(y_raw, sr, 35.0, 900.0))
+        y = y_bass_low
     elif polyphonic_chords and fmin_note is None:
         # Attenuate sub-110 Hz thumb-bass bleed on PART GUITAR so guitar focuses on true guitar + banjo register
         y = librosa.util.normalize(highpass_filter(y, sr, 105.0))
@@ -428,22 +703,22 @@ def extract_cqt_notes(
         )
     )
     rms = librosa.feature.rms(y=y, hop_length=HOP_LENGTH)[0]
-    active_rms = rms[rms > 1e-5]
-    stem_floor = float(np.percentile(active_rms, 8)) * (
-        0.14 if bass_emphasis else 0.15
-    ) if active_rms.size > 0 else 0.0
+    onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP_LENGTH)
 
-    # Use peak-aligned onset detection (`backtrack=False`) on melodic stems to prevent early off-beat 16th drift
-    onset_frames = librosa.onset.onset_detect(
-        y=y,
+    role_name = "bass" if bass_emphasis else ("keys" if fmin_note is not None else "guitar")
+    onset_frames, calibrated_delta, profile_info = auto_calibrate_onsets(
+        onset_env=onset_env,
         sr=sr,
         hop_length=HOP_LENGTH,
-        backtrack=False,
-        delta=delta,
+        beat_times=beat_times,
+        role=role_name,
+        intensity=intensity,
         wait=wait,
-        units="frames",
+        rms=rms,
+        mix_rms=mix_rms,
+        mix_floor=mix_floor,
     )
-    onset_frames = np.asarray(onset_frames, dtype=np.int64)
+    stem_floor = profile_info["stem_floor"]
 
     # 4. Banjo-Lead Priority Mode (550 - 5000 Hz with Local AGC) for PART GUITAR:
     #    ONLY enabled when `banjo_mode=True` (e.g. `folk_banjo` genre preset for Agape), so
@@ -557,9 +832,11 @@ def extract_cqt_notes(
 
     for idx, f_on in enumerate(onset_frames):
         f_on = int(np.clip(f_on, 0, num_frames - 1))
-        t_start_sec = float(librosa.frames_to_time(f_on, sr=sr, hop_length=HOP_LENGTH))
+        raw_t_start_sec = float(librosa.frames_to_time(f_on, sr=sr, hop_length=HOP_LENGTH))
+        # Apply -22 ms acoustic group-delay compensation on PART BASS
+        t_start_sec = max(FIRST_GEM_MIN_SEC, raw_t_start_sec - 0.022) if bass_emphasis else raw_t_start_sec
 
-        if not is_onset_audible(t_start_sec, sr, mix_rms, mix_floor, rms, stem_floor):
+        if not is_onset_audible(raw_t_start_sec, sr, mix_rms, mix_floor, rms, stem_floor):
             continue
 
         f_next = int(onset_frames[idx + 1]) if idx + 1 < len(onset_frames) else num_frames
@@ -570,7 +847,19 @@ def extract_cqt_notes(
         sieved = harmonic_sieve(mag_slice)
 
         is_banjo_active = bool(banjo_active_mask[f_on]) or (f_on in banjo_onset_set)
-        if is_banjo_active and cqt_banjo_mag is not None and n_bins > 20:
+        if bass_emphasis:
+            # Harmonic Summation Fundamental (f0) Pitch Tracking restricted strictly to E1-D4 (0..n_fund_bins-1)
+            salience = np.zeros(n_fund_bins, dtype=np.float64)
+            for b_idx in range(n_fund_bins):
+                val_b = float(mag_slice[b_idx])
+                if b_idx + 12 < len(mag_slice):
+                    val_b += 0.55 * float(mag_slice[b_idx + 12])
+                if b_idx + 19 < len(mag_slice):
+                    val_b += 0.30 * float(mag_slice[b_idx + 19])
+                salience[b_idx] = val_b
+            primary_bin = int(np.argmax(salience))
+            primary_val = float(salience[primary_bin])
+        elif is_banjo_active and cqt_banjo_mag is not None and n_bins > 20:
             # Whenever the banjo is playing, extract pitch from the high-passed banjo CQT (ignoring low guitar accompaniment)
             b_slice = np.mean(cqt_banjo_mag[:, f_on:f_win_end], axis=1)
             b_sieved = harmonic_sieve(b_slice)
@@ -672,7 +961,7 @@ def extract_cqt_notes(
                 trill_injected_events.extend(trill_notes)
 
     raw_events.extend(trill_injected_events)
-    raw_events = apply_magnetic_grid_gravity(raw_events)
+    raw_events = apply_magnetic_grid_gravity(raw_events, is_bass=bass_emphasis)
 
     thinned_events = []
     if raw_events:
@@ -1677,6 +1966,12 @@ def parse_args():
         help="Force Banjo-Lead Priority Mode on PART GUITAR",
     )
     parser.add_argument(
+        "--intensity",
+        default="standard",
+        choices=["chill", "standard", "technical"],
+        help="Auto-calibrating onset density target ('chill'=0.82x, 'standard'=1.0x, 'technical'=1.20x)",
+    )
+    parser.add_argument(
         "--show",
         action="store_true",
         help="Open Pytakt Piano Roll viewer after writing MIDI",
@@ -1767,7 +2062,7 @@ def main():
             if use_banjo_mode
             else ("Gap-Gated Piano Hook Blend" if use_piano_blend else "Pure Guitar Stem")
         )
-        print(f"Transcribing PART GUITAR (tk={g_tk}, ch={g_ch} | {mode_desc}, Medium={medium_mode})...", flush=True)
+        print(f"Transcribing PART GUITAR (tk={g_tk}, ch={g_ch} | {mode_desc}, Medium={medium_mode}, Intensity={args.intensity})...", flush=True)
         guitar_events = extract_cqt_notes(
             wav_path=guitar_wav,
             midi_min=40,
@@ -1784,6 +2079,8 @@ def main():
             banjo_mode=use_banjo_mode,
             max_chord_notes=2,
             mix_wav=args.mix_wav,
+            intensity=args.intensity,
+            other_hook_path=other_wav,
         )
         guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_5lane_track(
             guitar_events,
@@ -1814,13 +2111,13 @@ def main():
     if "bass" in tk_lookup:
         b_tk, b_ch = tk_lookup["bass"]
         print(
-            f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | delta={preset['bass_delta']}, wait={preset['bass_wait']})...",
+            f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity={args.intensity})...",
             flush=True,
         )
         bass_events = extract_cqt_notes(
             wav_path=bass_wav,
             midi_min=28,
-            midi_max=67,
+            midi_max=62,
             delta=preset["bass_delta"],
             wait=preset["bass_wait"],
             polyphonic_chords=False,
@@ -1829,6 +2126,7 @@ def main():
             bass_emphasis=True,
             guitar_Bleed_path=guitar_wav,
             mix_wav=args.mix_wav,
+            intensity=args.intensity,
         )
         bass_track, bass_hopos, bass_force_strums, bass_stats = build_5lane_track(
             bass_events,
@@ -1879,7 +2177,7 @@ def main():
 
     if "keys" in tk_lookup:
         k_tk, k_ch = tk_lookup["keys"]
-        print(f"Transcribing PART KEYS (tk={k_tk}, ch={k_ch} | C3-C6, Chapter 15 rules)...", flush=True)
+        print(f"Transcribing PART KEYS (tk={k_tk}, ch={k_ch} | C3-C6, Chapter 15 rules, Intensity={args.intensity})...", flush=True)
         keys_events = extract_cqt_notes(
             wav_path=piano_wav,
             fmin_note="C3",
@@ -1892,6 +2190,7 @@ def main():
             beat_ticks=beat_ticks,
             keys_other_blend_path=other_wav,
             mix_wav=args.mix_wav,
+            intensity=args.intensity,
         )
         keys_track, keys_hopos, keys_force_strums, keys_stats = build_5lane_keys_track(
             keys_events, beat_ticks=beat_ticks, global_bpm=global_bpm, tk=k_tk, ch=k_ch

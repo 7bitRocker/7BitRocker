@@ -104,6 +104,7 @@ def run_pipeline_for_song(
     auto_skip_empty: bool = True,
     tag: str = "",
     keep_versions: bool = True,
+    intensity: str = "standard",
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
     song_id = song_entry["id"]
@@ -171,11 +172,16 @@ def run_pipeline_for_song(
         genre_key,
         "--instruments",
         inst_arg,
+        "--intensity",
+        intensity,
     ]
     if not auto_skip_empty:
         cmd_stage3.append("--no-auto-skip-empty")
 
-    print(f"\n--- Stage 3: Compiling Chart for '{song_id}' (Genre={genre_key}, Instruments={inst_arg}) ---", flush=True)
+    print(
+        f"\n--- Stage 3: Compiling Chart for '{song_id}' (Genre={genre_key}, Instruments={inst_arg}, Intensity={intensity}) ---",
+        flush=True,
+    )
 
     import numpy as np
     global_bpm = 120.0
@@ -399,6 +405,12 @@ def parse_args():
         default="",
         help="Tag for versioning",
     )
+    parser.add_argument(
+        "--intensity",
+        default="standard",
+        choices=["chill", "standard", "technical"],
+        help="Auto-calibrating onset density profile (chill, standard, technical)",
+    )
     return parser.parse_args()
 
 
@@ -411,7 +423,14 @@ def main():
             stem_info = inspect_stem_activity(stem_dir)
             g_key = auto_detect_genre(stem_dir, stem_info) if args.genre == "auto" else args.genre
             insts = [x.strip().lower() for x in args.instruments.split(",") if x.strip()]
-            run_pipeline_for_song(s, g_key, insts, auto_skip_empty=not args.no_auto_skip_empty, tag=args.tag)
+            run_pipeline_for_song(
+                s,
+                g_key,
+                insts,
+                auto_skip_empty=not args.no_auto_skip_empty,
+                tag=args.tag,
+                intensity=args.intensity,
+            )
         return
 
     if args.song:
@@ -423,7 +442,14 @@ def main():
         stem_info = inspect_stem_activity(stem_dir)
         g_key = auto_detect_genre(stem_dir, stem_info) if args.genre == "auto" else args.genre
         insts = [x.strip().lower() for x in args.instruments.split(",") if x.strip()]
-        run_pipeline_for_song(match, g_key, insts, auto_skip_empty=not args.no_auto_skip_empty, tag=args.tag)
+        run_pipeline_for_song(
+            match,
+            g_key,
+            insts,
+            auto_skip_empty=not args.no_auto_skip_empty,
+            tag=args.tag,
+            intensity=args.intensity,
+        )
         return
 
     interactive_menu()
