@@ -117,7 +117,19 @@ def build_drum_fills_events_and_beat(
             and str(getattr(ev, "value", "")).strip() in ("EVENTS", "BEAT")
         ):
             continue
-        if isinstance(ev, NoteEvent) and drums_tk is not None and tk_num == drums_tk and 120 <= int(ev.n) <= 124:
+        if isinstance(ev, NoteEvent) and 120 <= int(ev.n) <= 124:
+            # Strip any pre-existing fill notes on PART DRUMS (rebuilt below) or stray 120-124 on 5-lane tracks
+            continue
+        if (
+            getattr(ev, "mtype", None) == M_TEXT
+            and "ld_range_shift" in str(getattr(ev, "value", ""))
+        ):
+            continue
+        if (
+            isinstance(ev, NoteEvent)
+            and t_name in ("PART GUITAR", "PART BASS", "PART KEYS")
+            and int(ev.n) in (90, 102, 126, 127)
+        ):
             continue
         if getattr(ev, "mtype", None) == pt.M_EOT:
             continue
@@ -267,9 +279,14 @@ def build_drum_fills_events_and_beat(
     return final_score, summary
 
 
-def convert_stems_to_ogg(stem_dir: str, out_dir: str, song_id: str = "") -> int:
+def convert_stems_to_ogg(
+    stem_dir: str,
+    out_dir: str,
+    song_id: str = "",
+    include_keys: bool = True,
+) -> int:
     """
-    Export guitar.ogg, bass.ogg, drums.ogg, keys.ogg (from piano.wav),
+    Export guitar.ogg, bass.ogg, drums.ogg, keys.ogg (from piano.wav when include_keys=True),
     vocals.ogg, and song.ogg (from other.wav).
     Returns exact song duration in milliseconds.
     """
@@ -280,10 +297,18 @@ def convert_stems_to_ogg(stem_dir: str, out_dir: str, song_id: str = "") -> int:
         ("guitar.wav", "guitar.ogg"),
         ("bass.wav", "bass.ogg"),
         ("drums.wav", "drums.ogg"),
-        ("piano.wav", "keys.ogg"),
         ("vocals.wav", "vocals.ogg"),
         ("other.wav", "song.ogg"),
     ]
+    if include_keys:
+        stem_mappings.insert(3, ("piano.wav", "keys.ogg"))
+    else:
+        stale_keys = os.path.join(out_dir, "keys.ogg")
+        if os.path.exists(stale_keys):
+            try:
+                os.remove(stale_keys)
+            except Exception:
+                pass
 
     info = sf.info(os.path.join(stem_dir, "drums.wav"))
     song_length_ms = int(round(info.duration * 1000.0))
@@ -291,15 +316,20 @@ def convert_stems_to_ogg(stem_dir: str, out_dir: str, song_id: str = "") -> int:
     import glob
     parent_dir = os.path.dirname(os.path.abspath(out_dir))
     base_prefix = os.path.basename(os.path.abspath(out_dir)).split(" [")[0].lower()
+    drums_wav_mtime = os.path.getmtime(os.path.join(stem_dir, "drums.wav"))
     existing_dir = None
     for d in glob.glob(os.path.join(parent_dir, "*")):
         if os.path.isdir(d) and os.path.abspath(d) != os.path.abspath(out_dir):
             d_base = os.path.basename(d).lower()
             match_id = bool(song_id) and (song_id.lower() in d_base or d_base.startswith(song_id.lower()))
             match_prefix = bool(base_prefix) and d_base.startswith(base_prefix)
-            if (match_id or match_prefix) and os.path.exists(os.path.join(d, "drums.ogg")):
-                existing_dir = d
-                break
+            d_drums_ogg = os.path.join(d, "drums.ogg")
+            if (match_id or match_prefix) and os.path.exists(d_drums_ogg):
+                if include_keys and not os.path.exists(os.path.join(d, "keys.ogg")):
+                    continue
+                if os.path.getmtime(d_drums_ogg) >= drums_wav_mtime:
+                    existing_dir = d
+                    break
 
     if existing_dir:
         print(f"Reusing existing .ogg stems from '{existing_dir}'...", flush=True)
@@ -455,7 +485,10 @@ def main():
     )
 
     print("3. Converting separated stems to multi-track Ogg Vorbis files...", flush=True)
-    song_length_ms = convert_stems_to_ogg(args.stem_dir, args.out_dir, song_id=args.song_id)
+    has_keys = "PART KEYS" in midi_summary["active_tracks"]
+    song_length_ms = convert_stems_to_ogg(
+        args.stem_dir, args.out_dir, song_id=args.song_id, include_keys=has_keys
+    )
 
     import json
     gem_counts = {}

@@ -349,6 +349,9 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
     inst_notes = {name: [] for name in INSTRUMENT_NAMES if name in track_map.values()}
     drum_od_intervals = []
     drum_fill_intervals = set()
+    forbidden_5lane_pitches = 0
+    range_shift_events = 0
+    inst_forbidden_5lane = {name: 0 for name in INSTRUMENT_NAMES}
 
     for ev in score.stream():
         tk_num = int(getattr(ev, "tk", 0))
@@ -359,12 +362,21 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
             if isinstance(ev, pt.NoteEvent) or getattr(ev, "mtype", None) == pt.M_TEXT:
                 events_after_end += 1
 
+        if t_name in ("PART GUITAR", "PART BASS", "PART KEYS"):
+            if getattr(ev, "mtype", None) == pt.M_TEXT or getattr(ev, "htype", None) == pt.M_TEXT:
+                if "ld_range_shift" in str(getattr(ev, "value", "")):
+                    range_shift_events += 1
+                    inst_forbidden_5lane[t_name] += 1
+
         if isinstance(ev, pt.NoteEvent):
             p = int(ev.n)
             dur = int(ev.L)
             if t_name == "BEAT" and p in (12, 13):
                 beat_ticks_list.append(t_ev)
             elif t_name in inst_notes:
+                if t_name in ("PART GUITAR", "PART BASS", "PART KEYS") and p in (90, 102, 120, 121, 122, 123, 124, 126, 127):
+                    forbidden_5lane_pitches += 1
+                    inst_forbidden_5lane[t_name] += 1
                 if 60 <= p <= 100:
                     playable_gem_ticks.append(t_ev)
                     inst_notes[t_name].append((t_ev, p, dur))
@@ -399,6 +411,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
     carv_rows = []
     total_illegal_chords = 0
     total_invalid_nonsustain = 0
+    total_same_lane_overlaps = 0
 
     for inst_name in INSTRUMENT_NAMES:
         if inst_name not in inst_notes:
@@ -408,9 +421,11 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
             diff_notes = [(t, p - p_low, dur) for (t, p, dur) in notes if p_low <= p <= p_high]
             by_tick = {}
             durs_by_tick = {}
+            by_lane = {}
             for t, lane, dur in diff_notes:
                 by_tick.setdefault(t, []).append(lane)
                 durs_by_tick.setdefault(t, []).append(dur)
+                by_lane.setdefault(lane, []).append((t, dur))
 
             onset_count = len(by_tick)
             gem_count = len(diff_notes)
@@ -418,6 +433,16 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
             illegal_chord_count = 0
             nonsustain_gt_120 = 0
             kick_paired_easy = 0
+            same_lane_overlaps = 0
+
+            if inst_name in ("PART GUITAR", "PART BASS", "PART KEYS"):
+                for lane, l_notes in by_lane.items():
+                    l_sorted = sorted(l_notes, key=lambda x: x[0])
+                    for idx_l in range(len(l_sorted) - 1):
+                        t_cur, dur_cur = l_sorted[idx_l]
+                        t_nxt, _ = l_sorted[idx_l + 1]
+                        if t_cur + dur_cur > t_nxt:
+                            same_lane_overlaps += 1
 
             for t in sorted(by_tick.keys()):
                 lanes = sorted(set(by_tick[t]))
@@ -440,9 +465,17 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
 
             total_illegal_chords += illegal_chord_count
             total_invalid_nonsustain += nonsustain_gt_120
+            total_same_lane_overlaps += same_lane_overlaps
 
             fill_overlaps = drum_fill_od_overlaps if (inst_name == "PART DRUMS" and diff_name == "Expert") else 0
-            row_ok = (illegal_chord_count == 0) and (nonsustain_gt_120 == 0) and (fill_overlaps == 0)
+            forb_count = inst_forbidden_5lane.get(inst_name, 0) if diff_name == "Expert" else 0
+            row_ok = (
+                (illegal_chord_count == 0)
+                and (nonsustain_gt_120 == 0)
+                and (fill_overlaps == 0)
+                and (same_lane_overlaps == 0)
+                and (forb_count == 0)
+            )
 
             carv_rows.append(
                 {
@@ -454,6 +487,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
                     "illegal_chords": illegal_chord_count,
                     "kick_paired_easy": kick_paired_easy,
                     "nonsustain_gt_120": nonsustain_gt_120,
+                    "same_lane_overlaps": same_lane_overlaps,
                     "drum_fill_od_overlaps": fill_overlaps,
                     "ok": row_ok,
                 }
@@ -468,6 +502,9 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         and (events_after_end == 0)
         and (total_illegal_chords == 0)
         and (total_invalid_nonsustain == 0)
+        and (total_same_lane_overlaps == 0)
+        and (forbidden_5lane_pitches == 0)
+        and (range_shift_events == 0)
         and (drum_fill_od_overlaps == 0)
     )
 
@@ -489,6 +526,9 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         "carv_rows": carv_rows,
         "total_illegal_chords": total_illegal_chords,
         "total_invalid_nonsustain": total_invalid_nonsustain,
+        "total_same_lane_overlaps": total_same_lane_overlaps,
+        "forbidden_5lane_pitches": forbidden_5lane_pitches,
+        "range_shift_events": range_shift_events,
         "drum_fill_od_overlaps": drum_fill_od_overlaps,
         "cge_metrics": cge_metrics,
     }

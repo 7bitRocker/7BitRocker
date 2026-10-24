@@ -192,6 +192,7 @@ def reduce_5lane_difficulties(
         if i > 0 and (t - prev_hard_t) <= GRID_8TH:
             if (
                 len(lanes) == 1
+                and len(prev_hard_lanes) == 1
                 and lanes != prev_hard_lanes
                 and hev["was_hopo"]
                 and consec_hard_hopos < 3
@@ -201,11 +202,6 @@ def reduce_5lane_difficulties(
                 )
                 counts["Hard"]["hopos"] += 1
                 consec_hard_hopos += 1
-            elif len(lanes) > 1 or lanes == prev_hard_lanes:
-                all_reduced_events.append(
-                    NoteEvent(t=t, n=PITCH_HARD_STRUM, L=final_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
-                )
-                consec_hard_hopos = 0
             else:
                 consec_hard_hopos = 0
         else:
@@ -236,13 +232,9 @@ def reduce_5lane_difficulties(
     # ------------------------------------------
     # 2. MEDIUM (MIDI 72-76, Genre-Aware Rhythm Skeleton, GRYB + 1 isolated Orange)
     # ------------------------------------------
-    import pytakt as pt
     MED_SUSTAIN_GAP = 480 if medium_mode == "quarter" else 240
     prev_med_single_lane = None
     prev_med_t = -999999
-
-    current_med_shift = None
-    all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 1 1]", tk=tk, ch=ch))
 
     filtered_med_candidates = []
     last_med_tick_filter = -999999
@@ -369,17 +361,6 @@ def reduce_5lane_difficulties(
             prev_med_single_lane = l1
         prev_med_t = t
 
-        lanes_check = orig
-        if lanes_check == [4] or (len(lanes_check) > 0 and min(lanes_check) >= 1 and max(lanes_check) <= 4):
-            new_shift = 2
-        else:
-            new_shift = 1
-            
-        if new_shift != current_med_shift and t > 0:
-            import pytakt as pt
-            all_reduced_events.append(pt.MetaEvent(t, pt.M_TEXT, f"[ld_range_shift 1 {new_shift}]", tk=tk, ch=ch))
-            current_med_shift = new_shift
-
         if dur < min_sustain_ticks:
             final_L = TAP_GATE_TICKS
             is_sus = False
@@ -434,7 +415,6 @@ def reduce_5lane_difficulties(
             )
             last_easy_tick = t
 
-    import pytakt as pt
     EASY_SUSTAIN_GAP = 480
 
     if len(med_candidates) > 10 and len(easy_candidates) > int(round(len(med_candidates) * 0.80)):
@@ -448,23 +428,10 @@ def reduce_5lane_difficulties(
             drop_easy = set(pool_easy[int(p)] for p in pick_pos)
             easy_candidates = [e for idx, e in enumerate(easy_candidates) if idx not in drop_easy]
 
-    current_easy_shift = None
-    all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 0 1]", tk=tk, ch=ch))
-    
     for i, eev in enumerate(easy_candidates):
         t = eev["tick"]
         lane = eev["lane"]
         dur = eev["raw_dur"]
-
-        if eev["lane"] >= 2:
-            new_shift = 3
-        else:
-            new_shift = 1
-            
-        if new_shift != current_easy_shift and t > 0:
-            import pytakt as pt
-            all_reduced_events.append(pt.MetaEvent(t, pt.M_TEXT, f"[ld_range_shift 0 {new_shift}]", tk=tk, ch=ch))
-            current_easy_shift = new_shift
 
         if dur < min_sustain_ticks:
             final_L = TAP_GATE_TICKS
@@ -628,17 +595,6 @@ def reduce_keys_difficulties(
 
         is_sus = final_L > TAP_GATE_TICKS
 
-        if i > 0 and (t - prev_hard_t) <= GRID_8TH:
-            if len(lanes) == 1 and lanes != prev_hard_lanes and hev["was_hopo"]:
-                all_reduced_events.append(
-                    NoteEvent(t=t, n=PITCH_HARD_HOPO, L=final_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
-                )
-                counts["Hard"]["hopos"] += 1
-            elif len(lanes) > 1 or lanes == prev_hard_lanes:
-                all_reduced_events.append(
-                    NoteEvent(t=t, n=PITCH_HARD_STRUM, L=final_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
-                )
-
         for lane in lanes:
             all_reduced_events.append(
                 NoteEvent(
@@ -771,7 +727,6 @@ def reduce_keys_difficulties(
             )
             last_easy_tick = t
 
-    import pytakt as pt
     EASY_SUSTAIN_GAP = 480
 
     if len(med_candidates) > 10 and len(easy_candidates) > int(round(len(med_candidates) * 0.80)):
@@ -785,9 +740,6 @@ def reduce_keys_difficulties(
             drop_easy = set(pool_easy[int(p)] for p in pick_pos)
             easy_candidates = [e for idx, e in enumerate(easy_candidates) if idx not in drop_easy]
 
-    current_easy_shift = None
-    all_reduced_events.append(pt.MetaEvent(0, pt.M_TEXT, "[ld_range_shift 0 1]", tk=tk, ch=ch))
-    
     for i, eev in enumerate(easy_candidates):
         t = eev["tick"]
         lane = eev["lane"]

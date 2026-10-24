@@ -9,9 +9,14 @@ from auditor import (
     compute_carv_scorecard,
     get_chart_gen_eval_metrics,
 )
-from tempo_and_drums import extract_beat_grid, build_dynamic_conductor
-from guitar_and_bass import build_5lane_track, auto_calibrate_onsets
-from difficulty_reducer import reduce_drum_difficulties
+from tempo_and_drums import extract_beat_grid, build_dynamic_conductor, generate_overdrive_phrases
+from guitar_and_bass import (
+    build_5lane_track,
+    auto_calibrate_onsets,
+    enforce_riff_consistency,
+    route_lead_dominance,
+)
+from difficulty_reducer import reduce_drum_difficulties, reduce_5lane_difficulties, reduce_keys_difficulties
 
 
 def _build_valid_test_score() -> EventList:
@@ -270,4 +275,156 @@ def test_auto_calibrate_onsets():
     assert 1.0 <= prof_soft["active_nps"] <= 2.9
     assert 2.0 <= prof_noisy["active_nps"] <= 3.8
     assert prof_soft["stem_floor"] > 0.0 and prof_noisy["stem_floor"] > prof_soft["stem_floor"]
+
+
+def test_classic_highway_invariants():
+    """Verify Classic Rock Band Highway rules:
+    - 0 [ld_range_shift] text events
+    - 0 MIDI 102 (Force Strum) or MIDI 90 (Hard Force Strum) events
+    - 0 120-124 fill lanes or 126-127 free-form lanes on 5-lane tracks
+    - <= 8 Overdrive (MIDI 116) phrases per track
+    """
+    beat_ticks = np.arange(0, 64 * 4 + 1, dtype=np.int64) * 480  # 64 measures
+    events = []
+    for bar in range(2, 60):
+        base_t = bar * 1920
+        events.append({"tick": base_t, "pitches": [52], "raw_dur": 240, "attack_rms": 1.0})
+        events.append({"tick": base_t + 240, "pitches": [52], "raw_dur": 120, "attack_rms": 0.9})  # same pitch repeat
+        events.append({"tick": base_t + 480, "pitches": [55], "raw_dur": 240, "attack_rms": 0.95})
+        events.append({"tick": base_t + 720, "pitches": [57], "raw_dur": 120, "attack_rms": 0.9})  # fast slur
+        events.append({"tick": base_t + 960, "pitches": [59, 64], "raw_dur": 480, "attack_rms": 1.1})
+
+    track, hopos, strums, stats = build_5lane_track(events, beat_ticks, global_bpm=140.0, tk=1, ch=1)
+    assert strums == 0
+
+    for ev in track:
+        if isinstance(ev, MetaEvent) and ev.htype == M_TEXT:
+            assert "ld_range_shift" not in str(ev.value)
+        elif isinstance(ev, NoteEvent):
+            p = int(ev.n)
+            assert p not in (90, 102, 120, 121, 122, 123, 124, 126, 127), f"Unexpected MIDI pitch {p} on 5-lane track"
+
+    od_events = [ev for ev in track if isinstance(ev, NoteEvent) and int(ev.n) == 116]
+    assert 4 <= len(od_events) <= 8, f"Expected 4..8 Overdrive phrases on 58-measure track, got {len(od_events)}"
+
+
+def test_enforce_riff_consistency_locks_lanes():
+    """Verify repeating 2-bar riffs lock to identical 5-fret lane sequences even with surrounding range shifts."""
+    beat_ticks = np.arange(0, 24 * 4 + 1, dtype=np.int64) * 480
+    riff_bars = [2, 4, 8, 10]  # four repeats of a 2-bar riff (bars 2-3, 4-5, 8-9, 10-11)
+    events = []
+    for start_bar in riff_bars:
+        b0 = start_bar * 1920
+        events.extend([
+            {"tick": b0 + 0, "pitches": [60], "raw_dur": 240, "attack_rms": 1.0},
+            {"tick": b0 + 480, "pitches": [63], "raw_dur": 240, "attack_rms": 0.95},
+            {"tick": b0 + 960, "pitches": [65], "raw_dur": 240, "attack_rms": 0.95},
+            {"tick": b0 + 1440, "pitches": [67], "raw_dur": 240, "attack_rms": 1.0},
+            {"tick": b0 + 1920, "pitches": [65], "raw_dur": 480, "attack_rms": 0.95},
+            {"tick": b0 + 2880, "pitches": [63], "raw_dur": 480, "attack_rms": 0.95},
+        ])
+    # Add a single low ghost note in bar 8 that shouldn't break the riff cluster
+    events.append({"tick": 8 * 1920 + 240, "pitches": [60], "raw_dur": 60, "attack_rms": 0.20})
+    # Add high solo notes in bars 6-7 to perturb global context between repeats
+    for step in range(8):
+        events.append({"tick": 6 * 1920 + step * 480, "pitches": [72 + (step % 4) * 2], "raw_dur": 240, "attack_rms": 1.1})
+
+    events.sort(key=lambda e: e["tick"])
+    stabilized = enforce_riff_consistency(events, beat_ticks)
+    track, _, _, _ = build_5lane_track(stabilized, beat_ticks, global_bpm=120.0, tk=1, ch=1)
+
+    expert_gems = [ev for ev in track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100]
+    riff_lane_seqs = []
+    for start_bar in riff_bars:
+        t0 = start_bar * 1920
+        t1 = (start_bar + 2) * 1920
+        lanes = [(int(ev.t) - t0, int(ev.n) - 96) for ev in expert_gems if t0 <= int(ev.t) < t1]
+        riff_lane_seqs.append(lanes)
+
+    for seq in riff_lane_seqs[1:]:
+        assert seq == riff_lane_seqs[0], f"Riff lane sequence mismatch: {seq} != {riff_lane_seqs[0]}"
+
+
+def test_symbolic_route_lead_dominance():
+    """Verify symbolic lead dominance routing splices hook note events only during guitar gaps/dropouts."""
+    beat_times = np.arange(0.0, 16.5, 0.5, dtype=np.float64)  # 120 BPM
+
+    # Guitar active in bar 1 (ticks 1920..3840), silent in bar 2 (ticks 3840..5760), active again in bar 3 (5760..7680)
+    guitar_events = [
+        {"tick": 1920, "pitches": [60], "raw_dur": 240, "attack_rms": 0.8},
+        {"tick": 2400, "pitches": [62], "raw_dur": 240, "attack_rms": 0.8},
+        {"tick": 2880, "pitches": [64], "raw_dur": 240, "attack_rms": 0.8},
+        {"tick": 3360, "pitches": [65], "raw_dur": 240, "attack_rms": 0.8},
+        {"tick": 5760, "pitches": [60], "raw_dur": 480, "attack_rms": 0.9},
+        {"tick": 6720, "pitches": [67], "raw_dur": 480, "attack_rms": 0.9},
+    ]
+
+    # Hook events present across bar 1 (competing with active guitar) and bar 2 (guitar dropout)
+    hook_events = [
+        {"tick": 1920, "pitches": [72], "raw_dur": 240, "attack_rms": 0.6},  # should NOT override active guitar in bar 1
+        {"tick": 3840, "pitches": [69], "raw_dur": 240, "attack_rms": 1.2},  # bar 2 hook -> should be spliced
+        {"tick": 4320, "pitches": [71], "raw_dur": 240, "attack_rms": 1.2},  # bar 2 hook -> should be spliced
+        {"tick": 4800, "pitches": [72], "raw_dur": 240, "attack_rms": 1.2},  # bar 2 hook -> should be spliced
+        {"tick": 5280, "pitches": [74], "raw_dur": 240, "attack_rms": 1.2},  # bar 2 hook -> should be spliced
+    ]
+
+    merged = route_lead_dominance(
+        guitar_events,
+        hook_events,
+        beat_times=beat_times,
+    )
+    spliced = [e for e in merged if e.get("is_hook")]
+    assert len(spliced) == 4
+    assert [e["tick"] for e in spliced] == [3840, 4320, 4800, 5280]
+    # Bar 1 at tick 1920 must retain original guitar pitch [60], not hook [72]
+    bar1_first = next(e for e in merged if e["tick"] == 1920)
+    assert bar1_first["pitches"] == [60]
+
+
+def test_reduce_5lane_hard_ratio_and_medium_chords():
+    """Verify reduce_5lane_difficulties scales Hard to <= 80% of Expert onsets (when Expert > 150)
+    and preserves legal 2-note chords on Medium."""
+    resolved_events = []
+    # 30 measures * 8 eighth-notes = 240 Expert onsets (> 150), with chords on downbeats
+    for bar in range(2, 32):
+        b_tick = bar * 1920
+        for step in range(8):
+            t = b_tick + step * 240
+            if step in (0, 4):
+                lanes = [0, 2]  # legal 1-3 power chord
+            else:
+                lanes = [(step % 4)]
+            resolved_events.append(
+                {
+                    "tick": t,
+                    "lanes": lanes,
+                    "L": 60,
+                    "raw_dur": 120,
+                    "is_hopo": False,
+                    "is_banjo": False,
+                }
+            )
+
+    reduced, counts = reduce_5lane_difficulties(
+        resolved_events,
+        min_sustain_ticks=360,
+        sustain_gap_ticks=120,
+        tk=1,
+        ch=1,
+        medium_mode="quarter",
+    )
+    expert_onsets = len(resolved_events)
+    hard_onsets = counts["Hard"]["onsets"]
+    med_chords = counts["Medium"]["chords"]
+    easy_chords = counts["Easy"]["chords"]
+
+    assert expert_onsets == 240
+    assert hard_onsets <= int(round(expert_onsets * 0.80)), (
+        f"Expected Hard onsets <= 80% of Expert ({int(round(expert_onsets * 0.80))}), got {hard_onsets}"
+    )
+    assert med_chords > 0, "Expected Medium to preserve 2-note chords from Hard"
+    assert easy_chords == 0, "Expected Easy to have 0 chords"
+
+
+
 

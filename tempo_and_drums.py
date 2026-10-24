@@ -25,7 +25,7 @@ TICKS_PER_MEASURE = 1920  # 4 beats * 480 ticks
 GRID_16TH = 120           # 480 / 4
 
 TAP_GATE_TICKS = 60       # 32nd-note tap gem (safely between 30 and 120 ticks)
-FIRST_GEM_MIN_SEC = 2.50  # No playable gems before 2.50s (gamertag clearance rule)
+FIRST_GEM_MIN_SEC = 2.60  # No playable gems before 2.50s (+0.10s quantization margin for gamertag clearance rule)
 MIN_BPM = 40.0
 MAX_BPM = 300.0
 
@@ -347,8 +347,9 @@ def generate_overdrive_phrases(
     ch: int,
 ) -> tuple[list[NoteEvent], int]:
     """
-    Place a 1-measure (1920 ticks) Overdrive phrase (Pitch 116) once every 10 measures
-    on the most active measure in that window, avoiding the final 8 measures of the song.
+    Place 1- to 2-measure Overdrive phrases (Pitch 116) following classic Harmonix cadence:
+      - At most 1 phrase every 8 to 12 active measures (4 to 7 phrases total per song,
+        and strictly <= 8 phrases per track), avoiding the final 8 measures of the song.
     """
     total_measures = max_tick // TICKS_PER_MEASURE
     safe_limit_measure = max(0, total_measures - 8)
@@ -361,27 +362,59 @@ def generate_overdrive_phrases(
         if m < safe_limit_measure:
             measure_counts[m] = measure_counts.get(m, 0) + 1
 
+    active_measures = sorted(m for m, c in measure_counts.items() if c > 0)
+    if not active_measures:
+        return [], 0
+
+    n_active = len(active_measures)
+    if n_active <= 10:
+        target_phrases = 1
+    elif n_active < 32:
+        target_phrases = max(2, min(4, int(round(n_active / 9.0))))
+    else:
+        target_phrases = int(np.clip(round(n_active / 11.0), 4, 7))
+
+    windows = np.array_split(active_measures, target_phrases)
     od_events = []
-    for win_start in range(0, safe_limit_measure, 10):
-        win_end = min(win_start + 10, safe_limit_measure)
+    last_end_measure = -999
+
+    for win_idx, win in enumerate(windows):
+        if len(win) == 0:
+            continue
         best_m = None
         best_count = 0
-        for m in range(win_start, win_end):
-            c = measure_counts.get(m, 0)
+        for m in win:
+            m_int = int(m)
+            if m_int < last_end_measure + 6:
+                continue
+            c = measure_counts.get(m_int, 0)
             if c > best_count:
                 best_count = c
-                best_m = m
+                best_m = m_int
+
         if best_m is not None and best_count > 0:
+            next_win_first = (
+                int(windows[win_idx + 1][0])
+                if (win_idx + 1 < len(windows) and len(windows[win_idx + 1]) > 0)
+                else safe_limit_measure
+            )
+            use_two_bars = (
+                measure_counts.get(best_m + 1, 0) >= 2
+                and (best_m + 2) <= safe_limit_measure
+                and (best_m + 2) < next_win_first - 2
+            )
+            phrase_bars = 2 if use_two_bars else 1
             od_events.append(
                 NoteEvent(
                     t=best_m * TICKS_PER_MEASURE,
                     n=PITCH_OVERDRIVE,
-                    L=TICKS_PER_MEASURE,
+                    L=phrase_bars * TICKS_PER_MEASURE,
                     v=NOTE_VELOCITY,
                     tk=tk,
                     ch=ch,
                 )
             )
+            last_end_measure = best_m + phrase_bars
 
     return od_events, len(od_events)
 
@@ -640,9 +673,69 @@ def detect_multiband_drums(
             + len(crash_ticks)
             + len(tom_assignments)
         ),
+        "Kick_Ticks": [int(t) for t in filtered_kick_ticks],
         "Difficulties": diff_counts,
     }
     return drums_track, gem_counts
+
+
+def save_drums_to_grid_npz(
+    grid_out: str,
+    beat_times: np.ndarray,
+    beat_ticks: np.ndarray,
+    global_bpm: float,
+    drums_track: EventList,
+    gem_counts: dict,
+):
+    """Save Stage 2 detected drum note events and summary counts directly inside `<song>_beat_grid.npz`."""
+    import json
+
+    if not grid_out:
+        return
+    rows = []
+    for ev in drums_track:
+        if isinstance(ev, NoteEvent):
+            rows.append([int(ev.t), int(ev.n), int(ev.L), int(ev.v)])
+    drum_events_arr = np.array(rows, dtype=np.int64) if rows else np.zeros((0, 4), dtype=np.int64)
+    kick_ticks_arr = np.array(gem_counts.get("Kick_Ticks", []), dtype=np.int64)
+    counts_json = json.dumps(gem_counts)
+    os.makedirs(os.path.dirname(os.path.abspath(grid_out)), exist_ok=True)
+    np.savez(
+        grid_out,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        global_bpm=np.float64(global_bpm),
+        drum_events_arr=drum_events_arr,
+        drum_counts_json=np.array(counts_json),
+        kick_ticks=kick_ticks_arr,
+    )
+
+
+def load_cached_drums_from_npz(
+    grid_out: str,
+    tk: int = DRUMS_TRACK,
+    ch: int = DRUMS_CHANNEL,
+) -> tuple[EventList | None, dict | None]:
+    """Load cached Stage 2 drum NoteEvents and counts from `<song>_beat_grid.npz` in < 5 ms."""
+    import json
+
+    if not grid_out or not os.path.exists(grid_out):
+        return None, None
+    try:
+        data = np.load(grid_out, allow_pickle=False)
+        if "drum_events_arr" not in data or "drum_counts_json" not in data:
+            return None, None
+        arr = data["drum_events_arr"]
+        counts = json.loads(str(data["drum_counts_json"].item()))
+        beat_ticks = data["beat_ticks"]
+        max_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
+        evs = [
+            NoteEvent(t=int(r[0]), n=Pitch(int(r[1])), L=int(r[2]), v=int(r[3]), tk=tk, ch=ch)
+            for r in arr
+        ]
+        return EventList(evs, duration=max_tick), counts
+    except Exception:
+        return None, None
 
 
 # Backwards-compatible aliases
@@ -720,6 +813,7 @@ def main():
     drums_track, gem_counts = detect_multiband_drums(
         y, sr, beat_times, beat_ticks, mix_wav=args.mix_wav
     )
+    save_drums_to_grid_npz(args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, gem_counts)
     d_diff = gem_counts["Difficulties"]
 
     print(f"\n=== STAGE 2 DRUMS & TEMPO SUMMARY ({args.title}) ===", flush=True)

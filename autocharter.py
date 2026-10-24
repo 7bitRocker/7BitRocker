@@ -68,8 +68,64 @@ def discover_songs() -> list[dict]:
     return [songs_by_id[k] for k in sorted(songs_by_id.keys())]
 
 
-def ensure_stems_and_mix(song_entry: dict) -> tuple[str, str]:
-    """Ensure 44.1kHz stereo mix WAV and 6-stem Demucs separation exist for `song_entry`."""
+def fuse_hybrid_demucs_stems(ft_dir: str, s6_dir: str, out_dir: str):
+    """
+    Fuse `htdemucs_ft` (clean 4-stem drums, bass, vocals, other) with `htdemucs_6s`
+    (guitar, piano, other) using soft spectral magnitude ratio masks onto `htdemucs_ft`'s
+    `other.wav` stem so guitar + piano + other remain phase-coherent and free of 6-stem bleed.
+    """
+    import shutil
+    import numpy as np
+    import librosa
+    import soundfile as sf
+
+    os.makedirs(out_dir, exist_ok=True)
+    for clean_stem in ("drums.wav", "bass.wav", "vocals.wav"):
+        src_p = os.path.join(ft_dir, clean_stem)
+        dst_p = os.path.join(out_dir, clean_stem)
+        if os.path.exists(src_p) and os.path.abspath(src_p) != os.path.abspath(dst_p):
+            shutil.copy2(src_p, dst_p)
+
+    ft_other_p = os.path.join(ft_dir, "other.wav")
+    s6_guitar_p = os.path.join(s6_dir, "guitar.wav")
+    s6_piano_p = os.path.join(s6_dir, "piano.wav")
+    s6_other_p = os.path.join(s6_dir, "other.wav")
+
+    if not (os.path.exists(ft_other_p) and os.path.exists(s6_guitar_p) and os.path.exists(s6_piano_p) and os.path.exists(s6_other_p)):
+        return
+
+    y_ft_o, sr = sf.read(ft_other_p, always_2d=True, dtype="float32")
+    y_6g, _ = sf.read(s6_guitar_p, always_2d=True, dtype="float32")
+    y_6p, _ = sf.read(s6_piano_p, always_2d=True, dtype="float32")
+    y_6o, _ = sf.read(s6_other_p, always_2d=True, dtype="float32")
+
+    min_len = min(len(y_ft_o), len(y_6g), len(y_6p), len(y_6o))
+    n_ch = y_ft_o.shape[1]
+    out_g = np.zeros((min_len, n_ch), dtype=np.float32)
+    out_p = np.zeros((min_len, n_ch), dtype=np.float32)
+    out_o = np.zeros((min_len, n_ch), dtype=np.float32)
+
+    for c in range(n_ch):
+        S_ft = librosa.stft(y_ft_o[:min_len, c], n_fft=2048, hop_length=512)
+        M_g = np.abs(librosa.stft(y_6g[:min_len, c], n_fft=2048, hop_length=512))
+        M_p = np.abs(librosa.stft(y_6p[:min_len, c], n_fft=2048, hop_length=512))
+        M_o = np.abs(librosa.stft(y_6o[:min_len, c], n_fft=2048, hop_length=512))
+        denom = M_g + M_p + M_o + 1e-8
+        out_g[:, c] = librosa.istft((M_g / denom) * S_ft, hop_length=512, length=min_len)
+        out_p[:, c] = librosa.istft((M_p / denom) * S_ft, hop_length=512, length=min_len)
+        out_o[:, c] = librosa.istft((M_o / denom) * S_ft, hop_length=512, length=min_len)
+
+    sf.write(os.path.join(out_dir, "guitar.wav"), out_g, sr)
+    sf.write(os.path.join(out_dir, "piano.wav"), out_p, sr)
+    sf.write(os.path.join(out_dir, "other.wav"), out_o, sr)
+
+
+def ensure_stems_and_mix(
+    song_entry: dict,
+    stem_mode: str = "hybrid",
+    reseparate: bool = False,
+) -> tuple[str, str]:
+    """Ensure 44.1kHz stereo mix WAV and Demucs stem separation (`hybrid` or `6s`) exist for `song_entry`."""
     song_id = song_entry["id"]
     stem_dir = song_entry["stem_dir"]
     meta = KNOWN_METADATA.get(song_id, {})
@@ -84,15 +140,47 @@ def ensure_stems_and_mix(song_entry: dict) -> tuple[str, str]:
                 check=True,
             )
 
-    if not os.path.exists(os.path.join(stem_dir, "drums.wav")):
+    mode_file = os.path.join(stem_dir, ".stem_mode")
+    prev_mode = None
+    if os.path.exists(mode_file):
+        try:
+            with open(mode_file, "r", encoding="utf-8") as f:
+                prev_mode = f.read().strip()
+        except Exception:
+            prev_mode = None
+
+    mode_changed = (prev_mode is not None) and (prev_mode != stem_mode)
+
+    if reseparate or mode_changed or not os.path.exists(os.path.join(stem_dir, "drums.wav")):
         src_audio = song_entry.get("audio_path") or mix_wav
         if not src_audio or not os.path.exists(src_audio):
             raise FileNotFoundError(f"Cannot find audio source or separated stems for '{song_id}'.")
-        print(f"Running Demucs 6-stem separation (-n htdemucs_6s -j 8) on '{src_audio}'...", flush=True)
-        subprocess.run(
-            [DEMUCS_EXE, "-n", "htdemucs_6s", "-j", "8", "-o", DEMUCS_OUT_ROOT, src_audio],
-            check=True,
-        )
+        if stem_mode == "hybrid":
+            print(f"Running Hybrid Demucs separation (htdemucs_ft + htdemucs_6s spectral mask) on '{src_audio}'...", flush=True)
+            subprocess.run(
+                [DEMUCS_EXE, "-n", "htdemucs_ft", "-j", "8", "-o", DEMUCS_OUT_ROOT, src_audio],
+                check=True,
+            )
+            subprocess.run(
+                [DEMUCS_EXE, "-n", "htdemucs_6s", "-j", "8", "-o", DEMUCS_OUT_ROOT, src_audio],
+                check=True,
+            )
+            src_base = os.path.splitext(os.path.basename(src_audio))[0]
+            ft_dir = os.path.join(DEMUCS_OUT_ROOT, "htdemucs_ft", src_base)
+            s6_dir = os.path.join(DEMUCS_OUT_ROOT, "htdemucs_6s", src_base)
+            fuse_hybrid_demucs_stems(ft_dir, s6_dir, stem_dir)
+        else:
+            print(f"Running Demucs 6-stem separation (-n htdemucs_6s -j 8) on '{src_audio}'...", flush=True)
+            subprocess.run(
+                [DEMUCS_EXE, "-n", "htdemucs_6s", "-j", "8", "-o", DEMUCS_OUT_ROOT, src_audio],
+                check=True,
+            )
+        os.makedirs(stem_dir, exist_ok=True)
+        with open(mode_file, "w", encoding="utf-8") as f:
+            f.write(stem_mode)
+    elif not os.path.exists(mode_file) and os.path.exists(stem_dir):
+        with open(mode_file, "w", encoding="utf-8") as f:
+            f.write(stem_mode)
 
     return stem_dir, mix_wav
 
@@ -105,10 +193,21 @@ def run_pipeline_for_song(
     tag: str = "",
     keep_versions: bool = True,
     intensity: str = "standard",
+    stem_mode: str = "hybrid",
+    reseparate: bool = False,
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
     song_id = song_entry["id"]
-    stem_dir, mix_wav = ensure_stems_and_mix(song_entry)
+    mode_file_check = os.path.join(song_entry["stem_dir"], ".stem_mode")
+    mode_switched = False
+    if os.path.exists(mode_file_check):
+        try:
+            with open(mode_file_check, "r", encoding="utf-8") as f:
+                if f.read().strip() != stem_mode:
+                    mode_switched = True
+        except Exception:
+            pass
+    stem_dir, mix_wav = ensure_stems_and_mix(song_entry, stem_mode=stem_mode, reseparate=reseparate)
     meta = KNOWN_METADATA.get(song_id, {})
 
     grid_npz = meta.get("grid_npz", os.path.join(ROOT_DIR, f"{song_id}_beat_grid.npz"))
@@ -136,7 +235,7 @@ def run_pipeline_for_song(
     os.makedirs(out_dir, exist_ok=True)
     midi_out = os.path.join(out_dir, "notes.mid")
 
-    if not os.path.exists(grid_npz):
+    if reseparate or mode_switched or not os.path.exists(grid_npz):
         print(f"\n--- Stage 2: Extracting Beat Grid for '{song_id}' ---", flush=True)
         subprocess.run(
             [
@@ -199,26 +298,21 @@ def run_pipeline_for_song(
     import json
     gem_counts = {}
 
-    # Try to parse gem counts from stage 3 output
-    # Look for "PART GUITAR ... Expert (96-100): 123 gems"
-    for line in res3.stdout.split("\n"):
-        if "PART GUITAR" in line:
-            if "Expert" in line:
-                m = re.search(r"Expert.*?(\d+)\s+gems", line)
-                if m:
-                    gem_counts["Expert"] = int(m.group(1))
-            if "Hard" in line:
-                m = re.search(r"Hard.*?(\d+)\s+gems", line)
-                if m:
-                    gem_counts["Hard"] = int(m.group(1))
-            if "Medium" in line:
-                m = re.search(r"Medium.*?(\d+)\s+gems", line)
-                if m:
-                    gem_counts["Medium"] = int(m.group(1))
-            if "Easy" in line:
-                m = re.search(r"Easy.*?(\d+)\s+gems", line)
-                if m:
-                    gem_counts["Easy"] = int(m.group(1))
+    # Parse multiline PART GUITAR block from stage 3 output
+    in_guitar_block = False
+    for raw_line in res3.stdout.splitlines():
+        line = raw_line.strip()
+        if line.startswith("PART GUITAR"):
+            in_guitar_block = True
+            continue
+        elif line.startswith("PART ") or line.startswith("Transcribing ") or line.startswith("Loaded cached") or line.startswith("Wrote "):
+            in_guitar_block = False
+        if in_guitar_block:
+            for diff_key in ("Expert", "Hard", "Medium", "Easy"):
+                if diff_key in line:
+                    m = re.search(rf"{diff_key}.*?(\d+)\s+gems", line)
+                    if m:
+                        gem_counts[diff_key] = int(m.group(1))
 
     print(f"\n--- Stage 4: Packaging Clone Hero / YARG Folder for '{song_id}' ---", flush=True)
 
@@ -285,7 +379,7 @@ def run_pipeline_for_song(
 def interactive_menu():
     """Interactive terminal wizard for selecting Song, Genre preset, and Instruments."""
     print("=" * 68)
-    print("  AUTOCHARTER — INTERACTIVE GENRE & INSTRUMENT MENU")
+    print("  AUTOCHARTER -- INTERACTIVE GENRE & INSTRUMENT MENU")
     print("=" * 68)
 
     songs = discover_songs()
@@ -411,6 +505,17 @@ def parse_args():
         choices=["chill", "standard", "technical"],
         help="Auto-calibrating onset density profile (chill, standard, technical)",
     )
+    parser.add_argument(
+        "--stem-mode",
+        default="hybrid",
+        choices=["hybrid", "6s"],
+        help="Stem separation mode ('hybrid' fuses htdemucs_ft + htdemucs_6s; '6s' uses htdemucs_6s)",
+    )
+    parser.add_argument(
+        "--reseparate",
+        action="store_true",
+        help="Force fresh stem separation even if separated stems already exist",
+    )
     return parser.parse_args()
 
 
@@ -419,7 +524,7 @@ def main():
     if args.batch_all:
         songs = discover_songs()
         for s in songs:
-            stem_dir, _ = ensure_stems_and_mix(s)
+            stem_dir, _ = ensure_stems_and_mix(s, stem_mode=args.stem_mode, reseparate=args.reseparate)
             stem_info = inspect_stem_activity(stem_dir)
             g_key = auto_detect_genre(stem_dir, stem_info) if args.genre == "auto" else args.genre
             insts = [x.strip().lower() for x in args.instruments.split(",") if x.strip()]
@@ -430,6 +535,8 @@ def main():
                 auto_skip_empty=not args.no_auto_skip_empty,
                 tag=args.tag,
                 intensity=args.intensity,
+                stem_mode=args.stem_mode,
+                reseparate=args.reseparate,
             )
         return
 
@@ -438,7 +545,7 @@ def main():
         match = next((s for s in songs if args.song.lower() in s["id"].lower()), None)
         if not match:
             raise ValueError(f"Song '{args.song}' not found. Available: {[s['id'] for s in songs]}")
-        stem_dir, _ = ensure_stems_and_mix(match)
+        stem_dir, _ = ensure_stems_and_mix(match, stem_mode=args.stem_mode, reseparate=args.reseparate)
         stem_info = inspect_stem_activity(stem_dir)
         g_key = auto_detect_genre(stem_dir, stem_info) if args.genre == "auto" else args.genre
         insts = [x.strip().lower() for x in args.instruments.split(",") if x.strip()]
@@ -449,6 +556,8 @@ def main():
             auto_skip_empty=not args.no_auto_skip_empty,
             tag=args.tag,
             intensity=args.intensity,
+            stem_mode=args.stem_mode,
+            reseparate=args.reseparate,
         )
         return
 
