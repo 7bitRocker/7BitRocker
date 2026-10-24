@@ -124,44 +124,23 @@ def reduce_5lane_difficulties(
     filtered_hard_candidates = []
     for m in sorted(by_measure.keys()):
         m_events = by_measure[m]
-        if len(m_events) >= 6:
+        if len(m_events) >= 7:
             for idx_m, mev in enumerate(m_events):
                 offset = mev["tick"] % TICKS_PER_MEASURE
-                if offset in (720, 1680) or idx_m in (3, 7):
+                if offset == 1680 or idx_m == 7:
                     if len(mev["lanes"]) == 1 or offset == 1680:
                         continue
                 filtered_hard_candidates.append(mev)
         else:
             filtered_hard_candidates.extend(m_events)
 
-    # Actively target 75-80% of Expert onsets (strictly <= 82% whenever Expert has > 150 onsets)
-    if len(resolved_events) > 20:
-        target_hard_max = int(round(len(resolved_events) * 0.78))
-        if len(resolved_events) > 150:
-            target_hard_max = min(target_hard_max, int(len(resolved_events) * 0.80))
-        if len(filtered_hard_candidates) > target_hard_max:
-            n_drop = len(filtered_hard_candidates) - target_hard_max
-            # Prioritize dropping: (1) off-beat single 8th notes, (2) weak-beat single quarter notes,
-            # (3) other non-downbeat single notes, (4) any non-downbeat note
-            tier1 = [idx for idx, e in enumerate(filtered_hard_candidates) if len(e["lanes"]) == 1 and (e["tick"] % GRID_4TH != 0)]
-            tier2 = [idx for idx, e in enumerate(filtered_hard_candidates) if len(e["lanes"]) == 1 and (e["tick"] % GRID_4TH == 0) and (e["tick"] % GRID_HALF != 0)]
-            tier3 = [idx for idx, e in enumerate(filtered_hard_candidates) if len(e["lanes"]) == 1 and (e["tick"] % TICKS_PER_MEASURE != 0) and idx not in set(tier1 + tier2)]
-            tier4 = [idx for idx, e in enumerate(filtered_hard_candidates) if (e["tick"] % TICKS_PER_MEASURE != 0) and idx not in set(tier1 + tier2 + tier3)]
-
-            drop_indices = set()
-            for pool in (tier1, tier2, tier3, tier4):
-                rem = n_drop - len(drop_indices)
-                if rem <= 0 or not pool:
-                    continue
-                if len(pool) <= rem:
-                    drop_indices.update(pool)
-                else:
-                    pick_pos = np.round(np.linspace(0, len(pool) - 1, rem)).astype(int)
-                    for p_idx in pick_pos:
-                        drop_indices.add(pool[int(p_idx)])
-            filtered_hard_candidates = [
-                e for idx, e in enumerate(filtered_hard_candidates) if idx not in drop_indices
-            ]
+    # Ensure Hard strictly has fewer onsets than Expert when Expert has > 2 notes
+    if len(resolved_events) > 2 and len(filtered_hard_candidates) >= len(resolved_events):
+        drop_idx = next(
+            (idx for idx in range(len(filtered_hard_candidates) - 1, -1, -1) if filtered_hard_candidates[idx]["tick"] % GRID_4TH != 0),
+            len(filtered_hard_candidates) - 1,
+        )
+        filtered_hard_candidates.pop(drop_idx)
 
     hard_candidates = filtered_hard_candidates
 
@@ -230,9 +209,9 @@ def reduce_5lane_difficulties(
         prev_hard_lanes = lanes
 
     # ------------------------------------------
-    # 2. MEDIUM (MIDI 72-76, Genre-Aware Rhythm Skeleton, GRYB + 1 isolated Orange)
+    # 2. MEDIUM (MIDI 72-76, Quarter-Note Backbone + up to 3 Signature 8th-Note Riff Hooks/Bar, GRYB + 1 isolated Orange)
     # ------------------------------------------
-    MED_SUSTAIN_GAP = 480 if medium_mode == "quarter" else 240
+    MED_SUSTAIN_GAP = 240
     prev_med_single_lane = None
     prev_med_t = -999999
 
@@ -247,27 +226,32 @@ def reduce_5lane_difficulties(
         meas_idx = t // TICKS_PER_MEASURE
 
         is_quarter_slot = (t % GRID_4TH == 0 and t > last_med_tick_filter) or (t - last_med_tick_filter >= GRID_4TH)
-        # In "folk_balanced" mode on PART GUITAR (tk==1), allow at most 2 off-beat 8th-note banjo pickups per measure
-        is_folk_banjo_pickup = (
-            medium_mode == "folk_balanced"
-            and tk == 1
-            and ev.get("is_banjo", False)
-            and len(orig_lanes) == 1
+
+        # Allow up to 3 off-beat 8th-note riff/melody hits per measure across all genres
+        is_riff_or_hook_8th = False
+        if (
+            not is_quarter_slot
             and (t % GRID_8TH == 0)
             and (t - last_med_tick_filter >= GRID_8TH)
-            and eighths_in_measure.get(meas_idx, 0) < 2
-        )
-
-        # Preserve prominent syncopated 8th-note upbeats (and off-beat chords) when followed by >= quarter-note rest
-        is_syncopated_8th = False
-        if not is_quarter_slot and (t % GRID_8TH == 0) and (t - last_med_tick_filter >= GRID_8TH):
+            and eighths_in_measure.get(meas_idx, 0) < 3
+        ):
             dt_next = resolved_events[i + 1]["tick"] - t if i + 1 < len(resolved_events) else 9999
-            if dt_next >= GRID_4TH or (len(orig_lanes) > 1 and (t - last_med_chord_tick) >= GRID_4TH):
-                is_syncopated_8th = True
+            has_riff_priority = (
+                (ev.get("riff_cluster_id") is not None)
+                or bool(ev.get("is_hopo", False))
+                or bool(ev.get("is_banjo", False))
+                or bool(ev.get("is_hook", False))
+                or (dt_next >= GRID_4TH)
+                or (len(orig_lanes) == 1)
+            )
+            if has_riff_priority:
+                is_riff_or_hook_8th = True
 
-        if is_quarter_slot or is_folk_banjo_pickup or is_syncopated_8th:
-            if is_folk_banjo_pickup and not is_quarter_slot:
+        if is_quarter_slot or is_riff_or_hook_8th:
+            if is_riff_or_hook_8th and not is_quarter_slot:
                 eighths_in_measure[meas_idx] = eighths_in_measure.get(meas_idx, 0) + 1
+                if len(orig_lanes) > 1 and dt_next < GRID_4TH:
+                    orig_lanes = [orig_lanes[0]]
 
             if len(orig_lanes) > 2:
                 orig_lanes = [orig_lanes[0], orig_lanes[-1]]
@@ -292,25 +276,13 @@ def reduce_5lane_difficulties(
             last_med_tick_filter = t
 
     med_candidates = filtered_med_candidates
-    if len(hard_candidates) > 20 and len(med_candidates) > int(round(len(hard_candidates) * 0.85)):
-        target_med_max = int(round(len(hard_candidates) * 0.85))
-        n_drop_med = len(med_candidates) - target_med_max
-        pool_med = [
-            idx for idx, e in enumerate(med_candidates)
-            if len(e["orig_lanes"]) == 1 and e["tick"] % GRID_HALF != 0
-        ]
-        if len(pool_med) < n_drop_med:
-            pool_med = [
-                idx for idx, e in enumerate(med_candidates)
-                if len(e["orig_lanes"]) == 1 and e["tick"] % TICKS_PER_MEASURE != 0
-            ]
-        if pool_med and n_drop_med > 0:
-            if len(pool_med) <= n_drop_med:
-                drop_med = set(pool_med)
-            else:
-                pick_pos = np.round(np.linspace(0, len(pool_med) - 1, n_drop_med)).astype(int)
-                drop_med = set(pool_med[int(p)] for p in pick_pos)
-            med_candidates = [e for idx, e in enumerate(med_candidates) if idx not in drop_med]
+    if len(hard_candidates) > 2 and len(med_candidates) >= len(hard_candidates):
+        n_excess = (len(med_candidates) - len(hard_candidates)) + 1
+        offbeat_indices = [idx for idx, e in enumerate(med_candidates) if e["tick"] % GRID_4TH != 0]
+        if len(offbeat_indices) < n_excess:
+            offbeat_indices = [idx for idx, e in enumerate(med_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
+        drop_set = set(offbeat_indices[-n_excess:]) if offbeat_indices else {len(med_candidates) - 1}
+        med_candidates = [e for idx, e in enumerate(med_candidates) if idx not in drop_set]
     
     # Re-find orange
     isolated_orange_idx = None
@@ -397,13 +369,30 @@ def reduce_5lane_difficulties(
             counts["Medium"]["sustains"] += 1
 
     # ------------------------------------------
-    # 3. EASY (MIDI 60-64, Half-note skeleton on 3 lanes GRY: 60-62, no chords)
+    # 3. EASY (MIDI 60-64, Half-note backbone + up to 1 prominent Quarter-Note per dense measure on GRY: 60-62, no chords)
     # ------------------------------------------
+    exp_per_measure = {}
+    for ev in resolved_events:
+        m_idx = ev["tick"] // TICKS_PER_MEASURE
+        exp_per_measure[m_idx] = exp_per_measure.get(m_idx, 0) + 1
+
     easy_candidates = []
     last_easy_tick = -999999
+    easy_quarters_in_measure = {}
     for ev in resolved_events:
         t = ev["tick"]
-        if (t % GRID_HALF == 0 and t > last_easy_tick) or (t - last_easy_tick >= GRID_HALF):
+        m_idx = t // TICKS_PER_MEASURE
+        is_half_slot = (t % GRID_HALF == 0 and t > last_easy_tick) or (t - last_easy_tick >= GRID_HALF)
+        is_extra_quarter = (
+            not is_half_slot
+            and exp_per_measure.get(m_idx, 0) >= 4
+            and (t % GRID_4TH == 0)
+            and (t - last_easy_tick >= GRID_4TH)
+            and easy_quarters_in_measure.get(m_idx, 0) < 1
+        )
+        if is_half_slot or is_extra_quarter:
+            if is_extra_quarter and not is_half_slot:
+                easy_quarters_in_measure[m_idx] = easy_quarters_in_measure.get(m_idx, 0) + 1
             lowest_lane = min(ev["lanes"])
             easy_lane = min(lowest_lane, 2)
             easy_candidates.append(
@@ -415,18 +404,15 @@ def reduce_5lane_difficulties(
             )
             last_easy_tick = t
 
-    EASY_SUSTAIN_GAP = 480
+    EASY_SUSTAIN_GAP = 240
 
-    if len(med_candidates) > 10 and len(easy_candidates) > int(round(len(med_candidates) * 0.80)):
-        target_easy_max = int(round(len(med_candidates) * 0.80))
-        n_drop_easy = len(easy_candidates) - target_easy_max
-        pool_easy = [idx for idx, e in enumerate(easy_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
-        if len(pool_easy) < n_drop_easy:
-            pool_easy = list(range(len(easy_candidates)))
-        if pool_easy and n_drop_easy > 0:
-            pick_pos = np.round(np.linspace(0, len(pool_easy) - 1, n_drop_easy)).astype(int)
-            drop_easy = set(pool_easy[int(p)] for p in pick_pos)
-            easy_candidates = [e for idx, e in enumerate(easy_candidates) if idx not in drop_easy]
+    if len(med_candidates) > 2 and len(easy_candidates) >= len(med_candidates):
+        n_excess = (len(easy_candidates) - len(med_candidates)) + 1
+        q_indices = [idx for idx, e in enumerate(easy_candidates) if e["tick"] % GRID_HALF != 0]
+        if len(q_indices) < n_excess:
+            q_indices = [idx for idx, e in enumerate(easy_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
+        drop_set = set(q_indices[-n_excess:]) if q_indices else {len(easy_candidates) - 1}
+        easy_candidates = [e for idx, e in enumerate(easy_candidates) if idx not in drop_set]
 
     for i, eev in enumerate(easy_candidates):
         t = eev["tick"]
@@ -526,7 +512,7 @@ def reduce_keys_difficulties(
             )
             last_hard_tick = t
 
-    # In any measure with >= 6 eighth notes, drop the 4th and 8th eighth-notes
+    # In any measure with >= 7 eighth notes, drop the final 8th-note pickup (offset 1680)
     if hard_raw:
         by_measure = {}
         for hev in hard_raw:
@@ -536,10 +522,10 @@ def reduce_keys_difficulties(
         hard_candidates = []
         for m in sorted(by_measure.keys()):
             m_events = by_measure[m]
-            if len(m_events) >= 6:
+            if len(m_events) >= 7:
                 for idx_m, mev in enumerate(m_events):
                     offset = mev["tick"] % TICKS_PER_MEASURE
-                    if offset in (720, 1680) or idx_m in (3, 7):
+                    if offset == 1680 or idx_m == 7:
                         continue
                     hard_candidates.append(mev)
             else:
@@ -547,30 +533,12 @@ def reduce_keys_difficulties(
     else:
         hard_candidates = hard_raw
 
-    # Actively target 75-80% of Expert onsets on Hard Keys (strictly <= 82% whenever Expert has > 150 onsets)
-    if len(resolved_events) > 20:
-        target_hard_max = int(round(len(resolved_events) * 0.78))
-        if len(resolved_events) > 150:
-            target_hard_max = min(target_hard_max, int(len(resolved_events) * 0.80))
-        if len(hard_candidates) > target_hard_max:
-            n_drop = len(hard_candidates) - target_hard_max
-            tier1 = [idx for idx, e in enumerate(hard_candidates) if e["tick"] % GRID_4TH != 0]
-            tier2 = [idx for idx, e in enumerate(hard_candidates) if (e["tick"] % GRID_4TH == 0) and (e["tick"] % GRID_HALF != 0)]
-            tier3 = [idx for idx, e in enumerate(hard_candidates) if (e["tick"] % TICKS_PER_MEASURE != 0) and idx not in set(tier1 + tier2)]
-            drop_indices = set()
-            for pool in (tier1, tier2, tier3):
-                rem = n_drop - len(drop_indices)
-                if rem <= 0 or not pool:
-                    continue
-                if len(pool) <= rem:
-                    drop_indices.update(pool)
-                else:
-                    pick_pos = np.round(np.linspace(0, len(pool) - 1, rem)).astype(int)
-                    for p_idx in pick_pos:
-                        drop_indices.add(pool[int(p_idx)])
-            hard_candidates = [
-                e for idx, e in enumerate(hard_candidates) if idx not in drop_indices
-            ]
+    if len(resolved_events) > 2 and len(hard_candidates) >= len(resolved_events):
+        drop_idx = next(
+            (idx for idx in range(len(hard_candidates) - 1, -1, -1) if hard_candidates[idx]["tick"] % GRID_4TH != 0),
+            len(hard_candidates) - 1,
+        )
+        hard_candidates.pop(drop_idx)
 
     prev_hard_t = -999999
     prev_hard_lanes = []
@@ -620,13 +588,25 @@ def reduce_keys_difficulties(
         prev_hard_lanes = lanes
 
     # ------------------------------------------
-    # 2. MEDIUM KEYS (MIDI 72-76, Quarter-note skeleton across all 5 Expert lanes)
+    # 2. MEDIUM KEYS (MIDI 72-76, Quarter-note skeleton + up to 3 off-beat 8th melody hits/bar across all 5 Expert lanes)
     # ------------------------------------------
     med_candidates = []
     last_med_tick = -999999
+    eighths_in_measure = {}
     for ev in resolved_events:
         t = ev["tick"]
-        if (t % GRID_4TH == 0 and t > last_med_tick) or (t - last_med_tick >= GRID_4TH):
+        m_idx = t // TICKS_PER_MEASURE
+        is_q = (t % GRID_4TH == 0 and t > last_med_tick) or (t - last_med_tick >= GRID_4TH)
+        is_e = (
+            not is_q
+            and (t % GRID_8TH == 0)
+            and (t - last_med_tick >= GRID_8TH)
+            and len(ev["lanes"]) == 1
+            and eighths_in_measure.get(m_idx, 0) < 3
+        )
+        if is_q or is_e:
+            if is_e and not is_q:
+                eighths_in_measure[m_idx] = eighths_in_measure.get(m_idx, 0) + 1
             lanes = sorted(set(clamp_to_expert_lanes(l) for l in ev["lanes"]))
             # Reduce all 3-note chords to 2-note chords
             if len(lanes) >= 3:
@@ -640,19 +620,13 @@ def reduce_keys_difficulties(
             )
             last_med_tick = t
 
-    if len(hard_candidates) > 20 and len(med_candidates) > int(round(len(hard_candidates) * 0.85)):
-        target_med_max = int(round(len(hard_candidates) * 0.85))
-        n_drop_med = len(med_candidates) - target_med_max
-        pool_med = [idx for idx, e in enumerate(med_candidates) if e["tick"] % GRID_HALF != 0]
-        if not pool_med:
-            pool_med = [idx for idx, e in enumerate(med_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
-        if pool_med and n_drop_med > 0:
-            if len(pool_med) <= n_drop_med:
-                drop_med = set(pool_med)
-            else:
-                pick_pos = np.round(np.linspace(0, len(pool_med) - 1, n_drop_med)).astype(int)
-                drop_med = set(pool_med[int(p)] for p in pick_pos)
-            med_candidates = [e for idx, e in enumerate(med_candidates) if idx not in drop_med]
+    if len(hard_candidates) > 2 and len(med_candidates) >= len(hard_candidates):
+        n_excess = (len(med_candidates) - len(hard_candidates)) + 1
+        off_idx = [idx for idx, e in enumerate(med_candidates) if e["tick"] % GRID_4TH != 0]
+        if len(off_idx) < n_excess:
+            off_idx = [idx for idx, e in enumerate(med_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
+        drop_set = set(off_idx[-n_excess:]) if off_idx else {len(med_candidates) - 1}
+        med_candidates = [e for idx, e in enumerate(med_candidates) if idx not in drop_set]
 
     MED_SUSTAIN_GAP = 480
     prev_med_t = -999999
@@ -709,13 +683,30 @@ def reduce_keys_difficulties(
         prev_med_lanes = lanes
 
     # ------------------------------------------
-    # 3. EASY KEYS (MIDI 60-64, Half-note skeleton across all 5 Expert lanes, no chords)
+    # 3. EASY KEYS (MIDI 60-64, Half-note skeleton + up to 1 Quarter-Note in dense measures across all 5 Expert lanes, no chords)
     # ------------------------------------------
+    exp_per_measure = {}
+    for ev in resolved_events:
+        m_idx = ev["tick"] // TICKS_PER_MEASURE
+        exp_per_measure[m_idx] = exp_per_measure.get(m_idx, 0) + 1
+
     easy_candidates = []
     last_easy_tick = -999999
+    easy_q_in_measure = {}
     for ev in resolved_events:
         t = ev["tick"]
-        if (t % GRID_HALF == 0 and t > last_easy_tick) or (t - last_easy_tick >= GRID_HALF):
+        m_idx = t // TICKS_PER_MEASURE
+        is_half = (t % GRID_HALF == 0 and t > last_easy_tick) or (t - last_easy_tick >= GRID_HALF)
+        is_extra_q = (
+            not is_half
+            and exp_per_measure.get(m_idx, 0) >= 4
+            and (t % GRID_4TH == 0)
+            and (t - last_easy_tick >= GRID_4TH)
+            and easy_q_in_measure.get(m_idx, 0) < 1
+        )
+        if is_half or is_extra_q:
+            if is_extra_q and not is_half:
+                easy_q_in_measure[m_idx] = easy_q_in_measure.get(m_idx, 0) + 1
             # Collapse chords to single note wrapped across the 5 lanes used in Expert
             top_lane = clamp_to_expert_lanes(max(ev["lanes"]))
             easy_candidates.append(
@@ -727,18 +718,15 @@ def reduce_keys_difficulties(
             )
             last_easy_tick = t
 
-    EASY_SUSTAIN_GAP = 480
+    EASY_SUSTAIN_GAP = 240
 
-    if len(med_candidates) > 10 and len(easy_candidates) > int(round(len(med_candidates) * 0.80)):
-        target_easy_max = int(round(len(med_candidates) * 0.80))
-        n_drop_easy = len(easy_candidates) - target_easy_max
-        pool_easy = [idx for idx, e in enumerate(easy_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
-        if len(pool_easy) < n_drop_easy:
-            pool_easy = list(range(len(easy_candidates)))
-        if pool_easy and n_drop_easy > 0:
-            pick_pos = np.round(np.linspace(0, len(pool_easy) - 1, n_drop_easy)).astype(int)
-            drop_easy = set(pool_easy[int(p)] for p in pick_pos)
-            easy_candidates = [e for idx, e in enumerate(easy_candidates) if idx not in drop_easy]
+    if len(med_candidates) > 2 and len(easy_candidates) >= len(med_candidates):
+        n_excess = (len(easy_candidates) - len(med_candidates)) + 1
+        q_idx = [idx for idx, e in enumerate(easy_candidates) if e["tick"] % GRID_HALF != 0]
+        if len(q_idx) < n_excess:
+            q_idx = [idx for idx, e in enumerate(easy_candidates) if e["tick"] % TICKS_PER_MEASURE != 0]
+        drop_set = set(q_idx[-n_excess:]) if q_idx else {len(easy_candidates) - 1}
+        easy_candidates = [e for idx, e in enumerate(easy_candidates) if idx not in drop_set]
 
     for i, eev in enumerate(easy_candidates):
         t = eev["tick"]
@@ -844,15 +832,30 @@ def reduce_drum_difficulties(
             last_hard_t = t
 
     # ------------------------------------------
-    # 2. MEDIUM DRUMS (MIDI 72-76, Quarter-note skeleton, limited Kick+Hand pairing)
+    # 2. MEDIUM DRUMS (MIDI 72-76, Quarter-note skeleton + up to 2 eighth-note hand hits/bar, <= 2 limbs)
     # ------------------------------------------
     last_med_t = -999999
+    med_eighths_per_bar = {}
     for t in sorted_ticks:
-        if (t % GRID_4TH == 0 and t > last_med_t) or (t - last_med_t >= GRID_4TH):
-            lanes = sorted(by_tick[t])
-            has_kick = 0 in lanes
-            hand_lanes = [l for l in lanes if l > 0]
-            
+        m_idx = t // TICKS_PER_MEASURE
+        lanes = sorted(by_tick[t])
+        has_kick = 0 in lanes
+        hand_lanes = [l for l in lanes if l > 0]
+
+        is_quarter = (t % GRID_4TH == 0 and t > last_med_t) or (t - last_med_t >= GRID_4TH)
+        is_extra_8th = (
+            not is_quarter
+            and (t % GRID_8TH == 0)
+            and (t - last_med_t >= GRID_8TH)
+            and bool(hand_lanes)
+            and med_eighths_per_bar.get(m_idx, 0) < 2
+        )
+
+        if is_quarter or is_extra_8th:
+            if is_extra_8th and not is_quarter:
+                med_eighths_per_bar[m_idx] = med_eighths_per_bar.get(m_idx, 0) + 1
+                has_kick = False  # No kicks on off-beat 8th notes on Medium
+
             # Veto 3-limb hits
             if has_kick and len(hand_lanes) >= 2:
                 has_kick = False
@@ -888,15 +891,23 @@ def reduce_drum_difficulties(
             last_med_t = t
 
     # ------------------------------------------
-    # 3. EASY DRUMS (MIDI 60-64, Half-note skeleton on GRY 60-62, NO chords & NO kick+gem pairing)
+    # 3. EASY DRUMS (MIDI 60-64, Half-note skeleton + Beat 2/4 Snare backbeats on GRY 60-62, 1 limb, 0 chords)
     # ------------------------------------------
     last_easy_t = -999999
     for t in sorted_ticks:
-        if (t % GRID_HALF == 0 and t > last_easy_t) or (t - last_easy_t >= GRID_HALF):
-            lanes = sorted(by_tick[t])
-            
-            # Never pair any gem with a Kick
-            if 0 in lanes:
+        lanes = sorted(by_tick[t])
+        is_half = (t % GRID_HALF == 0 and t > last_easy_t) or (t - last_easy_t >= GRID_HALF)
+        is_snare_backbeat = (
+            not is_half
+            and (t % GRID_4TH == 0)
+            and (t - last_easy_t >= GRID_4TH)
+            and (1 in lanes)
+        )
+        if is_half or is_snare_backbeat:
+            # Never pair any gem with a Kick (strictly 1 limb at a time, 0 chords)
+            if is_snare_backbeat:
+                chosen_lane = 1  # Snare backbeat (Red, 61)
+            elif 0 in lanes:
                 if len(lanes) > 1 and 1 in lanes:
                     chosen_lane = 1
                 elif len(lanes) > 1:

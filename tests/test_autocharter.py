@@ -386,8 +386,9 @@ def test_symbolic_route_lead_dominance():
 
 
 def test_reduce_5lane_hard_ratio_and_medium_chords():
-    """Verify reduce_5lane_difficulties scales Hard to <= 80% of Expert onsets (when Expert > 150)
-    and preserves legal 2-note chords on Medium."""
+    """Verify reduce_5lane_difficulties preserves the 8th-note groove on Hard (dropping only the final
+    8th pickup in continuous 8th-note bars), keeps quarter notes + up to 3 signature 8th riff hooks + 2-note
+    chords on Medium, and keeps half notes + up to 1 prominent quarter note per dense bar on Easy (0 chords)."""
     resolved_events = []
     # 30 measures * 8 eighth-notes = 240 Expert onsets (> 150), with chords on downbeats
     for bar in range(2, 32):
@@ -419,13 +420,15 @@ def test_reduce_5lane_hard_ratio_and_medium_chords():
     )
     expert_onsets = len(resolved_events)
     hard_onsets = counts["Hard"]["onsets"]
+    med_onsets = counts["Medium"]["onsets"]
+    easy_onsets = counts["Easy"]["onsets"]
     med_chords = counts["Medium"]["chords"]
     easy_chords = counts["Easy"]["chords"]
 
     assert expert_onsets == 240
-    assert hard_onsets <= int(round(expert_onsets * 0.80)), (
-        f"Expected Hard onsets <= 80% of Expert ({int(round(expert_onsets * 0.80))}), got {hard_onsets}"
-    )
+    # 30 bars * 7 kept eighth-notes (only offset 1680 dropped) = 210 Hard onsets (87.5% of Expert)
+    assert hard_onsets == 210
+    assert expert_onsets > hard_onsets > med_onsets > easy_onsets >= 90
     assert med_chords > 0, "Expected Medium to preserve 2-note chords from Hard"
     assert easy_chords == 0, "Expected Easy to have 0 chords"
 
@@ -523,6 +526,16 @@ def test_ai_music_detection_and_rhythm_pocket():
     # Phrase downbeat at bar 2 (tick 3840) should be a root+fifth power dyad (+12 and +19 semitones above bass 40)
     bar2_downbeat = next(e for e in pocket_notes if e["tick"] == 3840)
     assert bar2_downbeat["pitches"] == [52, 59]
+
+    # Verify a measure with 1 stray hook note (bar 2 has 1 note at tick 3840, leaving 1920 ticks empty)
+    # still gets Rhythm Pocket notes on the remaining empty beats (>= 240 ticks away)
+    guitar_with_stray = [
+        {"tick": 3840, "pitches": [67], "raw_dur": 240, "attack_rms": 0.8, "is_hook": True},
+    ]
+    merged_stray, n_p_stray, n_b_stray = synthesize_ai_rhythm_pocket(guitar_with_stray, bass_events)
+    assert n_p_stray == 7  # 3 remaining beats in bar 2 + 4 beats in bar 3
+    assert n_b_stray == 2
+
 
 
 

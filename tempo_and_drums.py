@@ -425,6 +425,7 @@ def detect_multiband_drums(
     beat_times: np.ndarray,
     beat_ticks: np.ndarray,
     mix_wav: str | None = DEFAULT_MIX_WAV,
+    ai_mode: bool = False,
 ):
     """
     Filter drums into Kick (<120 Hz), Snare (180-2500 Hz), Toms (110-600 Hz),
@@ -445,14 +446,20 @@ def detect_multiband_drums(
     rms_cym = librosa.feature.rms(y=y_cym, hop_length=HOP_LENGTH)[0]
     centroid_tom = librosa.feature.spectral_centroid(y=y_tom, sr=sr, hop_length=HOP_LENGTH)[0]
 
-    def band_floor(r: np.ndarray) -> float:
+    def band_floor(r: np.ndarray, mult: float = 0.30, pct: float = 15.0) -> float:
         pos = r[r > 1e-5]
-        return float(np.percentile(pos, 15)) * 0.30 if pos.size > 0 else 0.0
+        return float(np.percentile(pos, pct)) * mult if pos.size > 0 else 0.0
+
+    # Auto-detect high-frequency AI codec cymbal hiss / wash (> 65% active duty cycle in >5kHz band)
+    cym_pos = rms_cym[rms_cym > 1e-5]
+    cym_p90 = float(np.percentile(cym_pos, 90)) if cym_pos.size > 0 else 0.0
+    cym_duty = float(np.mean(cym_pos >= 0.25 * cym_p90)) if (cym_pos.size > 0 and cym_p90 > 1e-6) else 0.0
+    use_cym_hiss_gate = bool(ai_mode or (cym_duty > 0.65))
 
     floor_kick = band_floor(rms_kick)
     floor_snare = band_floor(rms_snare)
     floor_tom = band_floor(rms_tom)
-    floor_cym = band_floor(rms_cym)
+    floor_cym = band_floor(rms_cym, mult=(0.45 if use_cym_hiss_gate else 0.30), pct=(25.0 if use_cym_hiss_gate else 15.0))
 
     def snap_to_grid(times: np.ndarray) -> np.ndarray:
         raw_t = np.interp(times, beat_times, beat_ticks)
@@ -497,8 +504,10 @@ def detect_multiband_drums(
     snare_tick_set = set(snare_ticks)
 
     # 3. CYMBALS (> 5000 Hz) & PRO DRUM TOMS (110 - 600 Hz tonal band)
+    cym_delta = 0.28 if use_cym_hiss_gate else 0.22
+    cym_wait = 4 if use_cym_hiss_gate else 3
     cym_times = librosa.onset.onset_detect(
-        y=y_cym, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.22, wait=3
+        y=y_cym, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=cym_delta, wait=cym_wait
     )
     cym_by_tick = {}
     for t_sec in cym_times:
@@ -810,8 +819,29 @@ def main():
     conductor_track = build_dynamic_conductor(beat_times, global_bpm, song_title=args.title)
 
     print("Filtering drum bands, separating Pro Toms/Cymbals, and reducing difficulties...", flush=True)
+    # Check if stem_dir has AI stem dominance signature so Stage 2 drums apply AI cymbal hiss gate
+    stage2_ai_mode = False
+    try:
+        g_p = os.path.join(args.stem_dir, "guitar.wav")
+        b_p = os.path.join(args.stem_dir, "bass.wav")
+        pi_p = os.path.join(args.stem_dir, "piano.wav")
+        o_p = os.path.join(args.stem_dir, "other.wav")
+        if os.path.exists(g_p) and os.path.exists(b_p):
+            yg, _ = librosa.load(g_p, sr=11025, mono=True)
+            yb, _ = librosa.load(b_p, sr=11025, mono=True)
+            yp = librosa.load(pi_p, sr=11025, mono=True)[0] if os.path.exists(pi_p) else np.zeros(1)
+            yo = librosa.load(o_p, sr=11025, mono=True)[0] if os.path.exists(o_p) else np.zeros(1)
+            g_r = float(np.sqrt(np.mean(yg**2)))
+            b_r = float(np.sqrt(np.mean(yb**2)))
+            p_r = float(np.sqrt(np.mean(yp**2)))
+            o_r = float(np.sqrt(np.mean(yo**2)))
+            if b_r >= 1.55 * max(g_r, 1e-4) and (p_r + o_r) < 0.30 * max(g_r + b_r, 1e-6) and (p_r + o_r) < 0.14 * max(g_r + b_r, 1e-6):
+                stage2_ai_mode = True
+    except Exception:
+        stage2_ai_mode = False
+
     drums_track, gem_counts = detect_multiband_drums(
-        y, sr, beat_times, beat_ticks, mix_wav=args.mix_wav
+        y, sr, beat_times, beat_ticks, mix_wav=args.mix_wav, ai_mode=stage2_ai_mode
     )
     save_drums_to_grid_npz(args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, gem_counts)
     d_diff = gem_counts["Difficulties"]

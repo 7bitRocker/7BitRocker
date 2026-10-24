@@ -633,13 +633,16 @@ def synthesize_ai_rhythm_pocket(
     guitar_events: list[dict],
     bass_events: list[dict],
     ticks_per_beat: int = TICKS_PER_BEAT,
+    beat_times: np.ndarray | None = None,
+    kick_ticks: list[int] | None = None,
 ) -> tuple[list[dict], int, int]:
     """
-    Strategy 4 -- "Rhythm Pocket" Root-Chug Fallback for Complete AI Midrange Dropouts:
-      In AI-generated songs where midrange stems (`guitar.wav` + `other.wav`) completely duck
-      out for >= 2 consecutive measures while `PART BASS` keeps driving (>= 3 notes per measure),
-      synthesizes a sparse rhythm-guitar pocket pattern (+12 semitones above the bass root,
-      with a root+fifth power dyad on phrase downbeats) so the guitarist stays in the groove.
+    Strategy 4 -- "Rhythm Pocket" Root-Chug Fallback for AI Midrange Dropouts:
+      In AI-generated songs where midrange stems (`guitar.wav` + `other.wav`) duck out in a
+      measure (`<= 2` guitar/hook notes and `>= 960` ticks of empty space) while `PART BASS`
+      keeps driving (`>= 2` active notes), fills only the empty beats in that measure (staying
+      `>= 240` ticks away from any existing guitar/hook note) with root/fifth chugs (`bass_pitch + 12`
+      plus a root+fifth dyad on phrase downbeats) locked to bass and kick timestamps.
     """
     if not bass_events:
         return list(guitar_events), 0, 0
@@ -659,67 +662,76 @@ def synthesize_ai_rhythm_pocket(
         return list(guitar_events), 0, 0
 
     max_bar = max(max(b_by_bar.keys()), max(g_by_bar.keys()) if g_by_bar else 0)
-    dropout_runs = []
-    cur_run = []
+    qualifying_bars = []
     for b in range(0, max_bar + 1):
-        g_cnt = len(g_by_bar.get(b, []))
-        b_cnt = len(b_by_bar.get(b, []))
-        if g_cnt == 0 and b_cnt >= 2:
-            cur_run.append(b)
-        else:
-            if len(cur_run) >= 2 and sum(len(b_by_bar.get(x, [])) for x in cur_run) >= 5:
-                dropout_runs.append(cur_run)
-            cur_run = []
-    if len(cur_run) >= 2 and sum(len(b_by_bar.get(x, [])) for x in cur_run) >= 5:
-        dropout_runs.append(cur_run)
+        if beat_times is not None and (b * 4) < len(beat_times):
+            if float(beat_times[b * 4]) < FIRST_GEM_MIN_SEC:
+                continue
+        g_notes = sorted(g_by_bar.get(b, []), key=lambda e: int(e["tick"]))
+        b_notes = b_by_bar.get(b, [])
+        if len(g_notes) <= 2 and len(b_notes) >= 2:
+            pts = [b * bar_ticks] + [int(e["tick"]) for e in g_notes] + [(b + 1) * bar_ticks]
+            max_empty_gap = max(pts[i + 1] - pts[i] for i in range(len(pts) - 1))
+            if max_empty_gap >= 960:
+                qualifying_bars.append(b)
 
-    if not dropout_runs:
+    if not qualifying_bars:
         return list(guitar_events), 0, 0
 
-    existing_ticks = {int(ev["tick"]) for ev in guitar_events}
+    existing_ticks = sorted(set(int(ev["tick"]) for ev in guitar_events))
+    kick_set = set(int(k) for k in kick_ticks) if kick_ticks else set()
     pocket_notes = []
     pocket_bars = 0
 
-    for run in dropout_runs:
-        for idx_in_run, b in enumerate(run):
-            b_notes = sorted(b_by_bar.get(b, []), key=lambda e: int(e["tick"]))
-            if len(b_notes) < 2:
-                continue
-            # Prefer strong quarter/half-note beat anchors (beats 1, 2, 3, 4)
-            strong_notes = [
-                ev for ev in b_notes if (int(ev["tick"]) - b * bar_ticks) % int(ticks_per_beat) == 0
-            ]
-            chosen_notes = strong_notes[:4] if len(strong_notes) >= 2 else b_notes[:3]
-            if not chosen_notes:
-                continue
+    for b in qualifying_bars:
+        b_notes = sorted(b_by_bar.get(b, []), key=lambda e: int(e["tick"]))
+        avail_notes = [
+            ev for ev in b_notes if all(abs(int(ev["tick"]) - gt) >= GRID_8TH for gt in existing_ticks)
+        ]
+        if not avail_notes:
+            continue
 
+        # Prefer strong quarter/half-note beat anchors or kick-locked hits
+        strong_notes = [
+            ev
+            for ev in avail_notes
+            if ((int(ev["tick"]) - b * bar_ticks) % int(ticks_per_beat) == 0)
+            or (int(ev["tick"]) in kick_set)
+        ]
+        chosen_notes = strong_notes[:4] if len(strong_notes) >= 2 else avail_notes[:3]
+        if not chosen_notes:
+            continue
+
+        bar_added = False
+        for n_idx, b_ev in enumerate(chosen_notes):
+            t = int(b_ev["tick"])
+            if any(abs(t - gt) < GRID_8TH for gt in existing_ticks):
+                continue
+            b_pitch = int(min(b_ev.get("pitches", [40])))
+            g_root = int(np.clip(b_pitch + 12, 40, 76))
+            # Place a root+fifth power chord on the downbeat of every 2nd pocket measure
+            if (pocket_bars % 2 == 0) and n_idx == 0 and ((t - b * bar_ticks) == 0):
+                pitches = [g_root, min(88, g_root + 7)]
+            else:
+                pitches = [g_root]
+            dur = min(int(b_ev.get("raw_dur", GRID_8TH)), GRID_4TH)
+            pocket_notes.append(
+                {
+                    "tick": t,
+                    "tick_raw": float(t),
+                    "pitches": pitches,
+                    "raw_dur": max(TAP_GATE_TICKS, dur),
+                    "rel_offset": 2,
+                    "strength": float(b_ev.get("strength", 1.0)),
+                    "attack_rms": float(b_ev.get("attack_rms", 0.5)),
+                    "is_banjo_or_trill": False,
+                    "is_ai_pocket": True,
+                }
+            )
+            existing_ticks.append(t)
+            bar_added = True
+        if bar_added:
             pocket_bars += 1
-            for n_idx, b_ev in enumerate(chosen_notes):
-                t = int(b_ev["tick"])
-                if t in existing_ticks:
-                    continue
-                b_pitch = int(min(b_ev.get("pitches", [40])))
-                g_root = int(np.clip(b_pitch + 12, 40, 76))
-                # Place a root+fifth power chord on the downbeat of every 2-bar pocket phrase
-                if idx_in_run % 2 == 0 and n_idx == 0:
-                    pitches = [g_root, min(88, g_root + 7)]
-                else:
-                    pitches = [g_root]
-                dur = min(int(b_ev.get("raw_dur", GRID_8TH)), GRID_4TH)
-                pocket_notes.append(
-                    {
-                        "tick": t,
-                        "tick_raw": float(t),
-                        "pitches": pitches,
-                        "raw_dur": max(TAP_GATE_TICKS, dur),
-                        "rel_offset": 2,
-                        "strength": float(b_ev.get("strength", 1.0)),
-                        "attack_rms": float(b_ev.get("attack_rms", 0.5)),
-                        "is_banjo_or_trill": False,
-                        "is_ai_pocket": True,
-                    }
-                )
-                existing_ticks.add(t)
 
     if not pocket_notes:
         return list(guitar_events), 0, 0
@@ -1184,6 +1196,9 @@ def detect_ai_music_profile(
 
     bass_gtr_gap = bass_active_ratio - gp_active_ratio
     other_crest = float(o_info.get("o_crest", o_info.get("crest", 2.50)))
+    guitar_rms = float(g_info.get("rms", 0.0))
+    bass_rms = float(b_info.get("rms", 0.0))
+    piano_rms = float(p_info.get("rms", 0.0))
     other_rms = float(o_info.get("rms", 0.0))
     vocals_rms = float(v_info.get("rms", 0.0))
 
@@ -1192,7 +1207,14 @@ def detect_ai_music_profile(
     sig_washy_mid = (other_crest < 2.30) or (
         vocal_active_ratio >= 0.75 and gp_active_ratio <= 0.55 and other_rms < 0.55 * max(vocals_rms, 1e-6)
     )
-    signatures_matched = int(sig_ducking) + int(sig_gap) + int(sig_washy_mid)
+
+    # Signature 4: Hyper-Compressed AI Bass Dominance + Sparse Auxiliary Stems
+    bass_dominance = bass_rms >= 1.55 * max(guitar_rms, 1e-4)
+    low_aux_stems = (piano_rms + other_rms) < 0.30 * max(guitar_rms + bass_rms, 1e-6)
+    ultra_sparse_aux = (piano_rms + other_rms) < 0.09 * max(guitar_rms + bass_rms, 1e-6)
+    sig_bass_dom_ai = bass_dominance and low_aux_stems and (vocal_duck_ratio >= 0.34 or ultra_sparse_aux)
+
+    signatures_matched = int(sig_ducking) + int(sig_gap) + int(sig_washy_mid) + int(sig_bass_dom_ai)
 
     mode_clean = str(ai_mode_arg).strip().lower()
     if mode_clean == "on":
@@ -1200,7 +1222,11 @@ def detect_ai_music_profile(
     elif mode_clean == "off":
         ai_mode = False
     else:
-        ai_mode = signatures_matched >= 2
+        ai_mode = bool(
+            (sig_ducking and sig_gap)
+            or (sig_ducking and sig_washy_mid)
+            or sig_bass_dom_ai
+        )
 
     profile = {
         "ai_mode": bool(ai_mode),
@@ -1452,8 +1478,8 @@ def extract_cqt_notes(
             v_p90_e = float(np.percentile(v_pos_e, 90)) if v_pos_e else 1.0
 
             for (f0, f1), ge, ve in zip(meas_ranges, g_meas_e, v_meas_e):
-                if ve >= 0.15 * v_p90_e and (0.04 * g_p90_e <= ge <= 0.38 * g_p90_e):
-                    boost = min(2.2, max(1.30, float(np.sqrt((0.38 * g_p90_e) / max(ge, 1e-10)))))
+                if ve >= 0.12 * v_p90_e and (0.02 * g_p90_e <= ge <= 0.42 * g_p90_e):
+                    boost = min(2.4, max(1.35, float(np.sqrt((0.42 * g_p90_e) / max(ge, 1e-10)))))
                     onset_env[f0:f1] *= boost
                     rms[f0:f1] *= boost
                     ai_boosted_mask[f0:f1] = True
@@ -1599,6 +1625,8 @@ def extract_cqt_notes(
     prev_banjo_sieved = np.zeros(n_bins, dtype=np.float64)
     prev_banjo_bin = -1
     prev_banjo_frame = -999
+    prev_single_bin = -1
+    prev_single_tick = -999999
 
     for idx, f_on in enumerate(onset_frames):
         f_on = int(np.clip(f_on, 0, num_frames - 1))
@@ -1705,6 +1733,29 @@ def extract_cqt_notes(
         # During active banjo picking rolls, prevent background rhythm guitar chords from inflating sustain tails
         if is_banjo_active and (f_next - f_on) <= 10:
             raw_dur = TAP_GATE_TICKS
+
+        # AI Codec Pitch-Shimmer Hysteresis: snap +/-1 semitone shimmer back to prev_single_bin
+        # when spaced <= 240 ticks and previous bin retains >= 82% of current bin's CQT energy
+        if ai_mode and len(pitches) == 1:
+            if (
+                prev_single_bin >= 0
+                and 0 < (q_tick_on - prev_single_tick) <= GRID_8TH
+                and abs(primary_bin - prev_single_bin) == 1
+            ):
+                if bass_emphasis:
+                    prev_e = float(salience[prev_single_bin]) if prev_single_bin < len(salience) else 0.0
+                    cur_e = float(salience[primary_bin])
+                else:
+                    prev_e = float(sieved[prev_single_bin]) if prev_single_bin < len(sieved) else 0.0
+                    cur_e = float(sieved[primary_bin])
+                if prev_e >= 0.82 * max(cur_e, 1e-12):
+                    primary_bin = prev_single_bin
+                    primary_midi = midi_min + primary_bin
+                    pitches = [primary_midi]
+            prev_single_bin = primary_bin
+            prev_single_tick = q_tick_on
+        else:
+            prev_single_bin = -1
 
         raw_events.append(
             {
@@ -2278,6 +2329,8 @@ def build_5lane_track(
                 "raw_dur": dur,
                 "is_hopo": is_hopo,
                 "is_banjo": note.get("is_banjo_or_trill", False),
+                "is_hook": note.get("is_hook", False),
+                "riff_cluster_id": note.get("riff_cluster_id"),
             }
         )
         prev_tick = t_cur
@@ -2675,6 +2728,8 @@ def build_5lane_keys_track(
                 "raw_dur": dur,
                 "is_hopo": is_hopo,
                 "is_banjo": note.get("is_banjo_or_trill", False),
+                "is_hook": note.get("is_hook", False),
+                "riff_cluster_id": note.get("riff_cluster_id"),
             }
         )
         prev_tick = t_cur
@@ -2923,10 +2978,16 @@ def main():
                     bass_emphasis=True,
                     mix_wav=args.mix_wav,
                     intensity=args.intensity,
+                    ai_mode=use_ai_mode,
                 )
             precomputed_bass_log = buf.getvalue()
+            kick_ticks_arr = list(grid_data["kick_ticks"]) if "kick_ticks" in grid_data else None
             guitar_events, pocket_cnt, pocket_bars = synthesize_ai_rhythm_pocket(
-                guitar_events, precomputed_bass_events, ticks_per_beat=TICKS_PER_BEAT
+                guitar_events,
+                precomputed_bass_events,
+                ticks_per_beat=TICKS_PER_BEAT,
+                beat_times=beat_times,
+                kick_ticks=kick_ticks_arr,
             )
             if pocket_cnt > 0:
                 guitar_events = enforce_riff_consistency(
@@ -2987,6 +3048,7 @@ def main():
                 bass_emphasis=True,
                 mix_wav=args.mix_wav,
                 intensity=args.intensity,
+                ai_mode=use_ai_mode,
             )
         bass_track, bass_hopos, bass_force_strums, bass_stats = build_5lane_track(
             bass_events,
@@ -3020,7 +3082,7 @@ def main():
             print(f"Detecting multiband PART DRUMS (tk={d_tk}, ch={d_ch} | Pro Toms, Crash, 4 Difficulties)...", flush=True)
             y_drums, sr_drums = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
             drums_track, drum_counts = detect_multiband_drums(
-                y_drums, sr_drums, beat_times, beat_ticks, mix_wav=args.mix_wav
+                y_drums, sr_drums, beat_times, beat_ticks, mix_wav=args.mix_wav, ai_mode=use_ai_mode
             )
             save_drums_to_grid_npz(args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts)
             for ev in drums_track:

@@ -9,37 +9,37 @@ Transcribing PART GUITAR (tk=1, ch=1 | Gap-Gated Piano Hook Blend, Medium=quarte
   [LeadRouter] PART GUITAR: symbolically spliced 18 melodic hook notes (150-3200 Hz) across 18 measures
 PART GUITAR (tk=1, ch=1):
   - Expert (96-100): 419 gems (356 onsets: 293 single, 63 chords, 6 collapsed) | Sustains: 38 (45 gems) | HOPOs (101): 32 | Force Strums (102): 0
-  - Hard   (84-88) : 338 gems (278 onsets, 60 chords, 34 sustains, 11 HOPOs)
-  - Medium (72-76) : 283 gems (236 onsets, 47 chords, 15 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 150 gems (150 onsets, 0 chords, 18 sustains)
+  - Hard   (84-88) : 404 gems (344 onsets, 60 chords, 38 sustains, 21 HOPOs)
+  - Medium (72-76) : 298 gems (253 onsets, 45 chords, 20 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 150 gems (150 onsets, 0 chords, 23 sustains)
   - Markers        : Overdrive (116): 7
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
   [AutoProfile] PART BASS: crest=3.23, active_bars=97%, calibrated_delta=0.068 -> 463 onsets (2.73 active NPS)
 PART BASS (tk=2, ch=2):
   - Expert (96-100): 353 gems (353 onsets: 353 single, 0 chords) | Sustains: 86 (86 gems) | HOPOs (101): 22 | Force Strums (102): 0
-  - Hard   (84-88) : 275 gems (275 onsets, 70 sustains, 10 HOPOs)
-  - Medium (72-76) : 234 gems (234 onsets, 26 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 168 gems (168 onsets, 32 sustains)
+  - Hard   (84-88) : 352 gems (352 onsets, 86 sustains, 17 HOPOs)
+  - Medium (72-76) : 281 gems (281 onsets, 47 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 172 gems (172 onsets, 49 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\campus_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 1055 gems (Kick=276 [-0 fatigue], Snare=398, Hi-Hat=321, Crash=35, Pro Toms=25 [Y=8, B=9, G=8])
   - Hard   (84-88) : 784 gems (478 onsets, 102 kicks)
-  - Medium (72-76) : 615 gems (402 onsets, 69 kicks)
-  - Easy   (60-62) : 223 gems (223 onsets, 25 kicks, 0 chords)
+  - Medium (72-76) : 687 gems (447 onsets, 69 kicks)
+  - Easy   (60-62) : 311 gems (311 onsets, 25 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 Transcribing PART KEYS (tk=4, ch=3 | C3-C6, Chapter 15 rules, Intensity=standard)...
   [AutoProfile] PART KEYS: crest=2.96, active_bars=32%, calibrated_delta=0.139 -> 115 onsets (2.06 active NPS)
 PART KEYS (tk=4, ch=3):
   - Expert (96-100): 140 gems (115 onsets: 90 single, 25 chords [25 dyads, 0 triads]) | Sustains: 72 (89 gems) | HOPOs (101): 1 | Force Strums (102): 0
-  - Hard   (84-88) : 110 gems (90 onsets, 20 chords [0 triads], 56 sustains, 0 HOPOs)
-  - Medium (72-76) : 94 gems (76 onsets, 18 chords, 36 sustains)
-  - Easy   (60-64) : 61 gems (61 onsets, 0 chords, 37 sustains)
+  - Hard   (84-88) : 138 gems (113 onsets, 25 chords [0 triads], 70 sustains, 0 HOPOs)
+  - Medium (72-76) : 134 gems (110 onsets, 24 chords, 40 sustains)
+  - Easy   (60-64) : 78 gems (78 onsets, 0 chords, 48 sustains)
   - Markers        : Overdrive (116): 5
 
-Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\06 - Campus [20261024_1052_7BR_v4.1_benchmark]\notes.mid'.
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\06 - Campus [20261024_1107_7BR_v4.2]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\06 - Campus [20261024_1052_7BR_v4.1_benchmark]\notes.mid...
+Auditing C:\AutoCharter\Output\06 - Campus [20261024_1107_7BR_v4.2]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -53,21 +53,21 @@ Auditing C:\AutoCharter\Output\06 - Campus [20261024_1052_7BR_v4.1_benchmark]\no
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
    PART GUITAR   | Expert |    356 |    419 |     63 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    278 |    338 |     60 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    236 |    283 |     47 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    344 |    404 |     60 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    253 |    298 |     45 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    150 |    150 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Expert |    353 |    353 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    275 |    275 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    234 |    234 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    168 |    168 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    352 |    352 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    281 |    281 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    172 |    172 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    639 |   1055 |    330 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    478 |    784 |    306 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Medium |    402 |    615 |    213 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Easy   |    223 |    223 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    447 |    687 |    240 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    311 |    311 |      0 |          0 |           0 |            0 | PASS  
    PART KEYS     | Expert |    115 |    140 |     25 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |     90 |    110 |     20 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |     76 |     94 |     18 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Easy   |     61 |     61 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    113 |    138 |     25 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    110 |    134 |     24 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     78 |     78 |      0 |          0 |           0 |            0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
