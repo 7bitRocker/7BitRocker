@@ -2,7 +2,7 @@ import os
 import sys
 import subprocess
 import argparse
-from guitar_and_bass import GENRE_PRESETS, inspect_stem_activity, auto_detect_genre
+from guitar_and_bass import GENRE_PRESETS, inspect_stem_activity, auto_detect_genre, detect_ai_music_profile
 from package_song import find_ffmpeg_executable
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -122,7 +122,7 @@ def fuse_hybrid_demucs_stems(ft_dir: str, s6_dir: str, out_dir: str):
 
 def ensure_stems_and_mix(
     song_entry: dict,
-    stem_mode: str = "hybrid",
+    stem_mode: str = "6s",
     reseparate: bool = False,
 ) -> tuple[str, str]:
     """Ensure 44.1kHz stereo mix WAV and Demucs stem separation (`hybrid` or `6s`) exist for `song_entry`."""
@@ -193,8 +193,9 @@ def run_pipeline_for_song(
     tag: str = "",
     keep_versions: bool = True,
     intensity: str = "standard",
-    stem_mode: str = "hybrid",
+    stem_mode: str = "6s",
     reseparate: bool = False,
+    ai_mode: str = "auto",
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
     song_id = song_entry["id"]
@@ -273,12 +274,14 @@ def run_pipeline_for_song(
         inst_arg,
         "--intensity",
         intensity,
+        "--ai-mode",
+        ai_mode,
     ]
     if not auto_skip_empty:
         cmd_stage3.append("--no-auto-skip-empty")
 
     print(
-        f"\n--- Stage 3: Compiling Chart for '{song_id}' (Genre={genre_key}, Instruments={inst_arg}, Intensity={intensity}) ---",
+        f"\n--- Stage 3: Compiling Chart for '{song_id}' (Genre={genre_key}, Instruments={inst_arg}, Intensity={intensity}, AIMode={ai_mode}) ---",
         flush=True,
     )
 
@@ -460,7 +463,22 @@ def interactive_menu():
             chosen_insts = rec_insts
         auto_skip = False
 
-    run_pipeline_for_song(selected_song, chosen_genre, chosen_insts, auto_skip_empty=auto_skip)
+    ai_prof = stem_info.get("_ai_profile") or detect_ai_music_profile(stem_dir, stem_info, ai_mode_arg="auto")
+    ai_status_label = "AUTO-ENABLED" if ai_prof["ai_mode"] else "OFF"
+    print(
+        f"\n4. AI / Vocal-Ducked Mode Status: {ai_status_label} "
+        f"(vocal_duck_ratio={ai_prof['vocal_duck_ratio']:.2f}, bass_gtr_gap={ai_prof['bass_gtr_gap']*100:.0f}%)"
+    )
+    ai_raw = input("   Override AI Mode? [Enter=auto, on, off]: ").strip().lower()
+    chosen_ai_mode = ai_raw if ai_raw in ("auto", "on", "off") else "auto"
+
+    run_pipeline_for_song(
+        selected_song,
+        chosen_genre,
+        chosen_insts,
+        auto_skip_empty=auto_skip,
+        ai_mode=chosen_ai_mode,
+    )
 
 
 def parse_args():
@@ -507,14 +525,20 @@ def parse_args():
     )
     parser.add_argument(
         "--stem-mode",
-        default="hybrid",
+        default="6s",
         choices=["hybrid", "6s"],
-        help="Stem separation mode ('hybrid' fuses htdemucs_ft + htdemucs_6s; '6s' uses htdemucs_6s)",
+        help="Stem separation mode ('6s' uses fast htdemucs_6s; 'hybrid' fuses htdemucs_ft + htdemucs_6s)",
     )
     parser.add_argument(
         "--reseparate",
         action="store_true",
         help="Force fresh stem separation even if separated stems already exist",
+    )
+    parser.add_argument(
+        "--ai-mode",
+        default="auto",
+        choices=["auto", "on", "off"],
+        help="AI / vocal-ducked track compensation mode ('auto', 'on', or 'off')",
     )
     return parser.parse_args()
 
@@ -537,12 +561,18 @@ def main():
                 intensity=args.intensity,
                 stem_mode=args.stem_mode,
                 reseparate=args.reseparate,
+                ai_mode=args.ai_mode,
             )
         return
 
     if args.song:
         songs = discover_songs()
         match = next((s for s in songs if args.song.lower() in s["id"].lower()), None)
+        if not match:
+            import difflib
+            close = difflib.get_close_matches(args.song.lower(), [s["id"].lower() for s in songs], n=1, cutoff=0.75)
+            if close:
+                match = next((s for s in songs if s["id"].lower() == close[0]), None)
         if not match:
             raise ValueError(f"Song '{args.song}' not found. Available: {[s['id'] for s in songs]}")
         stem_dir, _ = ensure_stems_and_mix(match, stem_mode=args.stem_mode, reseparate=args.reseparate)
@@ -558,6 +588,7 @@ def main():
             intensity=args.intensity,
             stem_mode=args.stem_mode,
             reseparate=args.reseparate,
+            ai_mode=args.ai_mode,
         )
         return
 

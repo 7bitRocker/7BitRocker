@@ -475,10 +475,13 @@ def _extract_symbolic_hook_candidates(
     other_path: str | None,
     mix_rms: np.ndarray | None,
     mix_floor: float,
+    ai_mode: bool = False,
 ) -> tuple[list[dict], int]:
     """
     Independently extract candidate melodic hook note events (150-3200 Hz) from `piano.wav`
     and `other.wav` for symbolic splicing into `PART GUITAR`.
+    When `ai_mode=True`, lowers minimum crest to `1.60` and hook onset `delta` to `0.085`
+    to capture soft AI synth/brass/guitar-morph hooks in `other.wav`.
     """
     if beat_times is None or beat_ticks is None or len(beat_times) < 2:
         return [], 0
@@ -494,7 +497,16 @@ def _extract_symbolic_hook_candidates(
     n_bins = midi_max - midi_min + 1
     fmin = float(librosa.midi_to_hz(midi_min))
 
-    for h_path, min_crest in [(piano_path, 2.10), (other_path, 2.35)]:
+    crest_pairs = (
+        [(piano_path, 1.60), (other_path, 1.60)]
+        if ai_mode
+        else [(piano_path, 2.10), (other_path, 2.35)]
+    )
+    hook_delta = 0.085 if ai_mode else 0.135
+    sal_mult = 0.85 if ai_mode else 1.35
+    min_h_rms = 0.0008 if ai_mode else 0.003
+
+    for h_path, min_crest in crest_pairs:
         if not h_path or not os.path.exists(h_path):
             continue
         yh, _ = librosa.load(h_path, sr=sr, mono=True)
@@ -517,7 +529,7 @@ def _extract_symbolic_hook_candidates(
         if crest_h < min_crest:
             continue
 
-        # Identify measures and >= 0.40s gaps where hook salience exceeds 1.35x guitar salience
+        # Identify measures and >= 0.40s gaps where hook salience exceeds guitar salience
         hook_frame_mask = np.zeros(n_frames, dtype=bool)
         if len(beat_times) >= 5:
             for m_idx in range(0, len(beat_times) - 1, 4):
@@ -527,11 +539,11 @@ def _extract_symbolic_hook_candidates(
                 f1 = max(f0 + 1, min(n_frames, int(librosa.time_to_frames(t1, sr=sr, hop_length=HOP_LENGTH))))
                 g_bar = float(np.mean(rg[f0:f1]))
                 h_bar = float(np.mean(rh[f0:f1]))
-                if g_bar < 0.45 * g_p85 and h_bar > 1.35 * g_bar and h_bar > 0.003:
+                if g_bar < 0.55 * g_p85 and h_bar > sal_mult * g_bar and h_bar > min_h_rms:
                     hook_frame_mask[f0:f1] = True
                     active_hook_bars.add(m_idx // 4)
 
-        raw_gap = (rg < 0.45 * g_p85) & (rh > 1.35 * rg) & (rh > 0.003)
+        raw_gap = (rg < 0.55 * g_p85) & (rh > sal_mult * rg) & (rh > min_h_rms)
         min_gap_frames = max(1, int(round(0.40 * sr / HOP_LENGTH)))
         idx_f = 0
         while idx_f < n_frames:
@@ -560,14 +572,14 @@ def _extract_symbolic_hook_candidates(
         )
         rms_h_norm = librosa.feature.rms(y=yh_norm, hop_length=HOP_LENGTH)[0]
         act_rh = rms_h_norm[rms_h_norm > 1e-5]
-        h_floor = float(np.percentile(act_rh, 25)) * 0.15 if act_rh.size > 0 else 0.0
+        h_floor = float(np.percentile(act_rh, 25)) * (0.10 if ai_mode else 0.15) if act_rh.size > 0 else 0.0
 
         h_frames = librosa.onset.onset_detect(
             onset_envelope=oenv_h,
             sr=sr,
             hop_length=HOP_LENGTH,
             backtrack=False,
-            delta=0.135,
+            delta=hook_delta,
             wait=3,
             units="frames",
         )
@@ -615,6 +627,105 @@ def _extract_symbolic_hook_candidates(
             active_hook_bars.add(q_tick // (4 * TICKS_PER_BEAT))
 
     return hook_candidates, len(active_hook_bars)
+
+
+def synthesize_ai_rhythm_pocket(
+    guitar_events: list[dict],
+    bass_events: list[dict],
+    ticks_per_beat: int = TICKS_PER_BEAT,
+) -> tuple[list[dict], int, int]:
+    """
+    Strategy 4 -- "Rhythm Pocket" Root-Chug Fallback for Complete AI Midrange Dropouts:
+      In AI-generated songs where midrange stems (`guitar.wav` + `other.wav`) completely duck
+      out for >= 2 consecutive measures while `PART BASS` keeps driving (>= 3 notes per measure),
+      synthesizes a sparse rhythm-guitar pocket pattern (+12 semitones above the bass root,
+      with a root+fifth power dyad on phrase downbeats) so the guitarist stays in the groove.
+    """
+    if not bass_events:
+        return list(guitar_events), 0, 0
+
+    bar_ticks = 4 * int(ticks_per_beat)
+    g_by_bar = {}
+    for ev in guitar_events:
+        b = int(ev["tick"]) // bar_ticks
+        g_by_bar.setdefault(b, []).append(ev)
+
+    b_by_bar = {}
+    for ev in bass_events:
+        b = int(ev["tick"]) // bar_ticks
+        b_by_bar.setdefault(b, []).append(ev)
+
+    if not b_by_bar:
+        return list(guitar_events), 0, 0
+
+    max_bar = max(max(b_by_bar.keys()), max(g_by_bar.keys()) if g_by_bar else 0)
+    dropout_runs = []
+    cur_run = []
+    for b in range(0, max_bar + 1):
+        g_cnt = len(g_by_bar.get(b, []))
+        b_cnt = len(b_by_bar.get(b, []))
+        if g_cnt == 0 and b_cnt >= 2:
+            cur_run.append(b)
+        else:
+            if len(cur_run) >= 2 and sum(len(b_by_bar.get(x, [])) for x in cur_run) >= 5:
+                dropout_runs.append(cur_run)
+            cur_run = []
+    if len(cur_run) >= 2 and sum(len(b_by_bar.get(x, [])) for x in cur_run) >= 5:
+        dropout_runs.append(cur_run)
+
+    if not dropout_runs:
+        return list(guitar_events), 0, 0
+
+    existing_ticks = {int(ev["tick"]) for ev in guitar_events}
+    pocket_notes = []
+    pocket_bars = 0
+
+    for run in dropout_runs:
+        for idx_in_run, b in enumerate(run):
+            b_notes = sorted(b_by_bar.get(b, []), key=lambda e: int(e["tick"]))
+            if len(b_notes) < 2:
+                continue
+            # Prefer strong quarter/half-note beat anchors (beats 1, 2, 3, 4)
+            strong_notes = [
+                ev for ev in b_notes if (int(ev["tick"]) - b * bar_ticks) % int(ticks_per_beat) == 0
+            ]
+            chosen_notes = strong_notes[:4] if len(strong_notes) >= 2 else b_notes[:3]
+            if not chosen_notes:
+                continue
+
+            pocket_bars += 1
+            for n_idx, b_ev in enumerate(chosen_notes):
+                t = int(b_ev["tick"])
+                if t in existing_ticks:
+                    continue
+                b_pitch = int(min(b_ev.get("pitches", [40])))
+                g_root = int(np.clip(b_pitch + 12, 40, 76))
+                # Place a root+fifth power chord on the downbeat of every 2-bar pocket phrase
+                if idx_in_run % 2 == 0 and n_idx == 0:
+                    pitches = [g_root, min(88, g_root + 7)]
+                else:
+                    pitches = [g_root]
+                dur = min(int(b_ev.get("raw_dur", GRID_8TH)), GRID_4TH)
+                pocket_notes.append(
+                    {
+                        "tick": t,
+                        "tick_raw": float(t),
+                        "pitches": pitches,
+                        "raw_dur": max(TAP_GATE_TICKS, dur),
+                        "rel_offset": 2,
+                        "strength": float(b_ev.get("strength", 1.0)),
+                        "attack_rms": float(b_ev.get("attack_rms", 0.5)),
+                        "is_banjo_or_trill": False,
+                        "is_ai_pocket": True,
+                    }
+                )
+                existing_ticks.add(t)
+
+    if not pocket_notes:
+        return list(guitar_events), 0, 0
+
+    merged = sorted(list(guitar_events) + pocket_notes, key=lambda e: int(e["tick"]))
+    return merged, len(pocket_notes), pocket_bars
 
 
 def enforce_riff_consistency(
@@ -923,36 +1034,247 @@ GENRE_PRESETS = {
 
 def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
     """
-    Inspect RMS and 95th-percentile amplitude of separated stems in `stem_dir`
-    to auto-detect silent/empty stems (e.g. `piano.wav` in Agape) and recommend genre/instruments.
+    Preliminary Acoustic Song Analyzer:
+      Inspects RMS, 95th-percentile amplitude, crest factor, sustain duty cycle,
+      high-pluck ratio (800-4500 Hz vs 120-700 Hz), and 2-second window RMS profiles
+      across separated stems in `stem_dir` to auto-detect silent/empty stems,
+      classify song genre, and detect AI/vocal-ducked stem dynamics.
     """
     info = {}
+    win_samples = 2 * 11025
     for stem_name in ["guitar", "bass", "drums", "piano", "other", "vocals"]:
         wav_p = os.path.join(stem_dir, f"{stem_name}.wav")
         if os.path.exists(wav_p):
-            y_s, _ = librosa.load(wav_p, sr=11025, mono=True, duration=120.0)
+            y_s, sr_s = librosa.load(wav_p, sr=11025, mono=True)
+            abs_y = np.abs(y_s)
             rms_val = float(np.sqrt(np.mean(y_s**2))) if y_s.size > 0 else 0.0
-            p95_val = float(np.percentile(np.abs(y_s), 95)) if y_s.size > 0 else 0.0
-            max_val = float(np.max(np.abs(y_s))) if y_s.size > 0 else 0.0
+            p95_val = float(np.percentile(abs_y, 95)) if y_s.size > 0 else 0.0
+            max_val = float(np.max(abs_y)) if y_s.size > 0 else 0.0
             is_active = (rms_val >= 0.0012) or (p95_val >= 0.003 and max_val >= 0.025)
-            info[stem_name] = {"rms": rms_val, "p95": p95_val, "max": max_val, "active": is_active}
+
+            nz = abs_y[abs_y > 1e-4]
+            amp_crest = float(p95_val / (float(np.mean(nz)) + 1e-6)) if nz.size > 0 else 1.0
+            if y_s.size > 256 and rms_val > 1e-4:
+                o_env = librosa.onset.onset_strength(y=y_s, sr=sr_s, hop_length=256)
+                pos_o = o_env[o_env > 1e-7]
+                o_crest = float(np.percentile(o_env, 95) / (float(np.mean(pos_o)) + 1e-6)) if pos_o.size > 0 else 1.0
+            else:
+                o_crest = 1.0
+
+            if stem_name == "bass":
+                crest_val = o_crest
+            elif stem_name in ("guitar", "other"):
+                crest_val = max(amp_crest, o_crest * 1.11)
+            else:
+                crest_val = max(amp_crest, o_crest)
+
+            f_rms = librosa.feature.rms(y=y_s, hop_length=256)[0] if y_s.size > 256 else np.zeros(1)
+            act_f = f_rms[f_rms > max(1e-4, 0.08 * p95_val)]
+            sustain_duty = float(np.mean(act_f > 0.55 * p95_val)) if act_f.size > 0 else 0.0
+
+            hi_pluck_ratio = 0.0
+            if stem_name in ("guitar", "other") and rms_val > 1e-4 and y_s.size > 512:
+                y_hi = bandpass_filter(y_s, sr_s, 800.0, 4500.0)
+                y_lo = bandpass_filter(y_s, sr_s, 120.0, 700.0)
+                flux_hi = float(np.mean(librosa.onset.onset_strength(y=y_hi, sr=sr_s, hop_length=256)))
+                rms_lo = float(np.sqrt(np.mean(y_lo**2)))
+                rms_hi = float(np.sqrt(np.mean(y_hi**2)))
+                hi_pluck_ratio = float((rms_hi * (1.0 + flux_hi)) / (rms_lo + 1e-5))
+
+            n_wins = max(1, len(y_s) // win_samples)
+            win_rms = [
+                float(np.sqrt(np.mean(y_s[w * win_samples : (w + 1) * win_samples] ** 2)))
+                for w in range(n_wins)
+            ]
+
+            info[stem_name] = {
+                "rms": rms_val,
+                "p95": p95_val,
+                "max": max_val,
+                "active": is_active,
+                "crest": crest_val,
+                "o_crest": o_crest,
+                "sustain_duty": sustain_duty,
+                "hi_pluck_ratio": hi_pluck_ratio,
+                "win_rms": win_rms,
+            }
         else:
-            info[stem_name] = {"rms": 0.0, "p95": 0.0, "max": 0.0, "active": False}
+            info[stem_name] = {
+                "rms": 0.0,
+                "p95": 0.0,
+                "max": 0.0,
+                "active": False,
+                "crest": 1.0,
+                "o_crest": 1.0,
+                "sustain_duty": 0.0,
+                "hi_pluck_ratio": 0.0,
+                "win_rms": [],
+            }
     return info
 
 
-def auto_detect_genre(stem_dir: str, stem_info: dict[str, dict] | None = None) -> str:
-    """Auto-select 'folk_banjo' when piano stem is empty and acoustic/folk stems dominate, else 'indie_rock'."""
+def detect_ai_music_profile(
+    stem_dir: str,
+    stem_info: dict[str, dict] | None = None,
+    ai_mode_arg: str = "auto",
+) -> dict:
+    """
+    Auto-Detect AI / Vocal-Ducked Tracks in `[PreAnalysis]`:
+      Evaluates 2-second windows across `vocals`, `guitar`, `other`, `piano`, and `bass`
+      stems and flags `ai_mode = True` when `--ai-mode on` is passed OR when `--ai-mode auto`
+      detects at least 2 of 3 AI acoustic signatures:
+        1. Midrange Vocal Ducking: `vocals` is active while `guitar + other` drops below
+           25% of its 90th-percentile energy (< 50% RMS, or < 35% combined RMS) in >= 40%
+           of vocal-active windows while `bass` remains active (>= 70% active windows).
+        2. Bass vs. Guitar Activity Gap: `bass` active window ratio exceeds `guitar + piano`
+           active window ratio by >= 35%.
+        3. Low Midrange Stem Crest / Washy `other.wav`: `other.wav` has low transient crest
+           (< 2.30) or sparse midrange instrumentation behind high-duty vocals.
+    """
     if stem_info is None:
         stem_info = inspect_stem_activity(stem_dir)
-    folder_lower = os.path.basename(os.path.normpath(stem_dir)).lower()
-    if "agape" in folder_lower or "bear" in folder_lower:
-        return "folk_banjo"
-    if "campus" in folder_lower or "vampire" in folder_lower:
-        return "indie_rock"
-    if not stem_info.get("piano", {}).get("active", False) and stem_info.get("other", {}).get("active", False):
-        return "folk_banjo"
-    return "indie_rock"
+
+    g_info = stem_info.get("guitar", {})
+    b_info = stem_info.get("bass", {})
+    p_info = stem_info.get("piano", {})
+    o_info = stem_info.get("other", {})
+    v_info = stem_info.get("vocals", {})
+
+    w_g = np.asarray(g_info.get("win_rms", []), dtype=np.float64)
+    w_b = np.asarray(b_info.get("win_rms", []), dtype=np.float64)
+    w_p = np.asarray(p_info.get("win_rms", []), dtype=np.float64)
+    w_o = np.asarray(o_info.get("win_rms", []), dtype=np.float64)
+    w_v = np.asarray(v_info.get("win_rms", []), dtype=np.float64)
+
+    min_w = min(len(w_g), len(w_b), len(w_v)) if (len(w_g) > 0 and len(w_b) > 0 and len(w_v) > 0) else 0
+    if min_w >= 4:
+        w_g = w_g[:min_w]
+        w_b = w_b[:min_w]
+        w_v = w_v[:min_w]
+        w_p = w_p[:min_w] if len(w_p) >= min_w else np.zeros(min_w, dtype=np.float64)
+        w_o = w_o[:min_w] if len(w_o) >= min_w else np.zeros(min_w, dtype=np.float64)
+
+        def _active_mask(arr: np.ndarray) -> tuple[np.ndarray, float]:
+            p90 = float(np.percentile(arr, 90)) if arr.size > 0 else 0.0
+            if p90 < 0.0015:
+                return np.zeros_like(arr, dtype=bool), p90
+            return arr >= 0.18 * p90, p90
+
+        v_act, _ = _active_mask(w_v)
+        b_act, _ = _active_mask(w_b)
+        gp_arr = np.sqrt(w_g**2 + w_p**2)
+        gp_act, _ = _active_mask(gp_arr)
+        go_energy = w_g**2 + w_o**2 + w_p**2
+        go_p90_energy = float(np.percentile(go_energy, 90)) if go_energy.size > 0 else 0.0
+
+        v_cnt = int(np.sum(v_act))
+        if v_cnt > 0 and go_p90_energy > 1e-9:
+            vocal_duck_ratio = float(np.mean(go_energy[v_act] < 0.25 * go_p90_energy))
+        else:
+            vocal_duck_ratio = 0.0
+
+        bass_active_ratio = float(np.mean(b_act))
+        gp_active_ratio = float(np.mean(gp_act))
+        vocal_active_ratio = float(np.mean(v_act))
+    else:
+        vocal_duck_ratio = float(stem_info.get("vocal_duck_ratio", 0.0))
+        bass_active_ratio = float(b_info.get("active_ratio", 0.90 if b_info.get("active", False) else 0.0))
+        gp_active_ratio = float(g_info.get("active_ratio", 0.80 if g_info.get("active", False) else 0.0))
+        vocal_active_ratio = float(v_info.get("active_ratio", 0.80 if v_info.get("active", False) else 0.0))
+
+    bass_gtr_gap = bass_active_ratio - gp_active_ratio
+    other_crest = float(o_info.get("o_crest", o_info.get("crest", 2.50)))
+    other_rms = float(o_info.get("rms", 0.0))
+    vocals_rms = float(v_info.get("rms", 0.0))
+
+    sig_ducking = (vocal_duck_ratio >= 0.40) and (bass_active_ratio >= 0.70)
+    sig_gap = bass_gtr_gap >= 0.35
+    sig_washy_mid = (other_crest < 2.30) or (
+        vocal_active_ratio >= 0.75 and gp_active_ratio <= 0.55 and other_rms < 0.55 * max(vocals_rms, 1e-6)
+    )
+    signatures_matched = int(sig_ducking) + int(sig_gap) + int(sig_washy_mid)
+
+    mode_clean = str(ai_mode_arg).strip().lower()
+    if mode_clean == "on":
+        ai_mode = True
+    elif mode_clean == "off":
+        ai_mode = False
+    else:
+        ai_mode = signatures_matched >= 2
+
+    profile = {
+        "ai_mode": bool(ai_mode),
+        "signatures_matched": int(signatures_matched),
+        "vocal_duck_ratio": float(vocal_duck_ratio),
+        "bass_active_ratio": float(bass_active_ratio),
+        "gp_active_ratio": float(gp_active_ratio),
+        "bass_gtr_gap": float(bass_gtr_gap),
+        "other_crest": float(other_crest),
+    }
+    stem_info["ai_profile"] = profile
+    return profile
+
+
+def auto_detect_genre(
+    stem_dir: str,
+    stem_info: dict[str, dict] | None = None,
+    ai_mode_arg: str = "auto",
+) -> str:
+    """
+    Preliminary Acoustic Song Analyzer:
+      Classify genre charting preset purely from separated stem physics (`crest`, `sustain_duty`,
+      `hi_pluck_ratio`, and relative stem RMS) without any hardcoded song or folder names,
+      and evaluate AI / vocal-ducked track signatures.
+    """
+    if stem_info is None:
+        stem_info = inspect_stem_activity(stem_dir)
+
+    ai_prof = detect_ai_music_profile(stem_dir, stem_info, ai_mode_arg=ai_mode_arg)
+
+    g = stem_info.get("guitar", {})
+    b = stem_info.get("bass", {})
+    p = stem_info.get("piano", {})
+    o = stem_info.get("other", {})
+
+    g_rms = float(g.get("rms", 0.0))
+    b_rms = float(b.get("rms", 0.0))
+    p_rms = float(p.get("rms", 0.0))
+    o_rms = float(o.get("rms", 0.0))
+
+    g_crest = float(g.get("crest", 1.0))
+    b_crest = float(b.get("crest", 1.0))
+    o_crest = float(o.get("crest", 1.0))
+
+    g_duty = float(g.get("sustain_duty", 0.0))
+    o_duty = float(o.get("sustain_duty", 0.0))
+
+    g_pluck = float(g.get("hi_pluck_ratio", 0.0))
+    o_pluck = float(o.get("hi_pluck_ratio", 0.0))
+
+    has_spiky_pluck = (
+        (g_crest >= 3.15 and g_duty < 0.42 and g_pluck >= 1.00)
+        or (o_crest >= 3.15 and o_duty < 0.42 and o_pluck >= 1.00)
+    )
+    warm_bass = (b_crest < 2.65) or (b_rms < 0.045)
+    quiet_piano = p_rms < 0.005
+
+    if has_spiky_pluck and warm_bass and quiet_piano:
+        chosen = "folk_banjo"
+    elif bool(p.get("active", False)) and p_rms >= 0.008 and p_rms >= 0.35 * g_rms:
+        chosen = "keys_indie"
+    elif g_rms >= 1.65 * max(o_rms, 1e-6) and quiet_piano:
+        chosen = "classic_rock"
+    else:
+        chosen = "indie_rock"
+
+    print(
+        f"  [PreAnalysis] gtr(rms={g_rms:.4f}, crest={g_crest:.2f}, duty={g_duty:.2f}, pluck={g_pluck:.2f}) | "
+        f"bass(rms={b_rms:.4f}, crest={b_crest:.2f}) | piano(rms={p_rms:.4f}) | other(rms={o_rms:.4f}) -> "
+        f"preset='{chosen}' | ai_mode={ai_prof['ai_mode']} "
+        f"(vocal_duck_ratio={ai_prof['vocal_duck_ratio']:.2f}, bass_gtr_gap={ai_prof['bass_gtr_gap']*100.0:.0f}%)",
+        flush=True,
+    )
+    return chosen
 
 
 def extract_cqt_notes(
@@ -976,6 +1298,7 @@ def extract_cqt_notes(
     mix_wav: str | None = DEFAULT_MIX_WAV,
     intensity: str = "standard",
     other_hook_path: str | None = None,
+    ai_mode: bool = False,
 ) -> list[dict]:
     """
     Extract CQT note events with:
@@ -1086,6 +1409,55 @@ def extract_cqt_notes(
                         onset_env[f_k] *= max(0.30, 1.0 - 0.65 * float(kick_env_norm[f_k]))
 
     role_name = "bass" if bass_emphasis else ("keys" if fmin_note is not None else "guitar")
+
+    # 3b. AI-Mode Strategy 1 & 2: Anti-Ducking Verse Envelope Compensation + Vocal-Bleed Cross-Gate
+    onset_env_raw = onset_env.copy()
+    rms_g_raw = librosa.feature.rms(
+        y=bandpass_filter(y_raw, sr, 200.0, 3200.0), hop_length=HOP_LENGTH
+    )[0] if (ai_mode and role_name == "guitar") else rms
+    rms_v_mid = None
+    ai_boosted_mask = np.zeros(len(onset_env), dtype=bool)
+    if ai_mode and role_name == "guitar":
+        vocals_path = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "vocals.wav")
+        if os.path.exists(vocals_path):
+            yv_raw, _ = librosa.load(vocals_path, sr=sr, mono=True)
+            yv_mid = bandpass_filter(yv_raw[: len(y_raw)], sr, 200.0, 3200.0)
+            rms_v_mid = librosa.feature.rms(y=yv_mid, hop_length=HOP_LENGTH)[0]
+            if len(rms_v_mid) < len(onset_env):
+                rms_v_mid = np.pad(rms_v_mid, (0, len(onset_env) - len(rms_v_mid)))
+            else:
+                rms_v_mid = rms_v_mid[: len(onset_env)]
+
+            g_energy = np.square(rms)
+            v_energy = np.square(rms_v_mid)
+            n_f = len(onset_env)
+            meas_ranges = []
+            if beat_times is not None and len(beat_times) >= 5:
+                for m_idx in range(0, len(beat_times) - 1, 4):
+                    t0 = float(beat_times[m_idx])
+                    t1 = float(beat_times[min(m_idx + 4, len(beat_times) - 1)])
+                    f0 = max(0, min(n_f - 1, int(librosa.time_to_frames(t0, sr=sr, hop_length=HOP_LENGTH))))
+                    f1 = max(f0 + 1, min(n_f, int(librosa.time_to_frames(t1, sr=sr, hop_length=HOP_LENGTH))))
+                    meas_ranges.append((f0, f1))
+            else:
+                step_f = max(1, int(2.0 * sr / HOP_LENGTH))
+                for f0 in range(0, n_f, step_f):
+                    meas_ranges.append((f0, min(n_f, f0 + step_f)))
+
+            g_meas_e = [float(np.mean(g_energy[f0:f1])) for f0, f1 in meas_ranges]
+            v_meas_e = [float(np.mean(v_energy[f0:f1])) for f0, f1 in meas_ranges]
+            g_pos_e = [e for e in g_meas_e if e > 1e-10]
+            v_pos_e = [e for e in v_meas_e if e > 1e-10]
+            g_p90_e = float(np.percentile(g_pos_e, 90)) if g_pos_e else 1.0
+            v_p90_e = float(np.percentile(v_pos_e, 90)) if v_pos_e else 1.0
+
+            for (f0, f1), ge, ve in zip(meas_ranges, g_meas_e, v_meas_e):
+                if ve >= 0.15 * v_p90_e and (0.04 * g_p90_e <= ge <= 0.38 * g_p90_e):
+                    boost = min(2.2, max(1.30, float(np.sqrt((0.38 * g_p90_e) / max(ge, 1e-10)))))
+                    onset_env[f0:f1] *= boost
+                    rms[f0:f1] *= boost
+                    ai_boosted_mask[f0:f1] = True
+
     onset_frames, calibrated_delta, profile_info = auto_calibrate_onsets(
         onset_env=onset_env,
         sr=sr,
@@ -1099,6 +1471,24 @@ def extract_cqt_notes(
         mix_floor=mix_floor,
     )
     stem_floor = profile_info["stem_floor"]
+
+    # Strategy 2: Vocal-Bleed Cross-Gate during boosted vocal-heavy measures
+    if ai_mode and role_name == "guitar" and rms_v_mid is not None and len(onset_frames) > 0:
+        kept_frames = []
+        n_raw = len(onset_env_raw)
+        for f_cand in onset_frames:
+            fc = int(np.clip(f_cand, 0, n_raw - 1))
+            if ai_boosted_mask[fc]:
+                v_e = float(rms_v_mid[min(fc, len(rms_v_mid) - 1)]) ** 2
+                g_e = float(rms_g_raw[min(fc, len(rms_g_raw) - 1)]) ** 2
+                w0 = max(0, fc - 8)
+                w1 = min(n_raw, fc + 9)
+                loc_med = float(np.median(onset_env_raw[w0:w1])) + 1e-6
+                has_gtr_spike = float(onset_env_raw[fc]) >= 1.55 * loc_med
+                if v_e > 3.5 * max(g_e, 1e-12) and not has_gtr_spike:
+                    continue
+            kept_frames.append(fc)
+        onset_frames = np.array(kept_frames, dtype=np.int64)
 
     # 4. Banjo-Lead Priority Mode (550 - 5000 Hz with Local AGC) for PART GUITAR:
     #    ONLY enabled when `banjo_mode=True` (e.g. `folk_banjo` genre preset for Agape), so
@@ -1352,12 +1742,26 @@ def extract_cqt_notes(
         if cand_piano is None:
             cand_piano = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "piano.wav")
         hook_candidates, hook_bars = _extract_symbolic_hook_candidates(
-            y_raw, sr, beat_times, beat_ticks, midi_min, midi_max, cand_piano, cand_other, mix_rms, mix_floor
+            y_raw,
+            sr,
+            beat_times,
+            beat_ticks,
+            midi_min,
+            midi_max,
+            cand_piano,
+            cand_other,
+            mix_rms,
+            mix_floor,
+            ai_mode=ai_mode,
         )
         if hook_candidates:
             before_cnt = len(raw_events)
             raw_events = route_lead_dominance(
-                raw_events, hook_candidates, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT
+                raw_events,
+                hook_candidates,
+                beat_times=beat_times,
+                ticks_per_beat=TICKS_PER_BEAT,
+                salience_ratio=(1.10 if ai_mode else 1.35),
             )
             spliced_cnt = max(0, len(raw_events) - before_cnt)
             print(
@@ -2377,6 +2781,12 @@ def parse_args():
         help="Auto-calibrating onset density target ('chill'=0.82x, 'standard'=1.0x, 'technical'=1.20x)",
     )
     parser.add_argument(
+        "--ai-mode",
+        default="auto",
+        choices=["auto", "on", "off"],
+        help="AI / vocal-ducked track compensation mode ('auto', 'on', 'off')",
+    )
+    parser.add_argument(
         "--show",
         action="store_true",
         help="Open Pytakt Piano Roll viewer after writing MIDI",
@@ -2393,7 +2803,13 @@ def main():
     drums_wav = os.path.join(args.stem_dir, "drums.wav")
 
     stem_info = inspect_stem_activity(args.stem_dir)
-    genre_key = auto_detect_genre(args.stem_dir, stem_info) if args.genre == "auto" else args.genre
+    if args.genre == "auto":
+        genre_key = auto_detect_genre(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
+        ai_prof = stem_info.get("ai_profile") or detect_ai_music_profile(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
+    else:
+        ai_prof = detect_ai_music_profile(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
+        genre_key = args.genre
+    use_ai_mode = bool(ai_prof["ai_mode"])
     preset = GENRE_PRESETS[genre_key]
 
     use_banjo_mode = bool(args.banjo_mode or preset["banjo_mode"])
@@ -2429,7 +2845,7 @@ def main():
     min_sus, sus_gap = get_tempo_sustain_params(global_bpm)
     print(
         f"Loaded {len(beat_times)} beat anchors | Global BPM: {global_bpm:.2f} "
-        f"| Genre Preset: {genre_key} ({preset['label']})",
+        f"| Genre Preset: {genre_key} ({preset['label']}) | AI Mode: {use_ai_mode}",
         flush=True,
     )
     if skipped_insts:
@@ -2460,6 +2876,9 @@ def main():
 
     print(f"\n=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY ({args.title} | {genre_key}) ===", flush=True)
 
+    precomputed_bass_events = None
+    precomputed_bass_log = ""
+
     if "guitar" in tk_lookup:
         g_tk, g_ch = tk_lookup["guitar"]
         mode_desc = (
@@ -2467,6 +2886,8 @@ def main():
             if use_banjo_mode
             else ("Gap-Gated Piano Hook Blend" if use_piano_blend else "Pure Guitar Stem")
         )
+        if use_ai_mode:
+            mode_desc += " + AI Anti-Ducking & Rhythm Pocket"
         print(f"Transcribing PART GUITAR (tk={g_tk}, ch={g_ch} | {mode_desc}, Medium={medium_mode}, Intensity={args.intensity})...", flush=True)
         guitar_events = extract_cqt_notes(
             wav_path=guitar_wav,
@@ -2486,7 +2907,40 @@ def main():
             mix_wav=args.mix_wav,
             intensity=args.intensity,
             other_hook_path=other_wav,
+            ai_mode=use_ai_mode,
         )
+        if use_ai_mode and os.path.exists(bass_wav):
+            import io
+            import contextlib
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                precomputed_bass_events = extract_cqt_notes(
+                    wav_path=bass_wav,
+                    midi_min=28,
+                    midi_max=62,
+                    delta=preset["bass_delta"],
+                    wait=preset["bass_wait"],
+                    polyphonic_chords=False,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    bass_emphasis=True,
+                    mix_wav=args.mix_wav,
+                    intensity=args.intensity,
+                )
+            precomputed_bass_log = buf.getvalue()
+            guitar_events, pocket_cnt, pocket_bars = synthesize_ai_rhythm_pocket(
+                guitar_events, precomputed_bass_events, ticks_per_beat=TICKS_PER_BEAT
+            )
+            if pocket_cnt > 0:
+                guitar_events = enforce_riff_consistency(
+                    guitar_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role="guitar"
+                )
+                print(
+                    f"  [AIMode] PART GUITAR: synthesized {pocket_cnt} Rhythm Pocket root-chug notes "
+                    f"across {pocket_bars} vocal-ducked measures",
+                    flush=True,
+                )
+
         guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_5lane_track(
             guitar_events,
             beat_ticks=beat_ticks,
@@ -2519,19 +2973,24 @@ def main():
             f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity={args.intensity})...",
             flush=True,
         )
-        bass_events = extract_cqt_notes(
-            wav_path=bass_wav,
-            midi_min=28,
-            midi_max=62,
-            delta=preset["bass_delta"],
-            wait=preset["bass_wait"],
-            polyphonic_chords=False,
-            beat_times=beat_times,
-            beat_ticks=beat_ticks,
-            bass_emphasis=True,
-            mix_wav=args.mix_wav,
-            intensity=args.intensity,
-        )
+        if precomputed_bass_events is not None:
+            if precomputed_bass_log:
+                print(precomputed_bass_log, end="", flush=True)
+            bass_events = precomputed_bass_events
+        else:
+            bass_events = extract_cqt_notes(
+                wav_path=bass_wav,
+                midi_min=28,
+                midi_max=62,
+                delta=preset["bass_delta"],
+                wait=preset["bass_wait"],
+                polyphonic_chords=False,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                bass_emphasis=True,
+                mix_wav=args.mix_wav,
+                intensity=args.intensity,
+            )
         bass_track, bass_hopos, bass_force_strums, bass_stats = build_5lane_track(
             bass_events,
             beat_ticks=beat_ticks,

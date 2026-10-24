@@ -15,6 +15,10 @@ from guitar_and_bass import (
     auto_calibrate_onsets,
     enforce_riff_consistency,
     route_lead_dominance,
+    inspect_stem_activity,
+    auto_detect_genre,
+    detect_ai_music_profile,
+    synthesize_ai_rhythm_pocket,
 )
 from difficulty_reducer import reduce_drum_difficulties, reduce_5lane_difficulties, reduce_keys_difficulties
 
@@ -424,6 +428,103 @@ def test_reduce_5lane_hard_ratio_and_medium_chords():
     )
     assert med_chords > 0, "Expected Medium to preserve 2-note chords from Hard"
     assert easy_chords == 0, "Expected Easy to have 0 chords"
+
+
+def test_auto_detect_genre_from_acoustics():
+    """Verify Preliminary Acoustic Song Analyzer classifies 01 - Agape as folk_banjo
+    and 06 - Campus as indie_rock purely from stem acoustics (zero folder-name checks)."""
+    agape_dir = os.path.join("stems_demucs", "htdemucs_6s", "01 - Agape")
+    campus_dir = os.path.join("stems_demucs", "htdemucs_6s", "06 - Campus")
+    if os.path.exists(os.path.join(agape_dir, "guitar.wav")):
+        agape_info = inspect_stem_activity(agape_dir)
+        assert "crest" in agape_info["guitar"]
+        assert "sustain_duty" in agape_info["guitar"]
+        assert "hi_pluck_ratio" in agape_info["guitar"]
+        assert auto_detect_genre("anonymous_song_folder_A", agape_info) == "folk_banjo"
+
+    if os.path.exists(os.path.join(campus_dir, "guitar.wav")):
+        campus_info = inspect_stem_activity(campus_dir)
+        assert auto_detect_genre("anonymous_song_folder_B", campus_info) == "indie_rock"
+
+
+def test_ai_music_detection_and_rhythm_pocket():
+    """Verify detect_ai_music_profile flags vocal-ducked / high bass-guitar gap tracks as ai_mode=True,
+    and synthesize_ai_rhythm_pocket fills >=2-measure guitar dropouts with root-chug patterns."""
+    # 1. Synthetic AI-like 2-second window profile (vocals + bass active across 10 windows, guitar ducked in 7 windows)
+    ai_stem_info = {
+        "vocals": {
+            "rms": 0.08,
+            "p95": 0.20,
+            "crest": 2.4,
+            "sustain_duty": 0.65,
+            "win_rms": [0.06, 0.08, 0.09, 0.08, 0.07, 0.08, 0.09, 0.08, 0.07, 0.08],
+        },
+        "bass": {
+            "rms": 0.12,
+            "p95": 0.25,
+            "crest": 2.1,
+            "sustain_duty": 0.75,
+            "win_rms": [0.10, 0.12, 0.13, 0.12, 0.11, 0.12, 0.13, 0.12, 0.11, 0.12],
+        },
+        "guitar": {
+            "rms": 0.015,
+            "p95": 0.08,
+            "crest": 2.4,
+            "sustain_duty": 0.35,
+            "win_rms": [0.05, 0.005, 0.004, 0.005, 0.06, 0.004, 0.005, 0.004, 0.005, 0.06],
+        },
+        "piano": {
+            "rms": 0.001,
+            "p95": 0.002,
+            "crest": 1.8,
+            "sustain_duty": 0.10,
+            "win_rms": [0.0] * 10,
+        },
+        "other": {
+            "rms": 0.02,
+            "p95": 0.04,
+            "crest": 2.05,
+            "sustain_duty": 0.50,
+            "win_rms": [0.03, 0.005, 0.004, 0.005, 0.04, 0.004, 0.005, 0.004, 0.005, 0.04],
+        },
+    }
+    ai_prof = detect_ai_music_profile("dummy_dir", ai_stem_info, ai_mode_arg="auto")
+    assert ai_prof["ai_mode"] is True
+    assert ai_prof["vocal_duck_ratio"] >= 0.40
+    assert ai_prof["bass_gtr_gap"] >= 0.35
+
+    # Verify explicit override --ai-mode off disables ai_mode
+    ai_prof_off = detect_ai_music_profile("dummy_dir", ai_stem_info, ai_mode_arg="off")
+    assert ai_prof_off["ai_mode"] is False
+
+    # 2. Test synthesize_ai_rhythm_pocket across a 2-measure guitar dropout (bars 2 and 3: ticks 3840..7680)
+    guitar_events = [
+        {"tick": 1920, "pitches": [60], "raw_dur": 240, "attack_rms": 0.8},
+        {"tick": 2400, "pitches": [62], "raw_dur": 240, "attack_rms": 0.8},
+        {"tick": 7680, "pitches": [64], "raw_dur": 240, "attack_rms": 0.8},
+    ]
+    bass_events = []
+    for bar in (2, 3):
+        b_start = bar * 1920
+        for step in range(4):
+            bass_events.append(
+                {
+                    "tick": b_start + step * 480,
+                    "pitches": [40 + step],
+                    "raw_dur": 240,
+                    "attack_rms": 0.9,
+                }
+            )
+    merged_events, n_pocket, n_bars = synthesize_ai_rhythm_pocket(guitar_events, bass_events)
+    pocket_notes = [e for e in merged_events if e.get("is_ai_pocket")]
+    assert n_pocket == 8
+    assert n_bars == 2
+    assert len(pocket_notes) == 8  # up to 4 grid-aligned hits per measure across 2 dropout measures
+    # Phrase downbeat at bar 2 (tick 3840) should be a root+fifth power dyad (+12 and +19 semitones above bass 40)
+    bar2_downbeat = next(e for e in pocket_notes if e["tick"] == 3840)
+    assert bar2_downbeat["pitches"] == [52, 59]
+
+
 
 
 
