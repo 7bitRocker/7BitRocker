@@ -40,3 +40,6 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-24 12:24,7BR_v4.3,Goron Strength (Tribal) (Legend of Zelda) (Remix),keys_indie,True,114.2,400,304,243,141,247,1702,434,0.9413,4.00,PASS
 2026-10-24 12:24,7BR_v4.3,KorokRockLegendofZelda,classic_rock,True,176.0,419,335,270,155,242,1170,0,0.9500,2.33,PASS
 2026-10-24 12:24,7BR_v4.3,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,True,100.0,349,296,234,115,138,955,0,0.9670,4.00,PASS
+2026-10-24 12:42,7BR_v4.3,01 - Good to Be Alive,classic_rock,False,154.2,466,391,310,177,343,757,0,0.9640,2.50,PASS
+2026-10-24 12:42,7BR_v4.3,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,323,261,174,88,82,344,210,0.9549,2.67,PASS
+2026-10-24 12:43,7BR_v4.3,01 - I See A Dreamer,indie_rock,False,127.2,551,432,342,164,178,1114,183,0.9470,5.00,PASS
