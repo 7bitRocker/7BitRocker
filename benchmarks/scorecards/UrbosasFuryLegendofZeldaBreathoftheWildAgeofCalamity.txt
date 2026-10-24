@@ -6,22 +6,22 @@ Building Track 0 dynamic conductor score for 'UrbosasFuryLegendofZeldaBreathofth
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity | classic_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem + AI Anti-Ducking & Rhythm Pocket, Medium=quarter, Intensity=standard)...
-  [AutoProfile] PART GUITAR: crest=3.80, active_bars=83%, calibrated_delta=0.069 -> 390 onsets (2.96 active NPS)
-  [LeadRouter] PART GUITAR: symbolically spliced 5 melodic hook notes (150-3200 Hz) across 4 measures
-  [AIMode] PART GUITAR: synthesized 6 Rhythm Pocket root-chug notes across 3 vocal-ducked measures
+  [AutoProfile] PART GUITAR: crest=3.82, active_bars=83%, calibrated_delta=0.063 -> 389 onsets (2.95 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 4 measures
+  [AIMode] PART GUITAR: synthesized 2 Rhythm Pocket root-chug notes across 1 vocal-ducked measures
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 419 gems (393 onsets: 367 single, 26 chords, 25 collapsed) | Sustains: 65 (76 gems) | HOPOs (101): 68 | Force Strums (102): 0
-  - Hard   (84-88) : 320 gems (294 onsets, 26 chords, 62 sustains, 18 HOPOs)
-  - Medium (72-76) : 275 gems (252 onsets, 23 chords, 29 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 139 gems (139 onsets, 0 chords, 26 sustains)
+  - Expert (96-100): 349 gems (312 onsets: 275 single, 37 chords, 9 collapsed) | Sustains: 63 (80 gems) | HOPOs (101): 28 | Force Strums (102): 0
+  - Hard   (84-88) : 296 gems (260 onsets, 36 chords, 58 sustains, 17 HOPOs)
+  - Medium (72-76) : 234 gems (208 onsets, 26 chords, 24 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 115 gems (115 onsets, 0 chords, 20 sustains)
   - Markers        : Overdrive (116): 5
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
   [AutoProfile] PART BASS: crest=2.70, active_bars=91%, calibrated_delta=0.083 -> 151 onsets (1.05 active NPS)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 145 gems (145 onsets: 145 single, 0 chords) | Sustains: 58 (58 gems) | HOPOs (101): 21 | Force Strums (102): 0
-  - Hard   (84-88) : 138 gems (138 onsets, 56 sustains, 13 HOPOs)
-  - Medium (72-76) : 125 gems (125 onsets, 44 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 73 gems (73 onsets, 35 sustains)
+  - Expert (96-100): 138 gems (138 onsets: 138 single, 0 chords) | Sustains: 53 (53 gems) | HOPOs (101): 7 | Force Strums (102): 0
+  - Hard   (84-88) : 116 gems (116 onsets, 42 sustains, 4 HOPOs)
+  - Medium (72-76) : 93 gems (93 onsets, 24 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 67 gems (67 onsets, 27 sustains)
   - Markers        : Overdrive (116): 4
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -31,9 +31,9 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 209 gems (209 onsets, 7 kicks, 0 chords)
   - Markers        : Overdrive (116): 5
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity [20261024_1109_7BR_v4.2]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity [20261024_1224_7BR_v4.3]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity [20261024_1109_7BR_v4.2]\notes.mid...
+Auditing C:\AutoCharter\Output\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity [20261024_1224_7BR_v4.3]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -46,14 +46,14 @@ Auditing C:\AutoCharter\Output\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalam
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    393 |    419 |     26 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    294 |    320 |     26 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    252 |    275 |     23 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Easy   |    139 |    139 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    145 |    145 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    138 |    138 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    125 |    125 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     73 |     73 |      0 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    312 |    349 |     37 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    260 |    296 |     36 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    208 |    234 |     26 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    115 |    115 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    138 |    138 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    116 |    116 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     93 |     93 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     67 |     67 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    570 |    955 |    295 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    367 |    583 |    216 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    311 |    477 |    166 |          0 |           0 |            0 | PASS  
@@ -62,11 +62,11 @@ Auditing C:\AutoCharter\Output\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalam
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  95.15% (0.952)        | 3.50x (7.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  96.53% (0.965)        | 5.00x (5.0 / 1.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  94.86% (0.949)        | 2.50x (5.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  98.54% (0.985)        | 4.00x (4.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  92.44% (0.924)        | 1.75x (7.0 / 4.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.84% (0.958)        | 5.00x (7.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.70% (0.967)        | 4.00x (7.0 / 2.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9584
+transition_familiarity: 0.9670

@@ -6,22 +6,22 @@ Building Track 0 dynamic conductor score for 'GetBack4PizzaTMNT' (Tracks: PART G
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (GetBack4PizzaTMNT | classic_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem + AI Anti-Ducking & Rhythm Pocket, Medium=quarter, Intensity=standard)...
-  [AutoProfile] PART GUITAR: crest=2.89, active_bars=42%, calibrated_delta=0.073 -> 189 onsets (2.30 active NPS)
-  [LeadRouter] PART GUITAR: symbolically spliced 68 melodic hook notes (150-3200 Hz) across 65 measures
-  [AIMode] PART GUITAR: synthesized 56 Rhythm Pocket root-chug notes across 28 vocal-ducked measures
+  [AutoProfile] PART GUITAR: crest=2.90, active_bars=42%, calibrated_delta=0.101 -> 186 onsets (2.31 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 66 melodic hook notes (150-3200 Hz) across 65 measures
+  [AIMode] PART GUITAR: synthesized 8 Rhythm Pocket root-chug notes across 6 vocal-ducked measures
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 355 gems (330 onsets: 305 single, 25 chords, 3 collapsed) | Sustains: 52 (59 gems) | HOPOs (101): 18 | Force Strums (102): 0
-  - Hard   (84-88) : 342 gems (318 onsets, 24 chords, 50 sustains, 13 HOPOs)
-  - Medium (72-76) : 277 gems (256 onsets, 21 chords, 42 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 164 gems (164 onsets, 0 chords, 38 sustains)
+  - Expert (96-100): 287 gems (268 onsets: 249 single, 19 chords, 7 collapsed) | Sustains: 62 (69 gems) | HOPOs (101): 11 | Force Strums (102): 0
+  - Hard   (84-88) : 243 gems (225 onsets, 18 chords, 57 sustains, 6 HOPOs)
+  - Medium (72-76) : 197 gems (180 onsets, 17 chords, 42 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 130 gems (130 onsets, 0 chords, 32 sustains)
   - Markers        : Overdrive (116): 7
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
   [AutoProfile] PART BASS: crest=2.55, active_bars=94%, calibrated_delta=0.051 -> 192 onsets (1.05 active NPS)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 176 gems (176 onsets: 176 single, 0 chords) | Sustains: 111 (111 gems) | HOPOs (101): 1 | Force Strums (102): 0
-  - Hard   (84-88) : 175 gems (175 onsets, 110 sustains, 0 HOPOs)
-  - Medium (72-76) : 162 gems (162 onsets, 88 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 123 gems (123 onsets, 83 sustains)
+  - Expert (96-100): 177 gems (177 onsets: 177 single, 0 chords) | Sustains: 109 (109 gems) | HOPOs (101): 2 | Force Strums (102): 0
+  - Hard   (84-88) : 149 gems (149 onsets, 96 sustains, 2 HOPOs)
+  - Medium (72-76) : 119 gems (119 onsets, 71 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 86 gems (86 onsets, 49 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\GetBack4PizzaTMNT_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -31,29 +31,29 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 487 gems (487 onsets, 16 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\GetBack4PizzaTMNT [20261024_1108_7BR_v4.2]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\GetBack4PizzaTMNT [20261024_1224_7BR_v4.3]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\GetBack4PizzaTMNT [20261024_1108_7BR_v4.2]\notes.mid...
+Auditing C:\AutoCharter\Output\GetBack4PizzaTMNT [20261024_1224_7BR_v4.3]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
 ==================================================================================================
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=167.08 BPM, max=193.03 BPM [PASS]
-   - First Playable Gem (>= 2.50s) : 2.78s (tick 3720) [PASS]
+   - First Playable Gem (>= 2.50s) : 2.69s (tick 3600) [PASS]
    - BEAT / [end] Alignment        : [end]=tick 273600, last BEAT=tick 273120 (570 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    330 |    355 |     25 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    318 |    342 |     24 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    256 |    277 |     21 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Easy   |    164 |    164 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    176 |    176 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    175 |    175 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    162 |    162 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    123 |    123 |      0 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    268 |    287 |     19 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    225 |    243 |     18 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    180 |    197 |     17 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    130 |    130 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    177 |    177 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    149 |    149 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    119 |    119 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     86 |     86 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    763 |   1514 |    524 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    659 |   1170 |    511 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    614 |    904 |    290 |          0 |           0 |            0 | PASS  
@@ -62,11 +62,11 @@ Auditing C:\AutoCharter\Output\GetBack4PizzaTMNT [20261024_1108_7BR_v4.2]\notes.
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.66% (0.967)        | 3.00x (6.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 3.00x (3.0 / 1.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  95.51% (0.955)        | 3.00x (6.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  99.43% (0.994)        | 4.00x (4.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  98.56% (0.986)        | 2.25x (9.0 / 4.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  98.33% (0.983)        | 3.00x (9.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.47% (0.975)        | 4.00x (9.0 / 2.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9833
+transition_familiarity: 0.9747

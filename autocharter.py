@@ -55,9 +55,28 @@ def discover_songs() -> list[dict]:
 
     if os.path.exists(TEST_SONGS_DIR):
         for fname in sorted(os.listdir(TEST_SONGS_DIR)):
-            if fname.lower().endswith((".mp3", ".flac", ".ogg", ".wav")) and not fname.lower().endswith("_fixed.wav"):
+            full_p = os.path.join(TEST_SONGS_DIR, fname)
+            if os.path.isdir(full_p):
+                sub_audio = [
+                    sf_name
+                    for sf_name in os.listdir(full_p)
+                    if sf_name.lower().endswith((".mp3", ".flac", ".ogg", ".wav"))
+                ]
+                if len(sub_audio) >= 2:
+                    base = fname
+                    if base.lower().endswith(" stems"):
+                        base = base[:-6].strip()
+                    if base in songs_by_id:
+                        songs_by_id[base]["raw_stems_dir"] = full_p
+                    else:
+                        songs_by_id[base] = {
+                            "id": base,
+                            "stem_dir": os.path.join(DEMUCS_6S_DIR, base),
+                            "audio_path": None,
+                            "raw_stems_dir": full_p,
+                        }
+            elif fname.lower().endswith((".mp3", ".flac", ".ogg", ".wav")) and not fname.lower().endswith("_fixed.wav"):
                 base = os.path.splitext(fname)[0]
-                full_p = os.path.join(TEST_SONGS_DIR, fname)
                 if base in songs_by_id:
                     songs_by_id[base]["audio_path"] = full_p
                 else:
@@ -68,6 +87,206 @@ def discover_songs() -> list[dict]:
                     }
 
     return [songs_by_id[k] for k in sorted(songs_by_id.keys())]
+
+
+def ingest_multistem_folder(raw_stems_dir: str, stem_dir: str, mix_wav: str):
+    """
+    Decode a multi-stem export folder (e.g., Suno 12-stem MP3/WAV folder) via `ffmpeg` into
+    `44100 Hz` stereo float32 arrays and downmix into the 6 canonical AutoCharter stems
+    (`drums.wav`, `bass.wav`, `guitar.wav`, `piano.wav`, `vocals.wav`, `other.wav`) plus `mix_wav`.
+    """
+    import numpy as np
+    import soundfile as sf
+    from scipy.signal import butter, sosfiltfilt
+
+    ffmpeg_exe = find_ffmpeg_executable()
+    if not ffmpeg_exe:
+        raise RuntimeError("ffmpeg executable is required to ingest multi-stem folders.")
+
+    target_sr = 44100
+    audio_files = sorted(
+        f
+        for f in os.listdir(raw_stems_dir)
+        if f.lower().endswith((".mp3", ".wav", ".flac", ".ogg"))
+    )
+    if not audio_files:
+        raise FileNotFoundError(f"No audio stem files found in '{raw_stems_dir}'.")
+
+    print(
+        f"Ingesting {len(audio_files)}-stem folder '{raw_stems_dir}' -> '{stem_dir}' (44.1kHz 16-bit WAV)...",
+        flush=True,
+    )
+
+    decoded = {}
+    max_frames = 0
+    for fname in audio_files:
+        p = os.path.join(raw_stems_dir, fname)
+        cmd = [
+            ffmpeg_exe,
+            "-v",
+            "error",
+            "-i",
+            p,
+            "-f",
+            "f32le",
+            "-acodec",
+            "pcm_f32le",
+            "-ac",
+            "2",
+            "-ar",
+            str(target_sr),
+            "pipe:1",
+        ]
+        res = subprocess.run(cmd, capture_output=True, check=True)
+        arr = np.frombuffer(res.stdout, dtype=np.float32)
+        n_frames = len(arr) // 2
+        stereo = arr[: n_frames * 2].reshape((n_frames, 2)).copy()
+        decoded[fname] = stereo
+        if n_frames > max_frames:
+            max_frames = n_frames
+
+    def _pad(arr: np.ndarray) -> np.ndarray:
+        if len(arr) < max_frames:
+            out = np.zeros((max_frames, 2), dtype=np.float32)
+            out[: len(arr), :] = arr
+            return out
+        return arr[:max_frames]
+
+    zero_stem = np.zeros((max_frames, 2), dtype=np.float32)
+    buckets = {
+        "lead_vocals": zero_stem.copy(),
+        "backing_vocals": zero_stem.copy(),
+        "vocals": zero_stem.copy(),
+        "drums": zero_stem.copy(),
+        "percussion": zero_stem.copy(),
+        "bass": zero_stem.copy(),
+        "guitar": zero_stem.copy(),
+        "keyboard": zero_stem.copy(),
+        "synth": zero_stem.copy(),
+        "strings": zero_stem.copy(),
+        "brass": zero_stem.copy(),
+        "woodwinds": zero_stem.copy(),
+        "other": zero_stem.copy(),
+    }
+
+    for fname, arr in decoded.items():
+        s = _pad(arr)
+        low = fname.lower()
+        if "lead" in low and "vocal" in low:
+            buckets["lead_vocals"] += s
+        elif "backing" in low and "vocal" in low:
+            buckets["backing_vocals"] += s
+        elif "vocal" in low:
+            buckets["vocals"] += s
+        elif "drum" in low:
+            buckets["drums"] += s
+        elif "percussion" in low:
+            buckets["percussion"] += s
+        elif "bass" in low:
+            buckets["bass"] += s
+        elif "guitar" in low:
+            buckets["guitar"] += s
+        elif "keyboard" in low or "piano" in low or "keys" in low:
+            buckets["keyboard"] += s
+        elif "synth" in low:
+            buckets["synth"] += s
+        elif "string" in low:
+            buckets["strings"] += s
+        elif "brass" in low or "horn" in low:
+            buckets["brass"] += s
+        elif "woodwind" in low or "flute" in low:
+            buckets["woodwinds"] += s
+        else:
+            buckets["other"] += s
+
+    # 1. drums.wav: 2 Drums + 0.75 * 6 Percussion
+    out_drums = buckets["drums"] + 0.75 * buckets["percussion"]
+
+    # 2. bass.wav: 3 Bass + low-passed (< 180 Hz) Synth+Keyboard in 2-second windows where 3 Bass is silent
+    out_bass = buckets["bass"].copy()
+    synth_keys_sum = buckets["synth"] + buckets["keyboard"]
+    if float(np.max(np.abs(synth_keys_sum))) > 1e-4:
+        sos_lp = butter(4, 180.0, btype="lowpass", fs=target_sr, output="sos")
+        sk_sub = np.zeros_like(synth_keys_sum)
+        for ch_i in range(2):
+            sk_sub[:, ch_i] = sosfiltfilt(sos_lp, synth_keys_sum[:, ch_i]).astype(np.float32)
+        win_len = 2 * target_sr
+        for w0 in range(0, max_frames, win_len):
+            w1 = min(max_frames, w0 + win_len)
+            b_rms = float(np.sqrt(np.mean(out_bass[w0:w1] ** 2)))
+            sk_rms = float(np.sqrt(np.mean(synth_keys_sum[w0:w1] ** 2)))
+            if b_rms < 0.002 and sk_rms >= 0.002:
+                out_bass[w0:w1] += 1.15 * sk_sub[w0:w1]
+
+    # 3. guitar.wav: 4 Guitar + (0.85 * Brass + 0.65 * Strings) in 2-second windows where 4 Guitar is silent
+    out_guitar = buckets["guitar"].copy()
+    brass_strings = 0.85 * buckets["brass"] + 0.65 * buckets["strings"]
+    if float(np.max(np.abs(brass_strings))) > 1e-4:
+        win_len = 2 * target_sr
+        for w0 in range(0, max_frames, win_len):
+            w1 = min(max_frames, w0 + win_len)
+            g_rms = float(np.sqrt(np.mean(out_guitar[w0:w1] ** 2)))
+            bs_rms = float(np.sqrt(np.mean(brass_strings[w0:w1] ** 2)))
+            if g_rms < 0.002 and bs_rms >= 0.002:
+                out_guitar[w0:w1] += brass_strings[w0:w1]
+
+    # 4. piano.wav: 5 Keyboard + 0.85 * 8 Synth
+    out_piano = buckets["keyboard"] + 0.85 * buckets["synth"]
+
+    # 5. vocals.wav: 0 Lead Vocals + 0.80 * 1 Backing Vocals
+    out_vocals = buckets["lead_vocals"] + 0.80 * buckets["backing_vocals"] + buckets["vocals"]
+
+    # 6. other.wav: 9 Other + 0.85 * 10 Brass + 0.75 * 7 Strings + 0.85 * 11 Woodwinds
+    out_other = (
+        buckets["other"]
+        + 0.85 * buckets["brass"]
+        + 0.75 * buckets["strings"]
+        + 0.85 * buckets["woodwinds"]
+    )
+
+    def _safe_peak(arr: np.ndarray, ceiling: float = 0.95) -> np.ndarray:
+        pk = float(np.max(np.abs(arr))) if arr.size > 0 else 0.0
+        if pk > ceiling:
+            return (arr * (ceiling / pk)).astype(np.float32)
+        return arr.astype(np.float32)
+
+    os.makedirs(stem_dir, exist_ok=True)
+    stem_outputs = {
+        "drums.wav": _safe_peak(out_drums),
+        "bass.wav": _safe_peak(out_bass),
+        "guitar.wav": _safe_peak(out_guitar),
+        "piano.wav": _safe_peak(out_piano),
+        "vocals.wav": _safe_peak(out_vocals),
+        "other.wav": _safe_peak(out_other),
+    }
+    for s_name, s_arr in stem_outputs.items():
+        sf.write(os.path.join(stem_dir, s_name), s_arr, target_sr, subtype="PCM_16")
+
+    # Synthesize balanced full mix WAV for full-mix audibility gating and song.ogg packaging
+    full_mix = (
+        buckets["drums"]
+        + 0.75 * buckets["percussion"]
+        + buckets["bass"]
+        + buckets["guitar"]
+        + buckets["keyboard"]
+        + buckets["synth"]
+        + buckets["lead_vocals"]
+        + 0.80 * buckets["backing_vocals"]
+        + buckets["vocals"]
+        + buckets["other"]
+        + buckets["brass"]
+        + buckets["strings"]
+        + buckets["woodwinds"]
+    )
+    mix_pk = float(np.max(np.abs(full_mix))) if full_mix.size > 0 else 0.0
+    if mix_pk > 1e-6:
+        full_mix = (full_mix * (0.92 / mix_pk)).astype(np.float32)
+    os.makedirs(os.path.dirname(os.path.abspath(mix_wav)), exist_ok=True)
+    sf.write(mix_wav, full_mix, target_sr, subtype="PCM_16")
+
+    with open(os.path.join(stem_dir, ".stem_mode"), "w", encoding="utf-8") as f:
+        f.write("multistem")
+
 
 
 def fuse_hybrid_demucs_stems(ft_dir: str, s6_dir: str, out_dir: str):
@@ -150,6 +369,17 @@ def ensure_stems_and_mix(
                 prev_mode = f.read().strip()
         except Exception:
             prev_mode = None
+
+    raw_stems_dir = song_entry.get("raw_stems_dir")
+    if raw_stems_dir and os.path.isdir(raw_stems_dir):
+        if (
+            reseparate
+            or prev_mode != "multistem"
+            or not os.path.exists(os.path.join(stem_dir, "drums.wav"))
+            or not os.path.exists(mix_wav)
+        ):
+            ingest_multistem_folder(raw_stems_dir, stem_dir, mix_wav)
+        return stem_dir, mix_wav
 
     mode_changed = (prev_mode is not None) and (prev_mode != stem_mode) and ("--stem-mode" in sys.argv)
 
@@ -473,7 +703,7 @@ def regenerate_scoreboard_md():
         sections.append((song_id, content))
 
     md_lines = [
-        "# 7-Bit Rocker (`v4.2`) -- Official Playability & CARV Benchmark Scoreboard",
+        "# 7-Bit Rocker (`v4.3`) -- Official Playability & CARV Benchmark Scoreboard",
         "",
         "This file is automatically generated by `autocharter.py --audit` from the per-song scorecards in [`benchmarks/scorecards/`](scorecards/) and [`benchmarks/benchmark_history.csv`](benchmark_history.csv).",
         "",

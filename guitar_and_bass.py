@@ -38,6 +38,7 @@ SECTION_WINDOW_TICKS = 4 * 1920    # 4-measure phrase window (7680 ticks) so ban
 GRID_16TH = 120                    # 16th-note quantization grid (120 ticks)
 GRID_8TH = 240                     # 8th-note grid (240 ticks)
 GRID_4TH = 480                     # Quarter-note grid (480 ticks)
+GRID_HALF = 960                    # Half-note grid (960 ticks)
 TAP_GATE_TICKS = 60                # 32nd-note tap gem (between 30 and 120 ticks)
 FIRST_GEM_MIN_SEC = 2.60           # No playable gems before 2.50s (+0.10s quantization margin)
 NOTE_VELOCITY = 100
@@ -130,12 +131,17 @@ def measure_rms_attack_and_release(
     return peak_rms, release_frame
 
 
-def apply_magnetic_grid_gravity(raw_events: list[dict], is_bass: bool = False) -> list[dict]:
+def apply_magnetic_grid_gravity(
+    raw_events: list[dict], is_bass: bool = False, ai_mode: bool = False
+) -> list[dict]:
     """
     Snap isolated off-beat 16th notes (`tick % 240 == 120`) onto the 8th-note grid (`240` ticks)
     when their unquantized tick was within threshold of an 8th-note boundary AND they are not part
     of a consecutive >= 3-note 16th-note run (preserving genuine 16th banjo rolls and trills while
     eliminating off-beat quantization jitter).
+    When `ai_mode=True`, also require any off-beat 16th note not in a >= 4-note trill/run to have
+    strong transient prominence (`attack_rms >= 1.25 * prev_attack_rms`), otherwise snap it onto
+    the nearest 8th-note boundary (`240` ticks).
     """
     if len(raw_events) < 2:
         return raw_events
@@ -143,8 +149,9 @@ def apply_magnetic_grid_gravity(raw_events: list[dict], is_bass: bool = False) -
     raw_Events_sorted = sorted(raw_events, key=lambda e: e["tick_raw"])
     q16_ticks = [int(round(e["tick_raw"] / GRID_16TH) * GRID_16TH) for e in raw_Events_sorted]
 
-    # Identify indices that belong to a genuine >= 3-note consecutive 16th-note chain
+    # Identify indices that belong to a genuine >= 3-note (or >= 4-note for AI mode) consecutive 16th-note chain
     in_16th_chain = [False] * len(raw_Events_sorted)
+    in_4note_16th_chain = [False] * len(raw_Events_sorted)
     for i in range(len(raw_Events_sorted)):
         prev_is_16th = i > 0 and abs(q16_ticks[i] - q16_ticks[i - 1] - GRID_16TH) <= 10
         next_is_16th = (
@@ -156,15 +163,31 @@ def apply_magnetic_grid_gravity(raw_events: list[dict], is_bass: bool = False) -
             i + 2 < len(raw_Events_sorted)
             and abs(q16_ticks[i + 2] - q16_ticks[i + 1] - GRID_16TH) <= 10
         )
+        prev3_is_16th = i > 2 and abs(q16_ticks[i - 2] - q16_ticks[i - 3] - GRID_16TH) <= 10
+        next3_is_16th = (
+            i + 3 < len(raw_Events_sorted)
+            and abs(q16_ticks[i + 3] - q16_ticks[i + 2] - GRID_16TH) <= 10
+        )
         if (prev_is_16th and next_is_16th) or (prev_is_16th and prev2_is_16th) or (next_is_16th and next2_is_16th):
             in_16th_chain[i] = True
+        if (
+            (prev_is_16th and prev2_is_16th and prev3_is_16th)
+            or (prev_is_16th and prev2_is_16th and next_is_16th)
+            or (prev_is_16th and next_is_16th and next2_is_16th)
+            or (next_is_16th and next2_is_16th and next3_is_16th)
+        ):
+            in_4note_16th_chain[i] = True
 
     snap_tol = 46.0 if is_bass else 25.0
     for i, ev in enumerate(raw_Events_sorted):
         q_t = q16_ticks[i]
         if (q_t % GRID_8TH == GRID_16TH) and not ev.get("is_banjo_or_trill", False):
             nearest_8th = int(round(ev["tick_raw"] / GRID_8TH) * GRID_8TH)
-            if is_bass:
+            if ai_mode and not in_4note_16th_chain[i]:
+                prev_rms = float(raw_Events_sorted[i - 1].get("attack_rms", 1.0)) if i > 0 else 1.0
+                if float(ev.get("attack_rms", 1.0)) < 1.25 * prev_rms:
+                    q_t = nearest_8th
+            elif is_bass:
                 if not in_16th_chain[i] and abs(ev["tick_raw"] - nearest_8th) <= snap_tol:
                     q_t = nearest_8th
             else:
@@ -639,10 +662,11 @@ def synthesize_ai_rhythm_pocket(
     """
     Strategy 4 -- "Rhythm Pocket" Root-Chug Fallback for AI Midrange Dropouts:
       In AI-generated songs where midrange stems (`guitar.wav` + `other.wav`) duck out in a
-      measure (`<= 2` guitar/hook notes and `>= 960` ticks of empty space) while `PART BASS`
-      keeps driving (`>= 2` active notes), fills only the empty beats in that measure (staying
-      `>= 240` ticks away from any existing guitar/hook note) with root/fifth chugs (`bass_pitch + 12`
-      plus a root+fifth dyad on phrase downbeats) locked to bass and kick timestamps.
+      measure (`<= 1` guitar/hook note and `>= 960` ticks of empty space) while `PART BASS`
+      keeps driving (`>= 2` active notes), fills at most 2 to 3 empty beat slots in that measure
+      aligned to `GRID_HALF` (`960` ticks) or `GRID_4TH` (`480` ticks, staying `>= 480` ticks clear
+      of any existing guitar/hook note) with root/fifth chugs (`bass_pitch + 12` plus a root+fifth
+      dyad on phrase downbeats) locked to bass and kick timestamps.
     """
     if not bass_events:
         return list(guitar_events), 0, 0
@@ -669,7 +693,7 @@ def synthesize_ai_rhythm_pocket(
                 continue
         g_notes = sorted(g_by_bar.get(b, []), key=lambda e: int(e["tick"]))
         b_notes = b_by_bar.get(b, [])
-        if len(g_notes) <= 2 and len(b_notes) >= 2:
+        if len(g_notes) <= 1 and len(b_notes) >= 2:
             pts = [b * bar_ticks] + [int(e["tick"]) for e in g_notes] + [(b + 1) * bar_ticks]
             max_empty_gap = max(pts[i + 1] - pts[i] for i in range(len(pts) - 1))
             if max_empty_gap >= 960:
@@ -686,26 +710,29 @@ def synthesize_ai_rhythm_pocket(
     for b in qualifying_bars:
         b_notes = sorted(b_by_bar.get(b, []), key=lambda e: int(e["tick"]))
         avail_notes = [
-            ev for ev in b_notes if all(abs(int(ev["tick"]) - gt) >= GRID_8TH for gt in existing_ticks)
+            ev
+            for ev in b_notes
+            if ((int(ev["tick"]) - b * bar_ticks) % GRID_4TH == 0)
+            and all(abs(int(ev["tick"]) - gt) >= GRID_4TH for gt in existing_ticks)
         ]
         if not avail_notes:
             continue
 
-        # Prefer strong quarter/half-note beat anchors or kick-locked hits
-        strong_notes = [
-            ev
-            for ev in avail_notes
-            if ((int(ev["tick"]) - b * bar_ticks) % int(ticks_per_beat) == 0)
-            or (int(ev["tick"]) in kick_set)
-        ]
-        chosen_notes = strong_notes[:4] if len(strong_notes) >= 2 else avail_notes[:3]
+        # Prefer half-note anchors (Beats 1 & 3) plus at most 1 kick/quarter-note anchor (2 to 3 notes/bar)
+        half_notes = [ev for ev in avail_notes if ((int(ev["tick"]) - b * bar_ticks) % GRID_HALF == 0)]
+        other_quarters = [ev for ev in avail_notes if ((int(ev["tick"]) - b * bar_ticks) % GRID_HALF != 0)]
+        kick_quarters = [ev for ev in other_quarters if int(ev["tick"]) in kick_set]
+        extra_Pool = kick_quarters if kick_quarters else other_quarters
+        ordered_candidates = half_notes + extra_Pool
+        max_to_add = max(1, 3 - len(g_by_bar.get(b, [])))
+        chosen_notes = sorted(ordered_candidates[:max_to_add], key=lambda e: int(e["tick"]))
         if not chosen_notes:
             continue
 
         bar_added = False
         for n_idx, b_ev in enumerate(chosen_notes):
             t = int(b_ev["tick"])
-            if any(abs(t - gt) < GRID_8TH for gt in existing_ticks):
+            if any(abs(t - gt) < GRID_4TH for gt in existing_ticks):
                 continue
             b_pitch = int(min(b_ev.get("pitches", [40])))
             g_root = int(np.clip(b_pitch + 12, 40, 76))
@@ -1208,11 +1235,14 @@ def detect_ai_music_profile(
         vocal_active_ratio >= 0.75 and gp_active_ratio <= 0.55 and other_rms < 0.55 * max(vocals_rms, 1e-6)
     )
 
-    # Signature 4: Hyper-Compressed AI Bass Dominance + Sparse Auxiliary Stems
+    # Signature 4: Hyper-Compressed AI Bass Dominance + Sparse Auxiliary Stems (or Severe Vocal Ducking >= 50%)
     bass_dominance = bass_rms >= 1.55 * max(guitar_rms, 1e-4)
     low_aux_stems = (piano_rms + other_rms) < 0.30 * max(guitar_rms + bass_rms, 1e-6)
     ultra_sparse_aux = (piano_rms + other_rms) < 0.09 * max(guitar_rms + bass_rms, 1e-6)
-    sig_bass_dom_ai = bass_dominance and low_aux_stems and (vocal_duck_ratio >= 0.34 or ultra_sparse_aux)
+    sig_bass_dom_ai = bass_dominance and (
+        (low_aux_stems and (vocal_duck_ratio >= 0.34 or ultra_sparse_aux))
+        or (vocal_duck_ratio >= 0.50)
+    )
 
     signatures_matched = int(sig_ducking) + int(sig_gap) + int(sig_washy_mid) + int(sig_bass_dom_ai)
 
@@ -1479,7 +1509,7 @@ def extract_cqt_notes(
 
             for (f0, f1), ge, ve in zip(meas_ranges, g_meas_e, v_meas_e):
                 if ve >= 0.12 * v_p90_e and (0.02 * g_p90_e <= ge <= 0.42 * g_p90_e):
-                    boost = min(2.4, max(1.35, float(np.sqrt((0.42 * g_p90_e) / max(ge, 1e-10)))))
+                    boost = min(1.65, max(1.25, float(np.sqrt((0.42 * g_p90_e) / max(ge, 1e-10)))))
                     onset_env[f0:f1] *= boost
                     rms[f0:f1] *= boost
                     ai_boosted_mask[f0:f1] = True
@@ -1782,7 +1812,7 @@ def extract_cqt_notes(
                 trill_injected_events.extend(trill_notes)
 
     raw_events.extend(trill_injected_events)
-    raw_events = apply_magnetic_grid_gravity(raw_events, is_bass=bass_emphasis)
+    raw_events = apply_magnetic_grid_gravity(raw_events, is_bass=bass_emphasis, ai_mode=ai_mode)
 
     # Symbolic Lead Dominance Routing for PART GUITAR: splice melodic hook notes from piano.wav / other.wav
     if polyphonic_chords and fmin_note is None and not bass_emphasis:
@@ -1855,6 +1885,19 @@ def extract_cqt_notes(
                         )
                         prev_ev["raw_dur"] = max(TAP_GATE_TICKS, merged_end - int(prev_ev["tick"]))
                         continue
+
+            if ai_mode and (ev["tick"] % GRID_8TH == GRID_16TH) and not ev.get("is_banjo_or_trill", False):
+                if float(ev.get("attack_rms", 1.0)) < 1.25 * float(prev_ev.get("attack_rms", 1.0)):
+                    if dt == GRID_16TH:
+                        merged_end = max(
+                            int(prev_ev["tick"]) + int(prev_ev["raw_dur"]),
+                            int(ev["tick"]) + int(ev["raw_dur"]),
+                        )
+                        prev_ev["raw_dur"] = max(TAP_GATE_TICKS, merged_end - int(prev_ev["tick"]))
+                        continue
+                    else:
+                        ev["tick"] = int(round(ev["tick_raw"] / GRID_8TH) * GRID_8TH)
+                        dt = ev["tick"] - prev_ev["tick"]
 
             if dt == GRID_16TH and not ev.get("is_banjo_or_trill", False):
                 consecutive_16ths += 1

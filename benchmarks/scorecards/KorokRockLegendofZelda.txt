@@ -6,21 +6,21 @@ Building Track 0 dynamic conductor score for 'KorokRockLegendofZelda' (Tracks: P
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (KorokRockLegendofZelda | classic_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem + AI Anti-Ducking & Rhythm Pocket, Medium=quarter, Intensity=standard)...
-  [AutoProfile] PART GUITAR: crest=4.22, active_bars=88%, calibrated_delta=0.080 -> 374 onsets (2.95 active NPS)
-  [AIMode] PART GUITAR: synthesized 18 Rhythm Pocket root-chug notes across 12 vocal-ducked measures
+  [AutoProfile] PART GUITAR: crest=4.32, active_bars=88%, calibrated_delta=0.092 -> 374 onsets (2.95 active NPS)
+  [AIMode] PART GUITAR: synthesized 3 Rhythm Pocket root-chug notes across 3 vocal-ducked measures
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 452 gems (405 onsets: 358 single, 47 chords, 12 collapsed) | Sustains: 22 (28 gems) | HOPOs (101): 29 | Force Strums (102): 0
-  - Hard   (84-88) : 440 gems (393 onsets, 47 chords, 22 sustains, 16 HOPOs)
-  - Medium (72-76) : 304 gems (270 onsets, 34 chords, 8 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 158 gems (158 onsets, 0 chords, 8 sustains)
+  - Expert (96-100): 419 gems (391 onsets: 363 single, 28 chords, 32 collapsed) | Sustains: 21 (23 gems) | HOPOs (101): 26 | Force Strums (102): 0
+  - Hard   (84-88) : 335 gems (307 onsets, 28 chords, 11 sustains, 12 HOPOs)
+  - Medium (72-76) : 270 gems (246 onsets, 24 chords, 5 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 155 gems (155 onsets, 0 chords, 3 sustains)
   - Markers        : Overdrive (116): 7
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
   [AutoProfile] PART BASS: crest=3.95, active_bars=84%, calibrated_delta=0.025 -> 249 onsets (2.05 active NPS)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 239 gems (239 onsets: 239 single, 0 chords) | Sustains: 5 (5 gems) | HOPOs (101): 4 | Force Strums (102): 0
-  - Hard   (84-88) : 233 gems (233 onsets, 5 sustains, 1 HOPOs)
-  - Medium (72-76) : 220 gems (220 onsets, 5 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 126 gems (126 onsets, 2 sustains)
+  - Expert (96-100): 242 gems (242 onsets: 242 single, 0 chords) | Sustains: 5 (5 gems) | HOPOs (101): 2 | Force Strums (102): 0
+  - Hard   (84-88) : 203 gems (203 onsets, 5 sustains, 1 HOPOs)
+  - Medium (72-76) : 162 gems (162 onsets, 3 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 117 gems (117 onsets, 1 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\KorokRockLegendofZelda_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -30,29 +30,29 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 238 gems (238 onsets, 1 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\KorokRockLegendofZelda [20261024_1108_7BR_v4.2]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\KorokRockLegendofZelda [20261024_1224_7BR_v4.3]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\KorokRockLegendofZelda [20261024_1108_7BR_v4.2]\notes.mid...
+Auditing C:\AutoCharter\Output\KorokRockLegendofZelda [20261024_1224_7BR_v4.3]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
 ==================================================================================================
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=163.56 BPM, max=193.03 BPM [PASS]
-   - First Playable Gem (>= 2.50s) : 2.57s (tick 3480) [PASS]
+   - First Playable Gem (>= 2.50s) : 2.66s (tick 3600) [PASS]
    - BEAT / [end] Alignment        : [end]=tick 204480, last BEAT=tick 204000 (426 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    405 |    452 |     47 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    393 |    440 |     47 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    270 |    304 |     34 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Easy   |    158 |    158 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    239 |    239 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    233 |    233 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    220 |    220 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    126 |    126 |      0 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    391 |    419 |     28 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    307 |    335 |     28 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    246 |    270 |     24 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    155 |    155 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    242 |    242 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    203 |    203 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    162 |    162 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    117 |    117 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    762 |   1170 |    353 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    530 |    817 |    287 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    397 |    600 |    203 |          0 |           0 |            0 | PASS  
@@ -61,11 +61,11 @@ Auditing C:\AutoCharter\Output\KorokRockLegendofZelda [20261024_1108_7BR_v4.2]\n
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  94.80% (0.948)        | 2.33x (7.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  97.90% (0.979)        | 2.00x (4.0 / 2.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  95.38% (0.954)        | 2.33x (7.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  94.61% (0.946)        | 2.00x (4.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  98.95% (0.989)        | 1.83x (11.0 / 6.0 NPS)            
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.35% (0.964)        | 2.33x (11.0 / 3.0 NPS)            
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.00% (0.950)        | 2.33x (11.0 / 3.0 NPS)            
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9635
+transition_familiarity: 0.9500

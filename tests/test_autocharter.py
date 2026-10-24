@@ -426,9 +426,9 @@ def test_reduce_5lane_hard_ratio_and_medium_chords():
     easy_chords = counts["Easy"]["chords"]
 
     assert expert_onsets == 240
-    # 30 bars * 7 kept eighth-notes (only offset 1680 dropped) = 210 Hard onsets (87.5% of Expert)
-    assert hard_onsets == 210
-    assert expert_onsets > hard_onsets > med_onsets > easy_onsets >= 90
+    # 30 bars * 6 kept eighth-notes (offsets 720 and 1680 dropped) = 180 Hard onsets (75% of Expert, <= 84% cap)
+    assert hard_onsets == 180
+    assert expert_onsets > hard_onsets > med_onsets > easy_onsets >= 60
     assert med_chords > 0, "Expected Medium to preserve 2-note chords from Hard"
     assert easy_chords == 0, "Expected Easy to have 0 chords"
 
@@ -520,20 +520,20 @@ def test_ai_music_detection_and_rhythm_pocket():
             )
     merged_events, n_pocket, n_bars = synthesize_ai_rhythm_pocket(guitar_events, bass_events)
     pocket_notes = [e for e in merged_events if e.get("is_ai_pocket")]
-    assert n_pocket == 8
+    assert n_pocket == 6
     assert n_bars == 2
-    assert len(pocket_notes) == 8  # up to 4 grid-aligned hits per measure across 2 dropout measures
+    assert len(pocket_notes) == 6  # up to 3 grid-aligned hits per measure across 2 dropout measures
     # Phrase downbeat at bar 2 (tick 3840) should be a root+fifth power dyad (+12 and +19 semitones above bass 40)
     bar2_downbeat = next(e for e in pocket_notes if e["tick"] == 3840)
     assert bar2_downbeat["pitches"] == [52, 59]
 
     # Verify a measure with 1 stray hook note (bar 2 has 1 note at tick 3840, leaving 1920 ticks empty)
-    # still gets Rhythm Pocket notes on the remaining empty beats (>= 240 ticks away)
+    # still gets Rhythm Pocket notes on the remaining empty beats (>= 480 ticks away)
     guitar_with_stray = [
         {"tick": 3840, "pitches": [67], "raw_dur": 240, "attack_rms": 0.8, "is_hook": True},
     ]
     merged_stray, n_p_stray, n_b_stray = synthesize_ai_rhythm_pocket(guitar_with_stray, bass_events)
-    assert n_p_stray == 7  # 3 remaining beats in bar 2 + 4 beats in bar 3
+    assert n_p_stray == 5  # up to 2 remaining beats in bar 2 + 3 beats in bar 3
     assert n_b_stray == 2
 
 
