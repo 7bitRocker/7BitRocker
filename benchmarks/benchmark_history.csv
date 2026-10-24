@@ -1,0 +1,32 @@
+timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,drums_exp,keys_exp,transition_familiarity,density_spike_ratio,status
+2026-10-22 19:49,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.97,0.00,PASS
+2026-10-22 19:50,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.97,0.00,PASS
+2026-10-22 19:59,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
+2026-10-22 20:00,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
+2026-10-22 20:02,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
+2026-10-22 21:33,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
+2026-10-22 21:33,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
+2026-10-22 21:35,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
+2026-10-22 21:35,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.97,0.00,PASS
+2026-10-22 21:38,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
+2026-10-22 21:38,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
+2026-10-22 21:40,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
+2026-10-22 21:41,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
+2026-10-22 21:42,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
+2026-10-22 21:42,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.97,0.00,PASS
+2026-10-22 21:47,legacy,01 - Albert's Shuffle,indie_rock,False,192.0,0,0,0,0,0,0,0,0.97,0.00,PASS
+2026-10-22 21:49,legacy,01 - Albert's Shuffle,indie_rock,False,192.0,0,0,0,0,0,0,0,0.97,0.00,PASS
+2026-10-23 21:21,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
+2026-10-23 21:22,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
+2026-10-23 22:15,legacy,01 - Agape,folk_banjo,False,150.1,644,504,429,265,0,0,0,0.96,0.00,PASS
+2026-10-23 22:15,legacy,06 - Campus,indie_rock,False,163.0,419,338,283,150,0,0,0,0.98,0.00,PASS
+2026-10-23 23:09,legacy,GetBack4PizzaTMNT,classic_rock,False,176.0,230,184,156,107,0,0,0,0.97,0.00,PASS
+2026-10-23 23:11,legacy,KorokRockLegendofZelda,classic_rock,False,176.0,395,317,269,144,0,0,0,0.97,0.00,PASS
+2026-10-23 23:12,legacy,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,False,100.0,370,259,196,108,0,0,0,0.97,0.00,PASS
+2026-10-24 08:55,legacy,GetBack4PizzaTMNT,classic_rock,False,176.0,270,215,182,125,0,0,0,0.99,0.00,PASS
+2026-10-24 08:56,legacy,GetBack4PizzaTMNT,classic_rock,False,176.0,281,224,190,132,0,0,0,0.99,0.00,PASS
+2026-10-24 10:52,7BR_v4.1_benchmark,01 - Agape,folk_banjo,False,150.1,644,504,429,265,200,1031,0,0.9587,3.00,PASS
+2026-10-24 10:52,7BR_v4.1_benchmark,06 - Campus,indie_rock,False,163.0,419,338,283,150,353,1055,140,0.9811,4.00,PASS
+2026-10-24 10:53,7BR_v4.1_benchmark,GetBack4PizzaTMNT,classic_rock,True,176.0,281,224,190,132,177,1651,0,0.9865,4.00,PASS
+2026-10-24 10:53,7BR_v4.1_benchmark,KorokRockLegendofZelda,classic_rock,False,176.0,395,317,269,144,239,1237,0,0.9745,2.00,PASS
+2026-10-24 10:53,7BR_v4.1_benchmark,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,False,100.0,370,259,196,108,145,1034,0,0.9654,5.00,PASS

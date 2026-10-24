@@ -2803,12 +2803,9 @@ def main():
     drums_wav = os.path.join(args.stem_dir, "drums.wav")
 
     stem_info = inspect_stem_activity(args.stem_dir)
-    if args.genre == "auto":
-        genre_key = auto_detect_genre(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
-        ai_prof = stem_info.get("ai_profile") or detect_ai_music_profile(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
-    else:
-        ai_prof = detect_ai_music_profile(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
-        genre_key = args.genre
+    detected_genre = auto_detect_genre(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
+    ai_prof = stem_info.get("ai_profile") or detect_ai_music_profile(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
+    genre_key = detected_genre if args.genre == "auto" else args.genre
     use_ai_mode = bool(ai_prof["ai_mode"])
     preset = GENRE_PRESETS[genre_key]
 
