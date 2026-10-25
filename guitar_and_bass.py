@@ -131,6 +131,71 @@ def measure_rms_attack_and_release(
     return peak_rms, release_frame
 
 
+def resolve_isolated_16th_pairs(events: list[dict]) -> list[dict]:
+    """
+    Eliminate isolated 'two quick + space' 16th-note double-taps (`dt == 120` ticks preceded by
+    `>= 240` ticks and followed by `>= 360` ticks of space, NOT part of a >= 3-note 16th run):
+      - If shifting the off-beat 16th note (`tick % 240 == 120`) onto the adjacent unoccupied
+        8th-note slot (`+120` ticks, turning `0, 120` into `0, 240`) leaves `>= 240` ticks to the
+        next note, shift it to that 8th-note slot.
+      - Otherwise merge/drop the weaker off-beat 16th note into the on-beat note.
+    """
+    if len(events) < 2:
+        return events
+
+    evs = sorted(events, key=lambda e: int(e["tick"]))
+    drop_indices = set()
+    n = len(evs)
+
+    i = 1
+    while i < n:
+        if (i - 1) in drop_indices:
+            i += 1
+            continue
+        t0 = int(evs[i - 1]["tick"])
+        t1 = int(evs[i]["tick"])
+        dt = t1 - t0
+        if dt == GRID_16TH and not (
+            evs[i - 1].get("is_banjo_or_trill", False) and evs[i].get("is_banjo_or_trill", False)
+        ):
+            prev_gap = (t0 - int(evs[i - 2]["tick"])) if i >= 2 else 999999
+            next_gap = (int(evs[i + 1]["tick"]) - t1) if (i + 1) < n else 999999
+            if prev_gap >= GRID_8TH and next_gap >= 360:
+                if (t1 % GRID_8TH) == GRID_16TH:
+                    target_8th = t1 + GRID_16TH
+                    gap_after_shift = (int(evs[i + 1]["tick"]) - target_8th) if (i + 1) < n else 999999
+                    if gap_after_shift >= GRID_8TH:
+                        evs[i]["tick"] = target_8th
+                        evs[i]["tick_raw"] = float(target_8th)
+                    else:
+                        merged_end = max(
+                            t0 + int(evs[i - 1].get("raw_dur", TAP_GATE_TICKS)),
+                            t1 + int(evs[i].get("raw_dur", TAP_GATE_TICKS)),
+                        )
+                        evs[i - 1]["raw_dur"] = max(TAP_GATE_TICKS, merged_end - t0)
+                        drop_indices.add(i)
+                elif (t0 % GRID_8TH) == GRID_16TH:
+                    target_prev_8th = t0 - GRID_16TH
+                    gap_before_shift = (
+                        (target_prev_8th - int(evs[i - 2]["tick"])) if i >= 2 else 999999
+                    )
+                    if target_prev_8th >= 0 and gap_before_shift >= GRID_8TH:
+                        evs[i - 1]["tick"] = target_prev_8th
+                        evs[i - 1]["tick_raw"] = float(target_prev_8th)
+                    else:
+                        merged_end = max(
+                            t0 + int(evs[i - 1].get("raw_dur", TAP_GATE_TICKS)),
+                            t1 + int(evs[i].get("raw_dur", TAP_GATE_TICKS)),
+                        )
+                        evs[i]["raw_dur"] = max(TAP_GATE_TICKS, merged_end - t1)
+                        drop_indices.add(i - 1)
+                i += 2
+                continue
+        i += 1
+
+    return [e for idx, e in enumerate(evs) if idx not in drop_indices]
+
+
 def apply_magnetic_grid_gravity(
     raw_events: list[dict], is_bass: bool = False, ai_mode: bool = False
 ) -> list[dict]:
@@ -185,7 +250,7 @@ def apply_magnetic_grid_gravity(
             nearest_8th = int(round(ev["tick_raw"] / GRID_8TH) * GRID_8TH)
             if ai_mode and not in_4note_16th_chain[i]:
                 prev_rms = float(raw_Events_sorted[i - 1].get("attack_rms", 1.0)) if i > 0 else 1.0
-                if float(ev.get("attack_rms", 1.0)) < 1.12 * prev_rms:
+                if float(ev.get("attack_rms", 1.0)) < 1.25 * prev_rms:
                     q_t = nearest_8th
             elif is_bass:
                 if not in_16th_chain[i] and abs(ev["tick_raw"] - nearest_8th) <= snap_tol:
@@ -195,7 +260,7 @@ def apply_magnetic_grid_gravity(
                     q_t = nearest_8th
         ev["tick"] = q_t
 
-    return raw_Events_sorted
+    return resolve_isolated_16th_pairs(raw_Events_sorted)
 
 
 def auto_calibrate_onsets(
@@ -282,31 +347,29 @@ def auto_calibrate_onsets(
     else:
         stem_floor = 0.0
 
-    # 4. Target Active NPS window scaled by intensity (v4.4 +10% complexity sweet spot)
+    # 4. Target Active NPS window scaled by intensity (v4.5 playability baseline)
     intensity_scale = {"chill": 0.82, "standard": 1.0, "technical": 1.20}.get(intensity, 1.0)
     role_lower = role.lower()
     if role_lower == "bass":
-        min_nps = 1.45 * intensity_scale
+        min_nps = 1.20 * intensity_scale
         max_nps = 2.90 * intensity_scale
-        if crest_factor < 2.35:
-            target_nps = 1.45 * intensity_scale
+        if crest_factor < 2.75:
+            target_nps = 1.05 * intensity_scale
         else:
-            b_alpha = float(np.clip((crest_factor - 2.35) / 0.65, 0.0, 1.0))
-            target_nps = (1.45 + 1.45 * b_alpha) * intensity_scale
+            target_nps = 2.72 * intensity_scale
     elif role_lower == "keys":
-        min_nps = 1.60 * intensity_scale
-        max_nps = 2.90 * intensity_scale
-        target_nps = 2.35 * intensity_scale
+        min_nps = 1.40 * intensity_scale
+        max_nps = 2.80 * intensity_scale
+        target_nps = 2.05 * intensity_scale
     else:
-        min_nps = 2.40 * intensity_scale
+        min_nps = 2.20 * intensity_scale
         max_nps = 3.80 * intensity_scale
-        if active_duration_sec > 200.0:
-            target_nps = 2.05 * intensity_scale
+        if crest_factor < 3.10:
+            target_nps = 2.30 * intensity_scale
+        elif active_duration_sec > 180.0:
+            target_nps = 2.02 * intensity_scale
         else:
-            crest_alpha = float(np.clip((crest_factor - 2.40) / 1.40, 0.0, 1.0))
-            bar_alpha = float(np.clip((active_bars_pct - 40.0) / 50.0, 0.0, 1.0))
-            blend_alpha = 0.70 * crest_alpha + 0.30 * bar_alpha
-            target_nps = (2.65 + 0.60 * blend_alpha) * intensity_scale
+            target_nps = 2.95 * intensity_scale
 
     # 5. 10-step binary search on delta in [0.025, 0.35]
     lo, hi = 0.025, 0.350
@@ -1889,7 +1952,7 @@ def extract_cqt_notes(
                         continue
 
             if ai_mode and (ev["tick"] % GRID_8TH == GRID_16TH) and not ev.get("is_banjo_or_trill", False):
-                if float(ev.get("attack_rms", 1.0)) < 1.12 * float(prev_ev.get("attack_rms", 1.0)):
+                if float(ev.get("attack_rms", 1.0)) < 1.25 * float(prev_ev.get("attack_rms", 1.0)):
                     if dt == GRID_16TH:
                         merged_end = max(
                             int(prev_ev["tick"]) + int(prev_ev["raw_dur"]),
@@ -1931,6 +1994,7 @@ def extract_cqt_notes(
                 by_tick[t] = ev
 
     deduped_events = [by_tick[t] for t in sorted(by_tick.keys())]
+    deduped_events = resolve_isolated_16th_pairs(deduped_events)
     deduped_events = enforce_riff_consistency(
         deduped_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role=role_name
     )
@@ -2372,6 +2436,7 @@ def build_5lane_track(
                 "lanes": lanes,
                 "L": final_L,
                 "raw_dur": dur,
+                "attack_rms": float(note.get("attack_rms", 1.0)),
                 "is_hopo": is_hopo,
                 "is_banjo": note.get("is_banjo_or_trill", False),
                 "is_hook": note.get("is_hook", False),
@@ -2771,6 +2836,7 @@ def build_5lane_keys_track(
                 "lanes": lanes,
                 "L": final_L,
                 "raw_dur": dur,
+                "attack_rms": float(note.get("attack_rms", 1.0)),
                 "is_hopo": is_hopo,
                 "is_banjo": note.get("is_banjo_or_trill", False),
                 "is_hook": note.get("is_hook", False),

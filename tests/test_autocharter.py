@@ -19,6 +19,7 @@ from guitar_and_bass import (
     auto_detect_genre,
     detect_ai_music_profile,
     synthesize_ai_rhythm_pocket,
+    resolve_isolated_16th_pairs,
 )
 from difficulty_reducer import reduce_drum_difficulties, reduce_5lane_difficulties, reduce_keys_difficulties
 
@@ -426,9 +427,9 @@ def test_reduce_5lane_hard_ratio_and_medium_chords():
     easy_chords = counts["Easy"]["chords"]
 
     assert expert_onsets == 240
-    # 30 bars * 7 kept eighth-notes (only offset 1680 dropped) = 210 Hard onsets (87.5% of Expert, <= 88% cap)
-    assert hard_onsets == 210
-    assert expert_onsets > hard_onsets > med_onsets > easy_onsets >= 80
+    # 30 bars * 6 kept eighth-notes (offsets 720 and 1680 dropped) = 180 Hard onsets (75% of Expert, <= 84% cap)
+    assert hard_onsets == 180
+    assert expert_onsets > hard_onsets > med_onsets > easy_onsets >= 60
     assert med_chords > 0, "Expected Medium to preserve 2-note chords from Hard"
     assert easy_chords == 0, "Expected Easy to have 0 chords"
 
@@ -535,6 +536,50 @@ def test_ai_music_detection_and_rhythm_pocket():
     merged_stray, n_p_stray, n_b_stray = synthesize_ai_rhythm_pocket(guitar_with_stray, bass_events)
     assert n_p_stray == 5  # up to 2 remaining beats in bar 2 + 3 beats in bar 3
     assert n_b_stray == 2
+
+
+def test_resolve_isolated_16th_pairs_and_bridge_8ths():
+    """Verify isolated 'two quick + space' 16th-note double-taps (0, 120, 480) resolve to clean
+    8th/quarter spacing (0, 240, 480), and orphaned 8th double-taps (0, 240 -> 960) are dropped
+    on Hard and Medium while bridge 8th pickups (0, 240 -> 480) are preserved."""
+    # 1. Isolated 2-note 16th pair at 1920, 2040 followed by 2400 (space >= 360) shifts 2040 -> 2160
+    raw_16th_pair = [
+        {"tick": 1920, "tick_raw": 1920.0, "pitches": [60], "raw_dur": 60, "attack_rms": 1.0},
+        {"tick": 2040, "tick_raw": 2040.0, "pitches": [62], "raw_dur": 60, "attack_rms": 0.8},
+        {"tick": 2400, "tick_raw": 2400.0, "pitches": [64], "raw_dur": 240, "attack_rms": 1.0},
+    ]
+    cleaned = resolve_isolated_16th_pairs(raw_16th_pair)
+    assert [e["tick"] for e in cleaned] == [1920, 2160, 2400]
+
+    # 2. Isolated 2-note 16th pair (1800, 1920) where shifting 1800 -> 1680 would crowd 1560 merges into 1920
+    crowded_pair = [
+        {"tick": 1560, "tick_raw": 1560.0, "pitches": [58], "raw_dur": 60, "attack_rms": 1.0},
+        {"tick": 1800, "tick_raw": 1800.0, "pitches": [60], "raw_dur": 60, "attack_rms": 0.7},
+        {"tick": 1920, "tick_raw": 1920.0, "pitches": [60], "raw_dur": 120, "attack_rms": 1.0},
+        {"tick": 2400, "tick_raw": 2400.0, "pitches": [64], "raw_dur": 240, "attack_rms": 1.0},
+    ]
+    cleaned_crowded = resolve_isolated_16th_pairs(crowded_pair)
+    assert 1800 not in [e["tick"] for e in cleaned_crowded]
+    assert [e["tick"] for e in cleaned_crowded] == [1560, 1920, 2400]
+
+    # 3. Orphaned 8th double-tap on Hard/Medium (1920, 2160 followed by 2880, missing 2400)
+    resolved_with_orphan = [
+        {"tick": 1920, "lanes": [0], "L": 60, "raw_dur": 120, "attack_rms": 1.0, "is_hopo": False},
+        {"tick": 2160, "lanes": [1], "L": 60, "raw_dur": 120, "attack_rms": 0.9, "is_hopo": False},  # orphaned 8th
+        {"tick": 2880, "lanes": [2], "L": 60, "raw_dur": 240, "attack_rms": 1.0, "is_hopo": False},
+        {"tick": 3360, "lanes": [1], "L": 60, "raw_dur": 240, "attack_rms": 1.0, "is_hopo": False},
+        {"tick": 3600, "lanes": [2], "L": 60, "raw_dur": 120, "attack_rms": 1.0, "is_hopo": True},   # bridge 8th into 3840
+        {"tick": 3840, "lanes": [3], "L": 60, "raw_dur": 480, "attack_rms": 1.0, "is_hopo": False},
+    ]
+    red_events, _ = reduce_5lane_difficulties(
+        resolved_with_orphan, min_sustain_ticks=360, sustain_gap_ticks=120, tk=1, ch=1
+    )
+    hard_ticks = sorted(set(int(e.t) for e in red_events if 84 <= int(e.n) <= 88))
+    med_ticks = sorted(set(int(e.t) for e in red_events if 72 <= int(e.n) <= 76))
+    assert 2160 not in hard_ticks, "Expected orphaned 8th double-tap at 2160 to be dropped on Hard"
+    assert 2160 not in med_ticks, "Expected orphaned 8th double-tap at 2160 to be dropped on Medium"
+    assert 3600 in hard_ticks, "Expected bridge 8th pickup at 3600 into 3840 to be kept on Hard"
+
 
 
 
