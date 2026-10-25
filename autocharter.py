@@ -61,6 +61,8 @@ def discover_songs() -> list[dict]:
 
     if os.path.exists(TEST_SONGS_DIR):
         for fname in sorted(os.listdir(TEST_SONGS_DIR)):
+            if fname.startswith("_") or fname.startswith("."):
+                continue
             full_p = os.path.join(TEST_SONGS_DIR, fname)
             if os.path.isdir(full_p):
                 sub_audio = [

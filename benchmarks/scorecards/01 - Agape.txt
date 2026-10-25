@@ -8,18 +8,20 @@ Building Track 0 dynamic conductor score for '01 - Agape' (Tracks: PART GUITAR, 
 Transcribing PART GUITAR (tk=1, ch=1 | Banjo-Lead Priority Mode, Medium=folk_balanced, Intensity=standard)...
   [AutoProfile] PART GUITAR: crest=3.42, active_bars=93%, calibrated_delta=0.151 -> 482 onsets (2.02 active NPS)
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 644 gems (635 onsets: 626 single, 9 chords, 0 collapsed) | Sustains: 336 (342 gems) | HOPOs (101): 81 | Force Strums (102): 0
-  - Hard   (84-88) : 542 gems (533 onsets, 9 chords, 298 sustains, 15 HOPOs)
-  - Medium (72-76) : 434 gems (426 onsets, 8 chords, 121 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 265 gems (265 onsets, 0 chords, 140 sustains)
+  - Expert (96-100): 673 gems (665 onsets: 657 single, 8 chords, 0 collapsed) | Sustains: 314 (319 gems) | HOPOs (101): 110 | Force Strums (102): 0
+  - Hard   (84-88) : 567 gems (559 onsets, 8 chords, 284 sustains, 30 HOPOs)
+  - Medium (72-76) : 450 gems (443 onsets, 7 chords, 111 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 266 gems (266 onsets, 0 chords, 128 sustains)
   - Markers        : Overdrive (116): 7
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=2.32, active_bars=85%, calibrated_delta=0.037 -> 229 onsets (1.04 active NPS)
+  [AutoProfile] PART BASS: crest=1.93, active_bars=86%, calibrated_delta=0.036 -> 234 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +544 pocket re-plucks, +0 plateau/climax pulses, 13 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 20 secondary guitar notes across 4 bass-dropout measures (clean handoff to real bass)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 200 gems (200 onsets: 200 single, 0 chords) | Sustains: 185 (185 gems) | HOPOs (101): 3 | Force Strums (102): 0
-  - Hard   (84-88) : 168 gems (168 onsets, 156 sustains, 0 HOPOs)
-  - Medium (72-76) : 134 gems (134 onsets, 113 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 96 gems (96 onsets, 82 sustains)
+  - Expert (96-100): 797 gems (797 onsets: 797 single, 0 chords) | Sustains: 110 (110 gems) | HOPOs (101): 1 | Force Strums (102): 0
+  - Hard   (84-88) : 622 gems (622 onsets, 95 sustains, 0 HOPOs)
+  - Medium (72-76) : 498 gems (498 onsets, 45 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 275 gems (275 onsets, 45 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\agape_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -29,9 +31,9 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 315 gems (315 onsets, 4 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\Bear's Den - Agape [20261024_1218_7BR_v4.3]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\Bear's Den - Agape [20261025_0906_7BR_v4.8]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\Bear's Den - Agape [20261024_1218_7BR_v4.3]\notes.mid...
+Auditing C:\AutoCharter\Output\Bear's Den - Agape [20261025_0906_7BR_v4.8]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -44,14 +46,14 @@ Auditing C:\AutoCharter\Output\Bear's Den - Agape [20261024_1218_7BR_v4.3]\notes
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    635 |    644 |      9 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    533 |    542 |      9 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    426 |    434 |      8 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Easy   |    265 |    265 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    200 |    200 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    168 |    168 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    134 |    134 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     96 |     96 |      0 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    665 |    673 |      8 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    559 |    567 |      8 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    443 |    450 |      7 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    266 |    266 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    797 |    797 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    622 |    622 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    498 |    498 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    275 |    275 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    544 |    947 |    341 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    482 |    817 |    335 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    404 |    679 |    275 |          0 |           0 |            0 | PASS  
@@ -60,11 +62,11 @@ Auditing C:\AutoCharter\Output\Bear's Den - Agape [20261024_1218_7BR_v4.3]\notes
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  92.74% (0.927)        | 1.67x (5.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  98.99% (0.990)        | 3.00x (3.0 / 1.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  92.47% (0.925)        | 2.00x (6.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  94.85% (0.948)        | 1.50x (6.0 / 4.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  99.82% (0.998)        | 2.00x (6.0 / 3.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.87% (0.959)        | 3.00x (6.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.66% (0.937)        | 2.00x (6.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9587
+transition_familiarity: 0.9366

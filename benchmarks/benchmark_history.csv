@@ -52,3 +52,12 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-24 22:47,7BR_v4.6,05 - Fresh Snow,indie_rock,False,108.0,725,611,478,208,408,972,224,0.9653,4.00,PASS
 2026-10-24 23:42,7BR_v4.7,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,420,972,0,0.9685,2.00,PASS
 2026-10-25 01:11,7BR_v4.8,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,972,0,0.9592,2.33,PASS
+2026-10-25 09:06,7BR_v4.8,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,947,0,0.9366,2.00,PASS
+2026-10-25 09:07,7BR_v4.8,01 - Good to Be Alive,classic_rock,False,154.2,493,420,329,177,407,757,0,0.9505,3.00,PASS
+2026-10-25 09:07,7BR_v4.8,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,328,258,175,89,142,344,209,0.9483,2.67,PASS
+2026-10-25 09:08,7BR_v4.8,01 - I See A Dreamer,indie_rock,False,127.2,638,453,367,166,396,1114,182,0.9420,5.00,PASS
+2026-10-25 09:09,7BR_v4.8,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1055,0,0.9601,3.67,PASS
+2026-10-25 09:09,7BR_v4.8,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,592,493,394,244,815,1109,502,0.9450,3.50,PASS
+2026-10-25 09:11,7BR_v4.8,Goron Strength (Tribal) (Legend of Zelda) (Remix),keys_indie,True,114.2,415,317,254,146,310,1702,432,0.9436,4.00,PASS
+2026-10-25 09:11,7BR_v4.8,KorokRockLegendofZelda,classic_rock,True,176.0,452,364,290,166,238,1170,0,0.9613,2.33,PASS
+2026-10-25 09:11,7BR_v4.8,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,True,100.0,432,336,273,123,378,955,0,0.9243,1.75,PASS
