@@ -25,6 +25,9 @@ from guitar_and_bass import (
     detect_macro_crescendo_arc,
     apply_macro_crescendo_subdivision,
     detect_and_tag_trill_sequences,
+    compute_dual_band_bass_envelopes,
+    should_merge_bass_same_pitch_sustain,
+    apply_bass_pocket_and_crescendo_subdivision,
 )
 from difficulty_reducer import reduce_drum_difficulties, reduce_5lane_difficulties, reduce_keys_difficulties
 
@@ -780,6 +783,119 @@ def test_trill_detection_and_adjacent_lane_hopo_mapping():
     assert 3960 in hopo_ticks and 4080 in hopo_ticks and 4200 in hopo_ticks
     assert 4320 not in hopo_ticks, "Expected natural strum reset after 3 consecutive HOPOs at tick 4320"
     assert 4440 in hopo_ticks
+
+
+def test_dual_band_bass_pluck_and_crescendo_subdivision():
+    """Verify v4.8 Dual-Band Bass Pluck Detection, Pocket Sustain Re-Plucking,
+    Macro-Crescendo Plateau/Climax Bass Subdivision, and Harmonic Overtone (+7/+12) Lane Variation."""
+    sr = 22050
+    hop_length = 256
+    dur_s = 32.0
+    t_samples = np.arange(int(dur_s * sr), dtype=np.float32) / float(sr)
+
+    # Synthesize a bass signal with fundamental E1 (41.2 Hz, MIDI 28) + pick transients at 600 Hz every 0.5s
+    y_sub_sig = 0.45 * np.sin(2.0 * np.pi * 41.2034 * t_samples)
+    pluck_env = np.zeros_like(t_samples)
+    for beat_idx in range(1, 60):
+        t0 = beat_idx * 0.5
+        mask = (t_samples >= t0) & (t_samples < t0 + 0.045)
+        pluck_env[mask] = np.exp(-(t_samples[mask] - t0) / 0.012)
+    y_pluck_sig = 0.35 * pluck_env * np.sin(2.0 * np.pi * 620.0 * t_samples)
+    y_bass = (y_sub_sig + y_pluck_sig).astype(np.float32)
+
+    dual_info = compute_dual_band_bass_envelopes(y_bass, sr=sr)
+    assert len(dual_info["onset_blended"]) == len(dual_info["rms_sub"])
+    assert float(np.max(dual_info["pluck_valley_ratio"])) >= 1.18
+
+    # 1. Verify should_merge_bass_same_pitch_sustain:
+    #    - Never merges dt >= 480 (quarter-note or wider re-plucks remain distinct notes)
+    #    - Never merges dt == 240 when a distinct 250-1200 Hz pluck transient (>= 1.18x valley) is present
+    prev_note = {"tick": 1920, "pitches": [33], "attack_rms": 1.0, "strength": 1.0, "pluck_ratio": 1.0}
+    cur_quarter = {"tick": 2400, "pitches": [33], "attack_rms": 1.0, "strength": 1.0, "pluck_ratio": 1.0}
+    cur_8th_plucked = {"tick": 2160, "pitches": [33], "attack_rms": 1.0, "strength": 1.0, "pluck_ratio": 1.28}
+    cur_8th_passive = {"tick": 2160, "pitches": [33], "attack_rms": 0.95, "strength": 0.95, "pluck_ratio": 1.02}
+
+    assert should_merge_bass_same_pitch_sustain(prev_note, cur_quarter) is False
+    assert should_merge_bass_same_pitch_sustain(prev_note, cur_8th_plucked) is False
+    assert should_merge_bass_same_pitch_sustain(prev_note, cur_8th_passive) is True
+
+    # 2. Verify Pocket Sustain Re-Plucking, Plateau/Climax Bass Subdivision, and Harmonic Overtone Step
+    beat_times = np.arange(0, 65, dtype=np.float64) * 0.5  # 120 BPM (480 ticks = 0.5s, 16 bars)
+    beat_ticks = np.arange(0, 65, dtype=np.int64) * 480
+    n_frames = len(dual_info["rms_sub"])
+    rms_sub_high = np.full(n_frames, 0.35, dtype=np.float64)
+    pluck_valley_arr = np.full(n_frames, 1.05, dtype=np.float64)
+    # Inject pluck spikes (>= 1.18x valley) on quarter-note beats inside Bar 2 (tick 3840..5760)
+    for b_tick in (4320, 4800, 5280):
+        b_sec = (b_tick / 480.0) * 0.5
+        f_idx = int(round(b_sec * sr / hop_length))
+        pluck_valley_arr[max(0, f_idx - 1):min(n_frames, f_idx + 2)] = 1.45
+
+    # Construct CQT magnitude matrix (midi_min=28..62, 35 bins) with strong fundamental (MIDI 33 = bin 5)
+    # and strong Fifth (+7 semitones = bin 12) + Octave (+12 semitones = bin 17) overtones
+    cqt_mag = np.full((35, n_frames), 0.05, dtype=np.float64)
+    cqt_mag[5, :] = 1.00   # Fundamental A1 (MIDI 33)
+    cqt_mag[12, :] = 0.55  # Fifth E2 (MIDI 40, >= 0.40 * fundamental)
+    cqt_mag[17, :] = 0.65  # Octave A2 (MIDI 45, >= 0.40 * fundamental)
+
+    arc_info = {
+        "has_macro_arc": True,
+        "build_bars": [4, 5],
+        "plateau_bars": [6, 7],
+        "climax_bars": [8, 9],
+        "p90_rms": 0.40,
+        "bar_rms": np.full(16, 0.35, dtype=np.float64),
+    }
+
+    # Input bass events:
+    # - Bar 2 (tick 3840): 1920-tick sustain across pluck spikes + kick_ticks -> should pocket re-pluck
+    # - Bar 6 (tick 11520, plateau): 3840-tick zombie sustain across Bars 6-7 -> should subdivide into quarter pulses
+    # - Bar 8 (tick 15360, climax): 3840-tick zombie sustain across Bars 8-9 -> should subdivide into crisp quarter/8th chugs
+    raw_bass_events = [
+        {"tick": 3840, "tick_raw": 3840.0, "pitches": [33], "raw_dur": 1920, "attack_rms": 0.85, "sub_rms": 0.35},
+        {"tick": 11520, "tick_raw": 11520.0, "pitches": [33], "raw_dur": 3840, "attack_rms": 0.90, "sub_rms": 0.35},
+        {"tick": 15360, "tick_raw": 15360.0, "pitches": [33], "raw_dur": 3840, "attack_rms": 0.95, "sub_rms": 0.35},
+    ]
+    sub_bass, b_stats = apply_bass_pocket_and_crescendo_subdivision(
+        raw_bass_events,
+        arc_info=arc_info,
+        kick_ticks=[4320, 4800, 5280],
+        rms_sub=rms_sub_high,
+        pluck_valley_ratio=pluck_valley_arr,
+        cqt_mag=cqt_mag,
+        midi_min=28,
+        sr=sr,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        ticks_per_beat=480,
+    )
+    assert b_stats["pocket_replucks"] >= 2
+    assert b_stats["crescendo_pulses"] >= 14
+    assert b_stats["overtone_steps"] >= 2
+
+    # Plateau bars 6-7 (tick 11520..15360) must have quarter-note pulses (8 pulses across 2 bars)
+    plateau_bass = [e for e in sub_bass if 11520 <= int(e["tick"]) < 15360]
+    assert len(plateau_bass) == 8
+
+    # Climax chugs in Bars 8-9 (tick 15360..19200) must have crisp release durations (<= 120 ticks)
+    climax_bass = [e for e in sub_bass if 15360 <= int(e["tick"]) < 19200]
+    assert len(climax_bass) >= 8
+    assert all(int(e["raw_dur"]) <= 120 for e in climax_bass)
+
+    # Overtone-stepped notes on accented beats (tick % 960 == 0) must step up by +7 or +12 semitones
+    overtone_evs = [e for e in sub_bass if e.get("is_overtone_step", False)]
+    assert len(overtone_evs) >= 2
+    assert all(int(e["pitches"][0]) in (33 + 7, 33 + 12) for e in overtone_evs)
+
+    # Verify build_5lane_track maps the held pedal + overtone step onto alternating fret lanes
+    bass_track, _, _, _ = build_5lane_track(
+        sub_bass, beat_ticks=beat_ticks, global_bpm=120.0, tk=2, ch=2, medium_mode="quarter"
+    )
+    climax_gems = [
+        e for e in bass_track
+        if isinstance(e, NoteEvent) and 96 <= int(e.n) <= 100 and 15360 <= int(e.t) < 19200
+    ]
+    assert len({int(e.n) for e in climax_gems}) >= 2, "Expected overtone step to alternate fret lanes on climax pedal"
 
 
 
