@@ -898,10 +898,168 @@ def test_dual_band_bass_pluck_and_crescendo_subdivision():
     assert len({int(e.n) for e in climax_gems}) >= 2, "Expected overtone step to alternate fret lanes on climax pedal"
 
 
+def test_album_subfolder_vs_multistem_discovery_and_metadata(tmp_path):
+    """Verify v4.9 Album Subfolder vs Multi-Stem folder discovery, track-number ordering,
+    ID3/fallback metadata extraction, and song.ini album_track field."""
+    from autocharter import is_multistem_folder, discover_songs, match_songs_query
+    from package_song import extract_audio_metadata, write_song_ini
+
+    test_songs_root = tmp_path / "Test Songs"
+    demucs_root = tmp_path / "stems_demucs" / "htdemucs_6s"
+    test_songs_root.mkdir(parents=True)
+    demucs_root.mkdir(parents=True)
+
+    # 1. Multi-Stem folder
+    ms_dir = test_songs_root / "CustomTrack Stems"
+    ms_dir.mkdir()
+    for stem_file in ("0 Lead Vocals.mp3", "2 Drums.mp3", "3 Bass.mp3", "4 Guitar.mp3"):
+        (ms_dir / stem_file).write_bytes(b"dummy")
+    assert is_multistem_folder(str(ms_dir)) is True
+
+    # 2. Nested Artist / Album subfolder with out-of-order file creation
+    album_dir = test_songs_root / "Dashboard Confessional" / "A Mark, A Mission, A Brand, A Scar"
+    album_dir.mkdir(parents=True)
+    for track_file in ("03 - As Lovers Go.mp3", "01 - Hands Down.mp3", "02 - Rapid Hope Loss.mp3"):
+        (album_dir / track_file).write_bytes(b"dummy")
+    assert is_multistem_folder(str(album_dir)) is False
+    assert is_multistem_folder(str(test_songs_root / "Dashboard Confessional")) is False
+
+    songs = discover_songs(test_songs_dir=str(test_songs_root), demucs_6s_dir=str(demucs_root))
+    song_ids = {s["id"] for s in songs}
+    assert "CustomTrack" in song_ids
+    assert {"01 - Hands Down", "02 - Rapid Hope Loss", "03 - As Lovers Go"}.issubset(song_ids)
+
+    # Verify querying by Artist or Album folder queues all 3 tracks in track-number order (1 -> 2 -> 3)
+    queued = match_songs_query(songs, "Dashboard Confessional", album_mode=True)
+    assert [s["id"] for s in queued] == [
+        "01 - Hands Down",
+        "02 - Rapid Hope Loss",
+        "03 - As Lovers Go",
+    ]
+    assert queued[0]["artist_hint"] == "Dashboard Confessional"
+    assert queued[0]["album_hint"] == "A Mark, A Mission, A Brand, A Scar"
+
+    # Verify fallback metadata and song.ini album_track
+    meta = extract_audio_metadata(
+        audio_path=queued[0]["audio_path"],
+        fallback_id=queued[0]["id"],
+        artist_hint=queued[0]["artist_hint"],
+        album_hint=queued[0]["album_hint"],
+    )
+    assert meta["name"] == "Hands Down"
+    assert meta["artist"] == "Dashboard Confessional"
+    assert meta["album"] == "A Mark, A Mission, A Brand, A Scar"
+    assert meta["album_track"] == 1
+
+    out_pkg = tmp_path / "OutputPkg"
+    out_pkg.mkdir()
+    ini_path, _ = write_song_ini(
+        out_dir=str(out_pkg),
+        song_length_ms=186900,
+        name=meta["name"],
+        artist=meta["artist"],
+        album=meta["album"],
+        genre="Alternative Rock",
+        year="2003",
+        active_tracks={"PART GUITAR", "PART BASS"},
+        album_track=meta["album_track"],
+    )
+    ini_text = open(ini_path, "r", encoding="utf-8").read()
+    assert "album_track = 1" in ini_text
+    assert "diff_drums = -1" in ini_text
 
 
+def test_drumless_acoustic_safeguards_and_audit(tmp_path):
+    """Verify v4.9 Drumless / Unplugged Acoustic Track Safeguards:
+    1. select_beat_tracking_audio falls back to guitar/mix audio when drums.wav is silent or sparse (< 30% active windows).
+    2. detect_multiband_drums returns 0 onsets when drums.wav is silent (< 0.0035 RMS).
+    3. detect_ghost_piano_bleed reclaims acoustic string chime (< 0.22 * guitar.rms) when hi_pluck_ratio >= 1.25.
+    4. audit_chart passes a drumless chart (PART GUITAR + PART BASS + EVENTS + BEAT) with 100% PASS."""
+    from tempo_and_drums import select_beat_tracking_audio, detect_multiband_drums, build_dynamic_conductor
+    from package_song import build_drum_fills_events_and_beat
+    from auditor import audit_chart
+
+    sr = 22050
+    dur_s = 16.0
+    n_samples = int(sr * dur_s)
+    y_silent_drums = np.zeros(n_samples, dtype=np.float32) + 1e-4 * np.sin(np.linspace(0, 100, n_samples, dtype=np.float32))
+    t_arr = np.arange(n_samples, dtype=np.float32) / float(sr)
+    y_gtr_pulse = (0.25 * np.sin(2.0 * np.pi * 220.0 * t_arr) * (0.5 + 0.5 * np.cos(2.0 * np.pi * 2.0 * t_arr))).astype(np.float32)
+
+    # 1. Beat tracking audio fallback on drumless stem
+    y_track, track_meta = select_beat_tracking_audio(y_silent_drums, sr, y_fallback=y_gtr_pulse)
+    assert track_meta["used_fallback"] is True
+    assert float(np.sqrt(np.mean(y_track ** 2))) > 0.05
+
+    # 2. detect_multiband_drums returns 0 onsets on silent drums (< 0.0035 RMS)
+    beat_times = np.arange(0, 33, dtype=np.float64) * 0.5
+    beat_ticks = np.arange(0, 33, dtype=np.int64) * 480
+    drum_score, gem_counts = detect_multiband_drums(
+        y_silent_drums, sr, beat_times, beat_ticks, mix_wav=None
+    )
+    assert gem_counts["Onsets"] == 0
+    assert gem_counts["Playable_Gems"] == 0
+
+    # 3. Acoustic string-chime reclamation in detect_ghost_piano_bleed
+    acoustic_stem_info = {
+        "stem_mode": "6s",
+        "guitar": {"rms": 0.100, "active": True, "active_bar_ratio": 0.85, "hi_pluck_ratio": 1.45},
+        "piano": {"rms": 0.018, "active": True, "active_bar_ratio": 0.50},
+    }
+    ghost_res = detect_ghost_piano_bleed("", acoustic_stem_info)
+    assert ghost_res["is_ghost_piano"] is True
+
+    # 4. Drumless chart (PART GUITAR + PART BASS only) passes audit_chart with 100% PASS
+    t0 = build_dynamic_conductor(
+        beat_times,
+        120.0,
+        song_title="Drumless Acoustic Test",
+        track_headers=[
+            ("PART GUITAR", 1, 1),
+            ("PART BASS", 2, 2),
+        ],
+    )
+    gtr_events = [
+        {"tick": b * 480, "tick_raw": float(b * 480), "pitches": [52 + (b % 4) * 2], "raw_dur": 60, "attack_rms": 0.8}
+        for b in range(6, 28)
+    ]
+    bass_events = [
+        {"tick": b * 960, "tick_raw": float(b * 960), "pitches": [40 + (b % 3) * 2], "raw_dur": 60, "attack_rms": 0.8}
+        for b in range(3, 14)
+    ]
+    gtr_tk, _, _, _ = build_5lane_track(gtr_events, beat_ticks=beat_ticks, global_bpm=120.0, tk=1, ch=1)
+    bass_tk, _, _, _ = build_5lane_track(
+        bass_events, beat_ticks=beat_ticks, global_bpm=120.0, tk=2, ch=2, medium_mode="quarter"
+    )
+    base_evs = list(t0) + list(gtr_tk) + list(bass_tk)
+    base_evs.sort(key=lambda e: (int(e.t), getattr(e, "tk", 0)))
+    base_score = pt.EventList(base_evs, duration=int(beat_ticks[-1]))
+    final_score, summary = build_drum_fills_events_and_beat(base_score, beat_times, beat_ticks)
+    assert "PART DRUMS" not in summary["active_tracks"]
+    assert summary["drum_fills"] == 0
+
+    midi_path = str(tmp_path / "drumless_notes.mid")
+    final_score.writesmf(midi_path)
+    ok = audit_chart(midi_path)
+    assert ok is True
 
 
+def test_cli_part_toggles_and_instrumental_flag():
+    """Verify v4.9 CLI part toggles (--parts, --no-keys, --force-keys, --instrumental / --no-vocals)."""
+    from autocharter import resolve_requested_instruments
 
+    r1 = resolve_requested_instruments(parts_arg="guitar,bass,drums")
+    assert r1["instruments"] == ["guitar", "bass", "drums"]
+    assert r1["force_keys"] is False
+    assert r1["no_vocals"] is False
+
+    r2 = resolve_requested_instruments(instruments_arg="guitar,bass,drums,keys", no_keys=True)
+    assert "keys" not in r2["instruments"]
+    assert r2["force_keys"] is False
+
+    r3 = resolve_requested_instruments(parts_arg="guitar,bass", force_keys=True, instrumental=True)
+    assert r3["instruments"] == ["guitar", "bass", "keys"]
+    assert r3["force_keys"] is True
+    assert r3["no_vocals"] is True
 
 

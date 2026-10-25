@@ -71,6 +71,215 @@ def find_ffmpeg_executable() -> str | None:
         return None
 
 
+def find_ffprobe_executable() -> str | None:
+    """Locate ffprobe executable on PATH or alongside ffmpeg."""
+    exe = shutil.which("ffprobe")
+    if exe:
+        return exe
+
+    ffmpeg_exe = find_ffmpeg_executable()
+    if ffmpeg_exe:
+        cand = os.path.join(os.path.dirname(ffmpeg_exe), "ffprobe.exe" if os.name == "nt" else "ffprobe")
+        if os.path.exists(cand):
+            return cand
+
+    candidates = [
+        r"C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffprobe.exe",
+        r"C:\Users\aebur\miniconda3\Library\bin\ffprobe.exe",
+        r"C:\ffmpeg\bin\ffprobe.exe",
+        r"C:\Program Files\ffmpeg\bin\ffprobe.exe",
+    ]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def extract_audio_metadata(
+    audio_path: str | None,
+    fallback_id: str = "",
+    artist_hint: str = "",
+    album_hint: str = "",
+) -> dict:
+    """
+    Extract ID3 / container metadata (`name`, `artist`, `album`, `genre`, `year`, `album_track`)
+    via `ffprobe` (or `mutagen` if installed), falling back to filename (`NN - Title`) and
+    parent folder hierarchy (`Artist/Album/NN - Title.mp3`).
+    """
+    import re
+    import json
+
+    base_str = fallback_id
+    if not base_str and audio_path:
+        base_str = os.path.splitext(os.path.basename(audio_path))[0]
+
+    default_track_num = None
+    default_title = base_str
+    m_fn = re.match(r"^\s*(\d{1,3})\s*[-._)\s]+\s*(.+?)\s*$", base_str)
+    if m_fn:
+        default_track_num = int(m_fn.group(1))
+        default_title = m_fn.group(2).strip()
+
+    if audio_path and not (artist_hint and album_hint):
+        parent_dir = os.path.dirname(os.path.abspath(audio_path))
+        parent_name = os.path.basename(parent_dir)
+        grandparent_dir = os.path.dirname(parent_dir)
+        grandparent_name = os.path.basename(grandparent_dir)
+        if parent_name.lower() != "test songs":
+            if grandparent_name.lower() != "test songs" and grandparent_name:
+                artist_hint = artist_hint or grandparent_name
+                album_hint = album_hint or parent_name
+            else:
+                artist_hint = artist_hint or parent_name
+                album_hint = album_hint or parent_name
+
+    meta = {
+        "name": default_title or fallback_id or "Unknown Track",
+        "artist": artist_hint or "Unknown Artist",
+        "album": album_hint or "Unknown Album",
+        "genre": "",
+        "year": "",
+        "album_track": default_track_num,
+    }
+
+    if not audio_path or not os.path.exists(audio_path):
+        return meta
+
+    raw_tags = {}
+    ffprobe_exe = find_ffprobe_executable()
+    if ffprobe_exe:
+        try:
+            res = subprocess.run(
+                [ffprobe_exe, "-v", "quiet", "-print_format", "json", "-show_format", audio_path],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout:
+                data = json.loads(res.stdout)
+                fmt_tags = data.get("format", {}).get("tags", {}) or {}
+                raw_tags = {str(k).lower(): str(v).strip() for k, v in fmt_tags.items() if v is not None}
+        except Exception:
+            raw_tags = {}
+
+    if not raw_tags:
+        try:
+            import mutagen  # type: ignore
+
+            mf = mutagen.File(audio_path, easy=True)
+            if mf and mf.tags:
+                for k, v in mf.tags.items():
+                    if isinstance(v, list) and v:
+                        raw_tags[str(k).lower()] = str(v[0]).strip()
+                    elif v:
+                        raw_tags[str(k).lower()] = str(v).strip()
+        except Exception:
+            pass
+
+    if raw_tags.get("title"):
+        meta["name"] = raw_tags["title"]
+    if raw_tags.get("artist") or raw_tags.get("album_artist") or raw_tags.get("albumartist"):
+        meta["artist"] = (
+            raw_tags.get("artist")
+            or raw_tags.get("album_artist")
+            or raw_tags.get("albumartist")
+            or meta["artist"]
+        )
+    if raw_tags.get("album"):
+        meta["album"] = raw_tags["album"]
+    if raw_tags.get("genre"):
+        meta["genre"] = raw_tags["genre"]
+
+    date_raw = raw_tags.get("date") or raw_tags.get("year") or raw_tags.get("tyer") or ""
+    if date_raw:
+        m_yr = re.search(r"\b(19\d{2}|20\d{2})\b", date_raw)
+        meta["year"] = m_yr.group(1) if m_yr else date_raw[:4]
+
+    trk_raw = raw_tags.get("track") or raw_tags.get("tracknumber") or raw_tags.get("trck") or ""
+    if trk_raw:
+        m_trk = re.match(r"^\s*(\d+)", trk_raw)
+        if m_trk:
+            meta["album_track"] = int(m_trk.group(1))
+
+    return meta
+
+
+def export_album_art(
+    audio_path: str | None,
+    out_dir: str,
+    album_dir: str | None = None,
+) -> str | None:
+    """
+    Copy or extract album cover art into `<out_dir>/album.png` from either:
+      1. A folder image (`album.png`, `cover.png`, `folder.jpg`, `cover.jpg`, `album.jpg`) in `album_dir`
+         (or the directory containing `audio_path`), or
+      2. Embedded ID3 APIC / MP4 / FLAC cover art inside `audio_path` via `ffmpeg`.
+    Returns path to `album.png` if created, else `None`.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    dst_png = os.path.join(out_dir, "album.png")
+    ffmpeg_exe = find_ffmpeg_executable()
+
+    search_dirs = []
+    if album_dir and os.path.isdir(album_dir):
+        search_dirs.append(album_dir)
+    if audio_path and os.path.exists(audio_path):
+        a_dir = os.path.dirname(os.path.abspath(audio_path))
+        if a_dir not in search_dirs:
+            search_dirs.append(a_dir)
+
+    candidate_names = (
+        "album.png",
+        "cover.png",
+        "folder.png",
+        "front.png",
+        "folder.jpg",
+        "cover.jpg",
+        "album.jpg",
+        "front.jpg",
+        "folder.jpeg",
+        "cover.jpeg",
+        "album.jpeg",
+    )
+    for s_dir in search_dirs:
+        try:
+            entries_lower = {f.lower(): os.path.join(s_dir, f) for f in os.listdir(s_dir)}
+        except Exception:
+            continue
+        for c_name in candidate_names:
+            if c_name in entries_lower:
+                src_img = entries_lower[c_name]
+                if src_img.lower().endswith(".png"):
+                    shutil.copy2(src_img, dst_png)
+                    return dst_png
+                if ffmpeg_exe:
+                    res = subprocess.run(
+                        [ffmpeg_exe, "-y", "-loglevel", "error", "-i", src_img, "-frames:v", "1", dst_png],
+                        capture_output=True,
+                        check=False,
+                    )
+                    if res.returncode == 0 and os.path.exists(dst_png) and os.path.getsize(dst_png) > 0:
+                        return dst_png
+
+    if audio_path and os.path.exists(audio_path) and ffmpeg_exe:
+        res = subprocess.run(
+            [ffmpeg_exe, "-y", "-loglevel", "error", "-i", audio_path, "-an", "-frames:v", "1", dst_png],
+            capture_output=True,
+            check=False,
+        )
+        if res.returncode == 0 and os.path.exists(dst_png) and os.path.getsize(dst_png) > 0:
+            return dst_png
+        if os.path.exists(dst_png) and os.path.getsize(dst_png) == 0:
+            try:
+                os.remove(dst_png)
+            except Exception:
+                pass
+
+    return None
+
+
 def build_drum_fills_events_and_beat(
     base_score: EventList,
     beat_times: np.ndarray,
@@ -102,6 +311,40 @@ def build_drum_fills_events_and_beat(
     max_inst_tk = max(inst_tks.keys()) if inst_tks else 3
     events_tk = max_inst_tk + 1
     beat_tk = max_inst_tk + 2
+
+    # Build Track-0 piecewise-linear tick -> seconds mapping to strictly enforce the 2.50s gamertag rule
+    tempo_events = sorted(
+        [ev for ev in base_score.stream() if getattr(ev, "mtype", None) == pt.M_TEMPO],
+        key=lambda e: int(e.t),
+    )
+    anchor_ticks = [0]
+    anchor_secs = [0.0]
+    if tempo_events:
+        cur_tick = 0
+        cur_sec = 0.0
+        cur_bpm = float(tempo_events[0].value)
+        for tev in tempo_events:
+            t_ev = int(tev.t)
+            if t_ev > cur_tick:
+                cur_sec += ((t_ev - cur_tick) / float(TICKS_PER_BEAT)) * (60.0 / max(cur_bpm, 1e-6))
+                cur_tick = t_ev
+                anchor_ticks.append(cur_tick)
+                anchor_secs.append(cur_sec)
+            cur_bpm = float(tev.value)
+        if end_tick + TICKS_PER_MEASURE * 4 > cur_tick:
+            last_t = end_tick + TICKS_PER_MEASURE * 4
+            cur_sec += ((last_t - cur_tick) / float(TICKS_PER_BEAT)) * (60.0 / max(cur_bpm, 1e-6))
+            anchor_ticks.append(last_t)
+            anchor_secs.append(cur_sec)
+        a_ticks = np.asarray(anchor_ticks, dtype=np.float64)
+        a_secs = np.asarray(anchor_secs, dtype=np.float64)
+    else:
+        a_ticks = np.asarray(beat_ticks, dtype=np.float64)
+        a_secs = np.asarray(beat_times, dtype=np.float64)
+
+    min_tick_track0_250s = int(np.ceil(float(np.interp(FIRST_GEM_MIN_SEC, a_secs, a_ticks))))
+    min_tick_grid_250s = int(np.ceil(float(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))))
+    min_gem_tick = max(min_tick_track0_250s, min_tick_grid_250s)
 
     cleaned_events = []
     playable_notes = []
@@ -137,9 +380,19 @@ def build_drum_fills_events_and_beat(
         if int(ev.t) >= end_tick:
             continue
         if isinstance(ev, NoteEvent):
+            p = int(ev.n)
+            if tk_num in inst_tks and 60 <= p <= 112 and int(ev.t) < min_gem_tick:
+                continue
             if int(ev.t + ev.L) > end_tick:
                 ev.L = max(1, end_tick - int(ev.t))
-            p = int(ev.n)
+            if tk_num in inst_tks and 60 <= p <= 112:
+                if int(ev.L) < 30:
+                    continue
+                if t_name == "PART DRUMS":
+                    if int(ev.L) > 120:
+                        ev.L = 60
+                elif 120 < int(ev.L) < 240:
+                    ev.L = 60
             if tk_num in inst_tks and 60 <= p <= 100:
                 playable_notes.append(ev)
             if drums_tk is not None and tk_num == drums_tk and p == PITCH_OVERDRIVE:
@@ -284,10 +537,11 @@ def convert_stems_to_ogg(
     out_dir: str,
     song_id: str = "",
     include_keys: bool = True,
+    include_vocals: bool = True,
 ) -> int:
     """
     Export guitar.ogg, bass.ogg, drums.ogg, keys.ogg (from piano.wav when include_keys=True),
-    vocals.ogg, and song.ogg (from other.wav).
+    vocals.ogg (when include_vocals=True), and song.ogg (from other.wav).
     Returns exact song duration in milliseconds.
     """
     os.makedirs(out_dir, exist_ok=True)
@@ -297,11 +551,9 @@ def convert_stems_to_ogg(
         ("guitar.wav", "guitar.ogg"),
         ("bass.wav", "bass.ogg"),
         ("drums.wav", "drums.ogg"),
-        ("vocals.wav", "vocals.ogg"),
-        ("other.wav", "song.ogg"),
     ]
     if include_keys:
-        stem_mappings.insert(3, ("piano.wav", "keys.ogg"))
+        stem_mappings.append(("piano.wav", "keys.ogg"))
     else:
         stale_keys = os.path.join(out_dir, "keys.ogg")
         if os.path.exists(stale_keys):
@@ -309,6 +561,18 @@ def convert_stems_to_ogg(
                 os.remove(stale_keys)
             except Exception:
                 pass
+
+    if include_vocals:
+        stem_mappings.append(("vocals.wav", "vocals.ogg"))
+    else:
+        stale_vocs = os.path.join(out_dir, "vocals.ogg")
+        if os.path.exists(stale_vocs):
+            try:
+                os.remove(stale_vocs)
+            except Exception:
+                pass
+
+    stem_mappings.append(("other.wav", "song.ogg"))
 
     info = sf.info(os.path.join(stem_dir, "drums.wav"))
     song_length_ms = int(round(info.duration * 1000.0))
@@ -326,6 +590,8 @@ def convert_stems_to_ogg(
             d_drums_ogg = os.path.join(d, "drums.ogg")
             if (match_id or match_prefix) and os.path.exists(d_drums_ogg):
                 if include_keys and not os.path.exists(os.path.join(d, "keys.ogg")):
+                    continue
+                if include_vocals and not os.path.exists(os.path.join(d, "vocals.ogg")):
                     continue
                 if os.path.getmtime(d_drums_ogg) >= drums_wav_mtime:
                     existing_dir = d
@@ -388,6 +654,7 @@ def write_song_ini(
     tag: str = "",
     bpm: float = 120.0,
     gem_counts: dict | None = None,
+    album_track: int | str | None = None,
 ):
     """Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks."""
     if active_tracks is None:
@@ -413,6 +680,15 @@ def write_song_ini(
         else:
             loading_phrase = f"Build: {timestamp} | BPM: {bpm:.1f}"
 
+    album_track_line = ""
+    if album_track is not None and str(album_track).strip() != "":
+        try:
+            trk_int = int(str(album_track).strip())
+            if trk_int > 0:
+                album_track_line = f"album_track = {trk_int}\n"
+        except Exception:
+            pass
+
     ini_path = os.path.join(out_dir, "song.ini")
     ini_content = f"""[song]
 name = {full_name}
@@ -420,7 +696,7 @@ artist = {artist}
 album = {album}
 genre = {genre}
 year = {year}
-charter = {charter}
+{album_track_line}charter = {charter}
 song_length = {song_length_ms}
 preview_start_time = 45000
 pro_drums = True
@@ -450,6 +726,16 @@ def parse_args():
     parser.add_argument("--album", default="Islands", help="Album name for song.ini")
     parser.add_argument("--genre", default="Indie Folk", help="Genre for song.ini")
     parser.add_argument("--year", default="2014", help="Release year for song.ini")
+    parser.add_argument("--album-track", default="", help="Album track number for song.ini")
+    parser.add_argument("--audio-path", default="", help="Source audio file path for ID3 tags / cover art")
+    parser.add_argument("--album-dir", default="", help="Source album directory for folder cover art")
+    parser.add_argument(
+        "--no-vocals",
+        "--instrumental",
+        dest="no_vocals",
+        action="store_true",
+        help="Omit vocals.ogg from the packaged output folder",
+    )
     parser.add_argument("--timestamp", default="", help="Build timestamp")
     parser.add_argument("--tag", default="", help="Build tag")
     parser.add_argument("--bpm", default=120.0, type=float, help="Global BPM")
@@ -487,8 +773,20 @@ def main():
     print("3. Converting separated stems to multi-track Ogg Vorbis files...", flush=True)
     has_keys = "PART KEYS" in midi_summary["active_tracks"]
     song_length_ms = convert_stems_to_ogg(
-        args.stem_dir, args.out_dir, song_id=args.song_id, include_keys=has_keys
+        args.stem_dir,
+        args.out_dir,
+        song_id=args.song_id,
+        include_keys=has_keys,
+        include_vocals=not args.no_vocals,
     )
+
+    art_path = export_album_art(
+        audio_path=args.audio_path or None,
+        out_dir=args.out_dir,
+        album_dir=args.album_dir or None,
+    )
+    if art_path:
+        print(f"   Extracted/copied album cover art -> '{art_path}'", flush=True)
 
     import json
     gem_counts = {}
@@ -511,6 +809,7 @@ def main():
         tag=args.tag,
         bpm=args.bpm,
         gem_counts=gem_counts,
+        album_track=args.album_track,
     )
     print(f"4. Generated '{ini_path}' (song_length = {song_length_ms} ms, diff_keys = {diff_k})...", flush=True)
 

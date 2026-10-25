@@ -61,3 +61,17 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-25 09:11,7BR_v4.8,Goron Strength (Tribal) (Legend of Zelda) (Remix),keys_indie,True,114.2,415,317,254,146,310,1702,432,0.9436,4.00,PASS
 2026-10-25 09:11,7BR_v4.8,KorokRockLegendofZelda,classic_rock,True,176.0,452,364,290,166,238,1170,0,0.9613,2.33,PASS
 2026-10-25 09:11,7BR_v4.8,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,True,100.0,432,336,273,123,378,955,0,0.9243,1.75,PASS
+2026-10-25 10:16,7BR_v4.9,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,909,0,0.9200,2.33,FAIL
+2026-10-25 10:18,7BR_v4.9,02 - Rapid Hope Loss,classic_rock,False,170.1,679,573,458,256,661,1094,0,0.9665,3.50,PASS
+2026-10-25 10:20,7BR_v4.9,03 - As Lovers Go,indie_rock,True,113.0,522,441,355,177,526,994,0,0.9432,2.50,PASS
+2026-10-25 10:23,7BR_v4.9,04 - Carry This Picture,indie_rock,False,163.0,568,483,389,192,489,376,0,0.9057,2.50,PASS
+2026-10-25 10:26,7BR_v4.9,05 - Bend And Not Break,classic_rock,False,140.1,852,726,582,305,1022,1292,0,0.9229,3.50,PASS
+2026-10-25 10:28,7BR_v4.9,06 - Ghost Of A Good Thing,indie_rock,False,164.1,477,400,318,195,0,0,166,0.9682,2.50,PASS
+2026-10-25 10:31,7BR_v4.9,07 - Am I Missing,classic_rock,True,148.1,667,559,449,261,649,994,0,0.9548,3.00,PASS
+2026-10-25 10:34,7BR_v4.9,08 - Morning Calls,classic_rock,False,147.1,680,572,457,228,796,948,0,0.9456,3.00,PASS
+2026-10-25 10:37,7BR_v4.9,09 - Carve Your Heart Out Yourself,classic_rock,False,105.1,546,417,329,179,568,1257,0,0.9132,3.00,PASS
+2026-10-25 10:41,7BR_v4.9,10 - So Beautiful,classic_rock,True,155.1,539,455,364,231,702,1134,0,0.9408,3.00,PASS
+2026-10-25 10:44,7BR_v4.9,11 - Hey Girl,classic_rock,False,116.0,636,548,419,178,568,1089,0,0.9185,2.00,PASS
+2026-10-25 10:47,7BR_v4.9,12 - If You Can't Leave It Be, Might As Well Make It Bleed,classic_rock,False,148.2,533,453,376,196,635,1138,0,0.9573,3.00,PASS
+2026-10-25 10:53,7BR_v4.9,13 - Several Ways To Die Trying,classic_rock,False,163.1,1028,871,699,414,1230,977,0,0.9321,2.33,PASS
+2026-10-25 12:47,7BR_v4.9,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,909,0,0.9200,2.33,PASS

@@ -1550,7 +1550,10 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
             rms_val = float(np.sqrt(np.mean(y_s**2))) if y_s.size > 0 else 0.0
             p95_val = float(np.percentile(abs_y, 95)) if y_s.size > 0 else 0.0
             max_val = float(np.max(abs_y)) if y_s.size > 0 else 0.0
-            is_active = (rms_val >= 0.0012) or (p95_val >= 0.003 and max_val >= 0.025)
+            if stem_name == "drums":
+                is_active = rms_val >= 0.0035
+            else:
+                is_active = (rms_val >= 0.0012) or (p95_val >= 0.003 and max_val >= 0.025)
 
             nz = abs_y[abs_y > 1e-4]
             amp_crest = float(p95_val / (float(np.mean(nz)) + 1e-6)) if nz.size > 0 else 1.0
@@ -1652,6 +1655,7 @@ def detect_ghost_piano_bleed(
 
     g_rms = float(g_info.get("rms", 0.0))
     p_rms = float(p_info.get("rms", 0.0))
+    g_pluck = float(g_info.get("hi_pluck_ratio", 0.0))
     p_active = bool(p_info.get("active", p_rms >= 0.0012))
 
     if "active_bar_ratio" in p_info:
@@ -1669,12 +1673,14 @@ def detect_ghost_piano_bleed(
             p_bar_ratio = 1.0 if p_active else 0.0
 
     rms_ratio = p_rms / max(g_rms, 1e-6)
+    is_acoustic_or_sparse = (g_pluck >= 1.25) or (p_bar_ratio <= 0.45)
+    max_rms_ratio = 0.22 if is_acoustic_or_sparse else 0.15
     is_ghost = bool(
         mode_str != "multistem"
         and p_active
         and g_rms >= 0.01
-        and p_rms < 0.15 * g_rms
-        and p_bar_ratio <= 0.40
+        and p_rms < max_rms_ratio * g_rms
+        and (p_bar_ratio <= 0.45 or g_pluck >= 1.25)
     )
     return {
         "is_ghost_piano": is_ghost,
@@ -1683,6 +1689,7 @@ def detect_ghost_piano_bleed(
         "piano_rms": p_rms,
         "rms_ratio": rms_ratio,
         "piano_active_bar_ratio": p_bar_ratio,
+        "guitar_hi_pluck_ratio": g_pluck,
     }
 
 
@@ -4631,6 +4638,11 @@ def parse_args():
         help="Disable automatic skipping of silent/empty stems (such as empty piano.wav)",
     )
     parser.add_argument(
+        "--force-keys",
+        action="store_true",
+        help="Force inclusion of PART KEYS even if piano.wav is quiet or flagged as ghost piano",
+    )
+    parser.add_argument(
         "--lead-blend-piano",
         action="store_true",
         help="Force gap-gated blend of piano.wav into PART GUITAR",
@@ -4672,7 +4684,7 @@ def main():
     detected_genre = auto_detect_genre(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
     ai_prof = stem_info.get("ai_profile") or detect_ai_music_profile(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
     ghost_info = detect_ghost_piano_bleed(args.stem_dir, stem_info)
-    is_ghost_piano = bool(ghost_info.get("is_ghost_piano", False))
+    is_ghost_piano = bool(ghost_info.get("is_ghost_piano", False)) and not args.force_keys
     genre_key = detected_genre if args.genre == "auto" else args.genre
     use_ai_mode = bool(ai_prof["ai_mode"])
     preset = GENRE_PRESETS[genre_key]
@@ -4681,18 +4693,57 @@ def main():
     use_piano_blend = bool(args.lead_blend_piano or preset["lead_blend_piano"] or is_ghost_piano)
     medium_mode = preset["medium_mode"]
 
+    print(f"Loading beat grid from '{args.grid_out}'...", flush=True)
+    grid_data = np.load(args.grid_out)
+    beat_times = grid_data["beat_times"]
+    beat_ticks = grid_data["beat_ticks"]
+    global_bpm = float(grid_data["global_bpm"])
+    kick_ticks_arr = list(grid_data["kick_ticks"]) if "kick_ticks" in grid_data else None
+    min_sus, sus_gap = get_tempo_sustain_params(global_bpm)
+
+    # Pre-check cached or live Stage 2 PART DRUMS onset count for drumless/unplugged safeguard
+    pre_drums_track, pre_drum_counts = load_cached_drums_from_npz(args.grid_out)
+    drums_rms_val = float(stem_info.get("drums", {}).get("rms", 0.0))
+    if pre_drum_counts is None and drums_rms_val >= 0.0035 and os.path.exists(drums_wav):
+        y_dr_pre, sr_dr_pre = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
+        pre_drums_track, pre_drum_counts = detect_multiband_drums(
+            y_dr_pre, sr_dr_pre, beat_times, beat_ticks, mix_wav=args.mix_wav, ai_mode=use_ai_mode
+        )
+        save_drums_to_grid_npz(args.grid_out, beat_times, beat_ticks, global_bpm, pre_drums_track, pre_drum_counts)
+
+    if pre_drum_counts is not None:
+        if "Onsets" in pre_drum_counts:
+            drum_onset_cnt = int(pre_drum_counts["Onsets"])
+        elif pre_drums_track is not None:
+            drum_onset_cnt = len({int(ev.t) for ev in pre_drums_track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100})
+        else:
+            drum_onset_cnt = int(pre_drum_counts.get("Playable_Gems", 0))
+    else:
+        drum_onset_cnt = 0
+
     requested_insts = [
         s.strip().lower() for s in args.instruments.split(",") if s.strip()
     ]
+    if args.force_keys and "keys" not in requested_insts:
+        requested_insts.append("keys")
+
     active_insts = []
     skipped_insts = []
     ghost_skipped_msg = ""
+    drumless_skipped_msg = ""
     for inst in ["guitar", "bass", "drums", "keys"]:
         if inst not in requested_insts:
             continue
         stem_key = "piano" if inst == "keys" else inst
         is_stem_active = stem_info.get(stem_key, {}).get("active", False)
-        if inst == "keys" and is_ghost_piano and not args.no_auto_skip_empty:
+        if inst == "drums" and not args.no_auto_skip_empty:
+            if drums_rms_val < 0.0035 or drum_onset_cnt < 25:
+                drumless_skipped_msg = (
+                    f"Auto-skipped silent drum stem (acoustic/drumless track): "
+                    f"PART DRUMS (drums_rms={drums_rms_val:.4f}, onsets={drum_onset_cnt})"
+                )
+                continue
+        if inst == "keys" and is_ghost_piano and not args.no_auto_skip_empty and not args.force_keys:
             ghost_skipped_msg = (
                 f"Auto-skipped ghost piano stem (reclaimed into PART GUITAR): "
                 f"PART KEYS (piano_rms={ghost_info['piano_rms']:.4f} = "
@@ -4703,7 +4754,7 @@ def main():
         if (
             not args.no_auto_skip_empty
             and not is_stem_active
-            and not (inst == "keys" and preset.get("force_include_keys", False))
+            and not (inst == "keys" and (preset.get("force_include_keys", False) or args.force_keys))
         ):
             skipped_insts.append(
                 f"PART {inst.upper()} ({stem_key}.wav silent: RMS={stem_info.get(stem_key, {}).get('rms', 0.0):.5f})"
@@ -4711,13 +4762,6 @@ def main():
             continue
         active_insts.append(inst)
 
-    print(f"Loading beat grid from '{args.grid_out}'...", flush=True)
-    grid_data = np.load(args.grid_out)
-    beat_times = grid_data["beat_times"]
-    beat_ticks = grid_data["beat_ticks"]
-    global_bpm = float(grid_data["global_bpm"])
-    kick_ticks_arr = list(grid_data["kick_ticks"]) if "kick_ticks" in grid_data else None
-    min_sus, sus_gap = get_tempo_sustain_params(global_bpm)
     print(
         f"Loaded {len(beat_times)} beat anchors | Global BPM: {global_bpm:.2f} "
         f"| Genre Preset: {genre_key} ({preset['label']}) | AI Mode: {use_ai_mode}",
@@ -4725,6 +4769,8 @@ def main():
     )
     if skipped_insts:
         print(f"Auto-skipped empty stems: {', '.join(skipped_insts)}", flush=True)
+    if drumless_skipped_msg:
+        print(drumless_skipped_msg, flush=True)
     if ghost_skipped_msg:
         print(ghost_skipped_msg, flush=True)
 

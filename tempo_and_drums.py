@@ -48,19 +48,128 @@ PITCH_TOM_G = Pitch(112)
 PITCH_OVERDRIVE = Pitch(116)
 
 
-def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
+def select_beat_tracking_audio(
+    y_drums: np.ndarray,
+    sr: int,
+    stem_dir: str | None = None,
+    mix_wav: str | None = None,
+    y_fallback: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict]:
+    """
+    Drumless / Sparse-Drum Beat-Grid Fallback (v4.9):
+      Inspects `y_drums` RMS (`drums_rms`) and 2-second window activity ratio (`active_win_ratio`).
+      When `drums_rms < 0.005` or `active_win_ratio < 0.30`, blends `guitar.wav` (or `mix_wav` /
+      `y_fallback`) with `y_drums` so acoustic guitar strums anchor an accurate beat grid from
+      start to finish on unplugged or late-drum-entry songs.
+    """
+    drums_rms = float(np.sqrt(np.mean(y_drums**2))) if y_drums.size > 0 else 0.0
+    win_len = max(1, 2 * int(sr))
+    n_wins = max(1, len(y_drums) // win_len)
+    win_rms = np.array(
+        [
+            float(np.sqrt(np.mean(y_drums[w * win_len : (w + 1) * win_len] ** 2)))
+            for w in range(n_wins)
+        ],
+        dtype=np.float64,
+    )
+    pos_w = win_rms[win_rms > 1e-5]
+    p90_w = float(np.percentile(pos_w, 90)) if pos_w.size > 0 else 0.0
+    win_thresh = max(0.0025, 0.15 * p90_w)
+    active_win_ratio = float(np.mean(win_rms >= win_thresh)) if win_rms.size > 0 else 0.0
+
+    needs_fallback = (drums_rms < 0.005) or (active_win_ratio < 0.30)
+    info = {
+        "drums_rms": drums_rms,
+        "active_win_ratio": active_win_ratio,
+        "used_fallback": False,
+        "fallback_source": "drums.wav",
+    }
+    if not needs_fallback:
+        return y_drums, info
+
+    fb_sig = None
+    fb_label = ""
+    if y_fallback is not None and y_fallback.size > 0:
+        fb_sig = np.asarray(y_fallback, dtype=np.float32)
+        fb_label = "y_fallback"
+    else:
+        cand_paths = []
+        if stem_dir:
+            cand_paths.append(("guitar.wav", os.path.join(stem_dir, "guitar.wav")))
+        if mix_wav:
+            cand_paths.append(("mix_wav", mix_wav))
+        if stem_dir:
+            cand_paths.append(("other.wav", os.path.join(stem_dir, "other.wav")))
+        for lbl, cp in cand_paths:
+            if cp and os.path.exists(cp):
+                try:
+                    y_c, _ = librosa.load(cp, sr=sr, mono=True)
+                    if y_c.size > 0 and float(np.sqrt(np.mean(y_c**2))) >= 0.002:
+                        fb_sig = y_c
+                        fb_label = lbl
+                        break
+                except Exception:
+                    continue
+
+    if fb_sig is None or fb_sig.size == 0:
+        return y_drums, info
+
+    target_len = max(len(y_drums), len(fb_sig))
+    d_pad = np.zeros(target_len, dtype=np.float32)
+    f_pad = np.zeros(target_len, dtype=np.float32)
+    d_pad[: len(y_drums)] = y_drums
+    f_pad[: len(fb_sig)] = fb_sig
+
+    f_pk = float(np.max(np.abs(f_pad)))
+    if f_pk > 1e-6:
+        f_pad = f_pad / f_pk
+    d_pk = float(np.max(np.abs(d_pad)))
+    if d_pk > 1e-6 and drums_rms >= 0.002:
+        d_pad = d_pad / d_pk
+        blended = (0.70 * f_pad + 0.30 * d_pad).astype(np.float32)
+    else:
+        blended = f_pad.astype(np.float32)
+
+    info["used_fallback"] = True
+    info["fallback_source"] = fb_label
+    return blended, info
+
+
+def extract_beat_grid(
+    y: np.ndarray,
+    sr: int,
+    grid_out: str = DEFAULT_GRID_NPZ,
+    stem_dir: str | None = None,
+    mix_wav: str | None = None,
+    y_fallback: np.ndarray | None = None,
+):
     """
     Extract beat grid with start_bpm=148.0, fix half-time detection (<90 BPM -> double BPM
     and insert midpoint beats), refine BPM and beat phase via circular statistics on the
     percussive onset envelope, extrapolate bar-aligned lead-in beats to 0.0s (so the first
     musical downbeat lands on tick % 1920 == 0) and trailing beats past track end, and save .npz.
+    Automatically falls back to blending `guitar.wav` / `mix_wav` when `drums.wav` is silent or sparse.
     """
+    if stem_dir is not None or mix_wav is not None or y_fallback is not None:
+        y_track, fb_info = select_beat_tracking_audio(
+            y, sr=sr, stem_dir=stem_dir, mix_wav=mix_wav, y_fallback=y_fallback
+        )
+        if fb_info["used_fallback"]:
+            print(
+                f"  [BeatGrid] Low/sparse drum energy (rms={fb_info['drums_rms']:.4f}, "
+                f"active_windows={fb_info['active_win_ratio']*100.0:.0f}%); "
+                f"blending '{fb_info['fallback_source']}' for beat tracking",
+                flush=True,
+            )
+    else:
+        y_track = y
+
     tempo_est, beat_times = librosa.beat.beat_track(
-        y=y, sr=sr, start_bpm=148.0, units="time", trim=False
+        y=y_track, sr=sr, start_bpm=148.0, units="time", trim=False
     )
     global_bpm = float(np.atleast_1d(tempo_est)[0])
     core_beats = np.asarray(beat_times, dtype=np.float64)
-    track_duration = float(len(y)) / float(sr)
+    track_duration = float(len(y_track)) / float(sr)
 
     # 1. Fix half-time tempo (< 90 BPM -> double BPM and subdivide beat intervals with midpoints)
     if global_bpm < 90.0 and len(core_beats) >= 2:
@@ -72,7 +181,7 @@ def extract_beat_grid(y: np.ndarray, sr: int, grid_out: str = DEFAULT_GRID_NPZ):
         core_beats = doubled
 
     # 2. Circular-Statistics BPM & Phase Refinement against percussive transient peaks
-    oenv = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP_LENGTH)
+    oenv = librosa.onset.onset_strength(y=y_track, sr=sr, hop_length=HOP_LENGTH)
     env_times = librosa.times_like(oenv, sr=sr, hop_length=HOP_LENGTH)
     peak_frames = librosa.onset.onset_detect(
         onset_envelope=oenv,
@@ -434,6 +543,31 @@ def detect_multiband_drums(
     Overdrive phrases, and Hard/Medium/Easy difficulty reduction.
     """
     mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
+    drums_rms = float(np.sqrt(np.mean(y**2))) if y.size > 0 else 0.0
+    max_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
+    if drums_rms < 0.0035:
+        empty_diff = {
+            "Hard": {"gems": 0, "onsets": 0, "kicks": 0},
+            "Medium": {"gems": 0, "onsets": 0, "kicks": 0},
+            "Easy": {"gems": 0, "onsets": 0, "kicks": 0},
+        }
+        return EventList([], duration=max_tick), {
+            "Onsets": 0,
+            "Drums_RMS": drums_rms,
+            "Kick": 0,
+            "Kick_Fatigue_Dropped": 0,
+            "Snare": 0,
+            "Hi-Hat": 0,
+            "Crash": 0,
+            "Toms_Total": 0,
+            "Tom_Y": 0,
+            "Tom_B": 0,
+            "Tom_G": 0,
+            "Overdrive_Phrases": 0,
+            "Playable_Gems": 0,
+            "Kick_Ticks": [],
+            "Difficulties": empty_diff,
+        }
 
     y_kick = filter_drum_band(y, sr, "lowpass", 120.0)
     y_snare = filter_drum_band(y, sr, "bandpass", [180.0, 2500.0])
@@ -456,10 +590,13 @@ def detect_multiband_drums(
     cym_duty = float(np.mean(cym_pos >= 0.25 * cym_p90)) if (cym_pos.size > 0 and cym_p90 > 1e-6) else 0.0
     use_cym_hiss_gate = bool(ai_mode or (cym_duty > 0.65))
 
-    floor_kick = band_floor(rms_kick)
-    floor_snare = band_floor(rms_snare)
-    floor_tom = band_floor(rms_tom)
-    floor_cym = band_floor(rms_cym, mult=(0.45 if use_cym_hiss_gate else 0.30), pct=(25.0 if use_cym_hiss_gate else 15.0))
+    floor_kick = max(band_floor(rms_kick), 0.0015)
+    floor_snare = max(band_floor(rms_snare), 0.0012)
+    floor_tom = max(band_floor(rms_tom), 0.0015)
+    floor_cym = max(
+        band_floor(rms_cym, mult=(0.45 if use_cym_hiss_gate else 0.30), pct=(25.0 if use_cym_hiss_gate else 15.0)),
+        0.0008,
+    )
 
     def snap_to_grid(times: np.ndarray) -> np.ndarray:
         raw_t = np.interp(times, beat_times, beat_ticks)
@@ -665,6 +802,8 @@ def detect_multiband_drums(
     drums_track = EventList(all_events, duration=max_tick)
 
     gem_counts = {
+        "Onsets": len(all_playable_ticks),
+        "Drums_RMS": drums_rms,
         "Kick": len(filtered_kick_ticks),
         "Kick_Fatigue_Dropped": fatigue_dropped,
         "Snare": len(snare_ticks),
@@ -809,7 +948,9 @@ def main():
     y, sr = librosa.load(drums_wav, sr=SR, mono=True)
 
     print("Extracting beat grid (start_bpm=148.0, half-time auto-doubling)...", flush=True)
-    beat_times, beat_ticks, global_bpm = extract_beat_grid(y, sr, grid_out=args.grid_out)
+    beat_times, beat_ticks, global_bpm = extract_beat_grid(
+        y, sr, grid_out=args.grid_out, stem_dir=args.stem_dir, mix_wav=args.mix_wav
+    )
     print(
         f"Saved beat grid to '{args.grid_out}' ({len(beat_times)} beat anchors, Global BPM: {global_bpm:.2f})",
         flush=True,

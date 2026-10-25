@@ -9,7 +9,7 @@ from guitar_and_bass import (
     detect_ai_music_profile,
     detect_ghost_piano_bleed,
 )
-from package_song import find_ffmpeg_executable
+from package_song import find_ffmpeg_executable, extract_audio_metadata
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 TEST_SONGS_DIR = os.path.join(ROOT_DIR, "Test Songs")
@@ -45,32 +45,76 @@ KNOWN_METADATA = {
 }
 
 
-def discover_songs() -> list[dict]:
-    """Discover all songs in `Test Songs` and `stems_demucs/htdemucs_6s`."""
+def is_multistem_folder(folder_path: str) -> bool:
+    """
+    Distinguish a Multi-Stem Folder (folder name ends with `Stems` or contains `>= 2` stem
+    audio filenames like `0 Lead Vocals`, `2 Drums`, `3 Bass`, `4 Guitar`, `drums.wav`, etc.)
+    from an Album / Artist Subfolder containing full-song tracks.
+    """
+    import re
+
+    if not folder_path or not os.path.isdir(folder_path):
+        return False
+    folder_base = os.path.basename(os.path.normpath(folder_path)).strip().lower()
+    if folder_base.endswith(" stems") or folder_base.endswith("_stems") or folder_base.endswith("-stems"):
+        return True
+
+    try:
+        audio_files = [
+            f
+            for f in os.listdir(folder_path)
+            if os.path.isfile(os.path.join(folder_path, f))
+            and f.lower().endswith((".mp3", ".flac", ".ogg", ".wav"))
+        ]
+    except Exception:
+        return False
+
+    if len(audio_files) < 2:
+        return False
+
+    stem_pattern = re.compile(
+        r"(?:^|[\s_\-\d])(?:lead\s*vocals?|backing\s*vocals?|vocals?|drums?|percussion|bass|guitars?|keyboards?|piano|keys|synths?|strings?|brass|horns?|woodwinds?|flutes?|other)(?:$|[\s_.\-])",
+        re.IGNORECASE,
+    )
+    stem_matches = sum(1 for f in audio_files if stem_pattern.search(os.path.splitext(f)[0]))
+    return stem_matches >= 2 and (stem_matches / max(1, len(audio_files))) >= 0.50
+
+
+def _parse_leading_track_num(name_str: str) -> int:
+    import re
+
+    m = re.match(r"^\s*(\d{1,3})\s*[-._)\s]+", name_str or "")
+    return int(m.group(1)) if m else 999
+
+
+def discover_songs(
+    test_songs_dir: str = TEST_SONGS_DIR,
+    demucs_6s_dir: str = DEMUCS_6S_DIR,
+) -> list[dict]:
+    """
+    Discover all songs in `Test Songs` (including Multi-Stem folders and nested Artist/Album subfolders)
+    and `stems_demucs/htdemucs_6s`.
+    """
     songs_by_id = {}
 
-    if os.path.exists(DEMUCS_6S_DIR):
-        for entry in sorted(os.listdir(DEMUCS_6S_DIR)):
-            sdir = os.path.join(DEMUCS_6S_DIR, entry)
+    if os.path.exists(demucs_6s_dir):
+        for entry in sorted(os.listdir(demucs_6s_dir)):
+            sdir = os.path.join(demucs_6s_dir, entry)
             if os.path.isdir(sdir) and os.path.exists(os.path.join(sdir, "drums.wav")):
                 songs_by_id[entry] = {
                     "id": entry,
                     "stem_dir": sdir,
                     "audio_path": None,
+                    "track_num": _parse_leading_track_num(entry),
                 }
 
-    if os.path.exists(TEST_SONGS_DIR):
-        for fname in sorted(os.listdir(TEST_SONGS_DIR)):
+    if os.path.exists(test_songs_dir):
+        for fname in sorted(os.listdir(test_songs_dir)):
             if fname.startswith("_") or fname.startswith("."):
                 continue
-            full_p = os.path.join(TEST_SONGS_DIR, fname)
+            full_p = os.path.join(test_songs_dir, fname)
             if os.path.isdir(full_p):
-                sub_audio = [
-                    sf_name
-                    for sf_name in os.listdir(full_p)
-                    if sf_name.lower().endswith((".mp3", ".flac", ".ogg", ".wav"))
-                ]
-                if len(sub_audio) >= 2:
+                if is_multistem_folder(full_p):
                     base = fname
                     if base.lower().endswith(" stems"):
                         base = base[:-6].strip()
@@ -79,10 +123,67 @@ def discover_songs() -> list[dict]:
                     else:
                         songs_by_id[base] = {
                             "id": base,
-                            "stem_dir": os.path.join(DEMUCS_6S_DIR, base),
+                            "stem_dir": os.path.join(demucs_6s_dir, base),
                             "audio_path": None,
                             "raw_stems_dir": full_p,
+                            "track_num": _parse_leading_track_num(base),
                         }
+                else:
+                    # Album or Artist subfolder: walk recursively
+                    top_folder_name = fname
+                    for root_w, dirs_w, files_w in os.walk(full_p):
+                        dirs_w[:] = sorted(
+                            d for d in dirs_w if not d.startswith("_") and not d.startswith(".")
+                        )
+                        if root_w != full_p and is_multistem_folder(root_w):
+                            ms_base = os.path.basename(root_w)
+                            if ms_base.lower().endswith(" stems"):
+                                ms_base = ms_base[:-6].strip()
+                            if ms_base in songs_by_id:
+                                songs_by_id[ms_base]["raw_stems_dir"] = root_w
+                            else:
+                                songs_by_id[ms_base] = {
+                                    "id": ms_base,
+                                    "stem_dir": os.path.join(demucs_6s_dir, ms_base),
+                                    "audio_path": None,
+                                    "raw_stems_dir": root_w,
+                                    "track_num": _parse_leading_track_num(ms_base),
+                                }
+                            dirs_w[:] = []
+                            continue
+
+                        audio_tracks = sorted(
+                            f
+                            for f in files_w
+                            if f.lower().endswith((".mp3", ".flac", ".ogg", ".wav"))
+                            and not f.lower().endswith("_fixed.wav")
+                        )
+                        if not audio_tracks:
+                            continue
+
+                        rel_dir = os.path.relpath(root_w, test_songs_dir).replace("\\", "/")
+                        imm_folder = os.path.basename(root_w)
+                        artist_hint = top_folder_name
+                        album_hint = imm_folder if imm_folder != top_folder_name else top_folder_name
+
+                        for af in audio_tracks:
+                            af_path = os.path.join(root_w, af)
+                            base = os.path.splitext(af)[0]
+                            trk_num = _parse_leading_track_num(base)
+                            entry_dict = songs_by_id.get(
+                                base,
+                                {
+                                    "id": base,
+                                    "stem_dir": os.path.join(demucs_6s_dir, base),
+                                },
+                            )
+                            entry_dict["audio_path"] = af_path
+                            entry_dict["album_dir"] = root_w
+                            entry_dict["artist_hint"] = artist_hint
+                            entry_dict["album_hint"] = album_hint
+                            entry_dict["rel_folder"] = rel_dir
+                            entry_dict["track_num"] = trk_num
+                            songs_by_id[base] = entry_dict
             elif fname.lower().endswith((".mp3", ".flac", ".ogg", ".wav")) and not fname.lower().endswith("_fixed.wav"):
                 base = os.path.splitext(fname)[0]
                 if base in songs_by_id:
@@ -90,11 +191,145 @@ def discover_songs() -> list[dict]:
                 else:
                     songs_by_id[base] = {
                         "id": base,
-                        "stem_dir": os.path.join(DEMUCS_6S_DIR, base),
+                        "stem_dir": os.path.join(demucs_6s_dir, base),
                         "audio_path": full_p,
+                        "track_num": _parse_leading_track_num(base),
                     }
 
     return [songs_by_id[k] for k in sorted(songs_by_id.keys())]
+
+
+def match_songs_query(
+    songs: list[dict],
+    query: str,
+    album_mode: bool = False,
+) -> list[dict]:
+    """
+    Match `--song` or `--album` against either:
+      1. An Artist / Album subfolder name (e.g. `"Dashboard Confessional"` or `"A Mark, A Mission, A Brand, A Scar"`),
+         returning all tracks in that folder sorted in track-number order (`1..N`).
+      2. One or more semicolon-separated song queries (e.g. `"01 - Hands Down;02 - Rapid Hope Loss"`).
+    """
+    import difflib
+
+    if not query:
+        return []
+
+    if ";" in query and not album_mode:
+        out = []
+        seen_ids = set()
+        for sub_q in [q.strip() for q in query.split(";") if q.strip()]:
+            for m in match_songs_query(songs, sub_q, album_mode=False):
+                if m["id"] not in seen_ids:
+                    seen_ids.add(m["id"])
+                    out.append(m)
+        return out
+
+    q_low = query.strip().lower().replace("\\", "/")
+
+    # 1. Check if query matches an album/artist subfolder (`rel_folder`, `artist_hint`, `album_hint`, or path basename)
+    q_base = os.path.basename(q_low.rstrip("/"))
+    folder_matches = [
+        s
+        for s in songs
+        if s.get("rel_folder")
+        and (
+            q_low in s.get("rel_folder", "").lower()
+            or q_base == s.get("artist_hint", "").lower()
+            or q_base == s.get("album_hint", "").lower()
+            or (
+                album_mode
+                and (
+                    q_base in s.get("artist_hint", "").lower()
+                    or q_base in s.get("album_hint", "").lower()
+                    or q_base in s.get("rel_folder", "").lower()
+                )
+            )
+        )
+    ]
+    if folder_matches and (album_mode or not any(q_low == s["id"].lower() for s in songs)):
+        folder_matches.sort(
+            key=lambda s: (
+                s.get("artist_hint", "").lower(),
+                s.get("album_hint", "").lower(),
+                int(s.get("track_num", 999)),
+                s["id"].lower(),
+            )
+        )
+        return folder_matches
+
+    # 2. Exact or substring match on song ID
+    exact = next((s for s in songs if s["id"].lower() == q_low), None)
+    if exact:
+        return [exact]
+
+    sub = next((s for s in songs if q_low in s["id"].lower()), None)
+    if sub:
+        return [sub]
+
+    # 3. Also check if query is a substring of artist_hint / album_hint even when album_mode=False
+    sub_folder = [
+        s
+        for s in songs
+        if q_low in s.get("artist_hint", "").lower()
+        or q_low in s.get("album_hint", "").lower()
+        or q_low in s.get("rel_folder", "").lower()
+    ]
+    if sub_folder:
+        sub_folder.sort(
+            key=lambda s: (
+                s.get("artist_hint", "").lower(),
+                s.get("album_hint", "").lower(),
+                int(s.get("track_num", 999)),
+                s["id"].lower(),
+            )
+        )
+        return sub_folder
+
+    close = difflib.get_close_matches(q_low, [s["id"].lower() for s in songs], n=1, cutoff=0.75)
+    if close:
+        m = next((s for s in songs if s["id"].lower() == close[0]), None)
+        if m:
+            return [m]
+    return []
+
+
+def resolve_requested_instruments(
+    instruments_arg: str = "guitar,bass,drums,keys",
+    parts_arg: str | None = None,
+    no_keys: bool = False,
+    force_keys: bool = False,
+    instrumental: bool = False,
+) -> dict:
+    """
+    Resolve active chart instruments and packaging flags from CLI part toggles:
+      - `--parts` (e.g., `guitar,bass,drums` or `guitar,bass,drums,keys`)
+      - `--no-keys` (force-disable `PART KEYS` and `keys.ogg`)
+      - `--force-keys` (override ghost-piano bleed detector and force `PART KEYS`)
+      - `--instrumental` / `--no-vocals` (omit `vocals.ogg` from `Output/`)
+    """
+    raw_str = parts_arg if (parts_arg is not None and str(parts_arg).strip() != "") else instruments_arg
+    tokens = [t.strip().lower() for t in str(raw_str).replace(";", ",").split(",") if t.strip()]
+
+    valid_insts = []
+    for t in tokens:
+        if t in ("guitar", "bass", "drums", "keys") and t not in valid_insts:
+            valid_insts.append(t)
+
+    if no_keys:
+        valid_insts = [i for i in valid_insts if i != "keys"]
+    elif force_keys and "keys" not in valid_insts:
+        valid_insts.append("keys")
+
+    no_vocs = bool(instrumental)
+    if parts_arg is not None and ("no-vocals" in tokens or "novocals" in tokens or "instrumental" in tokens):
+        no_vocs = True
+
+    return {
+        "instruments": valid_insts,
+        "force_keys": bool(force_keys) and not bool(no_keys),
+        "no_vocals": no_vocs,
+    }
 
 
 def ingest_multistem_folder(raw_stems_dir: str, stem_dir: str, mix_wav: str):
@@ -447,6 +682,8 @@ def run_pipeline_for_song(
     stem_mode: str = "6s",
     reseparate: bool = False,
     ai_mode: str = "auto",
+    force_keys: bool = False,
+    no_vocals: bool = False,
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
     song_id = song_entry["id"]
@@ -460,16 +697,34 @@ def run_pipeline_for_song(
         except Exception:
             pass
     stem_dir, mix_wav = ensure_stems_and_mix(song_entry, stem_mode=stem_mode, reseparate=reseparate)
-    meta = KNOWN_METADATA.get(song_id, {})
 
-    grid_npz = meta.get("grid_npz", os.path.join(ROOT_DIR, f"{song_id}_beat_grid.npz"))
+    extracted_meta = extract_audio_metadata(
+        audio_path=song_entry.get("audio_path"),
+        fallback_id=song_id,
+        artist_hint=song_entry.get("artist_hint", ""),
+        album_hint=song_entry.get("album_hint", ""),
+    )
+    known = KNOWN_METADATA.get(song_id, {})
+
+    song_title = known.get("name") or extracted_meta.get("name") or song_id
+    song_artist = known.get("artist") or extracted_meta.get("artist") or "Unknown Artist"
+    song_album = known.get("album") or extracted_meta.get("album") or "Unknown Album"
+    song_genre = (
+        known.get("genre_ini")
+        or extracted_meta.get("genre")
+        or GENRE_PRESETS[genre_key]["label"].split("(")[0].strip()
+    )
+    song_year = known.get("year") or extracted_meta.get("year") or "2026"
+    song_track_num = known.get("album_track") or extracted_meta.get("album_track")
+
+    grid_npz = known.get("grid_npz", os.path.join(ROOT_DIR, f"{song_id}_beat_grid.npz"))
 
     import datetime
     now = datetime.datetime.now()
     timestamp_str = now.strftime("%Y-%m-%d %H:%M")
     timestamp_safe = now.strftime("%Y%m%d_%H%M")
 
-    out_folder = meta.get("out_folder", song_id)
+    out_folder = known.get("out_folder", song_id)
 
     is_audit = "--audit" in sys.argv
     global_tag = ""
@@ -530,6 +785,8 @@ def run_pipeline_for_song(
     ]
     if not auto_skip_empty:
         cmd_stage3.append("--no-auto-skip-empty")
+    if force_keys:
+        cmd_stage3.append("--force-keys")
 
     print(
         f"\n--- Stage 3: Compiling Chart for '{song_id}' (Genre={genre_key}, Instruments={inst_arg}, Intensity={intensity}, AIMode={ai_mode}) ---",
@@ -582,15 +839,15 @@ def run_pipeline_for_song(
         "--out-dir",
         out_dir,
         "--name",
-        meta.get("name", song_id),
+        str(song_title),
         "--artist",
-        meta.get("artist", "Unknown Artist"),
+        str(song_artist),
         "--album",
-        meta.get("album", "Unknown Album"),
+        str(song_album),
         "--genre",
-        meta.get("genre_ini", GENRE_PRESETS[genre_key]["label"].split("(")[0].strip()),
+        str(song_genre),
         "--year",
-        meta.get("year", "2026"),
+        str(song_year),
         "--timestamp",
         timestamp_str,
         "--tag",
@@ -602,6 +859,15 @@ def run_pipeline_for_song(
         "--song-id",
         song_id,
     ]
+    if song_track_num is not None:
+        cmd_stage4.extend(["--album-track", str(song_track_num)])
+    if song_entry.get("audio_path"):
+        cmd_stage4.extend(["--audio-path", str(song_entry["audio_path"])])
+    if song_entry.get("album_dir"):
+        cmd_stage4.extend(["--album-dir", str(song_entry["album_dir"])])
+    if no_vocals:
+        cmd_stage4.append("--no-vocals")
+
     subprocess.run(cmd_stage4, check=True)
 
     if is_audit:
@@ -722,7 +988,7 @@ def regenerate_scoreboard_md():
         sections.append((song_id, content))
 
     md_lines = [
-        "# 7-Bit Rocker (`v4.8`) -- Official Playability & CARV Benchmark Scoreboard",
+        "# 7-Bit Rocker (`v4.9`) -- Official Playability & CARV Benchmark Scoreboard",
         "",
         "This file is automatically generated by `autocharter.py --audit` from the per-song scorecards in [`benchmarks/scorecards/`](scorecards/) and [`benchmarks/benchmark_history.csv`](benchmark_history.csv).",
         "",
@@ -734,12 +1000,14 @@ def regenerate_scoreboard_md():
 
     for r in rows:
         gtr_str = f"`{r['gtr_exp']} / {r['gtr_hard']} / {r['gtr_med']} / {r['gtr_easy']}`"
+        bass_str = f"`{r['bass_exp']}`" if r["bass_exp"] > 0 else "*(skipped)*"
+        drums_str = f"`{r['drums_exp']}`" if r["drums_exp"] > 0 else "*(skipped)*"
         keys_str = f"`{r['keys_exp']}`" if r["keys_exp"] > 0 else "*(skipped)*"
         fam_pct = f"`{r['transition_familiarity'] * 100.0:.2f}%`"
         spike_str = f"`{r['density_spike_ratio']:.2f}x`"
         md_lines.append(
             f"| **{r['song']}** | `{r['genre']}` | `{r['ai_mode']}` | `{r['bpm']:.1f}` | {gtr_str} | "
-            f"`{r['bass_exp']}` | `{r['drums_exp']}` | {keys_str} | {fam_pct} | {spike_str} | **{r['status']}** |"
+            f"{bass_str} | {drums_str} | {keys_str} | {fam_pct} | {spike_str} | **{r['status']}** |"
         )
 
     md_lines.extend(
@@ -859,7 +1127,8 @@ def interactive_menu():
     print("\n1. Select Song to Chart:")
     for idx, s in enumerate(songs, start=1):
         status = "Stems Ready" if os.path.exists(os.path.join(s["stem_dir"], "drums.wav")) else "Needs Demucs"
-        print(f"   [{idx}] {s['id']} ({status})")
+        album_tag = f" [{s['artist_hint']} - {s['album_hint']}]" if s.get("artist_hint") else ""
+        print(f"   [{idx}] {s['id']}{album_tag} ({status})")
     print(f"   [{len(songs) + 1}] Process ALL songs with auto-detected Genre & Active Instruments")
 
     choice_raw = input(f"\nEnter choice [1-{len(songs) + 1}] (default=1): ").strip()
@@ -954,7 +1223,14 @@ def parse_args():
     parser = argparse.ArgumentParser(
         description="AutoCharter Interactive Menu & Genre-Aware Pipeline Runner"
     )
-    parser.add_argument("--song", help="Song ID (e.g. '01 - Agape' or '06 - Campus') for non-interactive mode")
+    parser.add_argument(
+        "--song",
+        help="Song ID, semicolon-separated song list, or Album/Artist folder name (e.g. 'Dashboard Confessional')",
+    )
+    parser.add_argument(
+        "--album",
+        help="Album or Artist subfolder name inside 'Test Songs' to batch-chart in track-number order",
+    )
     parser.add_argument(
         "--genre",
         default="auto",
@@ -965,6 +1241,28 @@ def parse_args():
         "--instruments",
         default="guitar,bass,drums,keys",
         help="Comma-separated list of instruments to include",
+    )
+    parser.add_argument(
+        "--parts",
+        default=None,
+        help="Explicitly set active chart parts (e.g. --parts guitar,bass,drums or --parts guitar,bass,drums,keys)",
+    )
+    parser.add_argument(
+        "--no-keys",
+        action="store_true",
+        help="Force-disable PART KEYS and keys.ogg",
+    )
+    parser.add_argument(
+        "--force-keys",
+        action="store_true",
+        help="Override the ghost-piano detector and force PART KEYS to be charted",
+    )
+    parser.add_argument(
+        "--instrumental",
+        "--no-vocals",
+        dest="instrumental",
+        action="store_true",
+        help="Omit vocals.ogg from the packaged output folder",
     )
     parser.add_argument(
         "--no-auto-skip-empty",
@@ -1014,13 +1312,23 @@ def parse_args():
 
 def main():
     args = parse_args()
+    resolved = resolve_requested_instruments(
+        instruments_arg=args.instruments,
+        parts_arg=args.parts,
+        no_keys=args.no_keys,
+        force_keys=args.force_keys,
+        instrumental=args.instrumental,
+    )
+    insts = resolved["instruments"]
+    force_keys = resolved["force_keys"]
+    no_vocals = resolved["no_vocals"]
+
     if args.batch_all:
         songs = discover_songs()
         for s in songs:
             stem_dir, _ = ensure_stems_and_mix(s, stem_mode=args.stem_mode, reseparate=args.reseparate)
             stem_info = inspect_stem_activity(stem_dir)
             g_key = auto_detect_genre(stem_dir, stem_info) if args.genre == "auto" else args.genre
-            insts = [x.strip().lower() for x in args.instruments.split(",") if x.strip()]
             run_pipeline_for_song(
                 s,
                 g_key,
@@ -1031,34 +1339,39 @@ def main():
                 stem_mode=args.stem_mode,
                 reseparate=args.reseparate,
                 ai_mode=args.ai_mode,
+                force_keys=force_keys,
+                no_vocals=no_vocals,
             )
         return
 
-    if args.song:
+    query_str = args.album or args.song
+    if query_str:
         songs = discover_songs()
-        match = next((s for s in songs if args.song.lower() in s["id"].lower()), None)
-        if not match:
-            import difflib
-            close = difflib.get_close_matches(args.song.lower(), [s["id"].lower() for s in songs], n=1, cutoff=0.75)
-            if close:
-                match = next((s for s in songs if s["id"].lower() == close[0]), None)
-        if not match:
-            raise ValueError(f"Song '{args.song}' not found. Available: {[s['id'] for s in songs]}")
-        stem_dir, _ = ensure_stems_and_mix(match, stem_mode=args.stem_mode, reseparate=args.reseparate)
-        stem_info = inspect_stem_activity(stem_dir)
-        g_key = auto_detect_genre(stem_dir, stem_info) if args.genre == "auto" else args.genre
-        insts = [x.strip().lower() for x in args.instruments.split(",") if x.strip()]
-        run_pipeline_for_song(
-            match,
-            g_key,
-            insts,
-            auto_skip_empty=not args.no_auto_skip_empty,
-            tag=args.tag,
-            intensity=args.intensity,
-            stem_mode=args.stem_mode,
-            reseparate=args.reseparate,
-            ai_mode=args.ai_mode,
-        )
+        matched_list = match_songs_query(songs, query_str, album_mode=bool(args.album))
+        if not matched_list:
+            raise ValueError(f"Song/Album '{query_str}' not found. Available: {[s['id'] for s in songs]}")
+        if len(matched_list) > 1:
+            print(
+                f"=== Queued {len(matched_list)} tracks for '{query_str}': {[s['id'] for s in matched_list]} ===",
+                flush=True,
+            )
+        for s in matched_list:
+            stem_dir, _ = ensure_stems_and_mix(s, stem_mode=args.stem_mode, reseparate=args.reseparate)
+            stem_info = inspect_stem_activity(stem_dir)
+            g_key = auto_detect_genre(stem_dir, stem_info) if args.genre == "auto" else args.genre
+            run_pipeline_for_song(
+                s,
+                g_key,
+                insts,
+                auto_skip_empty=not args.no_auto_skip_empty,
+                tag=args.tag,
+                intensity=args.intensity,
+                stem_mode=args.stem_mode,
+                reseparate=args.reseparate,
+                ai_mode=args.ai_mode,
+                force_keys=force_keys,
+                no_vocals=no_vocals,
+            )
         return
 
     interactive_menu()
