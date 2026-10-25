@@ -14,11 +14,12 @@ PART GUITAR (tk=1, ch=1):
   - Markers        : Overdrive (116): 7
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
   [AutoProfile] PART BASS: crest=2.27, active_bars=63%, calibrated_delta=0.082 -> 214 onsets (1.05 active NPS)
+  [BassCrossover] PART BASS: routed 239 secondary guitar notes across 47 bass-dropout measures (clean handoff to real bass)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 169 gems (169 onsets: 169 single, 0 chords) | Sustains: 131 (131 gems) | HOPOs (101): 3 | Force Strums (102): 0
-  - Hard   (84-88) : 142 gems (142 onsets, 106 sustains, 2 HOPOs)
-  - Medium (72-76) : 114 gems (114 onsets, 65 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 82 gems (82 onsets, 56 sustains)
+  - Expert (96-100): 408 gems (408 onsets: 408 single, 0 chords) | Sustains: 219 (219 gems) | HOPOs (101): 9 | Force Strums (102): 0
+  - Hard   (84-88) : 343 gems (343 onsets, 193 sustains, 6 HOPOs)
+  - Medium (72-76) : 274 gems (274 onsets, 86 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 188 gems (188 onsets, 101 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\05 - Fresh Snow_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -36,9 +37,9 @@ PART KEYS (tk=4, ch=3):
   - Easy   (60-64) : 79 gems (79 onsets, 0 chords, 51 sustains)
   - Markers        : Overdrive (116): 7
 
-Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\05 - Fresh Snow [20261024_2123_7BR_v4.5]\notes.mid'.
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\05 - Fresh Snow [20261024_2247_7BR_v4.6]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\05 - Fresh Snow [20261024_2123_7BR_v4.5]\notes.mid...
+Auditing C:\AutoCharter\Output\05 - Fresh Snow [20261024_2247_7BR_v4.6]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -55,10 +56,10 @@ Auditing C:\AutoCharter\Output\05 - Fresh Snow [20261024_2123_7BR_v4.5]\notes.mi
    PART GUITAR   | Hard   |    511 |    611 |    100 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    409 |    478 |     69 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    208 |    208 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    169 |    169 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    142 |    142 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    114 |    114 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     82 |     82 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    408 |    408 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    343 |    343 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    274 |    274 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    188 |    188 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    622 |    972 |    282 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    475 |    717 |    242 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    373 |    454 |     81 |          0 |           0 |            0 | PASS  
@@ -72,11 +73,11 @@ Auditing C:\AutoCharter\Output\05 - Fresh Snow [20261024_2123_7BR_v4.5]\notes.mi
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  94.77% (0.948)        | 1.33x (4.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  98.21% (0.982)        | 3.00x (3.0 / 1.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  97.30% (0.973)        | 2.00x (4.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  97.75% (0.977)        | 2.00x (6.0 / 3.0 NPS)             
    PART KEYS     | 0.000 ms / 0.000 ms               |  97.53% (0.975)        | 4.00x (4.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.84% (0.968)        | 4.00x (6.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.53% (0.965)        | 4.00x (6.0 / 2.5 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9684
+transition_familiarity: 0.9653

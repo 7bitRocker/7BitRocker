@@ -832,6 +832,321 @@ def synthesize_ai_rhythm_pocket(
     return merged, len(pocket_notes), pocket_bars
 
 
+def route_bass_secondary_guitar(
+    bass_events: list[dict],
+    guitar_events: list[dict],
+    ticks_per_beat: int = TICKS_PER_BEAT,
+    beat_times: np.ndarray | None = None,
+    beat_ticks: np.ndarray | None = None,
+    guitar_wav: str | None = None,
+    other_wav: str | None = None,
+    mix_wav: str | None = None,
+    min_empty_measures: int = 4,
+    handoff_gap_ticks: int = GRID_4TH,
+    max_notes_per_measure: int = 6,
+) -> tuple[list[dict], int, int]:
+    """
+    Secondary Guitar-to-Bass Crossover Router (v4.6):
+      1. Detects extended Bass dropouts (>= 4 consecutive 4-beat measures / >= 7680 ticks after
+         FIRST_GEM_MIN_SEC) where `bass_events` has 0 notes in every measure of the span while
+         `guitar_events` is active (>= 2 notes per measure across at least half the span).
+      2. Extracts the secondary / lower-register Guitar-2 contour (MIDI 38-67, D2-G4, 73-392 Hz)
+         using the lower CQT harmonic peak (plus Left-vs-Right stereo channel differences when
+         stereo `guitar.wav` is available) and lower root pitches `min(pitches)` from polyphonic
+         dyads/harmonies, emitting strictly single-note events (`0` chords) quantized to the
+         8th/quarter rhythm grid (240/480 ticks), cleaned with `resolve_isolated_16th_pairs`,
+         and capped at <= 6 notes per measure (~1.5-2.5 active NPS).
+      3. Enforces a clean >= 480-tick (1-beat) handoff gap (both onset and sustain tail) before
+         the first real `bass.wav` note enters or resumes, then runs `enforce_riff_consistency`.
+    """
+    if not guitar_events:
+        return list(bass_events), 0, 0
+
+    bar_ticks = 4 * int(ticks_per_beat)
+    working_bass = [dict(e, pitches=list(e.get("pitches", [40]))) for e in sorted(bass_events, key=lambda x: int(x["tick"]))]
+    working_guitar = [dict(e, pitches=list(e.get("pitches", [60]))) for e in sorted(guitar_events, key=lambda x: int(x["tick"]))]
+
+    if beat_times is not None and len(beat_times) >= 2:
+        if beat_ticks is not None and len(beat_ticks) == len(beat_times):
+            raw_min_tick = float(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))
+        else:
+            med_beat_sec = float(np.median(np.diff(beat_times)))
+            raw_min_tick = (FIRST_GEM_MIN_SEC / max(med_beat_sec, 1e-6)) * float(ticks_per_beat)
+        min_valid_tick = int(np.ceil(raw_min_tick / float(GRID_8TH)) * GRID_8TH)
+    else:
+        min_valid_tick = bar_ticks
+
+    b_by_bar: dict[int, list[dict]] = {}
+    for ev in working_bass:
+        m = int(ev["tick"]) // bar_ticks
+        b_by_bar.setdefault(m, []).append(ev)
+
+    g_by_bar: dict[int, list[dict]] = {}
+    for ev in working_guitar:
+        m = int(ev["tick"]) // bar_ticks
+        g_by_bar.setdefault(m, []).append(ev)
+
+    max_bar = max(
+        max(b_by_bar.keys(), default=0),
+        max(g_by_bar.keys(), default=0),
+    )
+
+    # 1. Identify contiguous runs of empty-bass measures after FIRST_GEM_MIN_SEC
+    empty_runs: list[list[int]] = []
+    cur_run: list[int] = []
+    for m in range(0, max_bar + 1):
+        if (m + 1) * bar_ticks <= min_valid_tick:
+            continue
+        if len(b_by_bar.get(m, [])) == 0:
+            cur_run.append(m)
+        else:
+            if len(cur_run) >= min_empty_measures:
+                empty_runs.append(cur_run)
+            cur_run = []
+    if len(cur_run) >= min_empty_measures:
+        empty_runs.append(cur_run)
+
+    qualifying_spans: list[list[int]] = []
+    for run in empty_runs:
+        non_empty_idx = [idx for idx, m in enumerate(run) if len(g_by_bar.get(m, [])) > 0]
+        if not non_empty_idx:
+            continue
+        trimmed = run[non_empty_idx[0] : non_empty_idx[-1] + 1]
+        cand_span = trimmed if len(trimmed) >= min_empty_measures else run
+        if len(cand_span) < min_empty_measures:
+            continue
+        active_g_bars = sum(1 for m in cand_span if len(g_by_bar.get(m, [])) >= 2)
+        if active_g_bars * 2 >= len(cand_span):
+            qualifying_spans.append(cand_span)
+
+    if not qualifying_spans:
+        return list(bass_events), 0, 0
+
+    # 2. Optional Lower-Register (MIDI 38-67, D2-G4, 73-392 Hz) + Stereo Guitar-2 CQT analysis
+    cqt_low = None
+    low_midi_min = 38  # D2 (~73.4 Hz)
+    low_midi_max = 67  # G4 (~392.0 Hz)
+    low_n_bins = low_midi_max - low_midi_min + 1
+    if (
+        guitar_wav
+        and os.path.exists(guitar_wav)
+        and beat_times is not None
+        and beat_ticks is not None
+        and len(beat_times) >= 2
+    ):
+        try:
+            y_g_st, sr_cqt = librosa.load(guitar_wav, sr=CQT_SR, mono=False)
+            if y_g_st.ndim == 2 and y_g_st.shape[0] >= 2:
+                y_mid = 0.5 * (y_g_st[0] + y_g_st[1])
+                y_side = 0.5 * (y_g_st[0] - y_g_st[1])
+                y_low_src = bandpass_filter(y_mid, sr_cqt, 75.0, 400.0) + 0.55 * bandpass_filter(
+                    y_side, sr_cqt, 75.0, 400.0
+                )
+            else:
+                y_mono = y_g_st[0] if y_g_st.ndim == 2 else y_g_st
+                y_low_src = bandpass_filter(y_mono, sr_cqt, 75.0, 400.0)
+
+            if other_wav and os.path.exists(other_wav):
+                y_oth, _ = librosa.load(other_wav, sr=CQT_SR, mono=True)
+                min_l = min(len(y_low_src), len(y_oth))
+                if min_l > 512:
+                    y_low_src[:min_l] = y_low_src[:min_l] + 0.30 * bandpass_filter(
+                        y_oth[:min_l], sr_cqt, 75.0, 400.0
+                    )
+
+            if float(np.max(np.abs(y_low_src))) > 1e-5:
+                y_low_norm = librosa.util.normalize(y_low_src)
+                cqt_low = np.abs(
+                    librosa.cqt(
+                        y=y_low_norm,
+                        sr=sr_cqt,
+                        hop_length=HOP_LENGTH,
+                        fmin=float(librosa.midi_to_hz(low_midi_min)),
+                        n_bins=low_n_bins,
+                        bins_per_octave=BINS_PER_OCTAVE,
+                    )
+                )
+        except Exception:
+            cqt_low = None
+
+    def _fold_to_lower_guitar_register(midi_p: int) -> int:
+        p = int(midi_p)
+        while p > low_midi_max:
+            p -= 12
+        while p < low_midi_min:
+            p += 12
+        return int(np.clip(p, low_midi_min, low_midi_max))
+
+    real_bass_ticks = sorted(int(e["tick"]) for e in working_bass)
+    all_routed_notes: list[dict] = []
+    routed_measures: set[int] = set()
+
+    for span in qualifying_spans:
+        m_start, m_end = span[0], span[-1]
+        span_start_tick = m_start * bar_ticks
+        span_end_tick = (m_end + 1) * bar_ticks
+
+        # Find first real bass note at or after this dropout span for the 1-beat handoff rule
+        future_bass_ticks = [bt for bt in real_bass_ticks if bt >= span_start_tick]
+        handoff_limit_tick = (
+            (future_bass_ticks[0] - int(handoff_gap_ticks)) if future_bass_ticks else None
+        )
+
+        span_candidates: list[dict] = []
+        for m in span:
+            m_tick0 = m * bar_ticks
+            m_tick1 = (m + 1) * bar_ticks
+            g_list = sorted(g_by_bar.get(m, []), key=lambda x: int(x["tick"]))
+            if not g_list:
+                continue
+
+            by_slot: dict[int, dict] = {}
+            for g_ev in g_list:
+                raw_t = float(g_ev.get("tick_raw", g_ev["tick"]))
+                # Quantize to 8th-note / quarter-note rhythm grid (240 / 480 ticks)
+                q_t = int(round(raw_t / float(GRID_8TH)) * GRID_8TH)
+                q_t = max(m_tick0, min(m_tick1 - GRID_8TH, q_t))
+                if q_t < min_valid_tick:
+                    continue
+                if handoff_limit_tick is not None and (q_t + TAP_GATE_TICKS) > handoff_limit_tick:
+                    continue
+
+                raw_pitches = g_ev.get("pitches", [60])
+                low_root = int(min(raw_pitches)) if raw_pitches else 60
+                lower_pitch = _fold_to_lower_guitar_register(low_root)
+
+                if (
+                    cqt_low is not None
+                    and beat_times is not None
+                    and beat_ticks is not None
+                    and len(beat_times) >= 2
+                ):
+                    t_sec = float(np.interp(q_t, beat_ticks, beat_times))
+                    f_on = int(
+                        np.clip(
+                            librosa.time_to_frames(t_sec, sr=CQT_SR, hop_length=HOP_LENGTH),
+                            0,
+                            cqt_low.shape[1] - 1,
+                        )
+                    )
+                    f_win = min(cqt_low.shape[1], f_on + 4)
+                    mag_slice = np.mean(cqt_low[:, f_on:f_win], axis=1)
+                    sieved = harmonic_sieve(mag_slice)
+                    pk_val = float(np.max(sieved)) if sieved.size > 0 else 0.0
+                    if pk_val > 1e-6:
+                        prom_bins = np.where(sieved >= 0.62 * pk_val)[0]
+                        if prom_bins.size > 0:
+                            cqt_p = low_midi_min + int(np.min(prom_bins))
+                            if len(raw_pitches) > 1 or abs(cqt_p - lower_pitch) <= 7:
+                                lower_pitch = int(np.clip(min(lower_pitch, cqt_p), low_midi_min, low_midi_max))
+
+                cand_ev = {
+                    "tick": q_t,
+                    "tick_raw": float(q_t),
+                    "pitches": [lower_pitch],
+                    "raw_dur": max(TAP_GATE_TICKS, int(g_ev.get("raw_dur", GRID_8TH))),
+                    "rel_offset": int(g_ev.get("rel_offset", 4)),
+                    "strength": float(g_ev.get("strength", 1.0)),
+                    "attack_rms": float(g_ev.get("attack_rms", 0.8)),
+                    "is_banjo_or_trill": False,
+                    "is_guitar_crossover": True,
+                }
+
+                if q_t not in by_slot:
+                    by_slot[q_t] = cand_ev
+                else:
+                    prev_c = by_slot[q_t]
+                    prev_c["pitches"] = [min(prev_c["pitches"][0], lower_pitch)]
+                    prev_c["raw_dur"] = max(prev_c["raw_dur"], cand_ev["raw_dur"])
+                    prev_c["strength"] = max(prev_c["strength"], cand_ev["strength"])
+                    prev_c["attack_rms"] = max(prev_c["attack_rms"], cand_ev["attack_rms"])
+
+            bar_cands = [by_slot[t] for t in sorted(by_slot.keys())]
+            bar_cands = resolve_isolated_16th_pairs(bar_cands)
+
+            # Cap at <= max_notes_per_measure (<= 6 notes/measure, ~1.5-2.5 active NPS)
+            if len(bar_cands) > max_notes_per_measure:
+                ranked = sorted(
+                    bar_cands,
+                    key=lambda e: (
+                        1 if ((int(e["tick"]) - m_tick0) % GRID_4TH == 0) else 0,
+                        float(e.get("attack_rms", 0.8)),
+                        float(e.get("strength", 1.0)),
+                    ),
+                    reverse=True,
+                )
+                bar_cands = sorted(ranked[:max_notes_per_measure], key=lambda e: int(e["tick"]))
+
+            span_candidates.extend(bar_cands)
+
+        if not span_candidates:
+            continue
+
+        span_candidates = resolve_isolated_16th_pairs(span_candidates)
+
+        # 3. Enforce clean >= 480-tick (1-beat) handoff gap & smooth rhythm sustains
+        kept_span: list[dict] = []
+        for idx_c, ev in enumerate(span_candidates):
+            t_cur = int(ev["tick"])
+            if handoff_limit_tick is not None and (t_cur + TAP_GATE_TICKS) > handoff_limit_tick:
+                continue
+            ev["pitches"] = [_fold_to_lower_guitar_register(min(ev["pitches"]))]
+            dur = int(ev.get("raw_dur", GRID_8TH))
+            if idx_c + 1 < len(span_candidates):
+                next_t = int(span_candidates[idx_c + 1]["tick"])
+                if handoff_limit_tick is not None and next_t > handoff_limit_tick:
+                    max_end = handoff_limit_tick
+                else:
+                    max_end = next_t - GRID_16TH
+            else:
+                max_end = handoff_limit_tick if handoff_limit_tick is not None else (span_end_tick - GRID_16TH)
+
+            allowed_dur = max(TAP_GATE_TICKS, max_end - t_cur)
+            ev["raw_dur"] = max(TAP_GATE_TICKS, min(dur, allowed_dur))
+            kept_span.append(ev)
+            routed_measures.add(t_cur // bar_ticks)
+
+        if kept_span:
+            # Clamp any preceding real bass note sustain before the span starts
+            first_routed_t = int(kept_span[0]["tick"])
+            for b_ev in working_bass:
+                bt = int(b_ev["tick"])
+                if bt < first_routed_t and (bt + int(b_ev.get("raw_dur", TAP_GATE_TICKS))) > (first_routed_t - GRID_16TH):
+                    b_ev["raw_dur"] = max(TAP_GATE_TICKS, (first_routed_t - GRID_16TH) - bt)
+            all_routed_notes.extend(kept_span)
+
+    if not all_routed_notes:
+        return list(bass_events), 0, 0
+
+    combined = sorted(working_bass + all_routed_notes, key=lambda e: int(e["tick"]))
+    combined = enforce_riff_consistency(
+        combined, beat_times=beat_times, ticks_per_beat=ticks_per_beat, role="bass"
+    )
+
+    # Re-verify single-note lower-register, 8th-grid alignment, and >= handoff_gap_ticks post-riff-locking
+    final_events: list[dict] = []
+    final_routed_cnt = 0
+    final_routed_bars: set[int] = set()
+    for ev in combined:
+        if ev.get("is_guitar_crossover"):
+            t_q = int(round(int(ev["tick"]) / float(GRID_8TH)) * GRID_8TH)
+            fut_b = [bt for bt in real_bass_ticks if bt >= (t_q // bar_ticks) * bar_ticks]
+            if fut_b and (fut_b[0] - (t_q + TAP_GATE_TICKS)) < int(handoff_gap_ticks):
+                continue
+            ev["tick"] = t_q
+            ev["tick_raw"] = float(t_q)
+            ev["pitches"] = [_fold_to_lower_guitar_register(min(ev.get("pitches", [50])))]
+            if fut_b:
+                max_d = max(TAP_GATE_TICKS, (fut_b[0] - int(handoff_gap_ticks)) - t_q)
+                ev["raw_dur"] = min(int(ev.get("raw_dur", GRID_8TH)), max_d)
+            final_routed_cnt += 1
+            final_routed_bars.add(t_q // bar_ticks)
+        final_events.append(ev)
+
+    final_events.sort(key=lambda e: int(e["tick"]))
+    return final_events, final_routed_cnt, len(final_routed_bars)
+
+
 def enforce_riff_consistency(
     notes: list[dict],
     beat_times: np.ndarray | None = None,
@@ -3041,6 +3356,7 @@ def main():
 
     precomputed_bass_events = None
     precomputed_bass_log = ""
+    raw_guitar_events_for_bass = []
 
     if "guitar" in tk_lookup:
         g_tk, g_ch = tk_lookup["guitar"]
@@ -3110,6 +3426,9 @@ def main():
                     flush=True,
                 )
 
+        raw_guitar_events_for_bass = [
+            dict(ev, pitches=list(ev.get("pitches", [60]))) for ev in guitar_events
+        ]
         guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_5lane_track(
             guitar_events,
             beat_ticks=beat_ticks,
@@ -3161,6 +3480,23 @@ def main():
                 intensity=args.intensity,
                 ai_mode=use_ai_mode,
             )
+        if raw_guitar_events_for_bass:
+            bass_events, xover_cnt, xover_bars = route_bass_secondary_guitar(
+                bass_events=bass_events,
+                guitar_events=raw_guitar_events_for_bass,
+                ticks_per_beat=TICKS_PER_BEAT,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                guitar_wav=guitar_wav,
+                other_wav=other_wav,
+                mix_wav=args.mix_wav,
+            )
+            if xover_cnt > 0:
+                print(
+                    f"  [BassCrossover] PART BASS: routed {xover_cnt} secondary guitar notes "
+                    f"across {xover_bars} bass-dropout measures (clean handoff to real bass)",
+                    flush=True,
+                )
         bass_track, bass_hopos, bass_force_strums, bass_stats = build_5lane_track(
             bass_events,
             beat_ticks=beat_ticks,

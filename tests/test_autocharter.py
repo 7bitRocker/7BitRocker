@@ -19,6 +19,7 @@ from guitar_and_bass import (
     auto_detect_genre,
     detect_ai_music_profile,
     synthesize_ai_rhythm_pocket,
+    route_bass_secondary_guitar,
     resolve_isolated_16th_pairs,
 )
 from difficulty_reducer import reduce_drum_difficulties, reduce_5lane_difficulties, reduce_keys_difficulties
@@ -579,6 +580,76 @@ def test_resolve_isolated_16th_pairs_and_bridge_8ths():
     assert 2160 not in hard_ticks, "Expected orphaned 8th double-tap at 2160 to be dropped on Hard"
     assert 2160 not in med_ticks, "Expected orphaned 8th double-tap at 2160 to be dropped on Medium"
     assert 3600 in hard_ticks, "Expected bridge 8th pickup at 3600 into 3840 to be kept on Hard"
+
+
+def test_bass_secondary_guitar_crossover_and_handoff():
+    """Verify route_bass_secondary_guitar routes single-note lower-register Guitar-2 events
+    across >= 4-measure empty Bass spans with active Guitar, ignores short 1-2 measure bass rests,
+    and enforces a >= 480-tick (1-beat) handoff gap before the first real Bass note."""
+    beat_times = np.arange(0.0, 30.0, 0.5, dtype=np.float64)  # 120 BPM
+    beat_ticks = np.arange(0, len(beat_times), dtype=np.int64) * 480
+
+    # Bars 2, 3, 4, 5 (ticks 3840..11520): 4 consecutive empty Bass measures with active Guitar
+    # Bars 6, 7 (ticks 11520..15360): Real Bass enters at tick 11520
+    # Bars 8, 9 (ticks 15360..19200): Short 2-measure Bass rest (must be ignored)
+    # Bar 10 (tick 19200..21120): Real Bass resumes
+    guitar_events = []
+    for bar in (2, 3, 4, 5, 8, 9):
+        b0 = bar * 1920
+        for step in range(8):
+            t = b0 + step * 240
+            # Include dyads/chords and high lead notes above G4 (MIDI 67)
+            pitches = [50, 62] if (step % 2 == 0) else [74]
+            dur = 600 if step == 6 else 240
+            guitar_events.append(
+                {
+                    "tick": t,
+                    "tick_raw": float(t),
+                    "pitches": pitches,
+                    "raw_dur": dur,
+                    "strength": 1.0,
+                    "attack_rms": 0.9 if (step % 2 == 0) else 0.7,
+                }
+            )
+
+    bass_events = [
+        {"tick": 6 * 1920, "tick_raw": float(6 * 1920), "pitches": [40], "raw_dur": 480, "attack_rms": 1.0},
+        {"tick": 6 * 1920 + 960, "tick_raw": float(6 * 1920 + 960), "pitches": [43], "raw_dur": 480, "attack_rms": 0.95},
+        {"tick": 7 * 1920, "tick_raw": float(7 * 1920), "pitches": [45], "raw_dur": 480, "attack_rms": 1.0},
+        {"tick": 10 * 1920, "tick_raw": float(10 * 1920), "pitches": [38], "raw_dur": 480, "attack_rms": 1.0},
+    ]
+
+    merged_bass, n_routed, n_bars = route_bass_secondary_guitar(
+        bass_events,
+        guitar_events,
+        ticks_per_beat=480,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+    )
+
+    routed_notes = [e for e in merged_bass if e.get("is_guitar_crossover")]
+    assert n_bars == 4, f"Expected 4 bass-dropout measures routed (bars 2..5), got {n_bars}"
+    assert n_routed == len(routed_notes) > 0
+
+    # 1. Short 2-measure bass rest in bars 8..9 (ticks 15360..19200) must be ignored
+    assert all(not (8 * 1920 <= int(e["tick"]) < 10 * 1920) for e in routed_notes)
+
+    # 2. All routed notes must be single-note events (0 chords) in MIDI 38..67 on the 8th/quarter grid, <= 6 per bar
+    bars_count = {}
+    for ev in routed_notes:
+        assert len(ev["pitches"]) == 1, f"Expected single-note bass crossover event, got {ev['pitches']}"
+        assert 38 <= ev["pitches"][0] <= 67, f"Expected lower-register pitch in [38, 67], got {ev['pitches'][0]}"
+        assert int(ev["tick"]) % 240 == 0, f"Expected 8th-note grid quantization, got tick {ev['tick']}"
+        b_idx = int(ev["tick"]) // 1920
+        bars_count[b_idx] = bars_count.get(b_idx, 0) + 1
+    assert all(cnt <= 6 for cnt in bars_count.values()), f"Expected <= 6 notes/measure cap, got {bars_count}"
+
+    # 3. Clean >= 480-tick (1-beat) handoff gap before first real Bass note at tick 11520 (6 * 1920)
+    first_real_bass_tick = 6 * 1920
+    last_routed = max(routed_notes, key=lambda e: int(e["tick"]))
+    assert first_real_bass_tick - int(last_routed["tick"]) >= 480
+    assert int(last_routed["tick"]) + int(last_routed["raw_dur"]) <= first_real_bass_tick - 480
+
 
 
 
