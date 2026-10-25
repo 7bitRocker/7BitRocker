@@ -185,7 +185,7 @@ def apply_magnetic_grid_gravity(
             nearest_8th = int(round(ev["tick_raw"] / GRID_8TH) * GRID_8TH)
             if ai_mode and not in_4note_16th_chain[i]:
                 prev_rms = float(raw_Events_sorted[i - 1].get("attack_rms", 1.0)) if i > 0 else 1.0
-                if float(ev.get("attack_rms", 1.0)) < 1.25 * prev_rms:
+                if float(ev.get("attack_rms", 1.0)) < 1.12 * prev_rms:
                     q_t = nearest_8th
             elif is_bass:
                 if not in_16th_chain[i] and abs(ev["tick_raw"] - nearest_8th) <= snap_tol:
@@ -282,29 +282,31 @@ def auto_calibrate_onsets(
     else:
         stem_floor = 0.0
 
-    # 4. Target Active NPS window scaled by intensity
+    # 4. Target Active NPS window scaled by intensity (v4.4 +10% complexity sweet spot)
     intensity_scale = {"chill": 0.82, "standard": 1.0, "technical": 1.20}.get(intensity, 1.0)
     role_lower = role.lower()
     if role_lower == "bass":
-        min_nps = 1.20 * intensity_scale
+        min_nps = 1.45 * intensity_scale
         max_nps = 2.90 * intensity_scale
-        if crest_factor < 2.75:
-            target_nps = 1.05 * intensity_scale
+        if crest_factor < 2.35:
+            target_nps = 1.45 * intensity_scale
         else:
-            target_nps = 2.72 * intensity_scale
+            b_alpha = float(np.clip((crest_factor - 2.35) / 0.65, 0.0, 1.0))
+            target_nps = (1.45 + 1.45 * b_alpha) * intensity_scale
     elif role_lower == "keys":
-        min_nps = 1.40 * intensity_scale
-        max_nps = 2.80 * intensity_scale
-        target_nps = 2.05 * intensity_scale
+        min_nps = 1.60 * intensity_scale
+        max_nps = 2.90 * intensity_scale
+        target_nps = 2.35 * intensity_scale
     else:
-        min_nps = 2.20 * intensity_scale
+        min_nps = 2.40 * intensity_scale
         max_nps = 3.80 * intensity_scale
-        if crest_factor < 3.10:
-            target_nps = 2.30 * intensity_scale
-        elif active_duration_sec > 180.0:
-            target_nps = 2.02 * intensity_scale
+        if active_duration_sec > 200.0:
+            target_nps = 2.05 * intensity_scale
         else:
-            target_nps = 2.95 * intensity_scale
+            crest_alpha = float(np.clip((crest_factor - 2.40) / 1.40, 0.0, 1.0))
+            bar_alpha = float(np.clip((active_bars_pct - 40.0) / 50.0, 0.0, 1.0))
+            blend_alpha = 0.70 * crest_alpha + 0.30 * bar_alpha
+            target_nps = (2.65 + 0.60 * blend_alpha) * intensity_scale
 
     # 5. 10-step binary search on delta in [0.025, 0.35]
     lo, hi = 0.025, 0.350
@@ -1887,7 +1889,7 @@ def extract_cqt_notes(
                         continue
 
             if ai_mode and (ev["tick"] % GRID_8TH == GRID_16TH) and not ev.get("is_banjo_or_trill", False):
-                if float(ev.get("attack_rms", 1.0)) < 1.25 * float(prev_ev.get("attack_rms", 1.0)):
+                if float(ev.get("attack_rms", 1.0)) < 1.12 * float(prev_ev.get("attack_rms", 1.0)):
                     if dt == GRID_16TH:
                         merged_end = max(
                             int(prev_ev["tick"]) + int(prev_ev["raw_dur"]),

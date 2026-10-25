@@ -5,22 +5,22 @@ Building Track 0 dynamic conductor score for '01 - Great Fairy Fountain (From _T
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] | keys_indie) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Gap-Gated Piano Hook Blend, Medium=quarter, Intensity=standard)...
-  [AutoProfile] PART GUITAR: crest=2.45, active_bars=74%, calibrated_delta=0.066 -> 150 onsets (2.32 active NPS)
-  [LeadRouter] PART GUITAR: symbolically spliced 153 melodic hook notes (150-3200 Hz) across 39 measures
+  [AutoProfile] PART GUITAR: crest=2.45, active_bars=74%, calibrated_delta=0.059 -> 182 onsets (2.82 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 132 melodic hook notes (150-3200 Hz) across 39 measures
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 323 gems (306 onsets: 289 single, 17 chords, 3 collapsed) | Sustains: 40 (45 gems) | HOPOs (101): 20 | Force Strums (102): 0
-  - Hard   (84-88) : 261 gems (244 onsets, 17 chords, 43 sustains, 9 HOPOs)
-  - Medium (72-76) : 174 gems (164 onsets, 10 chords, 15 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 88 gems (88 onsets, 0 chords, 29 sustains)
+  - Expert (96-100): 334 gems (313 onsets: 292 single, 21 chords, 6 collapsed) | Sustains: 43 (50 gems) | HOPOs (101): 19 | Force Strums (102): 0
+  - Hard   (84-88) : 296 gems (275 onsets, 21 chords, 54 sustains, 12 HOPOs)
+  - Medium (72-76) : 176 gems (164 onsets, 12 chords, 19 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 89 gems (89 onsets, 0 chords, 35 sustains)
   - Markers        : Overdrive (116): 4
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=2.10, active_bars=96%, calibrated_delta=0.203 -> 87 onsets (1.05 active NPS)
+  [AutoProfile] PART BASS: crest=2.10, active_bars=96%, calibrated_delta=0.178 -> 120 onsets (1.44 active NPS)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 82 gems (82 onsets: 82 single, 0 chords) | Sustains: 58 (58 gems) | HOPOs (101): 2 | Force Strums (102): 0
-  - Hard   (84-88) : 69 gems (69 onsets, 46 sustains, 1 HOPOs)
-  - Medium (72-76) : 55 gems (55 onsets, 34 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 40 gems (40 onsets, 25 sustains)
-  - Markers        : Overdrive (116): 3
+  - Expert (96-100): 109 gems (109 onsets: 109 single, 0 chords) | Sustains: 72 (72 gems) | HOPOs (101): 9 | Force Strums (102): 0
+  - Hard   (84-88) : 96 gems (96 onsets, 65 sustains, 6 HOPOs)
+  - Medium (72-76) : 81 gems (81 onsets, 41 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 53 gems (53 onsets, 34 sustains)
+  - Markers        : Overdrive (116): 4
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 344 gems (Kick=202 [-1 fatigue], Snare=65, Hi-Hat=54, Crash=4, Pro Toms=19 [Y=6, B=7, G=6])
@@ -29,17 +29,17 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 92 gems (92 onsets, 29 kicks, 0 chords)
   - Markers        : Overdrive (116): 4
 Transcribing PART KEYS (tk=4, ch=3 | C3-C6, Chapter 15 rules, Intensity=standard)...
-  [AutoProfile] PART KEYS: crest=3.08, active_bars=96%, calibrated_delta=0.173 -> 170 onsets (2.05 active NPS)
+  [AutoProfile] PART KEYS: crest=3.08, active_bars=96%, calibrated_delta=0.154 -> 195 onsets (2.35 active NPS)
 PART KEYS (tk=4, ch=3):
-  - Expert (96-100): 210 gems (170 onsets: 135 single, 35 chords [30 dyads, 5 triads]) | Sustains: 50 (57 gems) | HOPOs (101): 9 | Force Strums (102): 0
-  - Hard   (84-88) : 170 gems (143 onsets, 25 chords [2 triads], 46 sustains, 0 HOPOs)
-  - Medium (72-76) : 131 gems (107 onsets, 24 chords, 15 sustains)
-  - Easy   (60-64) : 65 gems (65 onsets, 0 chords, 27 sustains)
+  - Expert (96-100): 239 gems (195 onsets: 156 single, 39 chords [34 dyads, 5 triads]) | Sustains: 52 (62 gems) | HOPOs (101): 11 | Force Strums (102): 0
+  - Hard   (84-88) : 207 gems (172 onsets, 31 chords [4 triads], 46 sustains, 0 HOPOs)
+  - Medium (72-76) : 144 gems (117 onsets, 27 chords, 11 sustains)
+  - Easy   (60-64) : 70 gems (70 onsets, 0 chords, 29 sustains)
   - Markers        : Overdrive (116): 4
 
-Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261024_1242_7BR_v4.3]\notes.mid'.
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261024_2029_7BR_v4.4]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261024_1242_7BR_v4.3]\notes.mid...
+Auditing C:\AutoCharter\Output\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261024_2029_7BR_v4.4]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -52,32 +52,32 @@ Auditing C:\AutoCharter\Output\01 - Great Fairy Fountain (From _The Legend of Ze
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    306 |    323 |     17 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    244 |    261 |     17 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    164 |    174 |     10 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Easy   |     88 |     88 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |     82 |     82 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |     69 |     69 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |     55 |     55 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     40 |     40 |      0 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    313 |    334 |     21 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    275 |    296 |     21 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    164 |    176 |     12 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |     89 |     89 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    109 |    109 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |     96 |     96 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     81 |     81 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     53 |     53 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    279 |    344 |     54 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    226 |    272 |     46 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    156 |    176 |     20 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Easy   |     92 |     92 |      0 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Expert |    170 |    210 |     35 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |    143 |    170 |     25 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |    107 |    131 |     24 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Easy   |     65 |     65 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    195 |    239 |     39 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    172 |    207 |     31 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    117 |    144 |     27 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     70 |     70 |      0 |          0 |           0 |            0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  91.80% (0.918)        | 1.50x (6.0 / 4.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 1.50x (3.0 / 2.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  92.63% (0.926)        | 1.50x (6.0 / 4.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  97.22% (0.972)        | 2.50x (5.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  98.20% (0.982)        | 2.67x (8.0 / 3.0 NPS)             
-   PART KEYS     | 0.000 ms / 0.000 ms               |  94.67% (0.947)        | 2.50x (5.0 / 2.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  90.72% (0.907)        | 1.67x (5.0 / 3.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.49% (0.955)        | 2.67x (8.0 / 2.5 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.52% (0.935)        | 2.67x (8.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9549
+transition_familiarity: 0.9352

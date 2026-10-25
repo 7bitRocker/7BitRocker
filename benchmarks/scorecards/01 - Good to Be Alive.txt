@@ -6,21 +6,21 @@ Building Track 0 dynamic conductor score for '01 - Good to Be Alive' (Tracks: PA
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (01 - Good to Be Alive | classic_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
-  [AutoProfile] PART GUITAR: crest=2.94, active_bars=84%, calibrated_delta=0.041 -> 339 onsets (2.30 active NPS)
-  [LeadRouter] PART GUITAR: symbolically spliced 25 melodic hook notes (150-3200 Hz) across 15 measures
+  [AutoProfile] PART GUITAR: crest=2.94, active_bars=84%, calibrated_delta=0.031 -> 440 onsets (2.98 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 24 melodic hook notes (150-3200 Hz) across 15 measures
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 466 gems (377 onsets: 288 single, 89 chords, 21 collapsed) | Sustains: 180 (233 gems) | HOPOs (101): 20 | Force Strums (102): 0
-  - Hard   (84-88) : 391 gems (317 onsets, 74 chords, 153 sustains, 8 HOPOs)
-  - Medium (72-76) : 310 gems (254 onsets, 56 chords, 101 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 177 gems (177 onsets, 0 chords, 87 sustains)
+  - Expert (96-100): 570 gems (477 onsets: 384 single, 93 chords, 37 collapsed) | Sustains: 164 (210 gems) | HOPOs (101): 38 | Force Strums (102): 0
+  - Hard   (84-88) : 501 gems (420 onsets, 81 chords, 144 sustains, 18 HOPOs)
+  - Medium (72-76) : 419 gems (353 onsets, 66 chords, 77 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 207 gems (207 onsets, 0 chords, 60 sustains)
   - Markers        : Overdrive (116): 7
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=2.96, active_bars=84%, calibrated_delta=0.026 -> 400 onsets (2.72 active NPS)
+  [AutoProfile] PART BASS: crest=2.96, active_bars=84%, calibrated_delta=0.025 -> 409 onsets (2.78 active NPS)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 343 gems (343 onsets: 343 single, 0 chords) | Sustains: 179 (179 gems) | HOPOs (101): 9 | Force Strums (102): 0
-  - Hard   (84-88) : 288 gems (288 onsets, 151 sustains, 3 HOPOs)
-  - Medium (72-76) : 230 gems (230 onsets, 87 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 163 gems (163 onsets, 74 sustains)
+  - Expert (96-100): 349 gems (349 onsets: 349 single, 0 chords) | Sustains: 183 (183 gems) | HOPOs (101): 12 | Force Strums (102): 0
+  - Hard   (84-88) : 307 gems (307 onsets, 161 sustains, 2 HOPOs)
+  - Medium (72-76) : 258 gems (258 onsets, 88 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 169 gems (169 onsets, 75 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\01 - Good to Be Alive_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -30,9 +30,9 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 215 gems (215 onsets, 3 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\01 - Good to Be Alive [20261024_1242_7BR_v4.3]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\01 - Good to Be Alive [20261024_2029_7BR_v4.4]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\01 - Good to Be Alive [20261024_1242_7BR_v4.3]\notes.mid...
+Auditing C:\AutoCharter\Output\01 - Good to Be Alive [20261024_2029_7BR_v4.4]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -45,14 +45,14 @@ Auditing C:\AutoCharter\Output\01 - Good to Be Alive [20261024_1242_7BR_v4.3]\no
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    377 |    466 |     89 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    317 |    391 |     74 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    254 |    310 |     56 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Easy   |    177 |    177 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    343 |    343 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    288 |    288 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    230 |    230 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    163 |    163 |      0 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    477 |    570 |     93 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    420 |    501 |     81 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    353 |    419 |     66 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    207 |    207 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    349 |    349 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    307 |    307 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    258 |    258 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    169 |    169 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    349 |    757 |    250 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    316 |    556 |    240 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    277 |    490 |    213 |          0 |           0 |            0 | PASS  
@@ -61,11 +61,11 @@ Auditing C:\AutoCharter\Output\01 - Good to Be Alive [20261024_1242_7BR_v4.3]\no
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.01% (0.960)        | 2.50x (5.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  96.78% (0.968)        | 2.50x (5.0 / 2.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  94.96% (0.950)        | 2.00x (6.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  96.84% (0.968)        | 2.50x (5.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  99.43% (0.994)        | 2.33x (7.0 / 3.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.40% (0.964)        | 2.50x (7.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.90% (0.959)        | 2.50x (7.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9640
+transition_familiarity: 0.9590

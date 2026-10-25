@@ -43,3 +43,7 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-24 12:42,7BR_v4.3,01 - Good to Be Alive,classic_rock,False,154.2,466,391,310,177,343,757,0,0.9640,2.50,PASS
 2026-10-24 12:42,7BR_v4.3,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,323,261,174,88,82,344,210,0.9549,2.67,PASS
 2026-10-24 12:43,7BR_v4.3,01 - I See A Dreamer,indie_rock,False,127.2,551,432,342,164,178,1114,183,0.9470,5.00,PASS
+2026-10-24 20:28,7BR_v4.4,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,610,537,449,248,229,1109,579,0.9476,4.00,PASS
+2026-10-24 20:29,7BR_v4.4,01 - Good to Be Alive,classic_rock,False,154.2,570,501,419,207,349,757,0,0.9590,2.50,PASS
+2026-10-24 20:29,7BR_v4.4,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,334,296,176,89,109,344,239,0.9352,2.67,PASS
+2026-10-24 20:29,7BR_v4.4,01 - I See A Dreamer,indie_rock,False,127.2,583,503,383,190,312,1114,210,0.9507,5.00,PASS

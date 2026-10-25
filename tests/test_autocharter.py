@@ -426,9 +426,9 @@ def test_reduce_5lane_hard_ratio_and_medium_chords():
     easy_chords = counts["Easy"]["chords"]
 
     assert expert_onsets == 240
-    # 30 bars * 6 kept eighth-notes (offsets 720 and 1680 dropped) = 180 Hard onsets (75% of Expert, <= 84% cap)
-    assert hard_onsets == 180
-    assert expert_onsets > hard_onsets > med_onsets > easy_onsets >= 60
+    # 30 bars * 7 kept eighth-notes (only offset 1680 dropped) = 210 Hard onsets (87.5% of Expert, <= 88% cap)
+    assert hard_onsets == 210
+    assert expert_onsets > hard_onsets > med_onsets > easy_onsets >= 80
     assert med_chords > 0, "Expected Medium to preserve 2-note chords from Hard"
     assert easy_chords == 0, "Expected Easy to have 0 chords"
 

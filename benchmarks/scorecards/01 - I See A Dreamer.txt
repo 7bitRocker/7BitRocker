@@ -5,21 +5,21 @@ Building Track 0 dynamic conductor score for '01 - I See A Dreamer' (Tracks: PAR
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (01 - I See A Dreamer | indie_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Gap-Gated Piano Hook Blend, Medium=quarter, Intensity=standard)...
-  [AutoProfile] PART GUITAR: crest=3.75, active_bars=81%, calibrated_delta=0.029 -> 454 onsets (2.95 active NPS)
-  [LeadRouter] PART GUITAR: symbolically spliced 11 melodic hook notes (150-3200 Hz) across 23 measures
+  [AutoProfile] PART GUITAR: crest=3.75, active_bars=81%, calibrated_delta=0.026 -> 493 onsets (3.20 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 10 melodic hook notes (150-3200 Hz) across 23 measures
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 551 gems (498 onsets: 445 single, 53 chords, 46 collapsed) | Sustains: 58 (69 gems) | HOPOs (101): 74 | Force Strums (102): 0
-  - Hard   (84-88) : 432 gems (381 onsets, 51 chords, 51 sustains, 25 HOPOs)
-  - Medium (72-76) : 342 gems (305 onsets, 37 chords, 22 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 164 gems (164 onsets, 0 chords, 18 sustains)
+  - Expert (96-100): 583 gems (529 onsets: 475 single, 54 chords, 53 collapsed) | Sustains: 50 (58 gems) | HOPOs (101): 77 | Force Strums (102): 0
+  - Hard   (84-88) : 503 gems (454 onsets, 49 chords, 48 sustains, 38 HOPOs)
+  - Medium (72-76) : 383 gems (349 onsets, 34 chords, 19 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 190 gems (190 onsets, 0 chords, 16 sustains)
   - Markers        : Overdrive (116): 7
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=2.64, active_bars=90%, calibrated_delta=0.071 -> 180 onsets (1.05 active NPS)
+  [AutoProfile] PART BASS: crest=2.64, active_bars=90%, calibrated_delta=0.028 -> 358 onsets (2.09 active NPS)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 178 gems (178 onsets: 178 single, 0 chords) | Sustains: 119 (119 gems) | HOPOs (101): 2 | Force Strums (102): 0
-  - Hard   (84-88) : 150 gems (150 onsets, 101 sustains, 1 HOPOs)
-  - Medium (72-76) : 120 gems (120 onsets, 78 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 86 gems (86 onsets, 55 sustains)
+  - Expert (96-100): 312 gems (312 onsets: 312 single, 0 chords) | Sustains: 137 (137 gems) | HOPOs (101): 10 | Force Strums (102): 0
+  - Hard   (84-88) : 275 gems (275 onsets, 122 sustains, 6 HOPOs)
+  - Medium (72-76) : 231 gems (231 onsets, 68 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 145 gems (145 onsets, 57 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\01 - I See A Dreamer_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -29,17 +29,17 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 244 gems (244 onsets, 2 kicks, 0 chords)
   - Markers        : Overdrive (116): 6
 Transcribing PART KEYS (tk=4, ch=3 | C3-C6, Chapter 15 rules, Intensity=standard)...
-  [AutoProfile] PART KEYS: crest=3.09, active_bars=36%, calibrated_delta=0.098 -> 139 onsets (2.05 active NPS)
+  [AutoProfile] PART KEYS: crest=3.09, active_bars=36%, calibrated_delta=0.091 -> 159 onsets (2.34 active NPS)
 PART KEYS (tk=4, ch=3):
-  - Expert (96-100): 183 gems (139 onsets: 99 single, 40 chords [36 dyads, 4 triads]) | Sustains: 51 (68 gems) | HOPOs (101): 10 | Force Strums (102): 0
-  - Hard   (84-88) : 157 gems (117 onsets, 36 chords [4 triads], 45 sustains, 0 HOPOs)
-  - Medium (72-76) : 122 gems (94 onsets, 28 chords, 25 sustains)
-  - Easy   (60-64) : 68 gems (68 onsets, 0 chords, 23 sustains)
+  - Expert (96-100): 210 gems (159 onsets: 114 single, 45 chords [39 dyads, 6 triads]) | Sustains: 58 (77 gems) | HOPOs (101): 9 | Force Strums (102): 0
+  - Hard   (84-88) : 188 gems (140 onsets, 42 chords [6 triads], 50 sustains, 0 HOPOs)
+  - Medium (72-76) : 152 gems (118 onsets, 34 chords, 33 sustains)
+  - Easy   (60-64) : 87 gems (87 onsets, 0 chords, 32 sustains)
   - Markers        : Overdrive (116): 5
 
-Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\01 - I See A Dreamer [20261024_1243_7BR_v4.3]\notes.mid'.
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\01 - I See A Dreamer [20261024_2029_7BR_v4.4]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\01 - I See A Dreamer [20261024_1243_7BR_v4.3]\notes.mid...
+Auditing C:\AutoCharter\Output\01 - I See A Dreamer [20261024_2029_7BR_v4.4]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -52,32 +52,32 @@ Auditing C:\AutoCharter\Output\01 - I See A Dreamer [20261024_1243_7BR_v4.3]\not
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    498 |    551 |     53 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    381 |    432 |     51 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    305 |    342 |     37 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Easy   |    164 |    164 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    178 |    178 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    150 |    150 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    120 |    120 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     86 |     86 |      0 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    529 |    583 |     54 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    454 |    503 |     49 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    349 |    383 |     34 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    190 |    190 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    312 |    312 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    275 |    275 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    231 |    231 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    145 |    145 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    574 |   1114 |    380 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    470 |    824 |    354 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    335 |    573 |    238 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Easy   |    244 |    244 |      0 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Expert |    139 |    183 |     40 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |    117 |    157 |     36 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |     94 |    122 |     28 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Easy   |     68 |     68 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    159 |    210 |     45 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    140 |    188 |     42 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    118 |    152 |     34 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     87 |     87 |      0 |          0 |           0 |            0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  92.56% (0.926)        | 2.00x (6.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  96.61% (0.966)        | 3.00x (3.0 / 1.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  92.23% (0.922)        | 2.33x (7.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  96.14% (0.961)        | 2.00x (4.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  94.42% (0.944)        | 2.25x (9.0 / 4.0 NPS)             
-   PART KEYS     | 0.000 ms / 0.000 ms               |  94.93% (0.949)        | 5.00x (5.0 / 1.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  96.84% (0.968)        | 5.00x (5.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  94.70% (0.947)        | 5.00x (9.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.07% (0.951)        | 5.00x (9.0 / 2.5 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9470
+transition_familiarity: 0.9507
