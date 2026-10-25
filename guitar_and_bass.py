@@ -155,9 +155,12 @@ def resolve_isolated_16th_pairs(events: list[dict]) -> list[dict]:
         t0 = int(evs[i - 1]["tick"])
         t1 = int(evs[i]["tick"])
         dt = t1 - t0
-        if dt == GRID_16TH and not (
-            evs[i - 1].get("is_banjo_or_trill", False) and evs[i].get("is_banjo_or_trill", False)
-        ):
+        is_protected_trill = (
+            evs[i - 1].get("is_trill", False)
+            or evs[i].get("is_trill", False)
+            or (evs[i - 1].get("is_banjo_or_trill", False) and evs[i].get("is_banjo_or_trill", False))
+        )
+        if dt == GRID_16TH and not is_protected_trill:
             prev_gap = (t0 - int(evs[i - 2]["tick"])) if i >= 2 else 999999
             next_gap = (int(evs[i + 1]["tick"]) - t1) if (i + 1) < n else 999999
             if prev_gap >= GRID_8TH and next_gap >= 360:
@@ -246,7 +249,9 @@ def apply_magnetic_grid_gravity(
     snap_tol = 46.0 if is_bass else 25.0
     for i, ev in enumerate(raw_Events_sorted):
         q_t = q16_ticks[i]
-        if (q_t % GRID_8TH == GRID_16TH) and not ev.get("is_banjo_or_trill", False):
+        if (q_t % GRID_8TH == GRID_16TH) and not (
+            ev.get("is_banjo_or_trill", False) or ev.get("is_trill", False)
+        ):
             nearest_8th = int(round(ev["tick_raw"] / GRID_8TH) * GRID_8TH)
             if ai_mode and not in_4note_16th_chain[i]:
                 prev_rms = float(raw_Events_sorted[i - 1].get("attack_rms", 1.0)) if i > 0 else 1.0
@@ -1340,6 +1345,62 @@ def enforce_riff_consistency(
     return working_notes
 
 
+def detect_and_tag_trill_sequences(
+    events: list[dict], max_dt_ticks: int = GRID_8TH
+) -> list[dict]:
+    """
+    Dedicated Trill / Alternating Note Detector (v4.7):
+      Scans candidate note events for rapid alternating pitch patterns (`p[i-1] == p[i+1] != p[i]`
+      with `1 <= abs(p[i] - p[i-1]) <= 4` semitones across >= 3 notes, `dt <= 240` ticks),
+      tags them `"is_trill": True` and `"is_banjo_or_trill": True`, and records `"trill_pair"`
+      so they are protected from pitch-shimmer hysteresis and double-tap merging and map to
+      alternating adjacent fret lanes (`lane_a <-> lane_b`) with HOPO flags (101).
+    """
+    if len(events) < 3:
+        return list(events)
+
+    evs = [dict(e, pitches=list(e.get("pitches", [60]))) for e in sorted(events, key=lambda x: float(x.get("tick_raw", x["tick"])))]
+    n = len(evs)
+    q_ticks = [
+        int(round(float(e.get("tick_raw", e["tick"])) / float(GRID_16TH)) * GRID_16TH)
+        for e in evs
+    ]
+    top_pitches = [int(max(e.get("pitches", [60]))) for e in evs]
+
+    trill_indices: set[int] = set()
+    i = 0
+    while i <= n - 3:
+        p0, p1 = top_pitches[i], top_pitches[i + 1]
+        dt01 = q_ticks[i + 1] - q_ticks[i]
+        if 1 <= abs(p1 - p0) <= 4 and 0 < dt01 <= max_dt_ticks:
+            run_idx = [i, i + 1]
+            j = i + 2
+            while j < n:
+                dt_step = q_ticks[j] - q_ticks[j - 1]
+                expected_p = p0 if (len(run_idx) % 2 == 0) else p1
+                if 0 < dt_step <= max_dt_ticks and top_pitches[j] == expected_p:
+                    run_idx.append(j)
+                    j += 1
+                else:
+                    break
+            if len(run_idx) >= 3:
+                pair = (min(p0, p1), max(p0, p1))
+                for idx_r in run_idx:
+                    trill_indices.add(idx_r)
+                    evs[idx_r]["is_trill"] = True
+                    evs[idx_r]["is_banjo_or_trill"] = True
+                    evs[idx_r]["trill_pair"] = pair
+                    evs[idx_r]["pitches"] = [top_pitches[idx_r]]
+                    evs[idx_r]["tick"] = q_ticks[idx_r]
+                    if int(evs[idx_r].get("raw_dur", GRID_16TH)) > dt01:
+                        evs[idx_r]["raw_dur"] = max(TAP_GATE_TICKS, min(GRID_16TH, dt01))
+                i = j
+                continue
+        i += 1
+
+    return evs
+
+
 def detect_cqt_pitch_trills(
     cqt_mag: np.ndarray,
     midi_min: int,
@@ -1355,7 +1416,7 @@ def detect_cqt_pitch_trills(
     lack sharp amplitude spikes, and synthesize the alternating trill note events.
     """
     n_frames = f_end - f_start
-    if n_frames < 8:
+    if n_frames < 6:
         return []
 
     frame_bins = []
@@ -1372,15 +1433,21 @@ def detect_cqt_pitch_trills(
     for idx in range(1, len(frame_bins)):
         b = frame_bins[idx]
         if 1 <= abs(b - cur_bin) <= 4:
-            # Confirm it holds for at least 2 frames or alternates cleanly
-            if idx + 1 < len(frame_bins) and frame_bins[idx + 1] == b:
+            holds_2frames = (idx + 1 < len(frame_bins) and frame_bins[idx + 1] == b)
+            alternates_cleanly = (
+                idx + 1 < len(frame_bins)
+                and frame_bins[idx + 1] == cur_bin
+                and frame_strengths[idx] >= 0.55 * max(frame_strengths[0], 1e-6)
+            )
+            if holds_2frames or alternates_cleanly:
                 transitions.append((f_start + idx, b, frame_strengths[idx]))
                 cur_bin = b
 
     unique_bins = set([frame_bins[0]] + [t[1] for t in transitions])
-    if len(transitions) < 3 or len(unique_bins) != 2:
+    if len(transitions) < 2 or len(unique_bins) != 2:
         return []
 
+    pair = (midi_min + min(unique_bins), midi_min + max(unique_bins))
     trill_events = []
     for f_tr, b_tr, strength in transitions:
         t_sec = float(librosa.frames_to_time(f_tr, sr=sr, hop_length=HOP_LENGTH))
@@ -1398,6 +1465,8 @@ def detect_cqt_pitch_trills(
                 "strength": strength * 1.1,
                 "attack_rms": strength * 0.70,  # Legato pull-off/hammer-on transient
                 "is_banjo_or_trill": True,
+                "is_trill": True,
+                "trill_pair": pair,
             }
         )
     return trill_events
@@ -1461,6 +1530,15 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
     """
     info = {}
     win_samples = 2 * 11025
+    mode_file = os.path.join(stem_dir, ".stem_mode") if stem_dir else ""
+    stem_mode_val = "6s"
+    if mode_file and os.path.exists(mode_file):
+        try:
+            with open(mode_file, "r", encoding="utf-8") as f:
+                stem_mode_val = f.read().strip() or "6s"
+        except Exception:
+            stem_mode_val = "6s"
+
     for stem_name in ["guitar", "bass", "drums", "piano", "other", "vocals"]:
         wav_p = os.path.join(stem_dir, f"{stem_name}.wav")
         if os.path.exists(wav_p):
@@ -1505,6 +1583,11 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
                 float(np.sqrt(np.mean(y_s[w * win_samples : (w + 1) * win_samples] ** 2)))
                 for w in range(n_wins)
             ]
+            w_arr = np.asarray(win_rms, dtype=np.float64)
+            w_energy = np.square(w_arr) * (o_crest if o_crest > 0 else 1.0)
+            pos_we = w_energy[w_energy > 1e-12]
+            p90_we = float(np.percentile(pos_we, 90)) if pos_we.size > 0 else 1.0
+            active_bar_ratio = float(np.mean(w_energy >= 0.15 * p90_we)) if w_energy.size > 0 else 0.0
 
             info[stem_name] = {
                 "rms": rms_val,
@@ -1516,6 +1599,8 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
                 "sustain_duty": sustain_duty,
                 "hi_pluck_ratio": hi_pluck_ratio,
                 "win_rms": win_rms,
+                "active_bar_ratio": active_bar_ratio,
+                "stem_mode": stem_mode_val,
             }
         else:
             info[stem_name] = {
@@ -1528,8 +1613,500 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
                 "sustain_duty": 0.0,
                 "hi_pluck_ratio": 0.0,
                 "win_rms": [],
+                "active_bar_ratio": 0.0,
+                "stem_mode": stem_mode_val,
             }
     return info
+
+
+def detect_ghost_piano_bleed(
+    stem_dir: str,
+    stem_info: dict[str, dict] | None = None,
+) -> dict:
+    """
+    Reclaim "Ghost Piano" High-Register Lead Guitar Bleed (v4.7):
+      In Demucs single-file mode (`.stem_mode != "multistem"`), inspects `piano.wav` vs `guitar.wav`:
+      When `piano.rms < 0.15 * guitar.rms` and `piano` active bar ratio `<= 0.40` (while `piano` is
+      non-empty), `piano.wav` is high-register reverb/tremolo lead guitar stolen by `htdemucs_6s`.
+      Flags `is_ghost_piano = True` so `piano.wav` is summed back into `guitar.wav` (and guides the
+      high-register lead contour) while `PART KEYS` is skipped.
+    """
+    if stem_info is None:
+        stem_info = inspect_stem_activity(stem_dir)
+
+    g_info = stem_info.get("guitar", {})
+    p_info = stem_info.get("piano", {})
+
+    mode_str = str(
+        p_info.get("stem_mode", g_info.get("stem_mode", stem_info.get("stem_mode", "6s")))
+    ).strip().lower()
+    if stem_dir and os.path.exists(os.path.join(stem_dir, ".stem_mode")):
+        try:
+            with open(os.path.join(stem_dir, ".stem_mode"), "r", encoding="utf-8") as f:
+                mode_str = f.read().strip().lower() or mode_str
+        except Exception:
+            pass
+
+    g_rms = float(g_info.get("rms", 0.0))
+    p_rms = float(p_info.get("rms", 0.0))
+    p_active = bool(p_info.get("active", p_rms >= 0.0012))
+
+    if "active_bar_ratio" in p_info:
+        p_bar_ratio = float(p_info["active_bar_ratio"])
+    elif "active_bars_pct" in p_info:
+        p_bar_ratio = float(p_info["active_bars_pct"]) / 100.0
+    else:
+        w_p = np.asarray(p_info.get("win_rms", []), dtype=np.float64)
+        if w_p.size > 0:
+            we = np.square(w_p)
+            pos_we = we[we > 1e-12]
+            p90_we = float(np.percentile(pos_we, 90)) if pos_we.size > 0 else 1.0
+            p_bar_ratio = float(np.mean(we >= 0.15 * p90_we))
+        else:
+            p_bar_ratio = 1.0 if p_active else 0.0
+
+    rms_ratio = p_rms / max(g_rms, 1e-6)
+    is_ghost = bool(
+        mode_str != "multistem"
+        and p_active
+        and g_rms >= 0.01
+        and p_rms < 0.15 * g_rms
+        and p_bar_ratio <= 0.40
+    )
+    return {
+        "is_ghost_piano": is_ghost,
+        "stem_mode": mode_str,
+        "guitar_rms": g_rms,
+        "piano_rms": p_rms,
+        "rms_ratio": rms_ratio,
+        "piano_active_bar_ratio": p_bar_ratio,
+    }
+
+
+def compute_macro_bar_rms(
+    y_guitar: np.ndarray,
+    sr: int,
+    beat_times: np.ndarray,
+    y_drums: np.ndarray | None = None,
+) -> np.ndarray:
+    """
+    Compute per-measure RMS combining broadband `guitar.wav` (+ reclaimed `piano.wav`),
+    upper-midrange guitar wall-of-sound (`600-4500 Hz`), and `drums.wav`.
+    """
+    if beat_times is None or len(beat_times) < 5 or y_guitar.size == 0:
+        return np.array([], dtype=np.float64)
+
+    n_bars = (len(beat_times) - 1) // 4
+    y_hi = bandpass_filter(y_guitar, sr, 600.0, 4500.0) if y_guitar.size > 512 else y_guitar
+    bar_vals = []
+    for b in range(n_bars):
+        t0 = float(beat_times[b * 4])
+        t1 = float(beat_times[min((b + 1) * 4, len(beat_times) - 1)])
+        s0 = max(0, min(len(y_guitar) - 1, int(round(t0 * sr))))
+        s1 = max(s0 + 1, min(len(y_guitar), int(round(t1 * sr))))
+        rgp = float(np.sqrt(np.mean(y_guitar[s0:s1] ** 2)))
+        rhi = float(np.sqrt(np.mean(y_hi[s0:s1] ** 2)))
+        if y_drums is not None and len(y_drums) > s0:
+            sd1 = max(s0 + 1, min(len(y_drums), s1))
+            rd = float(np.sqrt(np.mean(y_drums[s0:sd1] ** 2)))
+        else:
+            rd = 0.0
+        bar_vals.append(0.15 * rgp + 0.75 * rhi + 0.10 * rd)
+    return np.asarray(bar_vals, dtype=np.float64)
+
+
+def detect_macro_crescendo_arc(
+    bar_rms: np.ndarray | list[float],
+    beat_times: np.ndarray | None = None,
+) -> dict:
+    """
+    Long-Horizon Macro-Crescendo & 3-Stage Climax Detector (v4.7):
+      Smooths per-measure `bar_rms` with a 6-to-8 measure moving window (`smooth_rms`)
+      and classifies measures along a long-horizon macro-dynamic crescendo arc:
+        - Stage A (`build_bars`, `is_crescendo_build`): Low-valley build starting where
+          `smooth_rms < 0.55 * p90_rms` and climbing toward a plateau/climax.
+        - Stage B (`plateau_bars`, `is_plateau`): First plateau where
+          `0.65 * p90_rms <= bar_rms < 0.82 * p90_rms` (or `0.65 <= smooth_rms < 0.82`)
+          between the rising build and the final climax.
+        - Stage C (`climax_bars`, `is_climax`): Final climax / apex where
+          `bar_rms >= 0.82 * p90_rms` at the peak of the macro-arc.
+    """
+    arr = np.asarray(bar_rms, dtype=np.float64)
+    n_bars = len(arr)
+    empty_res = {
+        "has_macro_arc": False,
+        "p90_rms": 1.0,
+        "bar_rms": arr,
+        "smooth_rms": arr.copy(),
+        "build_bars": [],
+        "plateau_bars": [],
+        "climax_bars": [],
+    }
+    if n_bars < 8:
+        return empty_res
+
+    pos = arr[arr > 1e-4]
+    if pos.size == 0:
+        return empty_res
+
+    p90_rms = float(max(np.percentile(pos, 90), 0.92 * np.percentile(pos, 95)))
+    win = 6 if n_bars >= 32 else 3
+    pad_l = win // 2
+    pad_r = win - 1 - pad_l
+    smooth_rms = np.convolve(
+        np.pad(arr, (pad_l, pad_r), mode="edge"),
+        np.ones(win, dtype=np.float64) / float(win),
+        mode="valid",
+    )[:n_bars]
+
+    # Locate contiguous climax runs where bar_rms >= 0.82 * p90_rms and smooth_rms >= 0.78 * p90_rms
+    is_climax_cand = (arr >= 0.82 * p90_rms) & (smooth_rms >= 0.76 * p90_rms)
+    climax_runs: list[list[int]] = []
+    cur: list[int] = []
+    for m in range(n_bars):
+        if is_climax_cand[m] or (
+            cur
+            and m + 1 < n_bars
+            and arr[m] >= 0.80 * p90_rms
+            and is_climax_cand[m + 1]
+        ):
+            cur.append(m)
+        else:
+            if len(cur) >= 2:
+                climax_runs.append(cur)
+            cur = []
+    if len(cur) >= 2:
+        climax_runs.append(cur)
+
+    if not climax_runs:
+        return empty_res
+
+    # Select the primary late/peak climax run
+    best_climax = max(climax_runs, key=lambda r: (len(r), float(np.mean(arr[r])), r[0]))
+    climax_start = best_climax[0]
+    climax_end = best_climax[-1]
+    # Extend climax_end through any immediately adjacent >= 0.82 * p90_rms bars
+    while climax_end + 1 < n_bars and arr[climax_end + 1] >= 0.82 * p90_rms:
+        climax_end += 1
+    climax_bars = list(range(climax_start, climax_end + 1))
+
+    # Scan backward from climax_start - 1 to identify Stage B (First Plateau: 0.65 * p90 <= bar/smooth < 0.82 * p90)
+    plateau_start = climax_start
+    m_scan = climax_start - 1
+    while m_scan >= 0:
+        if arr[m_scan] >= 0.65 * p90_rms and smooth_rms[m_scan] >= 0.65 * p90_rms:
+            plateau_start = m_scan
+            m_scan -= 1
+        else:
+            break
+    plateau_bars = list(range(plateau_start, climax_start))
+
+    # Scan backward from plateau_start - 1 through the rising build and into the dynamic valley (< 0.55 * p90_rms)
+    build_end = plateau_start - 1
+    if build_end < 0:
+        return empty_res
+
+    build_start = build_end
+    entered_valley = (smooth_rms[build_end] < 0.55 * p90_rms) or (arr[build_end] < 0.45 * p90_rms)
+    m_b = build_end - 1
+    while m_b >= 0:
+        if not entered_valley:
+            if smooth_rms[m_b] <= smooth_rms[m_b + 1] + 0.04 * p90_rms and arr[m_b] < 0.72 * p90_rms:
+                build_start = m_b
+                if smooth_rms[m_b] < 0.55 * p90_rms or arr[m_b] < 0.40 * p90_rms:
+                    entered_valley = True
+                m_b -= 1
+                continue
+            break
+        else:
+            # Inside the low dynamic valley: continue backward while bar_rms stays in the valley
+            # and stop right when the preceding measure was significantly louder (start of the valley drop)
+            if arr[m_b] < 0.35 * p90_rms:
+                build_start = m_b
+                if m_b > 0 and arr[m_b - 1] >= arr[m_b] + 0.08 * p90_rms:
+                    break
+                m_b -= 1
+                continue
+            elif smooth_rms[m_b] < 0.55 * p90_rms and smooth_rms[m_b] <= smooth_rms[m_b + 1] + 0.01 * p90_rms:
+                build_start = m_b
+                m_b -= 1
+                continue
+            break
+
+    build_bars = list(range(build_start, plateau_start))
+    min_build_rms = float(np.min(arr[build_bars])) if build_bars else p90_rms
+    min_build_smooth = float(np.min(smooth_rms[build_bars])) if build_bars else p90_rms
+    min_total_arc = 16 if n_bars >= 60 else 5
+    min_climax_len = 6 if n_bars >= 60 else 2
+
+    has_arc = bool(
+        len(build_bars) >= 3
+        and len(climax_bars) >= min_climax_len
+        and (len(build_bars) + len(plateau_bars) + len(climax_bars)) >= min_total_arc
+        and (min_build_smooth < 0.55 * p90_rms or min_build_rms < 0.40 * p90_rms)
+        and (min_build_rms < 0.32 * p90_rms if n_bars >= 60 else True)
+    )
+    if not has_arc:
+        return empty_res
+
+    return {
+        "has_macro_arc": True,
+        "p90_rms": p90_rms,
+        "bar_rms": arr,
+        "smooth_rms": smooth_rms,
+        "build_bars": build_bars,
+        "plateau_bars": plateau_bars,
+        "climax_bars": climax_bars,
+    }
+
+
+def apply_macro_crescendo_subdivision(
+    events: list[dict],
+    arc_info: dict,
+    cqt_mag: np.ndarray | None = None,
+    cqt_ghost_piano: np.ndarray | None = None,
+    midi_min: int = 40,
+    sr: int = CQT_SR,
+    beat_times: np.ndarray | None = None,
+    beat_ticks: np.ndarray | None = None,
+    rms_frames: np.ndarray | None = None,
+    ticks_per_beat: int = TICKS_PER_BEAT,
+) -> tuple[list[dict], dict]:
+    """
+    3-Stage Macro-Crescendo & Climax Subdivision Engine (v4.7):
+      - Stage B (First Plateau, `plateau_bars`):
+          * Breaks zombie sustains (`>= 480` ticks) and empty gaps (`>= 480` ticks) while local
+            RMS remains `>= 0.55 * p90_rms` into steady quarter-note (`480`) and 8th-note (`240`) strums.
+          * Promotes downbeat strums (`tick % 960 == 0`, Beats 1 & 3) into 2-note Power Chords (`[root, root + 7]`).
+      - Stage C (Final Climax / Apex, `climax_bars`):
+          * Subdivides saturated wall-of-sound sustains/gaps (`>= 480` ticks) into driving 8th-note strums (`240` ticks)
+            following the CQT pitch contour (guided by reclaimed upper-register `piano.wav` CQT peaks when active).
+          * Promotes strong beat strums (`tick % 480 == 0`) into 2-note Power Chords (`[root, root + 7]`).
+    """
+    if not arc_info or not arc_info.get("has_macro_arc", False):
+        return list(events), {"added_strums": 0, "power_chords": 0}
+
+    bar_ticks = 4 * int(ticks_per_beat)
+    p90_rms = float(arc_info.get("p90_rms", 1.0))
+    bar_rms = np.asarray(arc_info.get("bar_rms", []), dtype=np.float64)
+    plateau_set = set(int(b) for b in arc_info.get("plateau_bars", []))
+    climax_set = set(int(b) for b in arc_info.get("climax_bars", []))
+    active_stage_bars = sorted(plateau_set | climax_set)
+    if not active_stage_bars:
+        return list(events), {"added_strums": 0, "power_chords": 0}
+
+    first_stage_tick = min(active_stage_bars) * bar_ticks
+    working = [dict(e, pitches=list(e.get("pitches", [60]))) for e in sorted(events, key=lambda x: int(x["tick"]))]
+
+    # 1. Break any zombie sustain that starts in or extends into plateau/climax bars
+    for ev in working:
+        t0 = int(ev["tick"])
+        dur = int(ev.get("raw_dur", TAP_GATE_TICKS))
+        b_idx = t0 // bar_ticks
+        if b_idx in plateau_set or b_idx in climax_set:
+            if dur >= GRID_4TH:
+                ev["raw_dur"] = GRID_8TH if (b_idx in plateau_set) else GRID_16TH
+        elif t0 < first_stage_tick and (t0 + dur) > first_stage_tick:
+            ev["raw_dur"] = max(TAP_GATE_TICKS, (first_stage_tick - GRID_16TH) - t0)
+
+    by_tick: dict[int, dict] = {int(e["tick"]): e for e in working}
+
+    # Precompute frame RMS threshold if rms_frames is provided
+    frame_thresh = 0.0
+    if rms_frames is not None and len(rms_frames) > 0:
+        pos_f = rms_frames[rms_frames > 1e-5]
+        if pos_f.size > 0:
+            frame_thresh = 0.55 * float(np.percentile(pos_f, 90))
+
+    ghost_p90 = 0.0
+    if cqt_ghost_piano is not None and cqt_ghost_piano.size > 0:
+        pos_gp = cqt_ghost_piano[cqt_ghost_piano > 1e-6]
+        if pos_gp.size > 0:
+            ghost_p90 = float(np.percentile(pos_gp, 90))
+
+    def _is_tick_active(t_tick: int, b_idx: int) -> bool:
+        if b_idx < len(bar_rms) and float(bar_rms[b_idx]) < 0.55 * p90_rms:
+            return False
+        if (
+            rms_frames is not None
+            and beat_times is not None
+            and beat_ticks is not None
+            and len(beat_times) >= 2
+        ):
+            t_sec = float(np.interp(t_tick, beat_ticks, beat_times))
+            f_idx = int(
+                np.clip(
+                    librosa.time_to_frames(t_sec, sr=sr, hop_length=HOP_LENGTH),
+                    0,
+                    len(rms_frames) - 1,
+                )
+            )
+            w0 = max(0, f_idx - 2)
+            w1 = min(len(rms_frames), f_idx + 3)
+            if float(np.mean(rms_frames[w0:w1])) < 0.75 * frame_thresh:
+                return False
+        return True
+
+    def _pitch_at_tick(t_tick: int, prev_pitch: int) -> int:
+        if (
+            cqt_mag is not None
+            and beat_times is not None
+            and beat_ticks is not None
+            and len(beat_times) >= 2
+        ):
+            t_sec = float(np.interp(t_tick, beat_ticks, beat_times))
+            f_idx = int(
+                np.clip(
+                    librosa.time_to_frames(t_sec, sr=sr, hop_length=HOP_LENGTH),
+                    0,
+                    cqt_mag.shape[1] - 1,
+                )
+            )
+            f_win = min(cqt_mag.shape[1], f_idx + 4)
+
+            # Check reclaimed high-register ghost piano CQT first during climax/plateau
+            chosen_midi = None
+            if cqt_ghost_piano is not None and f_idx < cqt_ghost_piano.shape[1]:
+                gp_slice = np.mean(cqt_ghost_piano[:, f_idx : min(cqt_ghost_piano.shape[1], f_win)], axis=1)
+                gp_sieved = harmonic_sieve(gp_slice)
+                if len(gp_sieved) > 15:
+                    hi_gp = gp_sieved[15:]  # >= MIDI 55 (G3+)
+                    gp_bin_rel = int(np.argmax(hi_gp))
+                    if float(hi_gp[gp_bin_rel]) >= max(1e-5, 0.45 * ghost_p90):
+                        chosen_midi = midi_min + 15 + gp_bin_rel
+
+            if chosen_midi is None:
+                mag_slice = np.mean(cqt_mag[:, f_idx:f_win], axis=1)
+                sieved = harmonic_sieve(mag_slice)
+                if len(sieved) > 12:
+                    # Focus on guitar melodic/chord root register (MIDI 48..76)
+                    lo_b = 8
+                    hi_b = min(len(sieved), 37)
+                    sub_s = sieved[lo_b:hi_b]
+                    chosen_midi = midi_min + lo_b + int(np.argmax(sub_s))
+                else:
+                    chosen_midi = midi_min + int(np.argmax(sieved))
+
+            # Smooth octave jumps relative to prev_pitch so 8th-note strums flow ergonomically
+            while chosen_midi - prev_pitch > 7 and chosen_midi - 12 >= 45:
+                chosen_midi -= 12
+            while prev_pitch - chosen_midi > 7 and chosen_midi + 12 <= 76:
+                chosen_midi += 12
+            return int(np.clip(chosen_midi, 45, 76))
+        return int(np.clip(prev_pitch, 45, 76))
+
+    added_strums = 0
+    power_chords = 0
+    last_pitch = int(min(working[-1]["pitches"])) if working else 57
+
+    for b_idx in active_stage_bars:
+        if b_idx < len(bar_rms) and float(bar_rms[b_idx]) < 0.55 * p90_rms:
+            continue
+        m_start = b_idx * bar_ticks
+        m_end = (b_idx + 1) * bar_ticks
+
+        # Find seed pitch from any existing note in or before this bar
+        prior_notes = [by_tick[t] for t in sorted(by_tick.keys()) if t <= m_end]
+        if prior_notes:
+            last_pitch = int(min(prior_notes[-1].get("pitches", [last_pitch])))
+
+        if b_idx in plateau_set:
+            # Stage B (First Plateau): Quarter notes (Beats 1, 2, 3, 4) + 8th pickups on Beats 2.5 & 4.5 (6 strums/bar)
+            target_offsets = [0, 480, 720, 960, 1440, 1680]
+            for off in target_offsets:
+                t_slot = m_start + off
+                if not _is_tick_active(t_slot, b_idx):
+                    continue
+                near_existing = [
+                    t for t in by_tick.keys() if abs(t - t_slot) < GRID_8TH
+                ]
+                if not near_existing:
+                    p_root = _pitch_at_tick(t_slot, last_pitch)
+                    last_pitch = p_root
+                    is_downbeat = (off % 960) == 0
+                    pitches = [p_root, min(88, p_root + 7)] if is_downbeat else [p_root]
+                    by_tick[t_slot] = {
+                        "tick": t_slot,
+                        "tick_raw": float(t_slot),
+                        "pitches": pitches,
+                        "raw_dur": GRID_8TH if (off in (0, 960)) else GRID_16TH,
+                        "rel_offset": 10,
+                        "strength": 1.2,
+                        "attack_rms": 0.95 if is_downbeat else 0.80,
+                        "is_banjo_or_trill": False,
+                        "is_climax_strum": True,
+                        "is_climax_chord": is_downbeat,
+                    }
+                    added_strums += 1
+                    if is_downbeat:
+                        power_chords += 1
+                else:
+                    for t_ex in near_existing:
+                        ev_ex = by_tick[t_ex]
+                        ev_ex["raw_dur"] = min(int(ev_ex.get("raw_dur", GRID_8TH)), GRID_8TH)
+                        ev_ex["is_climax_strum"] = True
+                        p_root = int(min(ev_ex.get("pitches", [last_pitch])))
+                        last_pitch = p_root
+                        if ((t_ex - m_start) % 960) == 0:
+                            if len(ev_ex["pitches"]) == 1:
+                                ev_ex["pitches"] = [p_root, min(88, p_root + 7)]
+                            ev_ex["is_climax_chord"] = True
+                            ev_ex["rel_offset"] = max(int(ev_ex.get("rel_offset", 10)), 10)
+                            power_chords += 1
+
+        elif b_idx in climax_set:
+            # Stage C (Final Climax / Apex): Driving 8th-note strums (240 ticks) + Power Chords on Beats 1, 2, 3, 4 (tick % 480 == 0)
+            target_offsets = [step * GRID_8TH for step in range(8)]
+            for off in target_offsets:
+                t_slot = m_start + off
+                if not _is_tick_active(t_slot, b_idx):
+                    continue
+                near_existing = [
+                    t for t in by_tick.keys() if abs(t - t_slot) < GRID_16TH
+                ]
+                is_strong_beat = (off % GRID_4TH) == 0
+                if not near_existing:
+                    # Only change pitch on strong beats (every 480 ticks) so 8th strums ride cleanly on the beat chord root
+                    if is_strong_beat:
+                        p_root = _pitch_at_tick(t_slot, last_pitch)
+                        last_pitch = p_root
+                    else:
+                        p_root = last_pitch
+                    pitches = [p_root, min(88, p_root + 7)] if is_strong_beat else [p_root]
+                    by_tick[t_slot] = {
+                        "tick": t_slot,
+                        "tick_raw": float(t_slot),
+                        "pitches": pitches,
+                        "raw_dur": GRID_16TH,
+                        "rel_offset": 10,
+                        "strength": 1.35,
+                        "attack_rms": 1.05 if is_strong_beat else 0.85,
+                        "is_banjo_or_trill": False,
+                        "is_climax_strum": True,
+                        "is_climax_chord": is_strong_beat,
+                    }
+                    added_strums += 1
+                    if is_strong_beat:
+                        power_chords += 1
+                else:
+                    for t_ex in near_existing:
+                        ev_ex = by_tick[t_ex]
+                        ev_ex["raw_dur"] = min(int(ev_ex.get("raw_dur", GRID_16TH)), GRID_16TH)
+                        ev_ex["is_climax_strum"] = True
+                        p_root = int(min(ev_ex.get("pitches", [last_pitch])))
+                        last_pitch = p_root
+                        if ((t_ex - m_start) % GRID_4TH) == 0:
+                            if len(ev_ex["pitches"]) == 1:
+                                ev_ex["pitches"] = [p_root, min(88, p_root + 7)]
+                            ev_ex["is_climax_chord"] = True
+                            ev_ex["rel_offset"] = max(int(ev_ex.get("rel_offset", 10)), 10)
+                            power_chords += 1
+                        else:
+                            ev_ex["pitches"] = [p_root]
+                            ev_ex["is_climax_chord"] = False
+
+    out_events = [by_tick[t] for t in sorted(by_tick.keys())]
+    return out_events, {"added_strums": added_strums, "power_chords": power_chords}
 
 
 def detect_ai_music_profile(
@@ -1735,15 +2312,18 @@ def extract_cqt_notes(
     intensity: str = "standard",
     other_hook_path: str | None = None,
     ai_mode: bool = False,
+    reclaim_ghost_piano: bool = False,
 ) -> list[dict]:
     """
     Extract CQT note events with:
       - Offline Auto-Calibrating Onset Profiler (`auto_calibrate_onsets`)
+      - Ghost-Piano Lead Guitar Reclamation (`detect_ghost_piano_bleed`)
+      - Long-Horizon Macro-Crescendo & 3-Stage Climax Engine (`detect_macro_crescendo_arc`)
       - Dynamic Measure-by-Measure Lead Dominance Router (`guitar.wav` + `piano.wav` + `other.wav` 150-3200 Hz)
       - Dedicated Sub-Band Bass Fundamental (`f0`) Tracker (`35-280 Hz` onset filter, `-22 ms` lag compensation,
         `E1-D4` sub-harmonic summation `salience[b] = cqt[b] + 0.55*cqt[b+12] + 0.30*cqt[b+19]`)
       - Dual-Band Guitar + Banjo/High-Lead extraction (`600-5000 Hz` rolling AGC pluck tracker)
-      - CQT pitch-oscillation trill detector (capturing legato hammer-on/pull-off guitar trills)
+      - Dedicated Trill / Alternating Note Detector (`detect_and_tag_trill_sequences` + `detect_cqt_pitch_trills`)
     """
     if bass_emphasis:
         midi_min = 28  # E1 (41.2 Hz)
@@ -1759,7 +2339,24 @@ def extract_cqt_notes(
             n_bins = midi_max - midi_min + 1
         n_fund_bins = n_bins
 
+    role_name = "bass" if bass_emphasis else ("keys" if fmin_note is not None else "guitar")
+
     y_raw, sr = librosa.load(wav_path, sr=CQT_SR, mono=True)
+    stem_dir_abs = os.path.dirname(os.path.abspath(wav_path))
+
+    # 0. Reclaim "Ghost Piano" High-Register Lead Guitar Bleed (v4.7)
+    y_ghost_piano_raw = None
+    if role_name == "guitar":
+        cand_piano_file = blend_piano_path or os.path.join(stem_dir_abs, "piano.wav")
+        if not reclaim_ghost_piano and cand_piano_file and os.path.exists(cand_piano_file):
+            gp_check = detect_ghost_piano_bleed(stem_dir_abs)
+            reclaim_ghost_piano = bool(gp_check.get("is_ghost_piano", False))
+        if reclaim_ghost_piano and cand_piano_file and os.path.exists(cand_piano_file):
+            y_ghost_piano_raw, _ = librosa.load(cand_piano_file, sr=CQT_SR, mono=True)
+            min_gp = min(len(y_raw), len(y_ghost_piano_raw))
+            if min_gp > 0:
+                y_raw[:min_gp] = y_raw[:min_gp] + y_ghost_piano_raw[:min_gp]
+
     raw_rms_med = float(np.median(np.abs(y_raw)))
     y = librosa.util.normalize(y_raw)
 
@@ -1844,7 +2441,48 @@ def extract_cqt_notes(
                     if kick_env_norm[f_k] >= 0.30 and upper_flux[f_k] < 0.55 * u_p85:
                         onset_env[f_k] *= max(0.30, 1.0 - 0.65 * float(kick_env_norm[f_k]))
 
-    role_name = "bass" if bass_emphasis else ("keys" if fmin_note is not None else "guitar")
+    # 3a. v4.7 Ghost Piano CQT & Long-Horizon Macro-Crescendo Analysis for PART GUITAR
+    cqt_ghost_piano = None
+    ghost_p90 = 0.0
+    if role_name == "guitar" and y_ghost_piano_raw is not None and y_ghost_piano_raw.size > 512:
+        y_gp_hp = librosa.util.normalize(highpass_filter(y_ghost_piano_raw, sr, 180.0))
+        cqt_ghost_piano = np.abs(
+            librosa.cqt(
+                y=y_gp_hp,
+                sr=sr,
+                hop_length=HOP_LENGTH,
+                fmin=fmin,
+                n_bins=n_bins,
+                bins_per_octave=BINS_PER_OCTAVE,
+            )
+        )
+        pos_gp = cqt_ghost_piano[cqt_ghost_piano > 1e-6]
+        if pos_gp.size > 0:
+            ghost_p90 = float(np.percentile(pos_gp, 90))
+
+    arc_info = {
+        "has_macro_arc": False,
+        "build_bars": [],
+        "plateau_bars": [],
+        "climax_bars": [],
+    }
+    crescendo_plateau_climax_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
+    if role_name == "guitar" and beat_times is not None and len(beat_times) >= 33:
+        drums_path_arc = os.path.join(stem_dir_abs, "drums.wav")
+        yd_arc = None
+        if os.path.exists(drums_path_arc):
+            yd_arc, _ = librosa.load(drums_path_arc, sr=sr, mono=True)
+        macro_bar_rms = compute_macro_bar_rms(y_raw, sr, beat_times, yd_arc)
+        arc_info = detect_macro_crescendo_arc(macro_bar_rms, beat_times)
+        if arc_info.get("has_macro_arc", False):
+            n_cqt_f = cqt_mag.shape[1]
+            for b_pc in list(arc_info.get("plateau_bars", [])) + list(arc_info.get("climax_bars", [])):
+                if b_pc * 4 < len(beat_times):
+                    t0_pc = float(beat_times[b_pc * 4])
+                    t1_pc = float(beat_times[min((b_pc + 1) * 4, len(beat_times) - 1)])
+                    f0_pc = max(0, min(n_cqt_f - 1, int(librosa.time_to_frames(t0_pc, sr=sr, hop_length=HOP_LENGTH))))
+                    f1_pc = max(f0_pc + 1, min(n_cqt_f, int(librosa.time_to_frames(t1_pc, sr=sr, hop_length=HOP_LENGTH))))
+                    crescendo_plateau_climax_mask[f0_pc:f1_pc] = True
 
     # 3b. AI-Mode Strategy 1 & 2: Anti-Ducking Verse Envelope Compensation + Vocal-Bleed Cross-Gate
     onset_env_raw = onset_env.copy()
@@ -1907,6 +2545,44 @@ def extract_cqt_notes(
         mix_floor=mix_floor,
     )
     stem_floor = profile_info["stem_floor"]
+
+    # Stage A (Low-Valley Build, `build_bars`): apply local 1.35x onset/RMS sensitivity lift so quiet building guitar notes aren't dropped
+    if role_name == "guitar" and arc_info.get("has_macro_arc", False) and arc_info.get("build_bars"):
+        n_env_f = len(onset_env)
+        build_mask = np.zeros(n_env_f, dtype=bool)
+        for b_idx in arc_info["build_bars"]:
+            if b_idx * 4 < len(beat_times):
+                t0_b = float(beat_times[b_idx * 4])
+                t1_b = float(beat_times[min((b_idx + 1) * 4, len(beat_times) - 1)])
+                f0_b = max(0, min(n_env_f - 1, int(librosa.time_to_frames(t0_b, sr=sr, hop_length=HOP_LENGTH))))
+                f1_b = max(f0_b + 1, min(n_env_f, int(librosa.time_to_frames(t1_b, sr=sr, hop_length=HOP_LENGTH))))
+                build_mask[f0_b:f1_b] = True
+                rms[f0_b:f1_b] *= 1.35
+        if np.any(build_mask):
+            oenv_build = onset_env.copy()
+            oenv_build[build_mask] *= 1.35
+            oenv_max = float(np.max(oenv_build))
+            if oenv_max > 0:
+                oenv_build_norm = oenv_build / oenv_max
+            else:
+                oenv_build_norm = oenv_build
+            cand_build_frames = librosa.onset.onset_detect(
+                onset_envelope=oenv_build_norm,
+                sr=sr,
+                hop_length=HOP_LENGTH,
+                backtrack=False,
+                delta=max(0.025, float(calibrated_delta) / 1.35),
+                wait=wait,
+                units="frames",
+            )
+            merged_onsets = list(int(f) for f in onset_frames)
+            for fb in cand_build_frames:
+                fb_i = int(np.clip(fb, 0, n_env_f - 1))
+                if build_mask[fb_i] and not any(abs(fb_i - ex_f) <= 2 for ex_f in merged_onsets):
+                    t_fb = float(librosa.frames_to_time(fb_i, sr=sr, hop_length=HOP_LENGTH))
+                    if is_onset_audible(t_fb, sr, mix_rms, mix_floor, rms, stem_floor):
+                        merged_onsets.append(fb_i)
+            onset_frames = np.array(sorted(set(merged_onsets)), dtype=np.int64)
 
     # Strategy 2: Vocal-Bleed Cross-Gate during boosted vocal-heavy measures
     if ai_mode and role_name == "guitar" and rms_v_mid is not None and len(onset_frames) > 0:
@@ -2035,8 +2711,6 @@ def extract_cqt_notes(
     prev_banjo_sieved = np.zeros(n_bins, dtype=np.float64)
     prev_banjo_bin = -1
     prev_banjo_frame = -999
-    prev_single_bin = -1
-    prev_single_tick = -999999
 
     for idx, f_on in enumerate(onset_frames):
         f_on = int(np.clip(f_on, 0, num_frames - 1))
@@ -2067,6 +2741,7 @@ def extract_cqt_notes(
                 salience[b_idx] = val_b
             primary_bin = int(np.argmax(salience))
             primary_val = float(salience[primary_bin])
+            bin_vec_for_hyst = salience
         elif is_banjo_active and cqt_banjo_mag is not None and n_bins > 20:
             # Whenever the banjo is playing, extract pitch from the high-passed banjo CQT (ignoring low guitar accompaniment)
             b_slice = np.mean(cqt_banjo_mag[:, f_on:f_win_end], axis=1)
@@ -2091,9 +2766,25 @@ def extract_cqt_notes(
             prev_banjo_bin = primary_bin
             prev_banjo_frame = f_on
             primary_val = float(max(b_sieved[primary_bin], sieved[primary_bin]))
+            bin_vec_for_hyst = b_sieved
         else:
             primary_bin = int(np.argmax(sieved))
             primary_val = float(sieved[primary_bin])
+            # Guide lead contour during plateau/climax with upper-register ghost piano CQT peaks when active
+            if (
+                cqt_ghost_piano is not None
+                and crescendo_plateau_climax_mask[f_on]
+                and f_on < cqt_ghost_piano.shape[1]
+                and n_bins > 15
+            ):
+                gp_slice = np.mean(cqt_ghost_piano[:, f_on : min(cqt_ghost_piano.shape[1], f_win_end)], axis=1)
+                gp_sieved = harmonic_sieve(gp_slice)
+                hi_gp = gp_sieved[15:]
+                gp_rel = int(np.argmax(hi_gp))
+                if float(hi_gp[gp_rel]) >= max(1e-5, 0.45 * ghost_p90):
+                    primary_bin = 15 + gp_rel
+                    primary_val = float(max(primary_val, hi_gp[gp_rel]))
+            bin_vec_for_hyst = sieved
 
         if primary_val <= 1e-8:
             continue
@@ -2144,29 +2835,6 @@ def extract_cqt_notes(
         if is_banjo_active and (f_next - f_on) <= 10:
             raw_dur = TAP_GATE_TICKS
 
-        # AI Codec Pitch-Shimmer Hysteresis: snap +/-1 semitone shimmer back to prev_single_bin
-        # when spaced <= 240 ticks and previous bin retains >= 82% of current bin's CQT energy
-        if ai_mode and len(pitches) == 1:
-            if (
-                prev_single_bin >= 0
-                and 0 < (q_tick_on - prev_single_tick) <= GRID_8TH
-                and abs(primary_bin - prev_single_bin) == 1
-            ):
-                if bass_emphasis:
-                    prev_e = float(salience[prev_single_bin]) if prev_single_bin < len(salience) else 0.0
-                    cur_e = float(salience[primary_bin])
-                else:
-                    prev_e = float(sieved[prev_single_bin]) if prev_single_bin < len(sieved) else 0.0
-                    cur_e = float(sieved[primary_bin])
-                if prev_e >= 0.82 * max(cur_e, 1e-12):
-                    primary_bin = prev_single_bin
-                    primary_midi = midi_min + primary_bin
-                    pitches = [primary_midi]
-            prev_single_bin = primary_bin
-            prev_single_tick = q_tick_on
-        else:
-            prev_single_bin = -1
-
         raw_events.append(
             {
                 "tick": q_tick_on,
@@ -2177,6 +2845,8 @@ def extract_cqt_notes(
                 "strength": primary_val,
                 "attack_rms": float(peak_rms),
                 "is_banjo_or_trill": is_banjo_active,
+                "is_trill": False,
+                "_sieved_vec": bin_vec_for_hyst.copy(),
             }
         )
 
@@ -2189,9 +2859,47 @@ def extract_cqt_notes(
                 raw_events[-1]["pitches"] = [raw_events[-1]["pitches"][-1]]
                 raw_events[-1]["raw_dur"] = GRID_16TH
                 raw_events[-1]["is_banjo_or_trill"] = True
+                raw_events[-1]["is_trill"] = True
                 trill_injected_events.extend(trill_notes)
 
     raw_events.extend(trill_injected_events)
+
+    # Dedicated Trill / Alternating Note Detector (v4.7): tag rapid alternating pitch patterns BEFORE
+    # 1-semitone pitch-shimmer hysteresis or sub-beat sustain merging can flatten them!
+    raw_events = detect_and_tag_trill_sequences(raw_events)
+
+    # AI Codec Pitch-Shimmer Hysteresis: snap +/-1 semitone shimmer back to prev_single_bin
+    # when spaced <= 240 ticks and previous bin retains >= 82% of current bin's CQT energy,
+    # while strictly skipping any note tagged `is_trill`!
+    if ai_mode:
+        prev_single_bin = -1
+        prev_single_tick = -999999
+        for ev in raw_events:
+            s_vec = ev.pop("_sieved_vec", None)
+            if ev.get("is_trill", False) or ev.get("is_banjo_or_trill", False):
+                prev_single_bin = -1
+                continue
+            if len(ev["pitches"]) == 1 and s_vec is not None:
+                cur_bin = int(ev["pitches"][0]) - midi_min
+                q_t = int(ev["tick"])
+                if (
+                    prev_single_bin >= 0
+                    and 0 < (q_t - prev_single_tick) <= GRID_8TH
+                    and abs(cur_bin - prev_single_bin) == 1
+                ):
+                    prev_e = float(s_vec[prev_single_bin]) if 0 <= prev_single_bin < len(s_vec) else 0.0
+                    cur_e = float(s_vec[cur_bin]) if 0 <= cur_bin < len(s_vec) else 0.0
+                    if prev_e >= 0.82 * max(cur_e, 1e-12):
+                        cur_bin = prev_single_bin
+                        ev["pitches"] = [midi_min + cur_bin]
+                prev_single_bin = cur_bin
+                prev_single_tick = q_t
+            else:
+                prev_single_bin = -1
+    else:
+        for ev in raw_events:
+            ev.pop("_sieved_vec", None)
+
     raw_events = apply_magnetic_grid_gravity(raw_events, is_bass=bass_emphasis, ai_mode=ai_mode)
 
     # Symbolic Lead Dominance Routing for PART GUITAR: splice melodic hook notes from piano.wav / other.wav
@@ -2245,11 +2953,17 @@ def extract_cqt_notes(
             prev_ev = thinned_events[-1]
             dt = ev["tick"] - prev_ev["tick"]
             dt_sec = float(dt) * med_sec_per_tick
+            is_protected_trill = bool(ev.get("is_trill", False) or ev.get("is_banjo_or_trill", False))
 
             # Sub-Beat Sustain Protection & Kick-Bleed Merger on PART BASS:
             # Require any sub-beat (< 180 ms or <= 16th-note, or <= 8th-note kick-bleed repeat) repeated
             # bass onset on the same pitch to exceed 1.75x local prominence; otherwise merge into sustain.
-            if bass_emphasis and len(ev["pitches"]) == 1 and len(prev_ev["pitches"]) == 1:
+            if (
+                bass_emphasis
+                and not is_protected_trill
+                and len(ev["pitches"]) == 1
+                and len(prev_ev["pitches"]) == 1
+            ):
                 p_cur = ev["pitches"][0]
                 p_prev = prev_ev["pitches"][0]
                 same_or_oct = (p_cur == p_prev) or (abs(p_cur - p_prev) == 12 and dt <= GRID_8TH)
@@ -2266,7 +2980,7 @@ def extract_cqt_notes(
                         prev_ev["raw_dur"] = max(TAP_GATE_TICKS, merged_end - int(prev_ev["tick"]))
                         continue
 
-            if ai_mode and (ev["tick"] % GRID_8TH == GRID_16TH) and not ev.get("is_banjo_or_trill", False):
+            if ai_mode and (ev["tick"] % GRID_8TH == GRID_16TH) and not is_protected_trill:
                 if float(ev.get("attack_rms", 1.0)) < 1.25 * float(prev_ev.get("attack_rms", 1.0)):
                     if dt == GRID_16TH:
                         merged_end = max(
@@ -2279,7 +2993,7 @@ def extract_cqt_notes(
                         ev["tick"] = int(round(ev["tick_raw"] / GRID_8TH) * GRID_8TH)
                         dt = ev["tick"] - prev_ev["tick"]
 
-            if dt == GRID_16TH and not ev.get("is_banjo_or_trill", False):
+            if dt == GRID_16TH and not is_protected_trill:
                 consecutive_16ths += 1
                 if consecutive_16ths >= 2 and ev.get("attack_rms", 1.0) < 0.6 * prev_ev.get("attack_rms", 1.0):
                     consecutive_16ths = 0
@@ -2296,8 +3010,16 @@ def extract_cqt_notes(
             by_tick[t] = ev
         else:
             prev_ev = by_tick[t]
-            ev_is_lead = ev.get("is_banjo_or_trill", False) or ev.get("is_hook", False)
-            prev_is_lead = prev_ev.get("is_banjo_or_trill", False) or prev_ev.get("is_hook", False)
+            ev_is_lead = (
+                ev.get("is_trill", False)
+                or ev.get("is_banjo_or_trill", False)
+                or ev.get("is_hook", False)
+            )
+            prev_is_lead = (
+                prev_ev.get("is_trill", False)
+                or prev_ev.get("is_banjo_or_trill", False)
+                or prev_ev.get("is_hook", False)
+            )
             if (ev_is_lead and not prev_is_lead) or (
                 ev_is_lead == prev_is_lead and ev["strength"] > prev_ev["strength"]
             ):
@@ -2306,13 +3028,49 @@ def extract_cqt_notes(
                 ev["rel_offset"] = max(ev["rel_offset"], prev_ev["rel_offset"])
                 ev["attack_rms"] = max(ev["attack_rms"], prev_ev["attack_rms"])
                 ev["is_banjo_or_trill"] = ev.get("is_banjo_or_trill", False) or prev_ev.get("is_banjo_or_trill", False)
+                ev["is_trill"] = ev.get("is_trill", False) or prev_ev.get("is_trill", False)
                 by_tick[t] = ev
 
     deduped_events = [by_tick[t] for t in sorted(by_tick.keys())]
+    deduped_events = detect_and_tag_trill_sequences(deduped_events)
     deduped_events = resolve_isolated_16th_pairs(deduped_events)
     deduped_events = enforce_riff_consistency(
         deduped_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role=role_name
     )
+
+    if role_name == "guitar" and arc_info.get("has_macro_arc", False):
+        deduped_events, arc_stats = apply_macro_crescendo_subdivision(
+            deduped_events,
+            arc_info=arc_info,
+            cqt_mag=cqt_mag,
+            cqt_ghost_piano=cqt_ghost_piano,
+            midi_min=midi_min,
+            sr=sr,
+            beat_times=beat_times,
+            beat_ticks=beat_ticks,
+            rms_frames=rms,
+            ticks_per_beat=TICKS_PER_BEAT,
+        )
+        def _fmt_bar_span(b_list: list[int]) -> str:
+            if not b_list:
+                return "None"
+            b0, b1 = b_list[0], b_list[-1]
+            if beat_times is not None and len(beat_times) > b0 * 4:
+                t0_s = float(beat_times[b0 * 4])
+                t1_s = float(beat_times[min((b1 + 1) * 4, len(beat_times) - 1)])
+                m0, s0 = int(t0_s // 60), t0_s % 60.0
+                m1, s1 = int(t1_s // 60), t1_s % 60.0
+                return f"Bars {b0}-{b1} ({m0}:{s0:04.1f}-{m1}:{s1:04.1f})"
+            return f"Bars {b0}-{b1}"
+
+        print(
+            f"  [MacroCrescendo] PART GUITAR: Build={_fmt_bar_span(arc_info['build_bars'])} | "
+            f"Plateau={_fmt_bar_span(arc_info['plateau_bars'])} | "
+            f"Climax={_fmt_bar_span(arc_info['climax_bars'])} -> "
+            f"+{arc_stats['added_strums']} subdivided strums, {arc_stats['power_chords']} power chords",
+            flush=True,
+        )
+
     return deduped_events
 
 
@@ -2426,6 +3184,8 @@ def build_5lane_track(
       - Old-School Capped HOPO Trips (max 3 consecutive HOPOs before a fresh strum)
     """
     min_sustain_ticks, sustain_gap_ticks = get_tempo_sustain_params(global_bpm)
+    if events:
+        events = detect_and_tag_trill_sequences(events)
     if events and not any("riff_cluster_id" in e for e in events):
         events = enforce_riff_consistency(
             events, beat_times=None, ticks_per_beat=TICKS_PER_BEAT, role="bass" if tk == 2 else "guitar"
@@ -2442,7 +3202,8 @@ def build_5lane_track(
             dt_prev_chord = t_cur - last_kept_chord_tick
             dt_next = (events[i + 1]["tick"] - t_cur) if (i + 1 < len(events)) else 999999
 
-            is_banjo_or_trill = ev.get("is_banjo_or_trill", False)
+            is_climax_chord = bool(ev.get("is_climax_chord", False))
+            is_banjo_or_trill = ev.get("is_banjo_or_trill", False) or ev.get("is_trill", False)
             is_fast_16th_transition = dt_next <= GRID_16TH or (
                 i > 0 and (t_cur - events[i - 1]["tick"]) <= GRID_16TH
             )
@@ -2458,7 +3219,7 @@ def build_5lane_track(
                 and dt_next <= GRID_8TH
             )
 
-            if (
+            if not is_climax_chord and (
                 is_banjo_or_trill
                 or is_fast_16th_transition
                 or is_changing_fast_chord
@@ -2549,12 +3310,20 @@ def build_5lane_track(
                 
             dp_pitch = p_t - p_prev
             local_span = abs(p_t - p_prev)
+            is_trill_step = (
+                bool(events[t].get("is_trill", False))
+                and bool(events[t - 1].get("is_trill", False))
+                and is_single
+                and prev_is_single
+                and dt <= GRID_8TH
+                and 1 <= local_span <= 4
+            )
             
             for s in range(5):
                 if s + span_t > 4:
                     continue
                     
-                unary_cost = abs(s - prior_s)
+                unary_cost = 0.25 * abs(s - prior_s) if is_trill_step else abs(s - prior_s)
                 
                 for prev_s in range(5):
                     if dp[t-1, prev_s] == np.inf:
@@ -2562,7 +3331,13 @@ def build_5lane_track(
                         
                     trans_cost = alpha * ((s - prev_s)**2) / dt_pen
                     
-                    if dp_pitch == 0:
+                    if is_trill_step:
+                        target_step = 1 if dp_pitch > 0 else -1
+                        if (s - prev_s) == target_step:
+                            trans_cost = 0.0
+                        else:
+                            trans_cost += 800.0
+                    elif dp_pitch == 0:
                         if s == prev_s:
                             trans_cost = 0.0
                         else:
@@ -2584,7 +3359,7 @@ def build_5lane_track(
                                 if s == prev_s:
                                     trans_cost += 500.0
 
-                    if local_span <= 3 and dp_pitch != 0:
+                    if not is_trill_step and local_span <= 3 and dp_pitch != 0:
                         if abs(s - prev_s) > 1:
                             trans_cost += 200.0
 
@@ -2605,6 +3380,8 @@ def build_5lane_track(
         # Lock Viterbi 5-fret lanes across repeating 1-bar/2-bar riff clusters from enforce_riff_consistency
         cluster_slot_lanes = {}
         for idx_e, ev in enumerate(events):
+            if ev.get("is_trill", False):
+                continue
             c_id = ev.get("riff_cluster_id")
             r_slot = ev.get("riff_slot")
             if c_id is not None and r_slot is not None and len(ev["pitches"]) == 1:
@@ -2685,11 +3462,33 @@ def build_5lane_track(
             is_chord = len(lanes) > 1 or len(prev_lanes) > 1
             same_lane = lanes == prev_lanes
             attack_ratio = note["attack_rms"] / max(prev_attack_rms, 1e-6)
-            is_trill_or_banjo = note.get("is_banjo_or_trill", False)
+            is_trill_note = bool(note.get("is_trill", False) and events[i - 1].get("is_trill", False))
+            is_trill_or_banjo = bool(note.get("is_banjo_or_trill", False) or is_trill_note)
+            is_climax_strum = bool(note.get("is_climax_strum", False))
 
-            if is_chord or same_lane or consec_hopos >= MAX_CONSECUTIVE_HOPOS or dt > GRID_8TH:
+            if (
+                is_chord
+                or same_lane
+                or is_climax_strum
+                or consec_hopos >= MAX_CONSECUTIVE_HOPOS
+                or dt > GRID_8TH
+            ):
                 is_hopo = False
                 consec_hopos = 0
+            elif is_trill_note:
+                is_hopo = True
+                consec_hopos += 1
+                note_events.append(
+                    NoteEvent(
+                        t=t_cur,
+                        n=PITCH_FORCE_HOPO,
+                        L=final_L,
+                        v=NOTE_VELOCITY,
+                        tk=tk,
+                        ch=ch,
+                    )
+                )
+                hopo_count += 1
             elif dt <= 160:
                 if not is_trill_or_banjo and attack_ratio >= 1.35:
                     is_hopo = False
@@ -3286,12 +4085,14 @@ def main():
     stem_info = inspect_stem_activity(args.stem_dir)
     detected_genre = auto_detect_genre(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
     ai_prof = stem_info.get("ai_profile") or detect_ai_music_profile(args.stem_dir, stem_info, ai_mode_arg=args.ai_mode)
+    ghost_info = detect_ghost_piano_bleed(args.stem_dir, stem_info)
+    is_ghost_piano = bool(ghost_info.get("is_ghost_piano", False))
     genre_key = detected_genre if args.genre == "auto" else args.genre
     use_ai_mode = bool(ai_prof["ai_mode"])
     preset = GENRE_PRESETS[genre_key]
 
     use_banjo_mode = bool(args.banjo_mode or preset["banjo_mode"])
-    use_piano_blend = bool(args.lead_blend_piano or preset["lead_blend_piano"])
+    use_piano_blend = bool(args.lead_blend_piano or preset["lead_blend_piano"] or is_ghost_piano)
     medium_mode = preset["medium_mode"]
 
     requested_insts = [
@@ -3299,11 +4100,20 @@ def main():
     ]
     active_insts = []
     skipped_insts = []
+    ghost_skipped_msg = ""
     for inst in ["guitar", "bass", "drums", "keys"]:
         if inst not in requested_insts:
             continue
         stem_key = "piano" if inst == "keys" else inst
         is_stem_active = stem_info.get(stem_key, {}).get("active", False)
+        if inst == "keys" and is_ghost_piano and not args.no_auto_skip_empty:
+            ghost_skipped_msg = (
+                f"Auto-skipped ghost piano stem (reclaimed into PART GUITAR): "
+                f"PART KEYS (piano_rms={ghost_info['piano_rms']:.4f} = "
+                f"{ghost_info['rms_ratio']*100.0:.1f}% of guitar_rms={ghost_info['guitar_rms']:.4f}, "
+                f"active_bars={ghost_info['piano_active_bar_ratio']*100.0:.0f}%)"
+            )
+            continue
         if (
             not args.no_auto_skip_empty
             and not is_stem_active
@@ -3328,6 +4138,8 @@ def main():
     )
     if skipped_insts:
         print(f"Auto-skipped empty stems: {', '.join(skipped_insts)}", flush=True)
+    if ghost_skipped_msg:
+        print(ghost_skipped_msg, flush=True)
 
     inst_meta_map = {
         "guitar": ("PART GUITAR", 1),
@@ -3363,7 +4175,11 @@ def main():
         mode_desc = (
             "Banjo-Lead Priority Mode"
             if use_banjo_mode
-            else ("Gap-Gated Piano Hook Blend" if use_piano_blend else "Pure Guitar Stem")
+            else (
+                "Reclaimed Ghost-Piano + Guitar Stem"
+                if is_ghost_piano
+                else ("Gap-Gated Piano Hook Blend" if use_piano_blend else "Pure Guitar Stem")
+            )
         )
         if use_ai_mode:
             mode_desc += " + AI Anti-Ducking & Rhythm Pocket"
@@ -3387,6 +4203,7 @@ def main():
             intensity=args.intensity,
             other_hook_path=other_wav,
             ai_mode=use_ai_mode,
+            reclaim_ghost_piano=is_ghost_piano,
         )
         if use_ai_mode and os.path.exists(bass_wav):
             import io

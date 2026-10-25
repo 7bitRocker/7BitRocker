@@ -21,6 +21,10 @@ from guitar_and_bass import (
     synthesize_ai_rhythm_pocket,
     route_bass_secondary_guitar,
     resolve_isolated_16th_pairs,
+    detect_ghost_piano_bleed,
+    detect_macro_crescendo_arc,
+    apply_macro_crescendo_subdivision,
+    detect_and_tag_trill_sequences,
 )
 from difficulty_reducer import reduce_drum_difficulties, reduce_5lane_difficulties, reduce_keys_difficulties
 
@@ -649,6 +653,133 @@ def test_bass_secondary_guitar_crossover_and_handoff():
     last_routed = max(routed_notes, key=lambda e: int(e["tick"]))
     assert first_real_bass_tick - int(last_routed["tick"]) >= 480
     assert int(last_routed["tick"]) + int(last_routed["raw_dur"]) <= first_real_bass_tick - 480
+
+
+def test_ghost_piano_reclamation():
+    """Verify detect_ghost_piano_bleed identifies high-register reverb/tremolo guitar bleed in piano.wav
+    when piano.rms < 0.15 * guitar.rms and piano active_bar_ratio <= 0.40 in single-file Demucs mode."""
+    # Case 1: Post-rock ghost piano (e.g., piano_rms=0.0075 = 6.4% of guitar_rms=0.1177, 25% active bars, 6s mode)
+    ghost_stem_info = {
+        "stem_mode": "6s",
+        "guitar": {"rms": 0.1177, "active": True, "active_bar_ratio": 0.93},
+        "piano": {"rms": 0.0075, "active": True, "active_bar_ratio": 0.25},
+    }
+    res_ghost = detect_ghost_piano_bleed("", ghost_stem_info)
+    assert res_ghost["is_ghost_piano"] is True
+
+    # Case 2: Genuine active piano track (piano_rms=0.052 = 44% of guitar_rms=0.1177, 68% active bars)
+    real_piano_info = {
+        "stem_mode": "6s",
+        "guitar": {"rms": 0.1177, "active": True, "active_bar_ratio": 0.90},
+        "piano": {"rms": 0.0520, "active": True, "active_bar_ratio": 0.68},
+    }
+    res_real = detect_ghost_piano_bleed("", real_piano_info)
+    assert res_real["is_ghost_piano"] is False
+
+    # Case 3: Multistem folder mode must never treat a dedicated keyboard stem as Demucs ghost-piano bleed
+    multistem_info = {
+        "stem_mode": "multistem",
+        "guitar": {"rms": 0.1177, "active": True, "active_bar_ratio": 0.93},
+        "piano": {"rms": 0.0075, "active": True, "active_bar_ratio": 0.25},
+    }
+    res_multi = detect_ghost_piano_bleed("", multistem_info)
+    assert res_multi["is_ghost_piano"] is False
+
+
+def test_macro_crescendo_climax_subdivision_and_power_chords():
+    """Verify detect_macro_crescendo_arc and apply_macro_crescendo_subdivision classify
+    Stage A (Low-Valley Build), Stage B (First Plateau), and Stage C (Final Climax),
+    break zombie sustains >= 480 ticks, and promote Plateau/Climax Power Chords."""
+    # Construct a 16-bar macro-dynamic crescendo arc:
+    # Bars 0..3: normal intro (0.50)
+    # Bars 4..8: Stage A low valley & rising build (0.18 -> 0.52)
+    # Bars 9..11: Stage B first plateau (0.72..0.76)
+    # Bars 12..15: Stage C final climax / apex (0.95..1.00)
+    bar_rms = np.array(
+        [0.50, 0.48, 0.45, 0.42, 0.18, 0.24, 0.33, 0.44, 0.54, 0.72, 0.75, 0.76, 0.95, 0.98, 1.00, 0.96],
+        dtype=np.float64,
+    )
+    arc = detect_macro_crescendo_arc(bar_rms)
+    assert arc["has_macro_arc"] is True
+    assert len(arc["build_bars"]) >= 3
+    assert set(arc["plateau_bars"]) == {9, 10, 11}
+    assert set(arc["climax_bars"]) == {12, 13, 14, 15}
+
+    # Place a single 15,000-tick "zombie sustain" starting at Bar 9 (tick 9 * 1920 = 17280)
+    zombie_events = [
+        {"tick": 9 * 1920, "tick_raw": float(9 * 1920), "pitches": [57], "raw_dur": 15000, "attack_rms": 0.9}
+    ]
+    sub_events, sub_stats = apply_macro_crescendo_subdivision(
+        zombie_events, arc_info=arc, ticks_per_beat=480
+    )
+    assert sub_stats["added_strums"] > 10
+    assert sub_stats["power_chords"] >= 10
+
+    # Verify zombie sustain was broken (no note >= 480 ticks in plateau/climax)
+    plateau_notes = [e for e in sub_events if 9 * 1920 <= int(e["tick"]) < 12 * 1920]
+    climax_notes = [e for e in sub_events if 12 * 1920 <= int(e["tick"]) < 16 * 1920]
+    assert all(int(e["raw_dur"]) < 480 for e in plateau_notes + climax_notes)
+
+    # Verify Stage B Plateau has 2-note Power Chords on Beats 1 & 3 (tick % 960 == 0)
+    plateau_chords = [e for e in plateau_notes if len(e["pitches"]) == 2]
+    assert len(plateau_chords) == 6  # 2 per bar across 3 plateau bars
+    assert all((int(e["tick"]) % 960) == 0 for e in plateau_chords)
+    assert all(e["pitches"][1] - e["pitches"][0] == 7 for e in plateau_chords)
+
+    # Verify Stage C Climax has driving 8th-note strums (8 per bar) and Power Chords on strong beats (tick % 480 == 0)
+    assert len(climax_notes) == 4 * 8  # 8 8th-note strums per bar across 4 climax bars
+    climax_chords = [e for e in climax_notes if len(e["pitches"]) == 2]
+    assert len(climax_chords) == 4 * 4  # 4 strong-beat power chords per bar
+
+
+def test_trill_detection_and_adjacent_lane_hopo_mapping():
+    """Verify detect_and_tag_trill_sequences and build_5lane_track preserve rapid alternating
+    pitch trills (1..4 semitones, >= 3 notes, dt <= 240), map them to alternating adjacent fret lanes,
+    and emit HOPO flags (101) resetting every 4th note."""
+    beat_ticks = np.arange(0, 40, dtype=np.int64) * 480
+    # 6-note rapid 16th-note trill alternating 60 <-> 62 at tick 3840..4440
+    trill_events = [
+        {"tick": 2880, "tick_raw": 2880.0, "pitches": [52], "raw_dur": 240, "attack_rms": 1.0},
+        {"tick": 3840, "tick_raw": 3840.0, "pitches": [60], "raw_dur": 120, "attack_rms": 0.95},
+        {"tick": 3960, "tick_raw": 3960.0, "pitches": [62], "raw_dur": 120, "attack_rms": 0.92},
+        {"tick": 4080, "tick_raw": 4080.0, "pitches": [60], "raw_dur": 120, "attack_rms": 0.90},
+        {"tick": 4200, "tick_raw": 4200.0, "pitches": [62], "raw_dur": 120, "attack_rms": 0.91},
+        {"tick": 4320, "tick_raw": 4320.0, "pitches": [60], "raw_dur": 120, "attack_rms": 0.89},
+        {"tick": 4440, "tick_raw": 4440.0, "pitches": [62], "raw_dur": 120, "attack_rms": 0.90},
+        {"tick": 5280, "tick_raw": 5280.0, "pitches": [67], "raw_dur": 480, "attack_rms": 1.0},
+    ]
+    tagged = detect_and_tag_trill_sequences(trill_events)
+    trill_sub = [e for e in tagged if 3840 <= int(e["tick"]) <= 4440]
+    assert len(trill_sub) == 6
+    assert all(e.get("is_trill") is True for e in trill_sub)
+
+    # Ensure resolve_isolated_16th_pairs does not drop or shift tagged trill notes
+    after_16th = resolve_isolated_16th_pairs(tagged)
+    assert [int(e["tick"]) for e in after_16th if 3840 <= int(e["tick"]) <= 4440] == [
+        3840, 3960, 4080, 4200, 4320, 4440
+    ]
+
+    track_score, hopo_count, _, _ = build_5lane_track(
+        after_16th, beat_ticks=beat_ticks, global_bpm=120.0, tk=1, ch=1
+    )
+    exp_notes = [
+        e for e in track_score
+        if isinstance(e, NoteEvent) and 96 <= int(e.n) <= 100 and 3840 <= int(e.t) <= 4440
+    ]
+    exp_lanes = [int(e.n) - 96 for e in sorted(exp_notes, key=lambda x: int(x.t))]
+    assert len(exp_lanes) == 6
+    # Consecutive trill notes must alternate between two adjacent lanes (abs(lane_b - lane_a) == 1)
+    assert len(set(exp_lanes)) == 2
+    assert abs(exp_lanes[1] - exp_lanes[0]) == 1
+    assert exp_lanes == [exp_lanes[0], exp_lanes[1]] * 3
+
+    # Verify HOPO (101) flags are emitted on trill notes and reset on the 4th consecutive HOPO
+    hopo_ticks = sorted(
+        int(e.t) for e in track_score if isinstance(e, NoteEvent) and int(e.n) == 101 and 3840 <= int(e.t) <= 4440
+    )
+    assert 3960 in hopo_ticks and 4080 in hopo_ticks and 4200 in hopo_ticks
+    assert 4320 not in hopo_ticks, "Expected natural strum reset after 3 consecutive HOPOs at tick 4320"
+    assert 4440 in hopo_ticks
 
 
 

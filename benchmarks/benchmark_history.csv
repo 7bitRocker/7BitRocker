@@ -50,3 +50,4 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-24 21:21,7BR_v4.5,05 - Fresh Snow,indie_rock,False,108.0,725,611,134,84,169,972,224,0.9684,4.00,PASS
 2026-10-24 21:23,7BR_v4.5,05 - Fresh Snow,indie_rock,False,108.0,725,611,478,208,169,972,224,0.9684,4.00,PASS
 2026-10-24 22:47,7BR_v4.6,05 - Fresh Snow,indie_rock,False,108.0,725,611,478,208,408,972,224,0.9653,4.00,PASS
+2026-10-24 23:42,7BR_v4.7,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,420,972,0,0.9685,2.00,PASS
