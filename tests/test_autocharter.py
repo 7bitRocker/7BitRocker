@@ -659,8 +659,11 @@ def test_bass_secondary_guitar_crossover_and_handoff():
 
 
 def test_ghost_piano_reclamation():
-    """Verify detect_ghost_piano_bleed identifies high-register reverb/tremolo guitar bleed in piano.wav
-    when piano.rms < 0.15 * guitar.rms and piano active_bar_ratio <= 0.40 in single-file Demucs mode."""
+    """Verify detect_ghost_piano_bleed identifies:
+    1. Low relative energy bleed (piano.rms < 0.22 * guitar.rms and piano_active_bars <= 0.50).
+    2. Correlated acoustic/electric guitar bleed (piano.rms < 0.45 * guitar.rms with env_corr or
+       +/- 45ms onset coincidence >= 0.55).
+    3. Preserves independent keyboard parts, strong other.wav synth leads, and multistem folders."""
     # Case 1: Post-rock ghost piano (e.g., piano_rms=0.0075 = 6.4% of guitar_rms=0.1177, 25% active bars, 6s mode)
     ghost_stem_info = {
         "stem_mode": "6s",
@@ -670,16 +673,41 @@ def test_ghost_piano_reclamation():
     res_ghost = detect_ghost_piano_bleed("", ghost_stem_info)
     assert res_ghost["is_ghost_piano"] is True
 
-    # Case 2: Genuine active piano track (piano_rms=0.052 = 44% of guitar_rms=0.1177, 68% active bars)
+    # Case 2: Correlated acoustic-guitar bleed in piano.wav (piano_rms = 0.25 * guitar_rms, high envelope correlation)
+    sr = 11025
+    t = np.arange(sr * 8, dtype=np.float32) / float(sr)
+    strum_env = (0.5 + 0.5 * np.sin(2.0 * np.pi * 2.0 * t)) ** 4
+    y_gtr = (0.20 * strum_env * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    y_pno_bleed = (0.05 * strum_env * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    corr_bleed_info = {
+        "stem_mode": "6s",
+        "guitar": {"rms": 0.1000, "active": True, "active_bar_ratio": 0.85, "hi_pluck_ratio": 0.50},
+        "piano": {"rms": 0.0250, "active": True, "active_bar_ratio": 0.65},
+    }
+    res_corr = detect_ghost_piano_bleed("", corr_bleed_info, y_guitar=y_gtr, y_piano=y_pno_bleed, sr=sr)
+    assert res_corr["is_ghost_piano"] is True
+    assert max(res_corr["env_corr"], res_corr["onset_coincidence"]) >= 0.55
+
+    # Case 3: Genuine independent piano track (piano_rms=0.052 = 44% of guitar_rms=0.1177, 68% active bars, uncorrelated)
     real_piano_info = {
         "stem_mode": "6s",
         "guitar": {"rms": 0.1177, "active": True, "active_bar_ratio": 0.90},
-        "piano": {"rms": 0.0520, "active": True, "active_bar_ratio": 0.68},
+        "piano": {"rms": 0.0520, "active": True, "active_bar_ratio": 0.68, "env_corr": 0.05, "onset_coincidence": 0.15},
     }
     res_real = detect_ghost_piano_bleed("", real_piano_info)
     assert res_real["is_ghost_piano"] is False
 
-    # Case 3: Multistem folder mode must never treat a dedicated keyboard stem as Demucs ghost-piano bleed
+    # Case 4: Synth/orchestral Keys part carried by other.wav (e.g., 01 - I See A Dreamer: other.rms >= 0.65 * guitar.rms)
+    synth_other_info = {
+        "stem_mode": "6s",
+        "guitar": {"rms": 0.0568, "active": True, "active_bar_ratio": 0.81},
+        "piano": {"rms": 0.0031, "active": True, "active_bar_ratio": 0.04},
+        "other": {"rms": 0.0496, "active": True, "active_bar_ratio": 0.85},
+    }
+    res_synth = detect_ghost_piano_bleed("", synth_other_info)
+    assert res_synth["is_ghost_piano"] is False
+
+    # Case 5: Multistem folder mode must never treat a dedicated keyboard stem as Demucs ghost-piano bleed
     multistem_info = {
         "stem_mode": "multistem",
         "guitar": {"rms": 0.1177, "active": True, "active_bar_ratio": 0.93},

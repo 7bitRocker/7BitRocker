@@ -1594,6 +1594,11 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
             pos_we = w_energy[w_energy > 1e-12]
             p90_we = float(np.percentile(pos_we, 90)) if pos_we.size > 0 else 1.0
             active_bar_ratio = float(np.mean(w_energy >= 0.15 * p90_we)) if w_energy.size > 0 else 0.0
+            audible_bar_ratio = (
+                float(np.mean((w_arr >= 0.0012) & (w_energy >= 0.15 * p90_we)))
+                if w_energy.size > 0
+                else 0.0
+            )
 
             info[stem_name] = {
                 "rms": rms_val,
@@ -1605,7 +1610,9 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
                 "sustain_duty": sustain_duty,
                 "hi_pluck_ratio": hi_pluck_ratio,
                 "win_rms": win_rms,
-                "active_bar_ratio": active_bar_ratio,
+                "active_bar_ratio": audible_bar_ratio if stem_name == "piano" else active_bar_ratio,
+                "raw_active_bar_ratio": active_bar_ratio,
+                "audible_bar_ratio": audible_bar_ratio,
                 "stem_mode": stem_mode_val,
             }
         else:
@@ -1620,6 +1627,8 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
                 "hi_pluck_ratio": 0.0,
                 "win_rms": [],
                 "active_bar_ratio": 0.0,
+                "raw_active_bar_ratio": 0.0,
+                "audible_bar_ratio": 0.0,
                 "stem_mode": stem_mode_val,
             }
     return info
@@ -1628,20 +1637,27 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
 def detect_ghost_piano_bleed(
     stem_dir: str,
     stem_info: dict[str, dict] | None = None,
+    y_guitar: np.ndarray | None = None,
+    y_piano: np.ndarray | None = None,
+    sr: int = 11025,
 ) -> dict:
     """
-    Reclaim "Ghost Piano" High-Register Lead Guitar Bleed (v4.7):
-      In Demucs single-file mode (`.stem_mode != "multistem"`), inspects `piano.wav` vs `guitar.wav`:
-      When `piano.rms < 0.15 * guitar.rms` and `piano` active bar ratio `<= 0.40` (while `piano` is
-      non-empty), `piano.wav` is high-register reverb/tremolo lead guitar stolen by `htdemucs_6s`.
-      Flags `is_ghost_piano = True` so `piano.wav` is summed back into `guitar.wav` (and guides the
-      high-register lead contour) while `PART KEYS` is skipped.
+    Reclaim "Ghost Piano" High-Register / Acoustic Guitar Bleed (v4.7 / v4.9):
+      In Demucs single-file mode (`.stem_mode != "multistem"`), inspects `piano.wav` vs `guitar.wav`
+      and flags `is_ghost_piano = True` (summing `piano.wav` back into `guitar.wav` and skipping
+      `PART KEYS`) when `other.wav` is not carrying an independent synth/orchestral lead and ANY of:
+        1. Low Relative Energy: `piano.rms < 0.22 * guitar.rms` and `piano_active_bars <= 0.50`
+           (or `guitar_hi_pluck_ratio >= 1.25`).
+        2. High Guitar-to-Piano Envelope Correlation / Coincidence (Guitar Bleed Mirroring):
+           `piano.rms < 0.45 * guitar.rms` AND either frame/window RMS envelope correlation OR
+           onset coincidence within `+/- 45 ms` between `piano.wav` and `guitar.wav` is `>= 0.55`.
     """
     if stem_info is None:
-        stem_info = inspect_stem_activity(stem_dir)
+        stem_info = inspect_stem_activity(stem_dir) if stem_dir else {}
 
     g_info = stem_info.get("guitar", {})
     p_info = stem_info.get("piano", {})
+    o_info = stem_info.get("other", {})
 
     mode_str = str(
         p_info.get("stem_mode", g_info.get("stem_mode", stem_info.get("stem_mode", "6s")))
@@ -1655,41 +1671,140 @@ def detect_ghost_piano_bleed(
 
     g_rms = float(g_info.get("rms", 0.0))
     p_rms = float(p_info.get("rms", 0.0))
+    o_rms = float(o_info.get("rms", 0.0))
     g_pluck = float(g_info.get("hi_pluck_ratio", 0.0))
     p_active = bool(p_info.get("active", p_rms >= 0.0012))
 
-    if "active_bar_ratio" in p_info:
+    w_p = np.asarray(p_info.get("win_rms", []), dtype=np.float64)
+    w_g = np.asarray(g_info.get("win_rms", []), dtype=np.float64)
+    if "audible_bar_ratio" in p_info:
+        p_bar_ratio = float(p_info["audible_bar_ratio"])
+    elif "active_bar_ratio" in p_info:
         p_bar_ratio = float(p_info["active_bar_ratio"])
     elif "active_bars_pct" in p_info:
         p_bar_ratio = float(p_info["active_bars_pct"]) / 100.0
+    elif w_p.size > 0:
+        we = np.square(w_p)
+        pos_we = we[we > 1e-12]
+        p90_we = float(np.percentile(pos_we, 90)) if pos_we.size > 0 else 1.0
+        p_bar_ratio = float(np.mean((w_p >= 0.0012) & (we >= 0.15 * p90_we)))
     else:
-        w_p = np.asarray(p_info.get("win_rms", []), dtype=np.float64)
-        if w_p.size > 0:
-            we = np.square(w_p)
-            pos_we = we[we > 1e-12]
-            p90_we = float(np.percentile(pos_we, 90)) if pos_we.size > 0 else 1.0
-            p_bar_ratio = float(np.mean(we >= 0.15 * p90_we))
-        else:
-            p_bar_ratio = 1.0 if p_active else 0.0
+        p_bar_ratio = 1.0 if p_active else 0.0
+
+    env_corr = float(p_info.get("env_corr", 0.0))
+    onset_coincidence = float(p_info.get("onset_coincidence", 0.0))
+
+    # Compute window-level correlation if win_rms arrays are present
+    if env_corr == 0.0 and w_g.size >= 3 and w_p.size >= 3:
+        nw = min(w_g.size, w_p.size)
+        if float(np.std(w_g[:nw])) > 1e-8 and float(np.std(w_p[:nw])) > 1e-8:
+            c_win = float(np.corrcoef(w_g[:nw], w_p[:nw])[0, 1])
+            if np.isfinite(c_win):
+                env_corr = max(env_corr, c_win)
+
+    # Compute frame-level RMS envelope correlation & +/- 45ms onset coincidence when audio is available
+    if (
+        mode_str != "multistem"
+        and p_active
+        and g_rms >= 0.01
+        and p_rms < 0.45 * g_rms
+        and ("env_corr" not in p_info and "onset_coincidence" not in p_info)
+    ):
+        yg_arr = y_guitar
+        yp_arr = y_piano
+        sr_use = int(sr)
+        if (yg_arr is None or yp_arr is None) and stem_dir:
+            g_wav = os.path.join(stem_dir, "guitar.wav")
+            p_wav = os.path.join(stem_dir, "piano.wav")
+            if os.path.exists(g_wav) and os.path.exists(p_wav):
+                try:
+                    yg_arr, sr_use = librosa.load(g_wav, sr=11025, mono=True)
+                    yp_arr, _ = librosa.load(p_wav, sr=sr_use, mono=True)
+                except Exception:
+                    yg_arr, yp_arr = None, None
+
+        if yg_arr is not None and yp_arr is not None and len(yg_arr) > 512 and len(yp_arr) > 512:
+            hop = 256
+            rg = librosa.feature.rms(y=yg_arr, hop_length=hop)[0]
+            rp = librosa.feature.rms(y=yp_arr, hop_length=hop)[0]
+            nf = min(len(rg), len(rp))
+            if nf >= 8:
+                if float(np.std(rg[:nf])) > 1e-8 and float(np.std(rp[:nf])) > 1e-8:
+                    c_frm = float(np.corrcoef(rg[:nf], rp[:nf])[0, 1])
+                    if np.isfinite(c_frm):
+                        env_corr = max(env_corr, c_frm)
+                p95_p = float(np.percentile(rp[:nf], 95))
+                p95_g = float(np.percentile(rg[:nf], 95))
+                act_mask = rp[:nf] >= max(0.0015, 0.18 * p95_p)
+                if int(np.sum(act_mask)) >= 8:
+                    rg_act = rg[:nf][act_mask]
+                    rp_act = rp[:nf][act_mask]
+                    if float(np.std(rg_act)) > 1e-8 and float(np.std(rp_act)) > 1e-8:
+                        c_act = float(np.corrcoef(rg_act, rp_act)[0, 1])
+                        if np.isfinite(c_act):
+                            env_corr = max(env_corr, c_act)
+
+                og_env = librosa.onset.onset_strength(y=yg_arr, sr=sr_use, hop_length=hop)
+                op_env = librosa.onset.onset_strength(y=yp_arr, sr=sr_use, hop_length=hop)
+                nfo = min(nf, len(og_env), len(op_env))
+                if nfo >= 8:
+                    op_peaks = librosa.util.peak_pick(
+                        op_env[:nfo],
+                        pre_max=2,
+                        post_max=2,
+                        pre_avg=4,
+                        post_avg=4,
+                        delta=float(np.percentile(op_env[:nfo], 85)),
+                        wait=3,
+                    )
+                    op_peaks = [int(p) for p in op_peaks if rp[int(p)] >= max(0.0015, 0.20 * p95_p)]
+                    og_peaks = librosa.util.peak_pick(
+                        og_env[:nfo],
+                        pre_max=2,
+                        post_max=2,
+                        pre_avg=4,
+                        post_avg=4,
+                        delta=float(np.percentile(og_env[:nfo], 60)),
+                        wait=2,
+                    )
+                    og_peaks = [int(p) for p in og_peaks if rg[int(p)] >= max(0.0015, 0.12 * p95_g)]
+                    if len(op_peaks) > 0 and len(og_peaks) > 0:
+                        og_arr_p = np.asarray(og_peaks, dtype=np.int64)
+                        tol_frames = max(1, int(round(0.045 * sr_use / float(hop))))
+                        onset_coincidence = float(
+                            np.mean([np.min(np.abs(og_arr_p - p)) <= tol_frames for p in op_peaks])
+                        )
 
     rms_ratio = p_rms / max(g_rms, 1e-6)
-    is_acoustic_or_sparse = (g_pluck >= 1.25) or (p_bar_ratio <= 0.45)
-    max_rms_ratio = 0.22 if is_acoustic_or_sparse else 0.15
+    # Do not treat piano.wav as ghost guitar bleed if other.wav carries a major synth/orchestral lead (>= 65% of guitar RMS and >= 0.025)
+    has_strong_other_keys = (o_rms >= 0.025) and (o_rms >= 0.65 * g_rms)
+
+    rule1_low_energy = (p_rms < 0.22 * g_rms) and (p_bar_ratio <= 0.50 or g_pluck >= 1.25)
+    rule2_correlated_bleed = (p_rms < 0.45 * g_rms) and (max(env_corr, onset_coincidence) >= 0.55)
+
     is_ghost = bool(
         mode_str != "multistem"
         and p_active
         and g_rms >= 0.01
-        and p_rms < max_rms_ratio * g_rms
-        and (p_bar_ratio <= 0.45 or g_pluck >= 1.25)
+        and not has_strong_other_keys
+        and (rule1_low_energy or rule2_correlated_bleed)
+    )
+    reason_str = (
+        "correlated_guitar_bleed"
+        if (is_ghost and rule2_correlated_bleed and not rule1_low_energy)
+        else ("low_energy_guitar_bleed" if is_ghost else "independent_keys")
     )
     return {
         "is_ghost_piano": is_ghost,
+        "reason": reason_str,
         "stem_mode": mode_str,
         "guitar_rms": g_rms,
         "piano_rms": p_rms,
         "rms_ratio": rms_ratio,
         "piano_active_bar_ratio": p_bar_ratio,
         "guitar_hi_pluck_ratio": g_pluck,
+        "env_corr": env_corr,
+        "onset_coincidence": onset_coincidence,
     }
 
 
@@ -4748,7 +4863,9 @@ def main():
                 f"Auto-skipped ghost piano stem (reclaimed into PART GUITAR): "
                 f"PART KEYS (piano_rms={ghost_info['piano_rms']:.4f} = "
                 f"{ghost_info['rms_ratio']*100.0:.1f}% of guitar_rms={ghost_info['guitar_rms']:.4f}, "
-                f"active_bars={ghost_info['piano_active_bar_ratio']*100.0:.0f}%)"
+                f"active_bars={ghost_info['piano_active_bar_ratio']*100.0:.0f}%, "
+                f"env_corr={ghost_info.get('env_corr', 0.0):.2f}, "
+                f"onset_coin={ghost_info.get('onset_coincidence', 0.0)*100.0:.0f}%)"
             )
             continue
         if (
