@@ -76,3 +76,9 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-25 10:53,7BR_v4.9,13 - Several Ways To Die Trying,classic_rock,False,163.1,1028,871,699,414,1230,977,0,0.9321,2.33,PASS
 2026-10-25 12:47,7BR_v4.9,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,909,0,0.9200,2.33,PASS
 2026-10-25 21:23,7BR_v4.9,06 - Ghost Of A Good Thing,indie_rock,False,164.1,488,413,332,197,0,0,0,0.9778,2.50,PASS
+2026-10-25 22:11,7BR_v5.0,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,898,0,0.9592,2.33,PASS
+2026-10-25 22:12,7BR_v5.0,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,894,0,0.9601,3.67,PASS
+2026-10-25 22:12,7BR_v5.0,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,939,0,0.9200,2.33,PASS
+2026-10-25 22:23,7BR_v5.0,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1039,0,0.9592,2.33,PASS
+2026-10-25 22:23,7BR_v5.0,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1023,0,0.9601,3.67,PASS
+2026-10-25 22:23,7BR_v5.0,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,1040,0,0.9200,2.33,PASS

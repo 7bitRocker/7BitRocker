@@ -1091,3 +1091,160 @@ def test_cli_part_toggles_and_instrumental_flag():
     assert r3["no_vocals"] is True
 
 
+def test_v50_3way_cymbal_routing_and_measure_cohesion(tmp_path):
+    """Verify v5.0 3-Way Pro Cymbal Classifier (Yellow Hi-Hat 98 vs Blue Ride 99 vs Green Crash 100),
+    Measure-Level Right-Hand Cohesion (Anti-Ping-Pong rule), Snare-Wire Rattle De-Bleed, and v5.0 .npz cache check."""
+    from tempo_and_drums import (
+        classify_3way_cymbals,
+        save_drums_to_grid_npz,
+        load_cached_drums_from_npz,
+        DRUM_ENGINE_VERSION,
+    )
+
+    assert DRUM_ENGINE_VERSION == "v5.0"
+
+    cym_candidates = {}
+    snare_by_tick = {
+        3840 + 480: 0.30,   # Bar 2 Beat 2 Snare (genuine 2-hand Snare + Hi-Hat)
+        3840 + 1440: 0.32,  # Bar 2 Beat 4 Snare (bottom-snare wire rattle only -> should de-bleed)
+        5760 + 480: 0.30,   # Bar 3 Beat 2 Snare (genuine 2-hand Snare + Ride)
+        5760 + 1440: 0.30,  # Bar 3 Beat 4 Snare (genuine 2-hand Snare + Ride)
+    }
+    kick_tick_set = {3840, 3840 + 960, 5760, 5760 + 960}
+    tom_tick_set = set()
+
+    # Bar 2 (ticks 3840..5520): 8 eighth-note pulses, Hi-Hat dominant (< 25% Ride)
+    # Give 1 outlier pulse Ride-like stats (1/7 = 14.3% < 25%) -> Measure cohesion must lock all kept non-crash to 98
+    for i in range(8):
+        t = 3840 + i * 240
+        if t == 3840 + 1440:
+            # Snare-wire rattle candidate (< 0.85 * median_measure_cymbal_peak and low cym/snare ratio)
+            cym_candidates[t] = {
+                "rms_ride": 0.015,
+                "rms_hat": 0.025,
+                "peak_rms": 0.040,
+                "post_80ms_rms": 0.008,
+                "tail_ratio": 0.18,
+            }
+        elif i == 3:
+            # Single outlier Ride-like pulse inside a Hi-Hat bar -> should NOT ping-pong to 99
+            cym_candidates[t] = {
+                "rms_ride": 0.065,
+                "rms_hat": 0.055,
+                "peak_rms": 0.120,
+                "post_80ms_rms": 0.045,
+                "tail_ratio": 0.42,
+            }
+        else:
+            # Crisp closed Hi-Hat (5.5-12 kHz dominant, fast decay)
+            cym_candidates[t] = {
+                "rms_ride": 0.025,
+                "rms_hat": 0.095,
+                "peak_rms": 0.120,
+                "post_80ms_rms": 0.020,
+                "tail_ratio": 0.18,
+            }
+
+    # Bar 3 (ticks 5760..7440):
+    # - Beat 1 downbeat (5760, synced with Kick): Broadband Crash spike (>= 1.55x local median, post_80ms >= 0.45 * peak) -> Crash (100)
+    # - Remaining 7 eighth-note pulses: 6 Ride Bell/Bow hits (>= 45% Ride) + 1 Hi-Hat-like pulse -> Measure cohesion locks all 7 to Blue Ride (99)
+    for i in range(8):
+        t = 5760 + i * 240
+        if i == 0:
+            cym_candidates[t] = {
+                "rms_ride": 0.130,
+                "rms_hat": 0.140,
+                "peak_rms": 0.270,
+                "post_80ms_rms": 0.150,
+                "tail_ratio": 0.58,
+            }
+        elif i == 5:
+            # Single non-ride-like pulse inside a Ride bar -> Measure cohesion locks to 99
+            cym_candidates[t] = {
+                "rms_ride": 0.040,
+                "rms_hat": 0.080,
+                "peak_rms": 0.120,
+                "post_80ms_rms": 0.030,
+                "tail_ratio": 0.25,
+            }
+        else:
+            # Metallic Ride ping (rms_ride / rms_hat >= 0.78 and tail_ratio >= 0.35)
+            cym_candidates[t] = {
+                "rms_ride": 0.072,
+                "rms_hat": 0.052,
+                "peak_rms": 0.124,
+                "post_80ms_rms": 0.052,
+                "tail_ratio": 0.44,
+            }
+
+    res = classify_3way_cymbals(
+        cym_candidates,
+        tom_tick_set=tom_tick_set,
+        kick_tick_set=kick_tick_set,
+        snare_by_tick=snare_by_tick,
+    )
+    assert res["wire_debleed_dropped"] == 1
+    assert (3840 + 1440) not in res["hihat_ticks"] and (3840 + 1440) not in res["ride_ticks"]
+    assert (3840 + 480) in res["hihat_ticks"]  # Genuine 2-hand Snare + Hi-Hat preserved
+    assert res["crash_ticks"] == [5760]
+
+    # All 7 kept non-crash hits in Bar 2 must be locked to Yellow Hi-Hat (98)
+    bar2_hihats = [t for t in res["hihat_ticks"] if 3840 <= t < 5760]
+    bar2_rides = [t for t in res["ride_ticks"] if 3840 <= t < 5760]
+    assert len(bar2_hihats) == 7
+    assert len(bar2_rides) == 0
+
+    # All 7 non-crash hits in Bar 3 must be locked to Blue Ride (99)
+    bar3_hihats = [t for t in res["hihat_ticks"] if 5760 <= t < 7680]
+    bar3_rides = [t for t in res["ride_ticks"] if 5760 <= t < 7680]
+    assert len(bar3_hihats) == 0
+    assert len(bar3_rides) == 7
+
+    # Verify v5.0 .npz cache version check
+    npz_path = str(tmp_path / "test_v50_grid.npz")
+    beat_times = np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64)
+    beat_ticks = np.array([0, 480, 960, 1440, 1920], dtype=np.int64)
+    dummy_track = pt.EventList([pt.NoteEvent(t=1920, n=pt.Pitch(99), L=60, v=100, tk=3, ch=10)], duration=1920)
+    save_drums_to_grid_npz(npz_path, beat_times, beat_ticks, 120.0, dummy_track, {"Ride": 1, "Kick_Ticks": []})
+
+    loaded_trk, loaded_cnts = load_cached_drums_from_npz(npz_path)
+    assert loaded_trk is not None and loaded_cnts is not None
+    assert loaded_cnts["Drum_Engine_Version"] == "v5.0"
+
+    # Simulate an older cache version -> load_cached_drums_from_npz must return (None, None)
+    stale_trk, stale_cnts = load_cached_drums_from_npz(npz_path, required_version="v99.9")
+    assert stale_trk is None and stale_cnts is None
+
+
+def test_v50_snare_ghost_note_filter_groove_vs_fill():
+    """Verify v5.0 Context-Aware Snare Ghost-Note Filter suppresses faint off-beat 16th groove taps
+    (< 0.48 * backbeat_snare_rms) while preserving 16th-note snare fills (>= 0.28 * backbeat_snare_rms)."""
+    from tempo_and_drums import filter_snare_ghost_notes
+
+    # Bar 1 (ticks 1920..3840, standard groove measure, 0 toms):
+    # - Beats 2 & 4 backbeats (2400, 3360) at RMS = 0.25
+    # - Faint off-beat 16th ghost taps (2280, 3240) at RMS = 0.09 (0.36x backbeat < 0.48x) -> should be dropped
+    # Bar 3 (ticks 5760..7680, phrase-ending fill measure (3+1)%4 == 0 with 2 tom hits):
+    # - Fast 16th-note snare fill (6720, 6840, 6960, 7080, 7200, 7320) where off-beat 16th snares have RMS = 0.09 (0.36x >= 0.28x) -> should be kept
+    snare_by_tick = {
+        1920 + 360: 0.09,   # Ghost tap in groove bar -> DROP
+        1920 + 480: 0.25,   # Beat 2 backbeat -> KEEP
+        1920 + 1320: 0.09,  # Ghost tap in groove bar -> DROP
+        1920 + 1440: 0.25,  # Beat 4 backbeat -> KEEP
+        5760 + 480: 0.25,   # Fill bar Beat 2 -> KEEP
+        5760 + 960: 0.22,   # Fill 16th run -> KEEP
+        5760 + 1080: 0.09,  # Fill off-beat 16th (0.36x >= 0.28x) -> KEEP
+        5760 + 1200: 0.20,  # Fill 8th -> KEEP
+        5760 + 1320: 0.09,  # Fill off-beat 16th (0.36x >= 0.28x) -> KEEP
+    }
+    tom_tick_set = {5760 + 1440, 5760 + 1680}
+
+    kept, dropped = filter_snare_ghost_notes(snare_by_tick, tom_tick_set)
+    assert dropped == 2
+    assert (1920 + 360) not in kept
+    assert (1920 + 1320) not in kept
+    assert (1920 + 480) in kept and (1920 + 1440) in kept
+    assert (5760 + 1080) in kept and (5760 + 1320) in kept
+
+
+

@@ -34,9 +34,12 @@ DRUMS_TRACK = 3
 DRUMS_CHANNEL = 10
 
 # Expert Drum Gems & Pro Drum / Overdrive Markers
+DRUM_ENGINE_VERSION = "v5.0"
+
 PITCH_KICK = Pitch(96)
 PITCH_SNARE = Pitch(97)
 PITCH_HIHAT = Pitch(98)
+PITCH_RIDE = Pitch(99)
 PITCH_TOM_Y_GEM = Pitch(98)
 PITCH_TOM_B_GEM = Pitch(99)
 PITCH_TOM_G_GEM = Pitch(100)
@@ -408,8 +411,15 @@ def build_dynamic_conductor(
 
 
 def filter_drum_band(y: np.ndarray, sr: int, btype: str, cutoff):
-    """Apply 4th-order zero-phase Butterworth filter (butter + sosfiltfilt)."""
-    sos = butter(4, cutoff, btype=btype, fs=sr, output="sos")
+    """Apply 4th-order zero-phase Butterworth filter (butter + sosfiltfilt) with Nyquist clamping."""
+    nyq_limit = 0.485 * float(sr)
+    if isinstance(cutoff, (list, tuple, np.ndarray)):
+        low = min(float(cutoff[0]), nyq_limit * 0.90)
+        high = max(low + 50.0, min(float(cutoff[1]), nyq_limit))
+        safe_cutoff = [low, high]
+    else:
+        safe_cutoff = min(float(cutoff), nyq_limit)
+    sos = butter(4, safe_cutoff, btype=btype, fs=sr, output="sos")
     return sosfiltfilt(sos, y)
 
 
@@ -528,6 +538,294 @@ def generate_overdrive_phrases(
     return od_events, len(od_events)
 
 
+def filter_snare_ghost_notes(
+    snare_by_tick: dict[int, float],
+    tom_tick_set: set[int],
+    ticks_per_measure: int = TICKS_PER_MEASURE,
+) -> tuple[list[int], int]:
+    """
+    Context-Aware Snare Ghost-Note Filter (v5.0):
+      - Computes the local measure's primary backbeat Snare RMS (`backbeat_snare_rms`,
+        from quarter/8th snare hits on Beats 2 & 4 or `tick % 240 == 0`).
+      - In standard groove measures (outside of drum fills, `< 2` tom hits and not a
+        high-density phrase-ending fill bar), suppresses faint off-beat 16th-note snare
+        ghost taps (`tick % 240 != 0`) whose snare envelope peak is `< 0.48 * backbeat_snare_rms`.
+      - In Drum Fill measures (`>= 2` tom hits or high snare/tom density at phrase endings),
+        lowers the off-beat 16th snare threshold to `0.28 * backbeat_snare_rms` so fast
+        16th-note snare fills are preserved.
+    Returns `(kept_snare_ticks, ghost_dropped_count)`.
+    """
+    if not snare_by_tick:
+        return [], 0
+
+    b24_all = [
+        float(v)
+        for t, v in snare_by_tick.items()
+        if (int(t) % ticks_per_measure) in (TICKS_PER_BEAT, 3 * TICKS_PER_BEAT)
+    ]
+    grid8_all = [float(v) for t, v in snare_by_tick.items() if int(t) % 240 == 0]
+    global_backbeat_rms = float(
+        np.median(b24_all if b24_all else (grid8_all if grid8_all else list(snare_by_tick.values())))
+    )
+
+    by_measure: dict[int, list[int]] = {}
+    for t in sorted(snare_by_tick.keys()):
+        m = int(t) // ticks_per_measure
+        by_measure.setdefault(m, []).append(int(t))
+
+    toms_by_measure: dict[int, int] = {}
+    for tt in tom_tick_set:
+        tm = int(tt) // ticks_per_measure
+        toms_by_measure[tm] = toms_by_measure.get(tm, 0) + 1
+
+    kept_ticks: list[int] = []
+    ghost_dropped = 0
+
+    for m in sorted(by_measure.keys()):
+        bar_ticks = by_measure[m]
+        bar_b24 = [
+            float(snare_by_tick[t])
+            for t in bar_ticks
+            if (t % ticks_per_measure) in (TICKS_PER_BEAT, 3 * TICKS_PER_BEAT)
+        ]
+        bar_g8 = [float(snare_by_tick[t]) for t in bar_ticks if t % 240 == 0]
+        if bar_b24:
+            backbeat_snare_rms = float(np.median(bar_b24))
+        elif bar_g8:
+            backbeat_snare_rms = float(np.median(bar_g8))
+        else:
+            near_g8 = [
+                float(snare_by_tick[t])
+                for dm in range(m - 2, m + 3)
+                for t in by_measure.get(dm, [])
+                if t % 240 == 0
+            ]
+            backbeat_snare_rms = float(np.median(near_g8)) if near_g8 else global_backbeat_rms
+
+        n_toms = toms_by_measure.get(m, 0)
+        off16_ticks = [t for t in bar_ticks if t % 240 != 0]
+        is_phrase_end = ((m + 1) % 4 == 0)
+        is_fill_measure = (
+            (n_toms >= 2)
+            or (is_phrase_end and (len(bar_ticks) + n_toms >= 4 or len(off16_ticks) >= 2))
+            or (len(off16_ticks) >= 3 and len(bar_ticks) >= 4)
+        )
+        off16_thresh = (0.28 if is_fill_measure else 0.48) * backbeat_snare_rms
+
+        for t in bar_ticks:
+            if t % 240 == 0 or float(snare_by_tick[t]) >= off16_thresh:
+                kept_ticks.append(t)
+            else:
+                ghost_dropped += 1
+
+    return sorted(kept_ticks), ghost_dropped
+
+
+def classify_3way_cymbals(
+    cym_candidates: dict[int, dict],
+    tom_tick_set: set[int],
+    kick_tick_set: set[int],
+    snare_by_tick: dict[int, float],
+    ticks_per_measure: int = TICKS_PER_MEASURE,
+) -> dict:
+    """
+    3-Way Pro Cymbal Classifier (`Hi-Hat 98` vs `Ride 99` vs `Crash 100`) +
+    Snare-Wire Rattle De-Bleed & Measure-Level Right-Hand Cohesion (`v5.0`):
+      1. Crash Cymbal (`Green Cymbal`, `MIDI 100`):
+         Triggers when broadband cymbal energy (`rms_ride + rms_hat`) spikes
+         `>= 1.55 * local_median_cymbal_rms` with sustained tail decay
+         (`post_80ms_rms >= 0.45 * peak_rms`), especially on downbeats (`tick % 480 == 0`),
+         synced with Kick/Snare accents, or following a tom fill (`<= 480` ticks).
+      2. Snare-Wire Rattle De-Bleed on Simultaneous Cymbal Hits:
+         When a non-crash cymbal candidate (`98` or `99`) lands at the exact same tick
+         as a Snare hit (`MIDI 97`), requires `peak_rms >= 0.85 * median_measure_cymbal_peak`
+         AND `peak_rms / max(snare_rms, 1e-6) >= 0.22` to confirm a genuine two-hand
+         `Snare + Cymbal` hit rather than bottom-snare wire rattle.
+      3. Ride Cymbal (`Blue Cymbal`, `MIDI 99`) vs Hi-Hat (`Yellow Cymbal`, `MIDI 98`):
+         Per-hit Ride trigger: `rms_ride / (rms_hat + 1e-6) >= 0.78` AND `tail_ratio >= 0.35`.
+         Measure-Level Right-Hand Cohesion (Anti-Ping-Pong Rule):
+         - Within each measure, if `>= 45%` of the non-crash cymbal pulses classify as Ride (`99`),
+           locks all non-crash timekeeping cymbal hits in that measure to Blue Ride (`99`).
+         - If `< 25%` classify as Ride, locks that measure's timekeeping to Yellow Hi-Hat (`98`).
+         - Between `25%` and `45%`, maintains the previous measure's timekeeping cymbal (`98` or `99`)
+           so adjacent 8th notes never ping-pong `Y-B-Y-B`.
+    """
+    if not cym_candidates:
+        return {
+            "hihat_ticks": [],
+            "ride_ticks": [],
+            "crash_ticks": [],
+            "wire_debleed_dropped": 0,
+        }
+
+    # Normalize candidate dictionary fields and remove any Pro Tom ticks
+    norm_cands: dict[int, dict] = {}
+    for raw_t, cand in cym_candidates.items():
+        t = int(raw_t)
+        if t in tom_tick_set:
+            continue
+        r_ride = float(cand.get("rms_ride", 0.0))
+        r_hat = float(cand.get("rms_hat", 0.0))
+        pk = float(cand.get("peak_rms", r_ride + r_hat))
+        post80 = float(cand.get("post_80ms_rms", cand.get("tail_rms", 0.0)))
+        t_rms = float(cand.get("tail_rms", post80))
+        t_ratio = float(cand.get("tail_ratio", t_rms / max(pk, 1e-6)))
+        norm_cands[t] = {
+            "rms_ride": r_ride,
+            "rms_hat": r_hat,
+            "peak_rms": pk,
+            "post_80ms_rms": post80,
+            "tail_rms": t_rms,
+            "tail_ratio": t_ratio,
+        }
+
+    if not norm_cands:
+        return {
+            "hihat_ticks": [],
+            "ride_ticks": [],
+            "crash_ticks": [],
+            "wire_debleed_dropped": 0,
+        }
+
+    sorted_ticks = sorted(norm_cands.keys())
+    all_peaks = [norm_cands[t]["peak_rms"] for t in sorted_ticks]
+    global_med_cym = float(np.median(all_peaks)) if all_peaks else 1e-4
+    non_snare_peaks = [
+        norm_cands[t]["peak_rms"] for t in sorted_ticks if t not in snare_by_tick
+    ]
+    global_non_snare_med = (
+        float(np.median(non_snare_peaks)) if non_snare_peaks else global_med_cym
+    )
+
+    by_measure: dict[int, list[int]] = {}
+    for t in sorted_ticks:
+        by_measure.setdefault(t // ticks_per_measure, []).append(t)
+
+    crash_ticks: list[int] = []
+    non_crash_ticks: list[int] = []
+    wire_debleed_dropped = 0
+    last_crash_tick = -999999
+
+    for t in sorted_ticks:
+        c = norm_cands[t]
+        pk = c["peak_rms"]
+        post80 = c["post_80ms_rms"]
+        m = t // ticks_per_measure
+
+        # Local neighborhood median cymbal RMS (+/- 2 measures)
+        local_pks = [
+            norm_cands[nt]["peak_rms"]
+            for dm in range(m - 2, m + 3)
+            for nt in by_measure.get(dm, [])
+        ]
+        local_med_cym = float(np.median(local_pks)) if local_pks else global_med_cym
+
+        follows_tom_fill = any(0 < (t - tt) <= TICKS_PER_BEAT for tt in tom_tick_set)
+        is_beat_or_accent = (
+            (t % TICKS_PER_BEAT == 0)
+            or (t in kick_tick_set)
+            or (t in snare_by_tick)
+            or follows_tom_fill
+        )
+        is_crash_spike = (
+            (pk >= 1.55 * local_med_cym)
+            and (post80 >= 0.45 * pk)
+            and is_beat_or_accent
+        )
+        is_post_fill_crash = follows_tom_fill and (post80 >= 0.35 * pk) and (pk >= 0.90 * local_med_cym)
+
+        if (is_crash_spike or is_post_fill_crash) and (
+            (t - last_crash_tick >= TICKS_PER_BEAT) or (pk >= 1.85 * local_med_cym and t % 240 == 0)
+        ):
+            crash_ticks.append(t)
+            last_crash_tick = t
+            continue
+
+        # Snare-Wire Rattle De-Bleed on simultaneous Snare + non-crash Cymbal hits
+        if t in snare_by_tick:
+            bar_non_snare = [
+                norm_cands[bt]["peak_rms"]
+                for bt in by_measure.get(m, [])
+                if bt not in snare_by_tick
+            ]
+            bar_onbeat_non_snare = [
+                norm_cands[bt]["peak_rms"]
+                for bt in by_measure.get(m, [])
+                if bt not in snare_by_tick and (bt % TICKS_PER_BEAT == 0)
+            ]
+            if bar_non_snare and bar_onbeat_non_snare:
+                med_measure_cym = min(
+                    float(np.median(bar_non_snare)),
+                    float(np.median(bar_onbeat_non_snare)),
+                )
+            elif bar_non_snare:
+                med_measure_cym = float(np.median(bar_non_snare))
+            else:
+                near_non_snare = [
+                    norm_cands[bt]["peak_rms"]
+                    for dm in range(m - 1, m + 2)
+                    for bt in by_measure.get(dm, [])
+                    if bt not in snare_by_tick
+                ]
+                med_measure_cym = (
+                    float(np.median(near_non_snare))
+                    if near_non_snare
+                    else global_non_snare_med
+                )
+            snare_rms_t = float(snare_by_tick.get(t, 0.0))
+            cym_to_snare_ratio = pk / max(snare_rms_t, 1e-6)
+            if (pk < 0.85 * med_measure_cymbal_floor(med_measure_cym)) or (cym_to_snare_ratio < 0.22):
+                wire_debleed_dropped += 1
+                continue
+
+        non_crash_ticks.append(t)
+
+    # Per-hit Ride (99) vs Hi-Hat (98) acoustic classification + Measure-Level Right-Hand Cohesion
+    raw_is_ride: dict[int, bool] = {}
+    for t in non_crash_ticks:
+        c = norm_cands[t]
+        ride_bell_ratio = c["rms_ride"] / (c["rms_hat"] + 1e-6)
+        raw_is_ride[t] = (ride_bell_ratio >= 0.78) and (c["tail_ratio"] >= 0.35)
+
+    non_crash_by_measure: dict[int, list[int]] = {}
+    for t in non_crash_ticks:
+        non_crash_by_measure.setdefault(t // ticks_per_measure, []).append(t)
+
+    hihat_ticks: list[int] = []
+    ride_ticks: list[int] = []
+    prev_bar_cym = 98  # Default right-hand timekeeping to Yellow Hi-Hat (98)
+
+    for m in sorted(non_crash_by_measure.keys()):
+        bar_hits = non_crash_by_measure[m]
+        # Prefer non-snare cymbal hits for the measure's Ride vs Hi-Hat vote so 2.4-4.8 kHz snare crack doesn't bias Ride ratio
+        clean_bar_hits = [t for t in bar_hits if t not in snare_by_tick]
+        vote_hits = clean_bar_hits if clean_bar_hits else bar_hits
+        ride_frac = sum(1 for t in vote_hits if raw_is_ride.get(t, False)) / float(len(vote_hits))
+        if ride_frac >= 0.45:
+            bar_cym = 99
+        elif ride_frac < 0.25:
+            bar_cym = 98
+        else:
+            bar_cym = prev_bar_cym
+
+        prev_bar_cym = bar_cym
+        if bar_cym == 99:
+            ride_ticks.extend(bar_hits)
+        else:
+            hihat_ticks.extend(bar_hits)
+
+    return {
+        "hihat_ticks": sorted(hihat_ticks),
+        "ride_ticks": sorted(ride_ticks),
+        "crash_ticks": sorted(crash_ticks),
+        "wire_debleed_dropped": wire_debleed_dropped,
+    }
+
+
+def med_measure_cymbal_floor(val: float) -> float:
+    return max(float(val), 1e-6)
+
+
 def detect_multiband_drums(
     y: np.ndarray,
     sr: int,
@@ -538,9 +836,11 @@ def detect_multiband_drums(
 ):
     """
     Filter drums into Kick (<120 Hz), Snare (180-2500 Hz), Toms (110-600 Hz),
-    and Cymbals (>5000 Hz) with attack backtracking, 2.50s & full-mix audibility gate,
-    Pro Drum Tom/Cymbal separation, Crash placement, single-pedal kick fatigue protection,
-    Overdrive phrases, and Hard/Medium/Easy difficulty reduction.
+    Ride Bell/Bow (2400-4800 Hz), and Hi-Hat Sizzle/Air (5500-12000 Hz) with attack backtracking,
+    2.50s & full-mix audibility gate, Pro Drum Tom/Cymbal separation, 3-Way Cymbal routing
+    (Yellow Hi-Hat 98 vs Blue Ride 99 vs Green Crash 100), Measure-Level Right-Hand Cohesion,
+    Context-Aware Snare Ghost-Note & Snare-Wire De-Bleed filtering, single-pedal kick fatigue
+    protection, Overdrive phrases, and Hard/Medium/Easy difficulty reduction (v5.0).
     """
     mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
     drums_rms = float(np.sqrt(np.mean(y**2))) if y.size > 0 else 0.0
@@ -552,13 +852,20 @@ def detect_multiband_drums(
             "Easy": {"gems": 0, "onsets": 0, "kicks": 0},
         }
         return EventList([], duration=max_tick), {
+            "Drum_Engine_Version": DRUM_ENGINE_VERSION,
             "Onsets": 0,
             "Drums_RMS": drums_rms,
             "Kick": 0,
             "Kick_Fatigue_Dropped": 0,
             "Snare": 0,
+            "Snare_Ghost_Dropped": 0,
             "Hi-Hat": 0,
+            "HiHat_Y": 0,
+            "Ride": 0,
+            "Ride_B": 0,
             "Crash": 0,
+            "Crash_G": 0,
+            "Snare_Wire_Debleed_Dropped": 0,
             "Toms_Total": 0,
             "Tom_Y": 0,
             "Tom_B": 0,
@@ -572,30 +879,33 @@ def detect_multiband_drums(
     y_kick = filter_drum_band(y, sr, "lowpass", 120.0)
     y_snare = filter_drum_band(y, sr, "bandpass", [180.0, 2500.0])
     y_tom = filter_drum_band(y, sr, "bandpass", [110.0, 600.0])
-    y_cym = filter_drum_band(y, sr, "highpass", 5000.0)
+    y_ride = filter_drum_band(y, sr, "bandpass", [2400.0, 4800.0])
+    y_hat = filter_drum_band(y, sr, "bandpass", [5500.0, 12000.0])
+    y_cym = (0.45 * y_ride + y_hat).astype(np.float32)
 
     rms_kick = librosa.feature.rms(y=y_kick, hop_length=HOP_LENGTH)[0]
     rms_snare = librosa.feature.rms(y=y_snare, hop_length=HOP_LENGTH)[0]
     rms_tom = librosa.feature.rms(y=y_tom, hop_length=HOP_LENGTH)[0]
-    rms_cym = librosa.feature.rms(y=y_cym, hop_length=HOP_LENGTH)[0]
+    # Short-window (11.6 ms) sub-band RMS envelopes so 50-180 ms decay tails are free of attack-window smearing
+    short_win = max(256, HOP_LENGTH)
+    rms_ride_short = librosa.feature.rms(y=y_ride, frame_length=short_win, hop_length=HOP_LENGTH)[0]
+    rms_hat_short = librosa.feature.rms(y=y_hat, frame_length=short_win, hop_length=HOP_LENGTH)[0]
+    rms_cym = rms_ride_short + rms_hat_short
     centroid_tom = librosa.feature.spectral_centroid(y=y_tom, sr=sr, hop_length=HOP_LENGTH)[0]
 
     def band_floor(r: np.ndarray, mult: float = 0.30, pct: float = 15.0) -> float:
         pos = r[r > 1e-5]
         return float(np.percentile(pos, pct)) * mult if pos.size > 0 else 0.0
 
-    # Auto-detect high-frequency AI codec cymbal hiss / wash (> 65% active duty cycle in >5kHz band)
-    cym_pos = rms_cym[rms_cym > 1e-5]
-    cym_p90 = float(np.percentile(cym_pos, 90)) if cym_pos.size > 0 else 0.0
-    cym_duty = float(np.mean(cym_pos >= 0.25 * cym_p90)) if (cym_pos.size > 0 and cym_p90 > 1e-6) else 0.0
-    use_cym_hiss_gate = bool(ai_mode or (cym_duty > 0.65))
+    use_cym_hiss_gate = bool(ai_mode)
 
     floor_kick = max(band_floor(rms_kick), 0.0015)
     floor_snare = max(band_floor(rms_snare), 0.0012)
     floor_tom = max(band_floor(rms_tom), 0.0015)
-    floor_cym = max(
-        band_floor(rms_cym, mult=(0.45 if use_cym_hiss_gate else 0.30), pct=(25.0 if use_cym_hiss_gate else 15.0)),
-        0.0008,
+    floor_cym = band_floor(
+        rms_cym,
+        mult=(0.45 if use_cym_hiss_gate else 0.30),
+        pct=(25.0 if use_cym_hiss_gate else 15.0),
     )
 
     def snap_to_grid(times: np.ndarray) -> np.ndarray:
@@ -634,30 +944,83 @@ def detect_multiband_drums(
     snare_times = librosa.onset.onset_detect(
         y=y_snare, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
     )
-    snare_times = np.array(
-        [t for t in snare_times if is_onset_audible(float(t), sr, mix_rms, mix_floor, rms_snare, floor_snare)]
-    )
-    snare_ticks = sorted(set(int(t) for t in snap_to_grid(snare_times))) if snare_times.size > 0 else []
-    snare_tick_set = set(snare_ticks)
-
-    # 3. CYMBALS (> 5000 Hz) & PRO DRUM TOMS (110 - 600 Hz tonal band)
-    cym_delta = 0.28 if use_cym_hiss_gate else 0.22
-    cym_wait = 4 if use_cym_hiss_gate else 3
-    cym_times = librosa.onset.onset_detect(
-        y=y_cym, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=cym_delta, wait=cym_wait
-    )
-    cym_by_tick = {}
-    for t_sec in cym_times:
+    raw_snare_by_tick: dict[int, float] = {}
+    for t_sec in snare_times:
         t_sec = float(t_sec)
-        if not is_onset_audible(t_sec, sr, mix_rms, mix_floor, rms_cym, floor_cym):
+        if not is_onset_audible(t_sec, sr, mix_rms, mix_floor, rms_snare, floor_snare):
             continue
         frame = int(librosa.time_to_frames(t_sec, sr=sr, hop_length=HOP_LENGTH))
-        f0 = max(0, min(frame, len(rms_cym) - 1))
-        f1 = min(len(rms_cym), f0 + 4)
-        e_cym = float(np.max(rms_cym[f0:f1]))
+        f0 = max(0, min(frame, len(rms_snare) - 1))
+        f1 = min(len(rms_snare), f0 + 4)
+        e_snare = float(np.max(rms_snare[f0:f1]))
         q_tick = int(round(float(np.interp(t_sec, beat_times, beat_ticks)) / GRID_16TH) * GRID_16TH)
-        if q_tick not in cym_by_tick or e_cym > cym_by_tick[q_tick]:
-            cym_by_tick[q_tick] = e_cym
+        if q_tick not in raw_snare_by_tick or e_snare > raw_snare_by_tick[q_tick]:
+            raw_snare_by_tick[q_tick] = e_snare
+
+    # 3. CYMBALS (Ride 2.4-4.8 kHz + Hi-Hat 5.5-12 kHz) & PRO DRUM TOMS (110 - 600 Hz tonal band)
+    hat_delta = 0.24 if use_cym_hiss_gate else 0.16
+    ride_delta = 0.26 if use_cym_hiss_gate else 0.18
+    cym_wait = 4 if use_cym_hiss_gate else 3
+    hat_times = librosa.onset.onset_detect(
+        y=y_hat, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=hat_delta, wait=cym_wait
+    )
+    ride_times = librosa.onset.onset_detect(
+        y=y_ride, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=ride_delta, wait=cym_wait
+    )
+    n_short = len(rms_ride_short)
+    f_80_off0 = max(1, int(round(0.065 * sr / HOP_LENGTH)))
+    f_80_off1 = max(f_80_off0 + 1, int(round(0.110 * sr / HOP_LENGTH)))
+    f_tail_off0 = max(1, int(round(0.050 * sr / HOP_LENGTH)))
+    f_tail_off1 = max(f_tail_off0 + 1, int(round(0.180 * sr / HOP_LENGTH)))
+
+    cym_candidates: dict[int, dict] = {}
+    for is_ride_band, cand_times in ((False, hat_times), (True, ride_times)):
+        for t_sec in cand_times:
+            t_sec = float(t_sec)
+            if not is_onset_audible(t_sec, sr, mix_rms, mix_floor, rms_cym, floor_cym):
+                continue
+            frame = int(librosa.time_to_frames(t_sec, sr=sr, hop_length=HOP_LENGTH))
+            f0 = max(0, min(frame, n_short - 1))
+            f_att = min(n_short, f0 + 4)
+            r_ride = float(np.max(rms_ride_short[f0:f_att]))
+            r_hat = float(np.max(rms_hat_short[f0:f_att]))
+            pk_rms = r_ride + r_hat
+
+            t80_0 = min(n_short - 1, f0 + f_80_off0)
+            t80_1 = min(n_short, f0 + f_80_off1)
+            post80_rms = (
+                float(np.median(rms_ride_short[t80_0:t80_1] + rms_hat_short[t80_0:t80_1]))
+                if t80_1 > t80_0
+                else 0.0
+            )
+
+            tl_0 = min(n_short - 1, f0 + f_tail_off0)
+            tl_1 = min(n_short, f0 + f_tail_off1)
+            tail_rms = (
+                float(np.median(rms_ride_short[tl_0:tl_1] + rms_hat_short[tl_0:tl_1]))
+                if tl_1 > tl_0
+                else 0.0
+            )
+            tail_ratio = tail_rms / max(pk_rms, 1e-6)
+            q_tick = int(round(float(np.interp(t_sec, beat_times, beat_ticks)) / GRID_16TH) * GRID_16TH)
+
+            # For candidates coming ONLY from the 2.4-4.8 kHz Ride band, ignore Snare ticks (where snare snap lives)
+            # and require genuine Ride bell ratio & decay tail
+            if is_ride_band and q_tick not in cym_candidates:
+                if q_tick in raw_snare_by_tick:
+                    continue
+                if (r_ride / (r_hat + 1e-6) < 0.78) or (tail_ratio < 0.35):
+                    continue
+
+            if q_tick not in cym_candidates or pk_rms > cym_candidates[q_tick]["peak_rms"]:
+                cym_candidates[q_tick] = {
+                    "rms_ride": r_ride,
+                    "rms_hat": r_hat,
+                    "peak_rms": pk_rms,
+                    "post_80ms_rms": post80_rms,
+                    "tail_rms": tail_rms,
+                    "tail_ratio": tail_ratio,
+                }
 
     kick_tick_set = set(filtered_kick_ticks)
     med_tom = float(np.median(rms_tom[rms_tom > 1e-5])) if np.any(rms_tom > 1e-5) else 1.0
@@ -665,6 +1028,17 @@ def detect_multiband_drums(
     tom_prominence_thresh = (
         float(np.percentile(rms_tom[rms_tom > 1e-5], 75)) if np.any(rms_tom > 1e-5) else 0.0
     )
+
+    # Strong snare reference so faint off-beat 16th ghost taps don't block real tom hits
+    g8_snare_vals = [v for t, v in raw_snare_by_tick.items() if t % 240 == 0]
+    med_backbeat_snare = (
+        float(np.median(g8_snare_vals))
+        if g8_snare_vals
+        else (float(np.median(list(raw_snare_by_tick.values()))) if raw_snare_by_tick else 0.0)
+    )
+    strong_snare_ticks = {
+        t for t, v in raw_snare_by_tick.items() if (t % 240 == 0) or (v >= 0.48 * med_backbeat_snare)
+    }
 
     tom_cand_times = librosa.onset.onset_detect(
         y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
@@ -682,7 +1056,7 @@ def detect_multiband_drums(
         e_cym = float(np.max(rms_cym[f0:f1])) if len(rms_cym) > 0 else 0.0
         q_tick = int(round(float(np.interp(t_sec, beat_times, beat_ticks)) / GRID_16TH) * GRID_16TH)
 
-        if q_tick in snare_tick_set or q_tick in kick_tick_set:
+        if q_tick in strong_snare_ticks or q_tick in kick_tick_set:
             continue
 
         norm_tom = e_tom / max(med_tom, 1e-8)
@@ -714,26 +1088,36 @@ def detect_multiband_drums(
         else:
             tom_assignments[t] = (PITCH_TOM_G_GEM, PITCH_TOM_G, "Tom_G")
 
+    tom_filtered = {}
+    for tt, (gem_p, marker_p, label) in tom_assignments.items():
+        if tt in kick_tick_set and label == "Tom_G":
+            continue
+        tom_filtered[tt] = (gem_p, marker_p, label)
+    tom_assignments = tom_filtered
     tom_tick_set = set(tom_assignments.keys())
 
+    # 4. Context-Aware Snare Ghost-Note Filter + 3-Way Pro Cymbal Classification
     for tt in tom_tick_set:
-        cym_by_tick.pop(tt, None)
+        raw_snare_by_tick.pop(tt, None)
 
-    cym_ticks_sorted = sorted(cym_by_tick.keys())
-    crash_energy_thresh = (
-        float(np.percentile(list(cym_by_tick.values()), 85)) if cym_by_tick else float("inf")
+    snare_ticks, snare_ghost_dropped = filter_snare_ghost_notes(
+        raw_snare_by_tick, tom_tick_set, ticks_per_measure=TICKS_PER_MEASURE
     )
+    kept_snare_by_tick = {t: raw_snare_by_tick[t] for t in snare_ticks if t in raw_snare_by_tick}
 
-    hihat_ticks = []
-    crash_ticks = []
-    for t in cym_ticks_sorted:
-        e_cym = cym_by_tick[t]
-        follows_tom_fill = any(0 < (t - tt) <= TICKS_PER_BEAT for tt in tom_tick_set)
-        is_downbeat_accent = (t % TICKS_PER_MEASURE == 0) and (e_cym >= crash_energy_thresh)
-        if follows_tom_fill or is_downbeat_accent:
-            crash_ticks.append(t)
-        else:
-            hihat_ticks.append(t)
+    cym_res = classify_3way_cymbals(
+        cym_candidates,
+        tom_tick_set=tom_tick_set,
+        kick_tick_set=kick_tick_set,
+        snare_by_tick=kept_snare_by_tick,
+        ticks_per_measure=TICKS_PER_MEASURE,
+    )
+    hihat_ticks = [ht for ht in cym_res["hihat_ticks"] if ht not in cym_res["crash_ticks"]]
+    ride_ticks = [
+        rt for rt in cym_res["ride_ticks"] if rt not in cym_res["crash_ticks"] and rt not in set(hihat_ticks)
+    ]
+    crash_ticks = cym_res["crash_ticks"]
+    wire_debleed_dropped = int(cym_res["wire_debleed_dropped"])
 
     # 5. Assemble Expert NoteEvents and Deduplicate (tick, pitch)
     seen_pairs = set()
@@ -758,22 +1142,10 @@ def detect_multiband_drums(
         emit(kt, PITCH_KICK)
     for st in snare_ticks:
         emit(st, PITCH_SNARE)
-    tom_filtered = {}
-    for tt, (gem_p, marker_p, label) in tom_assignments.items():
-        if tt in filtered_kick_ticks and label == "Tom_G":
-            continue
-        tom_filtered[tt] = (gem_p, marker_p, label)
-    tom_assignments = tom_filtered
-
-    final_hihats = []
-    for ht in hihat_ticks:
-        if ht in crash_ticks:
-            continue
-        final_hihats.append(ht)
-    hihat_ticks = final_hihats
-
     for ht in hihat_ticks:
         emit(ht, PITCH_HIHAT)
+    for rt in ride_ticks:
+        emit(rt, PITCH_RIDE)
     for ct in crash_ticks:
         emit(ct, PITCH_CRASH)
 
@@ -790,7 +1162,12 @@ def detect_multiband_drums(
 
     # 7. Drum Overdrive Phrases (Pitch 116) once every 10 measures, avoiding final 8 measures
     all_playable_ticks = sorted(
-        set(filtered_kick_ticks) | set(snare_ticks) | set(hihat_ticks) | set(crash_ticks) | tom_tick_set
+        set(filtered_kick_ticks)
+        | set(snare_ticks)
+        | set(hihat_ticks)
+        | set(ride_ticks)
+        | set(crash_ticks)
+        | tom_tick_set
     )
     max_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
     od_events, od_count = generate_overdrive_phrases(
@@ -802,13 +1179,20 @@ def detect_multiband_drums(
     drums_track = EventList(all_events, duration=max_tick)
 
     gem_counts = {
+        "Drum_Engine_Version": DRUM_ENGINE_VERSION,
         "Onsets": len(all_playable_ticks),
         "Drums_RMS": drums_rms,
         "Kick": len(filtered_kick_ticks),
         "Kick_Fatigue_Dropped": fatigue_dropped,
         "Snare": len(snare_ticks),
+        "Snare_Ghost_Dropped": snare_ghost_dropped,
         "Hi-Hat": len(hihat_ticks),
+        "HiHat_Y": len(hihat_ticks),
+        "Ride": len(ride_ticks),
+        "Ride_B": len(ride_ticks),
         "Crash": len(crash_ticks),
+        "Crash_G": len(crash_ticks),
+        "Snare_Wire_Debleed_Dropped": wire_debleed_dropped,
         "Toms_Total": len(tom_assignments),
         "Tom_Y": tom_counts["Tom_Y"],
         "Tom_B": tom_counts["Tom_B"],
@@ -818,6 +1202,7 @@ def detect_multiband_drums(
             len(filtered_kick_ticks)
             + len(snare_ticks)
             + len(hihat_ticks)
+            + len(ride_ticks)
             + len(crash_ticks)
             + len(tom_assignments)
         ),
@@ -835,7 +1220,7 @@ def save_drums_to_grid_npz(
     drums_track: EventList,
     gem_counts: dict,
 ):
-    """Save Stage 2 detected drum note events and summary counts directly inside `<song>_beat_grid.npz`."""
+    """Save Stage 2 detected drum note events, `drum_engine_version`, and summary counts inside `<song>_beat_grid.npz`."""
     import json
 
     if not grid_out:
@@ -846,13 +1231,16 @@ def save_drums_to_grid_npz(
             rows.append([int(ev.t), int(ev.n), int(ev.L), int(ev.v)])
     drum_events_arr = np.array(rows, dtype=np.int64) if rows else np.zeros((0, 4), dtype=np.int64)
     kick_ticks_arr = np.array(gem_counts.get("Kick_Ticks", []), dtype=np.int64)
-    counts_json = json.dumps(gem_counts)
+    counts_copy = dict(gem_counts)
+    counts_copy["Drum_Engine_Version"] = DRUM_ENGINE_VERSION
+    counts_json = json.dumps(counts_copy)
     os.makedirs(os.path.dirname(os.path.abspath(grid_out)), exist_ok=True)
     np.savez(
         grid_out,
         beat_times=beat_times,
         beat_ticks=beat_ticks,
         global_bpm=np.float64(global_bpm),
+        drum_engine_version=np.array(DRUM_ENGINE_VERSION),
         drum_events_arr=drum_events_arr,
         drum_counts_json=np.array(counts_json),
         kick_ticks=kick_ticks_arr,
@@ -863,8 +1251,9 @@ def load_cached_drums_from_npz(
     grid_out: str,
     tk: int = DRUMS_TRACK,
     ch: int = DRUMS_CHANNEL,
+    required_version: str | None = DRUM_ENGINE_VERSION,
 ) -> tuple[EventList | None, dict | None]:
-    """Load cached Stage 2 drum NoteEvents and counts from `<song>_beat_grid.npz` in < 5 ms."""
+    """Load cached Stage 2 drum NoteEvents and counts from `<song>_beat_grid.npz` if `drum_engine_version == required_version`."""
     import json
 
     if not grid_out or not os.path.exists(grid_out):
@@ -873,8 +1262,15 @@ def load_cached_drums_from_npz(
         data = np.load(grid_out, allow_pickle=False)
         if "drum_events_arr" not in data or "drum_counts_json" not in data:
             return None, None
-        arr = data["drum_events_arr"]
         counts = json.loads(str(data["drum_counts_json"].item()))
+        cached_ver = (
+            str(data["drum_engine_version"].item())
+            if "drum_engine_version" in data
+            else str(counts.get("Drum_Engine_Version", ""))
+        )
+        if required_version is not None and cached_ver != required_version:
+            return None, None
+        arr = data["drum_events_arr"]
         beat_ticks = data["beat_ticks"]
         max_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
         evs = [
@@ -926,6 +1322,11 @@ def parse_args():
         help="Accepted for unified CLI compatibility with guitar_and_bass.py",
     )
     parser.add_argument(
+        "--refresh-drums",
+        action="store_true",
+        help="Reuse cached beat_times from --grid-out and re-run only v5.0 detect_multiband_drums",
+    )
+    parser.add_argument(
         "--show",
         action="store_true",
         help="Open Pytakt Piano Roll viewer after writing MIDI",
@@ -947,19 +1348,36 @@ def main():
     print(f"Loading '{drums_wav}' at {SR} Hz mono...", flush=True)
     y, sr = librosa.load(drums_wav, sr=SR, mono=True)
 
-    print("Extracting beat grid (start_bpm=148.0, half-time auto-doubling)...", flush=True)
-    beat_times, beat_ticks, global_bpm = extract_beat_grid(
-        y, sr, grid_out=args.grid_out, stem_dir=args.stem_dir, mix_wav=args.mix_wav
-    )
-    print(
-        f"Saved beat grid to '{args.grid_out}' ({len(beat_times)} beat anchors, Global BPM: {global_bpm:.2f})",
-        flush=True,
-    )
+    reused_beats = False
+    if args.refresh_drums and args.grid_out and os.path.exists(args.grid_out):
+        try:
+            gdata = np.load(args.grid_out, allow_pickle=False)
+            if "beat_times" in gdata and "beat_ticks" in gdata and "global_bpm" in gdata:
+                beat_times = gdata["beat_times"]
+                beat_ticks = gdata["beat_ticks"]
+                global_bpm = float(gdata["global_bpm"])
+                reused_beats = True
+                print(
+                    f"Reused cached beat grid from '{args.grid_out}' ({len(beat_times)} beat anchors, Global BPM: {global_bpm:.2f})",
+                    flush=True,
+                )
+        except Exception:
+            reused_beats = False
+
+    if not reused_beats:
+        print("Extracting beat grid (start_bpm=148.0, half-time auto-doubling)...", flush=True)
+        beat_times, beat_ticks, global_bpm = extract_beat_grid(
+            y, sr, grid_out=args.grid_out, stem_dir=args.stem_dir, mix_wav=args.mix_wav
+        )
+        print(
+            f"Saved beat grid to '{args.grid_out}' ({len(beat_times)} beat anchors, Global BPM: {global_bpm:.2f})",
+            flush=True,
+        )
 
     print(f"Building Track 0 dynamic conductor score for '{args.title}'...", flush=True)
     conductor_track = build_dynamic_conductor(beat_times, global_bpm, song_title=args.title)
 
-    print("Filtering drum bands, separating Pro Toms/Cymbals, and reducing difficulties...", flush=True)
+    print("Filtering drum bands, separating Pro Toms/Cymbals (3-Way v5.0), and reducing difficulties...", flush=True)
     # Check if stem_dir has AI stem dominance signature so Stage 2 drums apply AI cymbal hiss gate
     stage2_ai_mode = False
     try:
@@ -987,13 +1405,14 @@ def main():
     save_drums_to_grid_npz(args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, gem_counts)
     d_diff = gem_counts["Difficulties"]
 
-    print(f"\n=== STAGE 2 DRUMS & TEMPO SUMMARY ({args.title}) ===", flush=True)
+    print(f"\n=== STAGE 2 DRUMS & TEMPO SUMMARY ({args.title} | {DRUM_ENGINE_VERSION}) ===", flush=True)
     print(f"Detected Global BPM: {global_bpm:.2f}", flush=True)
     print(
         f"PART DRUMS [Expert (96-100)]: {gem_counts['Playable_Gems']} gems "
-        f"(Kick={gem_counts['Kick']} [-{gem_counts['Kick_Fatigue_Dropped']} fatigue], "
-        f"Snare={gem_counts['Snare']}, Hi-Hat={gem_counts['Hi-Hat']}, Crash={gem_counts['Crash']}, "
-        f"Pro Toms={gem_counts['Toms_Total']} [Y={gem_counts['Tom_Y']}, B={gem_counts['Tom_B']}, G={gem_counts['Tom_G']}]) | "
+        f"(Kick(96)={gem_counts['Kick']} [-{gem_counts['Kick_Fatigue_Dropped']} fatigue], "
+        f"Snare(97)={gem_counts['Snare']} [-{gem_counts.get('Snare_Ghost_Dropped', 0)} ghost], "
+        f"HiHat_Y(98)={gem_counts['Hi-Hat']}, Ride_B(99)={gem_counts.get('Ride', 0)}, Crash_G(100)={gem_counts['Crash']}, "
+        f"Pro Toms={gem_counts['Toms_Total']} [Tom_Y(110)={gem_counts['Tom_Y']}, Tom_B(111)={gem_counts['Tom_B']}, Tom_G(112)={gem_counts['Tom_G']}]) | "
         f"Overdrive (116): {gem_counts['Overdrive_Phrases']}",
         flush=True,
     )

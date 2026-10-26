@@ -4780,6 +4780,11 @@ def parse_args():
         help="AI / vocal-ducked track compensation mode ('auto', 'on', 'off')",
     )
     parser.add_argument(
+        "--refresh-drums",
+        action="store_true",
+        help="Force re-running v5.0 detect_multiband_drums while reusing cached beat_times from --grid-out",
+    )
+    parser.add_argument(
         "--show",
         action="store_true",
         help="Open Pytakt Piano Roll viewer after writing MIDI",
@@ -4816,15 +4821,23 @@ def main():
     kick_ticks_arr = list(grid_data["kick_ticks"]) if "kick_ticks" in grid_data else None
     min_sus, sus_gap = get_tempo_sustain_params(global_bpm)
 
-    # Pre-check cached or live Stage 2 PART DRUMS onset count for drumless/unplugged safeguard
-    pre_drums_track, pre_drum_counts = load_cached_drums_from_npz(args.grid_out)
+    # Pre-check cached or live Stage 2 PART DRUMS onset count for drumless/unplugged safeguard & v5.0 cache upgrade
+    if args.refresh_drums:
+        pre_drums_track, pre_drum_counts = None, None
+    else:
+        pre_drums_track, pre_drum_counts = load_cached_drums_from_npz(args.grid_out)
     drums_rms_val = float(stem_info.get("drums", {}).get("rms", 0.0))
     if pre_drum_counts is None and drums_rms_val >= 0.0035 and os.path.exists(drums_wav):
+        print(
+            f"Upgrading Stage 2 PART DRUMS cache to v5.0 (reusing cached beat_times from '{args.grid_out}')...",
+            flush=True,
+        )
         y_dr_pre, sr_dr_pre = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
         pre_drums_track, pre_drum_counts = detect_multiband_drums(
             y_dr_pre, sr_dr_pre, beat_times, beat_ticks, mix_wav=args.mix_wav, ai_mode=use_ai_mode
         )
         save_drums_to_grid_npz(args.grid_out, beat_times, beat_ticks, global_bpm, pre_drums_track, pre_drum_counts)
+        kick_ticks_arr = list(pre_drum_counts.get("Kick_Ticks", []))
 
     if pre_drum_counts is not None:
         if "Onsets" in pre_drum_counts:
@@ -5103,9 +5116,10 @@ def main():
         print(
             f"PART DRUMS (tk={d_tk}, ch={d_ch}):\n"
             f"  - Expert (96-100): {drum_counts['Playable_Gems']} gems "
-            f"(Kick={drum_counts['Kick']} [-{drum_counts['Kick_Fatigue_Dropped']} fatigue], "
-            f"Snare={drum_counts['Snare']}, Hi-Hat={drum_counts['Hi-Hat']}, Crash={drum_counts['Crash']}, "
-            f"Pro Toms={drum_counts['Toms_Total']} [Y={drum_counts['Tom_Y']}, B={drum_counts['Tom_B']}, G={drum_counts['Tom_G']}])\n"
+            f"(Kick(96)={drum_counts['Kick']} [-{drum_counts['Kick_Fatigue_Dropped']} fatigue], "
+            f"Snare(97)={drum_counts['Snare']} [-{drum_counts.get('Snare_Ghost_Dropped', 0)} ghost], "
+            f"HiHat_Y(98)={drum_counts['Hi-Hat']}, Ride_B(99)={drum_counts.get('Ride', 0)}, Crash_G(100)={drum_counts['Crash']}, "
+            f"Pro Toms={drum_counts['Toms_Total']} [Tom_Y(110)={drum_counts['Tom_Y']}, Tom_B(111)={drum_counts['Tom_B']}, Tom_G(112)={drum_counts['Tom_G']}])\n"
             f"  - Hard   (84-88) : {d_diff['Hard']['gems']} gems ({d_diff['Hard']['onsets']} onsets, {d_diff['Hard']['kicks']} kicks)\n"
             f"  - Medium (72-76) : {d_diff['Medium']['gems']} gems ({d_diff['Medium']['onsets']} onsets, {d_diff['Medium']['kicks']} kicks)\n"
             f"  - Easy   (60-62) : {d_diff['Easy']['gems']} gems ({d_diff['Easy']['onsets']} onsets, {d_diff['Easy']['kicks']} kicks, 0 chords)\n"
