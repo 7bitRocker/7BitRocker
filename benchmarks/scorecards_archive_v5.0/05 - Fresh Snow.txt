@@ -1,6 +1,5 @@
 [PreAnalysis] gtr(rms=0.1177, crest=3.60, duty=0.31, pluck=1.19) | bass(rms=0.0969, crest=3.43) | piano(rms=0.0075) | other(rms=0.0024) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-29%)
 Loading beat grid from 'C:\AutoCharter\05 - Fresh Snow_beat_grid.npz'...
-Upgrading Stage 2 PART DRUMS cache to v5.0 (reusing cached beat_times from 'C:\AutoCharter\05 - Fresh Snow_beat_grid.npz')...
 Loaded 586 beat anchors | Global BPM: 107.97 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
 Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0075 = 6.4% of guitar_rms=0.1177, active_bars=15%, env_corr=0.00, onset_coin=21%)
 Building Track 0 dynamic conductor score for '05 - Fresh Snow' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
@@ -33,9 +32,32 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 238 gems (238 onsets, 32 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\05 - Fresh Snow [20261025_2223_7BR_v5.0]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\05 - Fresh Snow [20261026_1540_v5.1_vocals]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\05 - Fresh Snow [20261025_2223_7BR_v5.0]\notes.mid...
+1. Loading beat grid ('C:\AutoCharter\05 - Fresh Snow_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\05 - Fresh Snow [20261026_1540_v5.1_vocals]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\05 - Fresh Snow [20261026_1540_v5.1_vocals]\notes.mid'
+   - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR
+   - Drum Fill Lanes (120-124): 30 fills (150 NoteEvents)
+   - Stage 5 Vocals/Harmonies : Skipped (Global RMS (0.00060) below vocal silence floor (0.003))
+   - EVENTS Track (tk=4)      : 13 text events (8 practice sections)
+   - BEAT Track (tk=5)        : 585 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\05 - Fresh Snow [20261024_2121_7BR_v4.5]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\05 - Fresh Snow [20261026_1540_v5.1_vocals]\album.png'
+4. Generated 'C:\AutoCharter\Output\05 - Fresh Snow [20261026_1540_v5.1_vocals]\song.ini' (song_length = 324754 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\05 - Fresh Snow [20261026_1540_v5.1_vocals] ===
+  - album.png       :    676,889 bytes (661.02 KB)
+  - bass.ogg        :  5,349,478 bytes (5.10 MB)
+  - drums.ogg       :  6,653,221 bytes (6.35 MB)
+  - guitar.ogg      :  6,675,126 bytes (6.37 MB)
+  - notes.mid       :     58,838 bytes (57.46 KB)
+  - song.ini        :        533 bytes (0.52 KB)
+  - song.ogg        :  5,427,387 bytes (5.18 MB)
+  - vocals.ogg      :  5,095,925 bytes (4.86 MB)
+
+Auditing C:\AutoCharter\Output\05 - Fresh Snow [20261026_1540_v5.1_vocals]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD

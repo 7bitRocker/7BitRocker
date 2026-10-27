@@ -1247,4 +1247,674 @@ def test_v50_snare_ghost_note_filter_groove_vs_fill():
     assert (5760 + 1080) in kept and (5760 + 1320) in kept
 
 
+def test_stage5_vocals_and_harmonies_pipeline_and_auditor(tmp_path):
+    """Verify Stage 5 PART VOCALS, HARM1, HARM2 pipeline, Clone Hero EVENTS lyric mirroring,
+    song.ini diff_vocals / diff_vocals_harm fields, and audit_vocal_tracks CARV checks."""
+    import soundfile as sf
+    from vocals_and_harmonies import (
+        LyricFormatter,
+        evaluate_vocal_activity_gate,
+        build_vocals_and_harmonies_tracks,
+    )
+    from package_song import build_drum_fills_events_and_beat, write_song_ini
+    from auditor import audit_vocal_tracks, audit_chart
+
+    # 1. Verify RBN LyricFormatter contractions, compound hyphens ('='), and punctuation stripping
+    fmt = LyricFormatter()
+    assert fmt.clean_and_syllabify_word("shouldn't", is_phrase_start=True) == ["Should-", "n't"]
+    assert fmt.clean_and_syllabify_word("twenty-one!") == ["twen-", "ty=", "one!"]
+
+    # 2. Synthesize 16s Lead Vocal + Harmony Backing Vocal stems with distinct harmonic syllable pulses
+    sr = 22050
+    dur_s = 16.0
+    t = np.arange(int(sr * dur_s), dtype=np.float32) / float(sr)
+    y_lead = np.zeros_like(t)
+    y_back = np.zeros_like(t)
+
+    # Create 16 distinct 0.30s sung syllables between 3.0s and 13.0s at A3 (220 Hz) and C#4 (277.18 Hz)
+    for idx in range(16):
+        s0 = 3.0 + idx * 0.55
+        s1 = s0 + 0.32
+        mask = (t >= s0) & (t < s1)
+        f0 = 220.0 * (2.0 ** (((idx % 4) * 2) / 12.0))
+        # Rich harmonic voice (f0 + 2*f0 + 3*f0 in formant band)
+        sig = (
+            0.25 * np.sin(2.0 * np.pi * f0 * t[mask])
+            + 0.18 * np.sin(2.0 * np.pi * 2.0 * f0 * t[mask])
+            + 0.12 * np.sin(2.0 * np.pi * 3.0 * f0 * t[mask])
+        )
+        win = np.hanning(len(sig))
+        y_lead[mask] = (sig * win).astype(np.float32)
+        if idx % 2 == 0:
+            f0_h = f0 * (2.0 ** (4.0 / 12.0))  # Major third harmony
+            sig_h = (
+                0.20 * np.sin(2.0 * np.pi * f0_h * t[mask])
+                + 0.14 * np.sin(2.0 * np.pi * 2.0 * f0_h * t[mask])
+            )
+            y_back[mask] = (sig_h * win).astype(np.float32)
+
+    stem_dir = tmp_path / "stems"
+    stem_dir.mkdir()
+    sf.write(str(stem_dir / "vocals_lead.wav"), y_lead, sr)
+    sf.write(str(stem_dir / "vocals_backing.wav"), y_back, sr)
+    sf.write(str(stem_dir / "vocals.wav"), y_lead + 0.85 * y_back, sr)
+
+    # Verify --instrumental gate bypass
+    gate_inst = evaluate_vocal_activity_gate(
+        str(stem_dir / "vocals_lead.wav"), str(stem_dir), force_instrumental=True
+    )
+    assert gate_inst["active"] is False
+
+    beat_times = np.arange(0, 33, dtype=np.float64) * 0.5  # 120 BPM, 16.0s
+    beat_ticks = np.arange(0, 33, dtype=np.int64) * 480
+    base_score = _build_valid_test_score()
+
+    final_score, summary = build_drum_fills_events_and_beat(
+        base_score,
+        beat_times,
+        beat_ticks,
+        stem_dir=str(stem_dir),
+        global_bpm=120.0,
+        song_title="Stage5Test",
+        force_instrumental=False,
+        use_whisper=False,
+    )
+
+    assert "PART VOCALS" in summary["active_tracks"]
+    assert "HARM1" in summary["active_tracks"]
+    assert "HARM2" in summary["active_tracks"]
+    assert audit_vocal_tracks(final_score) == []
+
+    # Verify Clone Hero [phrase_start], [lyric ...], [phrase_end] mirroring in EVENTS
+    ev_texts = [
+        str(ev.value)
+        for ev in final_score.stream()
+        if getattr(ev, "mtype", None) == M_TEXT and getattr(ev, "tk", -1) == summary["events_tk"]
+    ]
+    assert "[phrase_start]" in ev_texts
+    assert "[phrase_end]" in ev_texts
+    assert any(tx.startswith("[lyric ") for tx in ev_texts)
+
+    # Verify full chart passes audit_chart with zero errors
+    mid_out = str(tmp_path / "stage5_full.mid")
+    final_score.writesmf(mid_out)
+    assert audit_chart(mid_out) is True
+
+    # Verify song.ini writes diff_vocals = 3 and diff_vocals_harm = 3
+    ini_path, _ = write_song_ini(
+        out_dir=str(tmp_path),
+        song_length_ms=16000,
+        name="Stage5Test",
+        artist="Tester",
+        album="Album",
+        genre="Rock",
+        year="2026",
+        active_tracks=summary["active_tracks"],
+    )
+    ini_txt = open(ini_path, "r", encoding="utf-8").read()
+    assert "diff_vocals = 3" in ini_txt
+    assert "diff_vocals_harm = 3" in ini_txt
+
+    # 3. Verify audit_vocal_tracks catches Pitch 84, missing M_LYRIC, orphan note, and short phrase (< 480)
+    bad_vox = pt.EventList(
+        [
+            pt.MetaEvent(0, pt.M_TRACKNAME, "PART VOCALS", tk=5),
+            pt.NoteEvent(t=2880, n=pt.Pitch(105), L=240, v=100, tk=5, ch=4),  # < 480 ticks
+            pt.NoteEvent(t=2880, n=pt.Pitch(84), L=120, v=100, tk=5, ch=4),   # Pitch 84 + missing M_LYRIC
+            pt.MetaEvent(4800, pt.M_LYRIC, "Orphan", tk=5),
+            pt.NoteEvent(t=4800, n=pt.Pitch(60), L=120, v=100, tk=5, ch=4),   # Outside MIDI 105 phrase
+        ],
+        duration=9600,
+    )
+    vox_errs = audit_vocal_tracks(bad_vox)
+    assert any("Pitch 84" in e for e in vox_errs)
+    assert any("missing M_LYRIC" in e for e in vox_errs)
+    assert any("Orphan vocal note" in e for e in vox_errs)
+    assert any("shorter than 480 ticks" in e for e in vox_errs)
+
+
+def test_stage5_4tier_lyric_forced_aligner_and_section_tags(tmp_path):
+    """Verify the 4-Tier Lyric Ingestion & Forced-Alignment Parser:
+    - Implicit [Instrumental] / empty lyrics.txt detection
+    - Plain .txt forced alignment with [Verse 1], [Chorus], and (parenthetical backing harmonies)
+    - Synced .lrc alignment with timestamps
+    - Routing of [prc_*] section tags into EVENTS and parenthetical harmonies into HARM2."""
+    import soundfile as sf
+    from vocals_and_harmonies import (
+        LyricFormatter,
+        parse_and_align_lyrics_file,
+        check_explicit_instrumental_lyrics,
+    )
+    from package_song import build_drum_fills_events_and_beat
+    from auditor import audit_vocal_tracks, audit_chart
+
+    # 1. Implicit instrumental detection on [Instrumental] and empty file
+    inst_txt = tmp_path / "inst.txt"
+    inst_txt.write_text("[Instrumental]\n", encoding="utf-8")
+    assert check_explicit_instrumental_lyrics(str(inst_txt)) is not None
+
+    empty_txt = tmp_path / "empty.txt"
+    empty_txt.write_text("# comment only\n\n", encoding="utf-8")
+    assert check_explicit_instrumental_lyrics(str(empty_txt)) is not None
+
+    # 2. Synthesize a single-stem vocal track (no vocals_backing.wav) + Plain .txt with (harmonies) and [Section] headers
+    sr = 22050
+    dur_s = 16.0
+    t = np.arange(int(sr * dur_s), dtype=np.float32) / float(sr)
+    y_vox = np.zeros_like(t)
+    for idx in range(14):
+        s0 = 3.0 + idx * 0.60
+        s1 = s0 + 0.35
+        mask = (t >= s0) & (t < s1)
+        f0 = 246.94 * (2.0 ** (((idx % 3) * 2) / 12.0))
+        sig = (
+            0.26 * np.sin(2.0 * np.pi * f0 * t[mask])
+            + 0.18 * np.sin(2.0 * np.pi * 2.0 * f0 * t[mask])
+        )
+        y_vox[mask] = (sig * np.hanning(len(sig))).astype(np.float32)
+
+    stem_dir = tmp_path / "stems_txt"
+    stem_dir.mkdir()
+    sf.write(str(stem_dir / "vocals.wav"), y_vox, sr)
+
+    lyrics_txt = stem_dir / "lyrics.txt"
+    lyrics_txt.write_text(
+        "[Verse 1]\n"
+        "Screaming infidelities and taking its wear (taking its wear)\n"
+        "[Chorus]\n"
+        "Hands down this is the best day (best day!)\n"
+        "[Chorus]\n"
+        "Hold on to every moment (ooh-ooh)\n",
+        encoding="utf-8",
+    )
+
+    beat_times = np.arange(0, 33, dtype=np.float64) * 0.5
+    beat_ticks = np.arange(0, 33, dtype=np.int64) * 480
+    base_score = _build_valid_test_score()
+
+    final_score, summary = build_drum_fills_events_and_beat(
+        base_score,
+        beat_times,
+        beat_ticks,
+        stem_dir=str(stem_dir),
+        global_bpm=120.0,
+        song_title="Hands Down",
+        force_instrumental=False,
+        use_whisper=False,
+    )
+
+    assert "PART VOCALS" in summary["active_tracks"]
+    # Parenthetical backing vocals in lyrics.txt must activate HARM1 + HARM2 even without vocals_backing.wav
+    assert "HARM1" in summary["active_tracks"]
+    assert "HARM2" in summary["active_tracks"]
+    assert summary["vocal_summary"]["harm2_notes"] >= 4
+    assert "Tier 2" in summary["vocal_summary"]["lyric_source"]
+    assert audit_vocal_tracks(final_score) == []
+
+    # Verify [Verse 1] and duplicate [Chorus] tags became [prc_verse_1], [prc_chorus], [prc_chorus_2] in EVENTS
+    ev_texts = [
+        str(ev.value)
+        for ev in final_score.stream()
+        if getattr(ev, "mtype", None) == M_TEXT and getattr(ev, "tk", -1) == summary["events_tk"]
+    ]
+    assert "[prc_verse_1]" in ev_texts
+    assert "[prc_chorus]" in ev_texts
+    assert "[prc_chorus_2]" in ev_texts
+
+    mid_out = str(tmp_path / "stage5_txt_aligned.mid")
+    final_score.writesmf(mid_out)
+    assert audit_chart(mid_out) is True
+
+    # 3. Verify Tier 1 Synced .lrc parser
+    lrc_file = tmp_path / "test.lrc"
+    lrc_file.write_text(
+        "[00:03.00] [Verse 1]\n"
+        "[00:03.20] Wake up in the morning (wake up!)\n"
+        "[00:07.00] Shouldn't let you go\n",
+        encoding="utf-8",
+    )
+    bundle_lrc = parse_and_align_lyrics_file(
+        str(lrc_file), y_vox, [(3.0, 6.2), (6.8, 10.5)], LyricFormatter()
+    )
+    assert bundle_lrc is not None
+    assert len(bundle_lrc.lead_words) == 9
+    assert len(bundle_lrc.backing_words) == 2
+    assert bundle_lrc.section_markers == [(3.0, "[prc_verse_1]")]
+
+
+def test_v52_drum_engine_upgrades():
+    """Verify all 6 v5.2 Drum Engine Playability Upgrades:
+    1. Snare Backbeat Half-Time Verification (`verify_half_time_via_snare`)
+    2. Adaptive Triplet vs 16th-Note Quantizer (`quantize_tick_adaptive`)
+    3. Local Fill-Window Tom Centroid Sorting (`assign_pro_toms_locally`) + Kick-Suppresses-Floor-Tom Veto
+    4. 5 STRUM / RBN Playability Vetoes (`apply_expert_drum_playability_vetoes`)
+    5. Drum Roll Lanes (`generate_drum_roll_lanes`) & `build_drums_2x_track`
+    6. Tempo-Aware Hard/Medium/Easy Drum Difficulty Reduction (`reduce_drum_difficulties`)
+    """
+    from tempo_and_drums import (
+        verify_half_time_via_snare,
+        quantize_tick_adaptive,
+        assign_pro_toms_locally,
+        apply_expert_drum_playability_vetoes,
+        generate_drum_roll_lanes,
+        build_drums_2x_track,
+        PITCH_KICK,
+        PITCH_SNARE,
+        PITCH_HIHAT,
+        PITCH_TOM_Y_GEM,
+        PITCH_TOM_B_GEM,
+        PITCH_TOM_G_GEM,
+        PITCH_TOM_Y,
+        PITCH_TOM_B,
+        PITCH_TOM_G,
+        PITCH_ROLL_1LANE,
+        PITCH_ROLL_2LANE,
+    )
+    from difficulty_reducer import reduce_drum_difficulties
+
+    # 1. Snare Backbeat Half-Time Verification (`verify_half_time_via_snare`):
+    # Simulate a 94 BPM half-time beat grid (beat period = 60/94 = 0.6383s) where snares land on half-beats (0.5, 1.5, 2.5...)
+    sr = 22050
+    dur_sec = 16.0
+    y_halftime = np.zeros(int(sr * dur_sec), dtype=np.float32)
+    beat_period = 60.0 / 94.0
+    beat_times = np.arange(0.0, dur_sec, beat_period, dtype=np.float64)
+    rng = np.random.default_rng(123)
+    for b_idx in range(len(beat_times) - 1):
+        t_snare = (b_idx + 0.5) * beat_period
+        s0 = int(t_snare * sr)
+        s1 = min(len(y_halftime), s0 + int(0.04 * sr))
+        if s1 > s0:
+            t_vec = np.arange(s1 - s0, dtype=np.float32) / float(sr)
+            burst = (np.sin(2.0 * np.pi * 650.0 * t_vec) + 0.5 * rng.standard_normal(s1 - s0)).astype(np.float32)
+            env = np.exp(-t_vec / 0.012).astype(np.float32)
+            y_halftime[s0:s1] += 0.8 * burst * env
+
+    assert verify_half_time_via_snare(y_halftime, sr, beat_times, 94.0) is True
+
+    # Simulate a genuine 80 BPM slow ballad where snares land on integer beats (Beats 2 and 4: 1.0, 3.0, 5.0...)
+    y_ballad = np.zeros(int(sr * dur_sec), dtype=np.float32)
+    ballad_period = 60.0 / 80.0
+    ballad_beats = np.arange(0.0, dur_sec, ballad_period, dtype=np.float64)
+    for b_idx in range(1, len(ballad_beats), 2):
+        t_snare = b_idx * ballad_period
+        s0 = int(t_snare * sr)
+        s1 = min(len(y_ballad), s0 + int(0.04 * sr))
+        if s1 > s0:
+            t_vec = np.arange(s1 - s0, dtype=np.float32) / float(sr)
+            burst = np.sin(2.0 * np.pi * 650.0 * t_vec).astype(np.float32)
+            env = np.exp(-t_vec / 0.012).astype(np.float32)
+            y_ballad[s0:s1] += 0.8 * burst * env
+
+    assert verify_half_time_via_snare(y_ballad, sr, ballad_beats, 80.0) is False
+
+    # 2. Adaptive Triplet vs 16th-Note Quantizer (`quantize_tick_adaptive`)
+    assert quantize_tick_adaptive(158.0, allow_triplets=True) == 160   # 8th-note triplet (480/3)
+    assert quantize_tick_adaptive(322.0, allow_triplets=True) == 320   # 8th-note triplet (2*480/3)
+    assert quantize_tick_adaptive(122.0, allow_triplets=True) == 120   # Standard 16th note
+    assert quantize_tick_adaptive(158.0, allow_triplets=False) == 120  # Triplets disabled -> snaps to 16th
+
+    # 3. Local Fill-Window Tom Centroid Sorting + Kick-Suppresses-Floor-Tom Veto (`assign_pro_toms_locally`)
+    tom_by_tick = {
+        3840: (350.0, 0.40),       # High rack tom -> Tom_Y (98+110)
+        3840 + 240: (260.0, 0.40), # Mid rack tom  -> Tom_B (99+111)
+        3840 + 480: (165.0, 0.40), # Floor tom     -> Tom_G (100+112)
+        3840 + 720: (150.0, 0.35), # Floor tom on a Kick tick -> suppressed by Kick-Suppresses-Floor-Tom veto!
+    }
+    toms_out = assign_pro_toms_locally(tom_by_tick, kick_tick_set={3840 + 720})
+    assert toms_out[3840] == (PITCH_TOM_Y_GEM, PITCH_TOM_Y, "Tom_Y")
+    assert toms_out[3840 + 240] == (PITCH_TOM_B_GEM, PITCH_TOM_B, "Tom_B")
+    assert toms_out[3840 + 480] == (PITCH_TOM_G_GEM, PITCH_TOM_G, "Tom_G")
+    assert (3840 + 720) not in toms_out
+
+    # 4. 5 STRUM / RBN Playability Vetoes (`apply_expert_drum_playability_vetoes`)
+    # - Tick 1920: Crash (100) + Ride (99) co-stack -> Ride (99) vetoed
+    # - Tick 2160: Isolated Hi-Hat (98) flanked by 16th Snares at 2040 and 2280 -> converted to Snare (97)
+    # - Tick 3600: Snare (97) + Hi-Hat (98) flam 240 ticks before a Crash (100) at 3840 -> Hi-Hat stripped (Pre-Crash Flam Relief)
+    s_out, h_out, r_out, c_out, t_out, v_stats = apply_expert_drum_playability_vetoes(
+        snare_ticks=[2040, 2280, 3600],
+        hihat_ticks=[2160, 3600],
+        ride_ticks=[1920],
+        crash_ticks=[1920, 3840],
+        tom_assignments={},
+    )
+    assert 1920 not in r_out and 1920 in c_out
+    assert v_stats["crash_ride_costack_vetoed"] == 1
+    assert 2160 in s_out and 2160 not in h_out
+    assert v_stats["snare_roll_hat_converted"] == 1
+    assert 3600 in s_out and 3600 not in h_out
+    assert v_stats["pre_crash_flam_relieved"] == 1
+
+    # 5. Drum Roll Lanes (`126`/`127`) & `build_drums_2x_track`
+    roll_input = [
+        pt.NoteEvent(t=1920 + i * 120, n=PITCH_SNARE, L=60, v=100, tk=3, ch=10)
+        for i in range(8)
+    ] + [
+        pt.NoteEvent(
+            t=3840 + i * 120,
+            n=(PITCH_SNARE if i % 2 == 0 else PITCH_HIHAT),
+            L=60,
+            v=100,
+            tk=3,
+            ch=10,
+        )
+        for i in range(8)
+    ]
+    roll_lanes = generate_drum_roll_lanes(roll_input, max_tick=7680, tk=3, ch=10)
+    assert any(int(ev.n) == int(PITCH_ROLL_1LANE) and int(ev.v) == 50 for ev in roll_lanes)
+    assert any(int(ev.n) == int(PITCH_ROLL_2LANE) and int(ev.v) == 50 for ev in roll_lanes)
+
+    trk_1x = pt.EventList(
+        [pt.NoteEvent(t=1920, n=PITCH_KICK, L=60, v=100, tk=3, ch=10)],
+        duration=3840,
+    )
+    trk_2x = build_drums_2x_track(
+        trk_1x,
+        {"Kick_Ticks": [1920], "Kick_Ticks_2X": [1920, 2040, 2160, 2280]},
+        tk=9,
+        ch=10,
+    )
+    assert trk_2x is not None
+    kicks_in_2x = [int(ev.t) for ev in trk_2x if isinstance(ev, pt.NoteEvent) and int(ev.n) == int(PITCH_KICK)]
+    assert kicks_in_2x == [1920, 2040, 2160, 2280]
+
+    # 6. Tempo-Aware Hard / Medium / Easy Drum Difficulty Reduction (`reduce_drum_difficulties` at 175 BPM):
+    # - Measure 2 (ticks 3840..5760): Tom fill measure (2 toms at 4800, 5280) with Kick at 4800 -> Hard & Medium must strip Kick in fill!
+    # - Measure 1 (ticks 1920..3840) at 175 BPM:
+    #   * Medium right-hand 8th notes (1920 + 240) must be thinned to quarter notes (>= 140 BPM cap)
+    #   * Medium & Easy kicks must be capped to at most 1 kick per measure at >= 170 BPM
+    expert_evs = [
+        pt.NoteEvent(t=1920, n=PITCH_KICK, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=1920, n=PITCH_HIHAT, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=1920 + 240, n=PITCH_HIHAT, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=1920 + 480, n=PITCH_SNARE, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=1920 + 480, n=PITCH_HIHAT, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=1920 + 960, n=PITCH_KICK, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=1920 + 960, n=PITCH_HIHAT, L=60, v=100, tk=3, ch=10),
+        # Fill measure (Bar 2: 3840..5760)
+        pt.NoteEvent(t=3840 + 960, n=PITCH_KICK, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=3840 + 960, n=PITCH_TOM_Y_GEM, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=3840 + 960, n=PITCH_TOM_Y, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=3840 + 1440, n=PITCH_TOM_B_GEM, L=60, v=100, tk=3, ch=10),
+        pt.NoteEvent(t=3840 + 1440, n=PITCH_TOM_B, L=60, v=100, tk=3, ch=10),
+    ]
+    reduced_evs, diff_cnts = reduce_drum_difficulties(expert_evs, tk=3, ch=10, global_bpm=175.0)
+    hard_kicks_in_fill = [
+        ev for ev in reduced_evs if int(ev.n) == 84 and 3840 <= int(ev.t) < 5760
+    ]
+    med_8th_hats = [
+        ev for ev in reduced_evs if int(ev.n) == 74 and (int(ev.t) % 480 != 0)
+    ]
+    med_bar1_kicks = [
+        ev for ev in reduced_evs if int(ev.n) == 72 and 1920 <= int(ev.t) < 3840
+    ]
+    easy_bar1_kicks = [
+        ev for ev in reduced_evs if int(ev.n) == 60 and 1920 <= int(ev.t) < 3840
+    ]
+    assert len(hard_kicks_in_fill) == 0
+    assert len(med_8th_hats) == 0
+    assert len(med_bar1_kicks) <= 1
+    assert len(easy_bar1_kicks) <= 1
+
+
+def test_keys_and_synths_skyline_broken_chords_and_consistency(tmp_path):
+    """Verify the Playability-First Keyboard Engine (`keys_and_synths.py`):
+    1. Polyphonic CQT + Skyline-Shell 1-Hand Filter (keeps right-hand triad within 12 semitones of skyline,
+       drops left-hand bass octave C2=36, and suppresses cross-stem guitar bleed).
+    2. Phrase-Locked Linear Pitch Hashing (`map_pro_to_5lane_keys`) for repeating riff consistency.
+    3. 3-Lane Broken-Chord (Split-Sustain Arpeggio) preservation (`apply_broken_chord_and_sustain_rules`)
+       with 0 CARV same-lane overlaps.
+    """
+    from keys_and_synths import (
+        KeyEvent,
+        extract_playable_keys_cqt,
+        map_pro_to_5lane_keys,
+        apply_broken_chord_and_sustain_rules,
+        compile_key_events_to_5lane_track,
+        make_tempo_interpolators,
+    )
+    from auditor import compute_carv_scorecard
+    import librosa
+
+    sr = 22050
+    dur_sec = 8.0
+    beat_times = np.arange(0, 17, dtype=np.float64) * 0.5  # 120 BPM
+    beat_ticks = np.arange(0, 17, dtype=np.int64) * 480
+    time_to_tick_fn, tick_to_bpm_fn = make_tempo_interpolators(beat_times, beat_ticks, 120.0)
+
+    # 1. Synthesize a 3-note right-hand piano triad (C5=72, E5=76, G5=79) + loud left-hand C2=36 bass note at t=3.0s
+    y_keys = np.zeros(int(sr * dur_sec), dtype=np.float32)
+    s0 = int(3.0 * sr)
+    s1 = int(3.8 * sr)
+    t_vec = np.arange(s1 - s0, dtype=np.float32) / float(sr)
+    env = np.exp(-t_vec / 0.35).astype(np.float32)
+    for midi_p in (36, 72, 76, 79):
+        hz = float(librosa.midi_to_hz(midi_p))
+        y_keys[s0:s1] += 0.35 * np.sin(2.0 * np.pi * hz * t_vec).astype(np.float32) * env
+
+    extracted = extract_playable_keys_cqt(
+        y_keys=y_keys,
+        sr=sr,
+        time_to_tick_fn=time_to_tick_fn,
+        tick_to_bpm_fn=tick_to_bpm_fn,
+    )
+    assert len(extracted) >= 1
+    first_ev = extracted[0]
+    # Skyline is G5 (79); C5 (72), E5 (76), G5 (79) are within 12 semitones; left-hand C2 (36) must be filtered out!
+    assert all(p >= 67 for p in first_ev.raw_pitches)
+    assert len(first_ev.raw_pitches) == 3
+
+    # 2. Verify Phrase-Locked Pitch Hashing & 3-Lane Broken Chords
+    # Construct a broken chord arpeggio:
+    # - Root C4 (60) struck at tick 3840 and held acoustically until tick 5280
+    # - Upper arpeggio notes E4 (64) at 4080, G4 (67) at 4320, B4 (71) at 4560
+    # Followed by a sustained triad at 5760..6720
+    arp_events = [
+        KeyEvent(tick_start=3840, tick_end=5280, pitches=[60], raw_pitches=[60]),
+        KeyEvent(tick_start=4080, tick_end=4320, pitches=[64], raw_pitches=[64]),
+        KeyEvent(tick_start=4320, tick_end=4560, pitches=[67], raw_pitches=[67]),
+        KeyEvent(tick_start=4560, tick_end=4800, pitches=[71], raw_pitches=[71]),
+        KeyEvent(tick_start=5760, tick_end=6720, pitches=[60, 64, 67], raw_pitches=[60, 64, 67]),
+    ]
+    map_pro_to_5lane_keys(arp_events)
+    apply_broken_chord_and_sustain_rules(arp_events, tick_to_bpm_fn, allow_broken_chords=True)
+
+    root_lane = arp_events[0].lanes_5[0]
+    root_end = arp_events[0].lane_ends_5[root_lane]
+    # Root note at 3840 must sustain across the 4080 and 4320 arpeggio notes (broken chord!)
+    # and cut off 120 ticks before the 4th note at 4560 (4560 - 120 = 4440)
+    assert root_end == 4440
+    assert root_end > arp_events[1].tick_start
+    assert root_end > arp_events[2].tick_start
+
+    # Compile into a full 4-difficulty PART KEYS track and verify 0 CARV errors
+    keys_trk, hopos, f_strums, k_stats = compile_key_events_to_5lane_track(
+        arp_events, beat_ticks=beat_ticks, global_bpm=120.0, tick_to_bpm_fn=tick_to_bpm_fn, tk=4, ch=3
+    )
+    assert k_stats["broken_chords"] >= 1
+    assert k_stats["triads"] == 1
+
+    base_score = _build_valid_test_score()
+    # Replace track 4 (PART KEYS) in base_score with our compiled broken-chord keys_trk
+    kept_evs = [ev for ev in base_score if getattr(ev, "tk", 0) != 4 or getattr(ev, "mtype", None) == pt.M_TRACKNAME]
+    merged_score = pt.EventList(kept_evs + list(keys_trk), duration=int(beat_ticks[-1]))
+    card = compute_carv_scorecard(merged_score)
+    assert card["all_ok"] is True
+    assert card["total_same_lane_overlaps"] == 0
+
+
+def test_master_unification_cache_and_benchmark_discovery(tmp_path):
+    """Verify Master Unification invariants:
+    1. `.stem_analysis_cache.json` persistence in `inspect_stem_activity`.
+    2. `build_5lane_keys_track` delegation to `keys_and_synths.py`.
+    3. `discover_songs(test_songs_dir=BENCHMARK_SONGS_DIR, only_in_test_dir=True)` returns the 10 benchmark songs.
+    4. `build_phrase_markers_and_overdrive` caps merged ensemble phrases at <= 5760 ticks.
+    """
+    import soundfile as sf
+    from autocharter import BENCHMARK_SONGS_DIR, discover_songs
+    from guitar_and_bass import inspect_stem_activity, build_5lane_keys_track
+    from vocals_and_harmonies import VocalNoteTube, build_phrase_markers_and_overdrive
+
+    # 1. Verify .stem_analysis_cache.json creation and fast reload
+    stem_dir = tmp_path / "cached_stems"
+    stem_dir.mkdir()
+    sr = 11025
+    t_arr = np.linspace(0.0, 2.5, int(2.5 * sr), dtype=np.float32)
+    sf.write(str(stem_dir / "guitar.wav"), 0.15 * np.sin(2.0 * np.pi * 220.0 * t_arr), sr)
+    sf.write(str(stem_dir / "drums.wav"), 0.12 * np.sin(2.0 * np.pi * 100.0 * t_arr), sr)
+    sf.write(str(stem_dir / "piano.wav"), 0.02 * np.sin(2.0 * np.pi * 220.0 * t_arr), sr)
+
+    info1 = inspect_stem_activity(str(stem_dir))
+    cache_p = stem_dir / ".stem_analysis_cache.json"
+    assert cache_p.is_file()
+    info2 = inspect_stem_activity(str(stem_dir))
+    assert abs(info1["guitar"]["rms"] - info2["guitar"]["rms"]) < 1e-6
+    assert "env_corr" in info2["piano"]
+
+    # 2. Verify build_5lane_keys_track delegates to keys_and_synths.py
+    beat_ticks = np.arange(0, 17, dtype=np.int64) * 480
+    legacy_evs = [
+        {"tick": 1920, "raw_dur": 480, "pitches": [60, 64, 67], "attack_rms": 0.5},
+        {"tick": 2880, "raw_dur": 240, "pitches": [62], "attack_rms": 0.4},
+    ]
+    k_trk, k_hopo, k_fs, k_stats = build_5lane_keys_track(legacy_evs, beat_ticks, 120.0, tk=4, ch=3)
+    assert k_stats["triads"] == 1
+    assert k_stats["single_notes"] == 1
+
+    # 3. Verify Benchmark Songs strict discovery & B01-..B10- prefix assignment
+    if os.path.isdir(BENCHMARK_SONGS_DIR):
+        bench_songs = discover_songs(test_songs_dir=BENCHMARK_SONGS_DIR, only_in_test_dir=True)
+        assert len(bench_songs) == 10
+        assert bench_songs[0]["bench_idx"] == 1 and bench_songs[0]["bench_prefix"] == "B01- "
+        assert bench_songs[-1]["bench_idx"] == 10 and bench_songs[-1]["bench_prefix"] == "B10- "
+
+    # 3b. Verify write_song_ini emits playlist and playlist_track
+    from package_song import write_song_ini
+    ini_path, _ = write_song_ini(
+        out_dir=str(tmp_path),
+        song_length_ms=180000,
+        name="B01- Agape",
+        artist="Bear's Den",
+        album="Islands",
+        genre="Indie Folk",
+        year="2014",
+        playlist="7-Bit Rocker Benchmark",
+        playlist_track=1,
+    )
+    ini_txt = open(ini_path, "r", encoding="utf-8").read()
+    assert "name = B01- Agape" in ini_txt
+    assert "playlist = 7-Bit Rocker Benchmark" in ini_txt
+    assert "playlist_track = 1" in ini_txt
+
+    # 4. Verify <= 5760-tick ensemble phrase cap when two long phrases have a tiny gap
+    tubes = [
+        VocalNoteTube(lyric="Line", midi_pitch=60, start_sec=3.0, end_sec=6.0, start_tick=2880, end_tick=5800, phrase_id=0),
+        VocalNoteTube(lyric="Two", midi_pitch=62, start_sec=6.1, end_sec=9.2, start_tick=5830, end_tick=8800, phrase_id=1),
+    ]
+    spans = build_phrase_markers_and_overdrive(tubes, max_end_tick=12000)
+    assert len(spans) == 2
+    assert all((sp.end_tick - sp.start_tick) <= 5760 for sp in spans)
+
+
+def test_v5_2_quarter_time_acoustic_bleed_and_parallel_duet(tmp_path):
+    """
+    Verify v5.2 Physics-Based Upgrades:
+      1. Sub-68 BPM quarter-time auto-doubling in verify_half_time_via_snare.
+      2. detect_acoustic_guitar_percussion_and_bass_bleed on correlated acoustic guitar slap/thumb bleed vs. real kit drums.
+      3. detect_parallel_duet_harmonies on a synthetic 2-voice parallel-third (f0 + f0 * 2^(4/12)) vocal stem.
+    """
+    import soundfile as sf
+    import librosa
+    from tempo_and_drums import verify_half_time_via_snare
+    from guitar_and_bass import detect_acoustic_guitar_percussion_and_bass_bleed
+    from vocals_and_harmonies import VocalNoteTube, detect_parallel_duet_harmonies
+
+    # 1. Sub-68 BPM quarter-time auto-doubling
+    sr = 24050
+    y_dummy = np.zeros(sr * 4, dtype=np.float32)
+    beat_times_quarter = np.array([0.0, 1.32, 2.64, 3.96], dtype=np.float64)
+    assert verify_half_time_via_snare(y_dummy, sr, beat_times_quarter, 45.4) is True
+
+    # 2a. Correlated acoustic guitar body-slap & thumb-bass bleed
+    slap_dir = tmp_path / "acoustic_slap"
+    slap_dir.mkdir()
+    dur = 4.0
+    t_arr = np.linspace(0.0, dur, int(dur * sr), endpoint=False, dtype=np.float32)
+    # Periodic 2 Hz pulse envelope
+    env = np.exp(-12.0 * (np.mod(t_arr, 0.5))).astype(np.float32)
+    y_gtr = (0.30 * env * (np.sin(2.0 * np.pi * 110.0 * t_arr) + 0.6 * np.sin(2.0 * np.pi * 220.0 * t_arr))).astype(np.float32)
+    y_slap_drums = (0.16 * y_gtr).astype(np.float32)  # Low/mid body slap (< 5500 Hz), ~0.011 RMS
+    y_thumb_bass = (0.08 * env * np.sin(2.0 * np.pi * 110.0 * t_arr)).astype(np.float32)  # Correlated thumb bass (~0.016 RMS < 0.035)
+    sf.write(str(slap_dir / "guitar.wav"), y_gtr, sr)
+    sf.write(str(slap_dir / "drums.wav"), y_slap_drums, sr)
+    sf.write(str(slap_dir / "bass.wav"), y_thumb_bass, sr)
+
+    bleed_res = detect_acoustic_guitar_percussion_and_bass_bleed(str(slap_dir))
+    assert bleed_res["is_acoustic_slap_drums"] is True
+    assert bleed_res["is_acoustic_thumb_bass"] is True
+
+    # 2b. Real kit drums with prominent 5500-12000 Hz cymbal sizzle and high RMS
+    kit_dir = tmp_path / "real_kit"
+    kit_dir.mkdir()
+    y_kit_drums = (0.12 * env * np.sin(2.0 * np.pi * 8000.0 * t_arr) + 0.15 * env * np.sin(2.0 * np.pi * 120.0 * t_arr)).astype(np.float32)
+    sf.write(str(kit_dir / "guitar.wav"), y_gtr, sr)
+    sf.write(str(kit_dir / "drums.wav"), y_kit_drums, sr)
+    sf.write(str(kit_dir / "bass.wav"), 0.15 * np.sin(2.0 * np.pi * 65.0 * t_arr), sr)
+
+    kit_res = detect_acoustic_guitar_percussion_and_bass_bleed(str(kit_dir))
+    assert kit_res["is_acoustic_slap_drums"] is False
+    assert kit_res["is_acoustic_thumb_bass"] is False
+
+    # 3. Synthetic 2-voice parallel major-third (+4 semitones) duet
+    sr_vox = 22050
+    dur_vox = 3.0
+    t_vox = np.linspace(0.0, dur_vox, int(dur_vox * sr_vox), endpoint=False, dtype=np.float32)
+    f0 = float(librosa.midi_to_hz(60))  # C4 (MIDI 60)
+    f_harm = float(f0 * (2.0 ** (4.0 / 12.0)))  # E4 (MIDI 64, +4 semitones)
+    y_duet = (0.5 * np.sin(2.0 * np.pi * f0 * t_vox) + 0.35 * np.sin(2.0 * np.pi * f_harm * t_vox)).astype(np.float32)
+
+    lead_tubes = [
+        VocalNoteTube(
+            start_sec=0.2,
+            end_sec=0.8,
+            midi_pitch=60,
+            lyric="More",
+            phrase_id=0,
+            unpitched=False,
+            start_tick=480,
+            end_tick=960,
+        ),
+        VocalNoteTube(
+            start_sec=1.0,
+            end_sec=1.6,
+            midi_pitch=60,
+            lyric="than",
+            phrase_id=0,
+            unpitched=False,
+            start_tick=1440,
+            end_tick=1920,
+        ),
+        VocalNoteTube(
+            start_sec=1.8,
+            end_sec=2.5,
+            midi_pitch=60,
+            lyric="words",
+            phrase_id=0,
+            unpitched=False,
+            start_tick=2400,
+            end_tick=3120,
+        ),
+    ]
+    duet_harm2 = detect_parallel_duet_harmonies(y_duet, lead_tubes, sr=sr_vox, hop_length=256)
+    assert len(duet_harm2) == 3
+    assert all(h.midi_pitch == 64 for h in duet_harm2)
+    assert [h.lyric for h in duet_harm2] == ["More", "than", "words"]
+
+
+
+
+
+
+
+
 

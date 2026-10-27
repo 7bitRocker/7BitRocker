@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import shutil
 import argparse
@@ -7,6 +8,7 @@ import numpy as np
 import soundfile as sf
 import pytakt as pt
 from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_TEXT
+from vocals_and_harmonies import build_vocals_and_harmonies_tracks
 
 # ==========================================
 # DEFAULT CONSTANTS & PATHS
@@ -284,11 +286,20 @@ def build_drum_fills_events_and_beat(
     base_score: EventList,
     beat_times: np.ndarray,
     beat_ticks: np.ndarray,
+    stem_dir: str | None = None,
+    global_bpm: float = 120.0,
+    song_title: str = "Song",
+    force_instrumental: bool = False,
+    use_whisper: bool = False,
+    lyrics_path: str | None = None,
+    audio_path: str | None = None,
+    album_dir: str | None = None,
+    song_id: str = "",
 ) -> tuple[EventList, dict]:
     """
     Dynamically detect active instrument tracks (PART GUITAR, PART BASS, PART DRUMS, PART KEYS)
-    in `base_score`, add Drum Fill lanes (Pitches 120-124) if PART DRUMS is present, and append
-    EVENTS track and BEAT track on the next sequential track indices.
+    in `base_score`, add Drum Fill lanes (Pitches 120-124) if PART DRUMS is present, run Stage 5
+    Vocals & Harmonies (`PART VOCALS`, `HARM1`, `HARM2`), and append EVENTS and BEAT tracks.
     """
     end_tick = int(beat_ticks[-1])
     total_measures = end_tick // TICKS_PER_MEASURE
@@ -299,7 +310,17 @@ def build_drum_fills_events_and_beat(
         if getattr(ev, "mtype", None) == M_TRACKNAME:
             val = str(getattr(ev, "value", "")).strip()
             tk_num = int(getattr(ev, "tk", 0))
-            if val in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART KEYS", "EVENTS", "BEAT"):
+            if val in (
+                "PART GUITAR",
+                "PART BASS",
+                "PART DRUMS",
+                "PART KEYS",
+                "PART VOCALS",
+                "HARM1",
+                "HARM2",
+                "EVENTS",
+                "BEAT",
+            ):
                 track_name_by_tk[tk_num] = val
 
     inst_tks = {
@@ -309,8 +330,7 @@ def build_drum_fills_events_and_beat(
     }
     drums_tk = next((tk_num for tk_num, name in inst_tks.items() if name == "PART DRUMS"), None)
     max_inst_tk = max(inst_tks.keys()) if inst_tks else 3
-    events_tk = max_inst_tk + 1
-    beat_tk = max_inst_tk + 2
+    next_tk = max_inst_tk + 1
 
     # Build Track-0 piecewise-linear tick -> seconds mapping to strictly enforce the 2.50s gamertag rule
     tempo_events = sorted(
@@ -353,11 +373,11 @@ def build_drum_fills_events_and_beat(
     for ev in base_score.stream():
         tk_num = int(getattr(ev, "tk", 0))
         t_name = track_name_by_tk.get(tk_num, "")
-        if t_name in ("EVENTS", "BEAT") or tk_num > max_inst_tk:
+        if t_name in ("PART VOCALS", "HARM1", "HARM2", "EVENTS", "BEAT") or tk_num > max_inst_tk:
             continue
         if (
             getattr(ev, "mtype", None) == M_TRACKNAME
-            and str(getattr(ev, "value", "")).strip() in ("EVENTS", "BEAT")
+            and str(getattr(ev, "value", "")).strip() in ("PART VOCALS", "HARM1", "HARM2", "EVENTS", "BEAT")
         ):
             continue
         if isinstance(ev, NoteEvent) and 120 <= int(ev.n) <= 124:
@@ -421,8 +441,8 @@ def build_drum_fills_events_and_beat(
             else:
                 fill_end = fill_start + TICKS_PER_MEASURE
 
-            guard_start = fill_start - 240
-            guard_end = fill_end + 240
+            guard_start = fill_start - TICKS_PER_BEAT
+            guard_end = fill_end + TICKS_PER_BEAT
 
             touches_od = any(
                 not (od_end <= guard_start or od_start >= guard_end)
@@ -443,6 +463,49 @@ def build_drum_fills_events_and_beat(
                         )
                     )
 
+    active_tracks = set(inst_tks.values())
+    out_score = EventList(cleaned_events + drum_fill_events, duration=end_tick)
+
+    # 2b. Stage 5: PART VOCALS, HARM1, and HARM2
+    if stem_dir and os.path.isdir(stem_dir):
+        vocal_tracks, vocal_summary = build_vocals_and_harmonies_tracks(
+            stem_dir=stem_dir,
+            beat_times=beat_times,
+            beat_ticks=beat_ticks,
+            global_bpm=global_bpm,
+            song_title=song_title,
+            start_track_num=next_tk,
+            force_instrumental=force_instrumental,
+            use_whisper=use_whisper,
+            lyrics_path=lyrics_path,
+            audio_path=audio_path,
+            album_dir=album_dir,
+            song_id=song_id,
+        )
+    else:
+        vocal_tracks, vocal_summary = [], {
+            "active": False,
+            "reason": "No stem_dir provided",
+            "lyric_source": "None",
+            "part_vocals_notes": 0,
+            "harm1_notes": 0,
+            "harm2_notes": 0,
+            "phrases": 0,
+            "overdrive_phrases": 0,
+            "talkie_notes": 0,
+            "melisma_notes": 0,
+            "lead_tubes": [],
+            "phrase_spans": [],
+            "section_markers": [],
+        }
+
+    for v_trk in vocal_tracks:
+        out_score = out_score & v_trk
+        next_tk += 1
+
+    events_tk = next_tk
+    beat_tk = next_tk + 1
+
     # 3. EVENTS Track (tk=events_tk, ch=1)
     if playable_notes:
         first_note_tick = min(int(ev.t) for ev in playable_notes)
@@ -453,6 +516,12 @@ def build_drum_fills_events_and_beat(
         last_note_start_tick = end_tick - 2 * TICKS_PER_MEASURE
         last_note_end_tick = end_tick - TICKS_PER_MEASURE
 
+    if vocal_summary["active"] and vocal_summary["phrase_spans"]:
+        first_vox_tick = min(int(sp.start_tick) for sp in vocal_summary["phrase_spans"])
+        last_vox_end_tick = max(int(sp.end_tick) for sp in vocal_summary["phrase_spans"])
+        first_note_tick = min(first_note_tick, first_vox_tick)
+        last_note_end_tick = max(last_note_end_tick, last_vox_end_tick)
+
     min_tick_250s = int(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))
     first_measure_tick = (first_note_tick // TICKS_PER_MEASURE) * TICKS_PER_MEASURE
     while first_measure_tick < min_tick_250s:
@@ -462,36 +531,80 @@ def build_drum_fills_events_and_beat(
         first_measure_tick + TICKS_PER_MEASURE,
         ((last_note_start_tick // TICKS_PER_MEASURE) - 1) * TICKS_PER_MEASURE,
     )
-    music_end_tick = min(end_tick - 120, max(crowd_noclap_tick + 120, last_note_end_tick))
+    music_end_tick = min(end_tick - 60, max(crowd_noclap_tick + 120, last_note_end_tick))
 
-    events_list = [
+    events_track = [
         MetaEvent(0, M_TRACKNAME, "EVENTS", tk=events_tk, ch=EVENTS_CHANNEL),
         MetaEvent(first_measure_tick, M_TEXT, "[music_start]", tk=events_tk, ch=EVENTS_CHANNEL),
         MetaEvent(first_measure_tick, M_TEXT, "[crowd_normal]", tk=events_tk, ch=EVENTS_CHANNEL),
     ]
 
+    if vocal_summary["active"]:
+        active_tracks.add("PART VOCALS")
+        if vocal_summary["harm2_notes"] > 0:
+            active_tracks.add("HARM1")
+            active_tracks.add("HARM2")
+
+        # Mirror clean display lyrics into EVENTS track for Clone Hero compatibility
+        for sp in vocal_summary["phrase_spans"]:
+            events_track.append(MetaEvent(int(sp.start_tick), M_TEXT, "[phrase_start]", tk=events_tk))
+            events_track.append(MetaEvent(int(sp.end_tick), M_TEXT, "[phrase_end]", tk=events_tk))
+
+        for tube in vocal_summary["lead_tubes"]:
+            if tube.lyric == "+":
+                continue
+            clean_ch_lyric = tube.lyric.rstrip("#^$").replace("=", "-")
+            if clean_ch_lyric:
+                events_track.append(
+                    MetaEvent(int(tube.start_tick), M_TEXT, f"[lyric {clean_ch_lyric}]", tk=events_tk)
+                )
+
     first_prc_m = first_measure_tick // TICKS_PER_MEASURE
     last_prc_m = max(first_prc_m + len(PRACTICE_SECTIONS), (music_end_tick // TICKS_PER_MEASURE) - 2)
-    prc_measures = np.linspace(first_prc_m, last_prc_m, len(PRACTICE_SECTIONS), dtype=int)
     seen_prc_m = set()
-    for sec_name, m_idx in zip(PRACTICE_SECTIONS, prc_measures):
-        m_int = int(m_idx)
-        while m_int in seen_prc_m:
-            m_int += 1
-        seen_prc_m.add(m_int)
-        sec_tick = min(end_tick - TICKS_PER_MEASURE, m_int * TICKS_PER_MEASURE)
-        events_list.append(
-            MetaEvent(sec_tick, M_TEXT, sec_name, tk=events_tk, ch=EVENTS_CHANNEL)
-        )
+    lyric_sec_markers = vocal_summary.get("section_markers") or []
 
-    events_list.extend(
+    if lyric_sec_markers:
+        tag_counts: dict[str, int] = {}
+        prc_count = 0
+        for sec_time_s, raw_tag in lyric_sec_markers:
+            raw_tick = float(np.interp(sec_time_s, beat_times, beat_ticks))
+            m_int = max(first_prc_m, int(round(raw_tick / float(TICKS_PER_MEASURE))))
+            while m_int in seen_prc_m:
+                m_int += 1
+            seen_prc_m.add(m_int)
+            sec_tick = min(end_tick - TICKS_PER_MEASURE, m_int * TICKS_PER_MEASURE)
+            base_tag = raw_tag.strip("[]")
+            tag_counts[base_tag] = tag_counts.get(base_tag, 0) + 1
+            if tag_counts[base_tag] > 1 and not base_tag[-1].isdigit():
+                final_sec_name = f"[{base_tag}_{tag_counts[base_tag]}]"
+            else:
+                final_sec_name = f"[{base_tag}]"
+            events_track.append(
+                MetaEvent(sec_tick, M_TEXT, final_sec_name, tk=events_tk, ch=EVENTS_CHANNEL)
+            )
+            prc_count += 1
+    else:
+        prc_measures = np.linspace(first_prc_m, last_prc_m, len(PRACTICE_SECTIONS), dtype=int)
+        for sec_name, m_idx in zip(PRACTICE_SECTIONS, prc_measures):
+            m_int = int(m_idx)
+            while m_int in seen_prc_m:
+                m_int += 1
+            seen_prc_m.add(m_int)
+            sec_tick = min(end_tick - TICKS_PER_MEASURE, m_int * TICKS_PER_MEASURE)
+            events_track.append(
+                MetaEvent(sec_tick, M_TEXT, sec_name, tk=events_tk, ch=EVENTS_CHANNEL)
+            )
+        prc_count = len(PRACTICE_SECTIONS)
+
+    events_track.extend(
         [
             MetaEvent(crowd_noclap_tick, M_TEXT, "[crowd_noclap]", tk=events_tk, ch=EVENTS_CHANNEL),
             MetaEvent(music_end_tick, M_TEXT, "[music_end]", tk=events_tk, ch=EVENTS_CHANNEL),
             MetaEvent(end_tick, M_TEXT, "[end]", tk=events_tk, ch=EVENTS_CHANNEL),
         ]
     )
-    events_list.sort(key=lambda e: int(e.t))
+    events_track.sort(key=lambda e: int(e.t))
 
     # 4. BEAT Track (tk=beat_tk, ch=1)
     beat_list = [MetaEvent(0, M_TRACKNAME, "BEAT", tk=beat_tk, ch=BEAT_CHANNEL)]
@@ -512,22 +625,23 @@ def build_drum_fills_events_and_beat(
         )
         beat_note_count += 1
 
-    all_events = cleaned_events + drum_fill_events + events_list + beat_list
-    all_events.sort(key=lambda e: (int(e.t), getattr(e, "tk", 0)))
-    final_score = EventList(all_events, duration=end_tick)
+    out_score = out_score & EventList(events_track, duration=end_tick) & EventList(beat_list, duration=end_tick)
+    final_evs = list(out_score)
+    final_evs.sort(key=lambda e: (int(e.t), getattr(e, "tk", 0)))
+    final_score = EventList(final_evs, duration=end_tick)
 
-    active_names = set(inst_tks.values())
     summary = {
         "drum_fills": drum_fill_count,
         "drum_fill_notes": len(drum_fill_events),
-        "events_count": len(events_list) - 1,
-        "practice_sections": len(PRACTICE_SECTIONS),
+        "events_count": len(events_track) - 1,
+        "practice_sections": prc_count,
         "beat_markers": beat_note_count,
         "end_tick": end_tick,
         "events_tk": events_tk,
         "beat_tk": beat_tk,
         "total_tracks": beat_tk + 1,
-        "active_tracks": active_names,
+        "active_tracks": active_tracks,
+        "vocal_summary": vocal_summary,
     }
     return final_score, summary
 
@@ -579,12 +693,14 @@ def convert_stems_to_ogg(
 
     import glob
     parent_dir = os.path.dirname(os.path.abspath(out_dir))
-    base_prefix = os.path.basename(os.path.abspath(out_dir)).split(" [")[0].lower()
+    raw_base_prefix = os.path.basename(os.path.abspath(out_dir)).split(" [")[0].lower()
+    base_prefix = re.sub(r"^b\d{1,2}-\s*", "", raw_base_prefix).strip()
     drums_wav_mtime = os.path.getmtime(os.path.join(stem_dir, "drums.wav"))
     existing_dir = None
     for d in glob.glob(os.path.join(parent_dir, "*")):
         if os.path.isdir(d) and os.path.abspath(d) != os.path.abspath(out_dir):
-            d_base = os.path.basename(d).lower()
+            d_base_raw = os.path.basename(d).lower()
+            d_base = re.sub(r"^b\d{1,2}-\s*", "", d_base_raw).strip()
             match_id = bool(song_id) and (song_id.lower() in d_base or d_base.startswith(song_id.lower()))
             match_prefix = bool(base_prefix) and d_base.startswith(base_prefix)
             d_drums_ogg = os.path.join(d, "drums.ogg")
@@ -655,6 +771,8 @@ def write_song_ini(
     bpm: float = 120.0,
     gem_counts: dict | None = None,
     album_track: int | str | None = None,
+    playlist: str = "",
+    playlist_track: int | str | None = None,
 ):
     """Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks."""
     if active_tracks is None:
@@ -663,6 +781,8 @@ def write_song_ini(
     diff_b = 2 if "PART BASS" in active_tracks else -1
     diff_d = 3 if "PART DRUMS" in active_tracks else -1
     diff_k = 3 if "PART KEYS" in active_tracks else -1
+    diff_v = 3 if "PART VOCALS" in active_tracks else -1
+    diff_vh = 3 if "HARM2" in active_tracks else -1
 
     full_name = name
     charter = "AutoCharter"
@@ -689,6 +809,17 @@ def write_song_ini(
         except Exception:
             pass
 
+    playlist_lines = ""
+    if playlist and str(playlist).strip():
+        playlist_lines += f"playlist = {str(playlist).strip()}\n"
+    if playlist_track is not None and str(playlist_track).strip() != "":
+        try:
+            pl_trk_int = int(str(playlist_track).strip())
+            if pl_trk_int > 0:
+                playlist_lines += f"playlist_track = {pl_trk_int}\n"
+        except Exception:
+            pass
+
     ini_path = os.path.join(out_dir, "song.ini")
     ini_content = f"""[song]
 name = {full_name}
@@ -696,7 +827,7 @@ artist = {artist}
 album = {album}
 genre = {genre}
 year = {year}
-{album_track_line}charter = {charter}
+{album_track_line}{playlist_lines}charter = {charter}
 song_length = {song_length_ms}
 preview_start_time = 45000
 pro_drums = True
@@ -705,6 +836,8 @@ diff_bass = {diff_b}
 diff_drums = {diff_d}
 diff_drums_real = {diff_d}
 diff_keys = {diff_k}
+diff_vocals = {diff_v}
+diff_vocals_harm = {diff_vh}
 diff_band = 3
 loading_phrase = {loading_phrase}
 """
@@ -729,6 +862,7 @@ def parse_args():
     parser.add_argument("--album-track", default="", help="Album track number for song.ini")
     parser.add_argument("--audio-path", default="", help="Source audio file path for ID3 tags / cover art")
     parser.add_argument("--album-dir", default="", help="Source album directory for folder cover art")
+    parser.add_argument("--lyrics", default="", help="Explicit path to synced .lrc or plain .txt lyrics file")
     parser.add_argument(
         "--no-vocals",
         "--instrumental",
@@ -736,11 +870,18 @@ def parse_args():
         action="store_true",
         help="Omit vocals.ogg from the packaged output folder",
     )
+    parser.add_argument(
+        "--whisper",
+        action="store_true",
+        help="Enable Whisper transcription fallback when no .lrc/.txt/ID3 lyrics exist",
+    )
     parser.add_argument("--timestamp", default="", help="Build timestamp")
     parser.add_argument("--tag", default="", help="Build tag")
     parser.add_argument("--bpm", default=120.0, type=float, help="Global BPM")
     parser.add_argument("--gem-counts", default="", help="JSON string of gem counts")
     parser.add_argument("--song-id", default="", help="Original Song ID for ogg reuse")
+    parser.add_argument("--playlist", default="", help="Playlist name for song.ini (e.g. '7-Bit Rocker Benchmark')")
+    parser.add_argument("--playlist-track", default="", help="Playlist track order number for song.ini")
     return parser.parse_args()
 
 
@@ -755,16 +896,40 @@ def main():
     beat_ticks = grid_data["beat_ticks"]
     base_score = pt.readsmf(args.midi_in)
 
-    print("2. Adding Drum Fills (120-124), EVENTS track, and BEAT track...", flush=True)
-    final_score, midi_summary = build_drum_fills_events_and_beat(base_score, beat_times, beat_ticks)
+    print("2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...", flush=True)
+    final_score, midi_summary = build_drum_fills_events_and_beat(
+        base_score,
+        beat_times,
+        beat_ticks,
+        stem_dir=args.stem_dir,
+        global_bpm=args.bpm,
+        song_title=args.name,
+        force_instrumental=args.no_vocals,
+        use_whisper=args.whisper,
+        lyrics_path=args.lyrics or None,
+        audio_path=args.audio_path or None,
+        album_dir=args.album_dir or None,
+        song_id=args.song_id,
+    )
 
     if os.path.abspath(args.midi_in) != os.path.abspath(output_notes_mid):
         final_score.writesmf(args.midi_in)
     final_score.writesmf(output_notes_mid)
+    vox_sum = midi_summary.get("vocal_summary", {})
+    if vox_sum.get("active"):
+        vox_line = (
+            f"   - Stage 5 Vocals/Harmonies : PART VOCALS={vox_sum['part_vocals_notes']} notes "
+            f"({vox_sum['phrases']} phrases, {vox_sum['overdrive_phrases']} OD, "
+            f"HARM1={vox_sum['harm1_notes']}, HARM2={vox_sum['harm2_notes']}, "
+            f"Source={vox_sum.get('lyric_source', 'Auto')})\n"
+        )
+    else:
+        vox_line = f"   - Stage 5 Vocals/Harmonies : Skipped ({vox_sum.get('reason', 'Inactive')})\n"
     print(
         f"   Saved {midi_summary['total_tracks']}-track Format-1 SMF to '{output_notes_mid}'\n"
         f"   - Active Instruments       : {', '.join(sorted(midi_summary['active_tracks']))}\n"
         f"   - Drum Fill Lanes (120-124): {midi_summary['drum_fills']} fills ({midi_summary['drum_fill_notes']} NoteEvents)\n"
+        f"{vox_line}"
         f"   - EVENTS Track (tk={midi_summary['events_tk']})      : {midi_summary['events_count']} text events ({midi_summary['practice_sections']} practice sections)\n"
         f"   - BEAT Track (tk={midi_summary['beat_tk']})        : {midi_summary['beat_markers']} beat markers (Pitch 12/13)",
         flush=True,
@@ -810,6 +975,8 @@ def main():
         bpm=args.bpm,
         gem_counts=gem_counts,
         album_track=args.album_track,
+        playlist=args.playlist,
+        playlist_track=args.playlist_track,
     )
     print(f"4. Generated '{ini_path}' (song_length = {song_length_ms} ms, diff_keys = {diff_k})...", flush=True)
 

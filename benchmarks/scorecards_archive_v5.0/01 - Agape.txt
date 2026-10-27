@@ -25,15 +25,38 @@ PART BASS (tk=2, ch=2):
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\agape_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
-  - Expert (96-100): 947 gems (Kick=135 [-0 fatigue], Snare=451, Hi-Hat=270, Crash=63, Pro Toms=28 [Y=9, B=10, G=9])
-  - Hard   (84-88) : 817 gems (482 onsets, 36 kicks)
-  - Medium (72-76) : 679 gems (404 onsets, 15 kicks)
-  - Easy   (60-62) : 315 gems (315 onsets, 4 kicks, 0 chords)
+  - Expert (96-100): 1016 gems (Kick(96)=135 [-0 fatigue], Snare(97)=434 [-15 ghost], HiHat_Y(98)=237, Ride_B(99)=122, Crash_G(100)=71, Pro Toms=17 [Tom_Y(110)=6, Tom_B(111)=5, Tom_G(112)=6])
+  - Hard   (84-88) : 868 gems (553 onsets, 47 kicks)
+  - Medium (72-76) : 681 gems (435 onsets, 22 kicks)
+  - Easy   (60-62) : 319 gems (319 onsets, 2 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\Bear's Den - Agape [20261025_0906_7BR_v4.8]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\Bear's Den - Agape [20261026_1518_v5.1_vocals]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\Bear's Den - Agape [20261025_0906_7BR_v4.8]\notes.mid...
+1. Loading beat grid ('C:\AutoCharter\agape_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\Bear's Den - Agape [20261026_1518_v5.1_vocals]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\Bear's Den - Agape [20261026_1518_v5.1_vocals]\notes.mid'
+   - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 32 fills (160 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=320 notes (30 phrases, 7 OD, HARM1=0, HARM2=0, Source=Tier 1 (.lrc: 01 - Agape.lrc))
+   - EVENTS Track (tk=5)      : 381 text events (8 practice sections)
+   - BEAT Track (tk=6)        : 645 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\Bear's Den - Agape'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\Bear's Den - Agape [20261026_1518_v5.1_vocals]\album.png'
+4. Generated 'C:\AutoCharter\Output\Bear's Den - Agape [20261026_1518_v5.1_vocals]\song.ini' (song_length = 257567 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\Bear's Den - Agape [20261026_1518_v5.1_vocals] ===
+  - album.png       :    603,941 bytes (589.79 KB)
+  - bass.ogg        :  3,985,215 bytes (3.80 MB)
+  - drums.ogg       :  5,204,720 bytes (4.96 MB)
+  - guitar.ogg      :  6,022,915 bytes (5.74 MB)
+  - notes.mid       :     67,575 bytes (65.99 KB)
+  - song.ini        :        519 bytes (0.51 KB)
+  - song.ogg        :  4,582,535 bytes (4.37 MB)
+  - vocals.ogg      :  4,967,385 bytes (4.74 MB)
+
+Auditing C:\AutoCharter\Output\Bear's Den - Agape [20261026_1518_v5.1_vocals]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -54,19 +77,24 @@ Auditing C:\AutoCharter\Output\Bear's Den - Agape [20261025_0906_7BR_v4.8]\notes
    PART BASS     | Hard   |    622 |    622 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Medium |    498 |    498 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Easy   |    275 |    275 |      0 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Expert |    544 |    947 |    341 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Hard   |    482 |    817 |    335 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Medium |    404 |    679 |    275 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Easy   |    315 |    315 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    636 |   1016 |    331 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    553 |    868 |    315 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    435 |    681 |    246 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    319 |    319 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    320 |           30 |       7 |          12 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  92.47% (0.925)        | 2.00x (6.0 / 3.0 NPS)             
    PART BASS     | 0.000 ms / 0.000 ms               |  94.85% (0.948)        | 1.50x (6.0 / 4.0 NPS)             
-   PART DRUMS    | 0.000 ms / 0.000 ms               |  99.82% (0.998)        | 2.00x (6.0 / 3.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  98.74% (0.987)        | 2.33x (7.0 / 3.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.66% (0.937)        | 2.00x (6.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.66% (0.937)        | 2.33x (7.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
 transition_familiarity: 0.9366

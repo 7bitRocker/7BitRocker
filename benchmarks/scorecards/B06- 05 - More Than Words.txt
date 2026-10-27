@@ -1,0 +1,77 @@
+[PreAnalysis] gtr(rms=0.0504, crest=5.50, duty=0.27, pluck=0.36) | bass(rms=0.0017, crest=2.98) | piano(rms=0.0003) | other(rms=0.0007) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.06, bass_gtr_gap=-98%)
+Loading beat grid from 'C:\AutoCharter\05 - More Than Words_beat_grid.npz'...
+Loaded 513 beat anchors | Global BPM: 92.49 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00033)
+Auto-skipped percussive guitar-slap bleed in drums.wav: PART DRUMS (drums_rms=0.0101 = 20.1% of guitar_rms=0.0504, hat_ratio=0.074, env_corr=0.36, onset_coin=79%)
+Auto-skipped acoustic thumb-bass bleed (reclaimed 0.35x into PART GUITAR): PART BASS (bass_rms=0.0017 = 3.4% of guitar_rms=0.0504, env_corr=0.00, onset_coin=76%)
+Building Track 0 dynamic conductor score for '05 - More Than Words' (Tracks: PART GUITAR)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (05 - More Than Words | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem + Reclaimed Acoustic Thumb-Bass, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=4.92, active_bars=95%, calibrated_delta=0.078 -> 640 onsets (2.02 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 756 gems (673 onsets: 590 single, 83 chords, 14 collapsed) | Sustains: 111 (144 gems) | HOPOs (101): 85 | Force Strums (102): 0
+  - Hard   (84-88) : 517 gems (457 onsets, 60 chords, 78 sustains, 16 HOPOs)
+  - Medium (72-76) : 399 gems (366 onsets, 33 chords, 20 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 238 gems (238 onsets, 0 chords, 25 sustains)
+  - Markers        : Overdrive (116): 7
+
+Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=284 notes (35 phrases, 7 OD, HARM1=284, HARM2=127, Source=Tier 1 (.lrc: 05 - More Than Words.lrc))
+   - EVENTS Track (tk=5)      : 343 text events (8 practice sections)
+   - BEAT Track (tk=6)        : 512 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\album.png'
+4. Generated 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\song.ini' (song_length = 334158 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench] ===
+  - album.png       :    482,581 bytes (471.27 KB)
+  - bass.ogg        :  4,656,123 bytes (4.44 MB)
+  - drums.ogg       :  5,714,997 bytes (5.45 MB)
+  - guitar.ogg      :  6,102,321 bytes (5.82 MB)
+  - notes.mid       :     38,453 bytes (37.55 KB)
+  - song.ini        :        599 bytes (0.58 KB)
+  - song.ogg        :  4,392,227 bytes (4.19 MB)
+  - vocals.ogg      :  6,145,642 bytes (5.86 MB)
+
+Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=87.20 BPM, max=101.11 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.75s (tick 2160) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 245760, last BEAT=tick 245280 (512 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    673 |    756 |     83 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    457 |    517 |     60 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    366 |    399 |     33 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    238 |    238 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    284 |           35 |       7 |          24 |            7 |      0 | PASS  
+   HARM1         |    284 |           35 |       7 |          24 |            7 |      0 | PASS  
+   HARM2         |    127 |           35 |       0 |           9 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  94.20% (0.942)        | 3.00x (6.0 / 2.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  94.20% (0.942)        | 3.00x (6.0 / 2.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9420

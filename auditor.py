@@ -97,6 +97,56 @@ def _discover_tracks(score: pt.EventList) -> dict[int, str]:
     return track_map
 
 
+def _find_track_idx(score: pt.EventList, trk_name: str) -> int:
+    """Return the track index `tk` matching `trk_name`, or -1 if not present."""
+    for ev in score.stream():
+        if getattr(ev, "mtype", None) == pt.M_TRACKNAME:
+            if str(getattr(ev, "value", "")).strip() == trk_name:
+                return int(getattr(ev, "tk", -1))
+    return -1
+
+
+def audit_vocal_tracks(score: pt.EventList) -> list[str]:
+    """Verifies RB3 / YARG Magma compliance on PART VOCALS, HARM1, and HARM2."""
+    errors = []
+    for trk_name in ("PART VOCALS", "HARM1", "HARM2"):
+        trk_evs = [ev for ev in score.stream() if getattr(ev, "tk", -1) == _find_track_idx(score, trk_name)]
+        if not trk_evs:
+            continue
+
+        notes = [
+            ev for ev in trk_evs
+            if isinstance(ev, pt.NoteEvent) and 36 <= int(ev.n) <= 84
+        ]
+        phrases = sorted(
+            [ev for ev in trk_evs if isinstance(ev, pt.NoteEvent) and int(ev.n) == 105],
+            key=lambda e: int(e.t),
+        )
+        lyric_ticks = {
+            int(ev.t) for ev in trk_evs
+            if isinstance(ev, pt.MetaEvent) and getattr(ev, "mtype", None) == pt.M_LYRIC
+        }
+
+        # 1. Every vocal note (36-83) must have a matching M_LYRIC at the exact same tick
+        for n in notes:
+            if int(n.n) == 84:
+                errors.append(f"{trk_name}: Pitch 84 (C5) detected at tick {int(n.t)} (clamp to 36-83)")
+            if int(n.t) not in lyric_ticks:
+                errors.append(f"{trk_name}: Vocal note at tick {int(n.t)} missing M_LYRIC MetaEvent")
+            # 2. Every vocal note must be covered by a MIDI 105 Phrase Marker
+            if not any(int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L)) for p in phrases):
+                errors.append(f"{trk_name}: Orphan vocal note at tick {int(n.t)} outside MIDI 105 phrase")
+
+        # 3. Phrase markers must not overlap and must be >= 480 ticks
+        for i, p in enumerate(phrases):
+            if int(p.L) < 480:
+                errors.append(f"{trk_name}: MIDI 105 phrase at tick {int(p.t)} shorter than 480 ticks")
+            if i + 1 < len(phrases) and (int(p.t) + int(p.L)) > int(phrases[i + 1].t):
+                errors.append(f"{trk_name}: Overlapping MIDI 105 phrases at tick {int(p.t)}")
+
+    return errors
+
+
 def _compute_instrument_cge_metrics(
     expert_onsets: dict[int, list[int]],
     ticks_to_sec,
@@ -120,19 +170,23 @@ def _compute_instrument_cge_metrics(
 
     ticks_arr = np.asarray(sorted_ticks, dtype=np.float64)
     nearest_16th = np.round(ticks_arr / float(GRID_16TH)) * float(GRID_16TH)
+    nearest_24th = np.round(ticks_arr / 80.0) * 80.0
     nearest_8th = np.round(ticks_arr / float(GRID_8TH)) * float(GRID_8TH)
 
     sec_actual = ticks_to_sec(ticks_arr)
     sec_16th = ticks_to_sec(nearest_16th)
+    sec_24th = ticks_to_sec(nearest_24th)
     sec_8th = ticks_to_sec(nearest_8th)
 
     err_16th_ms = np.abs(sec_actual - sec_16th) * 1000.0
+    err_24th_ms = np.abs(sec_actual - sec_24th) * 1000.0
+    err_multigrid_ms = np.minimum(err_16th_ms, err_24th_ms)
     err_8th_ms = np.abs(sec_actual - sec_8th) * 1000.0
 
-    grid_phase_offset_ms = float(np.mean(err_16th_ms))
-    grid_phase_p95_ms = float(np.percentile(err_16th_ms, 95))
-    timing_error_p99_ms = float(np.percentile(err_16th_ms, 99))
-    timing_clean_rate = float(np.mean(err_16th_ms <= 5.0))
+    grid_phase_offset_ms = float(np.mean(err_multigrid_ms))
+    grid_phase_p95_ms = float(np.percentile(err_multigrid_ms, 95))
+    timing_error_p99_ms = float(np.percentile(err_multigrid_ms, 99))
+    timing_clean_rate = float(np.mean(err_multigrid_ms <= 5.0))
     grid_8th_offset_ms = float(np.mean(err_8th_ms))
 
     # Transition familiarity: % of step/repeat/wrap or well-spaced fret transitions vs. rapid large jumps
@@ -494,6 +548,39 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
             )
 
     cge_metrics = get_chart_gen_eval_metrics(score)
+    vocal_errors = audit_vocal_tracks(score)
+
+    vocal_rows = []
+    for v_name in ("PART VOCALS", "HARM1", "HARM2"):
+        v_tk = _find_track_idx(score, v_name)
+        if v_tk < 0:
+            continue
+        v_evs = [ev for ev in score.stream() if getattr(ev, "tk", -1) == v_tk]
+        v_notes = [ev for ev in v_evs if isinstance(ev, pt.NoteEvent) and 36 <= int(ev.n) <= 84]
+        if not v_notes:
+            continue
+        v_phrases = [ev for ev in v_evs if isinstance(ev, pt.NoteEvent) and int(ev.n) == 105]
+        v_od = [ev for ev in v_evs if isinstance(ev, pt.NoteEvent) and int(ev.n) == 116]
+        v_lyrics = {}
+        for ev in v_evs:
+            if isinstance(ev, pt.MetaEvent) and getattr(ev, "mtype", None) == pt.M_LYRIC:
+                val = ev.value.decode("utf-8", "ignore") if isinstance(ev.value, bytes) else str(ev.value)
+                v_lyrics[int(ev.t)] = val
+        melisma_cnt = sum(1 for n in v_notes if v_lyrics.get(int(n.t)) == "+")
+        talkie_cnt = sum(1 for n in v_notes if v_lyrics.get(int(n.t), "").endswith(("#", "^")))
+        trk_errs = [e for e in vocal_errors if e.startswith(f"{v_name}:")]
+        vocal_rows.append(
+            {
+                "track": v_name,
+                "notes": len(v_notes),
+                "phrases": len(v_phrases),
+                "od": len(v_od),
+                "melismas": melisma_cnt,
+                "talkies": talkie_cnt,
+                "errors": len(trk_errs),
+                "ok": len(trk_errs) == 0,
+            }
+        )
 
     all_ok = (
         bpm_ok
@@ -506,6 +593,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         and (forbidden_5lane_pitches == 0)
         and (range_shift_events == 0)
         and (drum_fill_od_overlaps == 0)
+        and (len(vocal_errors) == 0)
     )
 
     return {
@@ -530,6 +618,8 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         "forbidden_5lane_pitches": forbidden_5lane_pitches,
         "range_shift_events": range_shift_events,
         "drum_fill_od_overlaps": drum_fill_od_overlaps,
+        "vocal_rows": vocal_rows,
+        "vocal_errors": vocal_errors,
         "cge_metrics": cge_metrics,
     }
 
@@ -590,6 +680,20 @@ def audit_chart(midi_path: str) -> bool:
             f"{row['drum_fill_od_overlaps']:>12} | {st:<6}"
         )
 
+    if report.get("vocal_rows"):
+        print("\n2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):")
+        print(
+            f"   {'Track':<13} | {'Notes':>6} | {'Phrases(105)':>12} | {'OD(116)':>7} | "
+            f"{'Melismas(+)':>11} | {'Talkies(#/^)':>12} | {'Errors':>6} | {'Status':<6}"
+        )
+        print("   " + "-" * 92)
+        for vrow in report["vocal_rows"]:
+            vst = "PASS" if vrow["ok"] else "FAIL"
+            print(
+                f"   {vrow['track']:<13} | {vrow['notes']:>6} | {vrow['phrases']:>12} | {vrow['od']:>7} | "
+                f"{vrow['melismas']:>11} | {vrow['talkies']:>12} | {vrow['errors']:>6} | {vst:<6}"
+            )
+
     # 3. ChartGenEval Playability Metrics Table
     print("\n3. ChartGenEval Playability Metrics (Expert):")
     print(
@@ -608,6 +712,9 @@ def audit_chart(midi_path: str) -> bool:
     agg_spike = f"{cge['density_spike_ratio']:.2f}x ({cge['peak_nps']:.1f} / {cge['median_active_nps']:.1f} NPS)"
     print("   " + "-" * 92)
     print(f"   {'AGGREGATE':<13} | {agg_phase:<33} | {agg_fam:<22} | {agg_spike:<34}")
+    if report.get("vocal_errors"):
+        for v_err in report["vocal_errors"]:
+            print(f"ERROR (Vocals): {v_err}")
     print("=" * 98)
 
     if report["all_ok"]:

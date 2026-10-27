@@ -1,0 +1,311 @@
+"""
+LRCLIB Synced (.lrc) & Plain (.txt) Lyric Fetcher for AutoCharter Stage 5
+-------------------------------------------------------------------------
+Queries https://lrclib.net/api/search for synced LRC timestamps (Tier 1) or
+plain lyrics (Tier 2) and saves sidecar lyric files alongside the song audio
+in `Test Songs/` and inside `stems_demucs/htdemucs_6s/<song_id>/`.
+"""
+
+import os
+import re
+import json
+import argparse
+import time
+import urllib.parse
+import urllib.request
+from typing import Optional, Dict, Any
+
+from autocharter import (
+    ROOT_DIR,
+    TEST_SONGS_DIR,
+    BENCHMARK_SONGS_DIR,
+    DEMUCS_6S_DIR,
+    KNOWN_METADATA,
+    discover_songs,
+    match_songs_query,
+)
+from package_song import extract_audio_metadata
+from vocals_and_harmonies import discover_lyrics_file_or_tags
+
+LRCLIB_GET_URL = "https://lrclib.net/api/get"
+LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AutoCharter/5.1"
+
+INSTRUMENTAL_BENCHMARK_SKIP = (
+    "05 - fresh snow",
+    "01 - great fairy fountain",
+    "korokrocklegendofzelda",
+    "urbosasfury",
+    "goron strength",
+)
+
+
+def _strip_parenthetical_suffixes(title: str) -> str:
+    """Strip '(Single Edit)', '(Single Version)', '(From ...)', '[Cover]', etc. for fallback LRCLIB queries."""
+    if not title:
+        return ""
+    cleaned = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", title).strip()
+    cleaned = re.sub(r"^\d{1,3}\s*[-._)\s]+\s*", "", cleaned).strip()
+    return cleaned or title.strip()
+
+
+def _http_get_json(url: str, retries: int = 3) -> Any:
+    """Perform GET request with retry backoff for transient 503/429 responses."""
+    for attempt in range(retries):
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception as exc:
+            if attempt + 1 < retries:
+                time.sleep(1.0 * (attempt + 1))
+            else:
+                raise exc
+    return None
+
+
+def query_lrclib(artist: str, track: str, album: str = "") -> Optional[Dict[str, Any]]:
+    """Query LRCLIB `/api/get` and `/api/search` (with parenthetical-stripped fallback) and pick best match."""
+    track_variants = [track.strip()]
+    stripped_track = _strip_parenthetical_suffixes(track)
+    if stripped_track and stripped_track.lower() != track.strip().lower():
+        track_variants.append(stripped_track)
+
+    # 1. Try exact /api/get first across track variants
+    for t_var in track_variants:
+        get_params = {"artist_name": artist, "track_name": t_var}
+        if album and album.lower() != "unknown album":
+            get_params["album_name"] = album
+        try:
+            exact = _http_get_json(f"{LRCLIB_GET_URL}?{urllib.parse.urlencode(get_params)}", retries=2)
+            if isinstance(exact, dict) and (exact.get("syncedLyrics") or exact.get("plainLyrics")):
+                return exact
+        except Exception:
+            pass
+
+    # 2. Try /api/search across track variants
+    data = None
+    for t_var in track_variants:
+        params = {"artist_name": artist, "track_name": t_var}
+        url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode(params)}"
+        try:
+            res = _http_get_json(url, retries=3)
+            if isinstance(res, list) and res:
+                data = res
+                break
+        except Exception as exc:
+            print(f"  [LRCLIB] Search request failed for '{artist} - {t_var}': {exc}")
+
+        q_str = f"{artist} {t_var}".strip() if artist and artist.lower() != "unknown artist" else t_var
+        q_url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode({'q': q_str})}"
+        try:
+            res = _http_get_json(q_url, retries=3)
+            if isinstance(res, list) and res:
+                data = res
+                break
+        except Exception:
+            pass
+
+    if (not isinstance(data, list) or not data) and stripped_track:
+        q_url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode({'q': stripped_track})}"
+        try:
+            data = _http_get_json(q_url, retries=3)
+        except Exception:
+            return None
+
+    if not isinstance(data, list) or not data:
+        return None
+
+    album_low = (album or "").strip().lower()
+    artist_low = (artist or "").strip().lower()
+    best_synced = None
+    best_plain = None
+
+    for item in data:
+        item_album = str(item.get("albumName") or "").strip().lower()
+        item_artist = str(item.get("artistName") or "").strip().lower()
+        artist_match = (not artist_low) or (artist_low in item_artist) or (item_artist in artist_low)
+        has_synced = bool((item.get("syncedLyrics") or "").strip())
+        has_plain = bool((item.get("plainLyrics") or "").strip())
+        if has_synced and artist_match:
+            if best_synced is None or (album_low and album_low in item_album):
+                best_synced = item
+                if album_low and album_low in item_album:
+                    break
+        elif has_plain and artist_match and best_plain is None:
+            best_plain = item
+
+    if best_synced is None and best_plain is None:
+        for item in data:
+            if (item.get("syncedLyrics") or "").strip():
+                best_synced = item
+                break
+            if (item.get("plainLyrics") or "").strip() and best_plain is None:
+                best_plain = item
+
+    return best_synced or best_plain or data[0]
+
+
+def fetch_and_save_for_song(song_entry: dict, overwrite: bool = True) -> Dict[str, Any]:
+    """Fetch lyrics from LRCLIB for `song_entry` and write `.lrc` (or `.txt`) sidecars."""
+    song_id = song_entry["id"]
+    stem_dir = song_entry["stem_dir"]
+    audio_path = song_entry.get("audio_path")
+    id_low = song_id.lower()
+
+    if any(skip_tok in id_low for skip_tok in INSTRUMENTAL_BENCHMARK_SKIP):
+        # Remove any stale sidecar files on instrumental benchmark tracks so Stage 5 tests the 4-Stage Instrumental Gate live
+        for d in (
+            os.path.dirname(os.path.abspath(audio_path)) if audio_path else "",
+            stem_dir or "",
+        ):
+            if d and os.path.isdir(d):
+                for ext_rm in (".lrc", ".txt"):
+                    for b_rm in (song_id, "lyrics"):
+                        if b_rm == "lyrics" and d != stem_dir:
+                            continue
+                        p_rm = os.path.join(d, f"{b_rm}{ext_rm}")
+                        if os.path.isfile(p_rm):
+                            try:
+                                os.remove(p_rm)
+                            except Exception:
+                                pass
+        print(f"Skipping '{song_id}' (Instrumental track left without .lrc/.txt to test 4-Stage Instrumental Gate).", flush=True)
+        return {
+            "song_id": song_id,
+            "found": False,
+            "tier": "Instrumental (No Sidecar / 4-Stage Gate)",
+            "paths": [],
+        }
+
+    if song_entry.get("raw_stems_dir") and not audio_path:
+        existing_p, existing_tier = discover_lyrics_file_or_tags(
+            stem_dir=stem_dir,
+            song_title=song_id,
+            song_id=song_id,
+            album_dir=song_entry.get("raw_stems_dir"),
+        )
+        if existing_p:
+            print(f"Found existing sidecar for multi-stem song '{song_id}': {existing_tier} ({existing_p})", flush=True)
+            return {
+                "song_id": song_id,
+                "found": True,
+                "tier": existing_tier,
+                "paths": [existing_p],
+            }
+
+    extracted = extract_audio_metadata(
+        audio_path=audio_path,
+        fallback_id=song_id,
+        artist_hint=song_entry.get("artist_hint", ""),
+        album_hint=song_entry.get("album_hint", ""),
+    )
+    known = KNOWN_METADATA.get(song_id, {})
+
+    track_name = known.get("name") or extracted.get("name") or song_id
+    artist_name = known.get("artist") or extracted.get("artist") or ""
+    album_name = known.get("album") or extracted.get("album") or ""
+
+    print(f"Querying LRCLIB for '{artist_name}' - '{track_name}' (song_id='{song_id}')...", flush=True)
+    record = query_lrclib(artist=artist_name, track=track_name, album=album_name)
+    if not record:
+        print(f"  -> No LRCLIB match found for '{song_id}' (will use Tier 4 Acoustic Vowel Fallback).", flush=True)
+        return {"song_id": song_id, "found": False, "tier": "Tier 4 (Acoustic Fallback)", "paths": []}
+
+    synced = (record.get("syncedLyrics") or "").strip()
+    plain = (record.get("plainLyrics") or "").strip()
+    is_inst = bool(record.get("instrumental", False))
+
+    if synced:
+        ext = ".lrc"
+        content = synced + "\n"
+        tier_str = "Tier 1 (.lrc)"
+    elif plain:
+        ext = ".txt"
+        content = plain + "\n"
+        tier_str = "Tier 2 (.txt)"
+    elif is_inst:
+        ext = ".txt"
+        content = "[Instrumental]\n"
+        tier_str = "Instrumental (.txt)"
+    else:
+        print(f"  -> LRCLIB record had no lyrics for '{song_id}'.", flush=True)
+        return {"song_id": song_id, "found": False, "tier": "None", "paths": []}
+
+    saved_paths = []
+    # 1. Save in Test Songs (next to audio_path or in TEST_SONGS_DIR)
+    target_audio_dir = os.path.dirname(os.path.abspath(audio_path)) if audio_path else TEST_SONGS_DIR
+    if os.path.isdir(target_audio_dir):
+        cand_names = [f"{song_id}{ext}"]
+        if audio_path:
+            audio_stem = os.path.splitext(os.path.basename(audio_path))[0]
+            if f"{audio_stem}{ext}" not in cand_names:
+                cand_names.insert(0, f"{audio_stem}{ext}")
+        for cname in cand_names:
+            p_test = os.path.join(target_audio_dir, cname)
+            if overwrite or not os.path.exists(p_test):
+                with open(p_test, "w", encoding="utf-8") as f:
+                    f.write(content)
+                saved_paths.append(p_test)
+
+    # 2. Save in stems_demucs/htdemucs_6s/<song_id>/
+    if stem_dir:
+        os.makedirs(stem_dir, exist_ok=True)
+        for base_name in (f"{song_id}{ext}", f"lyrics{ext}"):
+            p_stem = os.path.join(stem_dir, base_name)
+            if overwrite or not os.path.exists(p_stem):
+                with open(p_stem, "w", encoding="utf-8") as f:
+                    f.write(content)
+                saved_paths.append(p_stem)
+
+    line_count = len([ln for ln in content.splitlines() if ln.strip()])
+    print(
+        f"  -> Saved {tier_str} ({line_count} lines) to: {', '.join(saved_paths)}",
+        flush=True,
+    )
+    return {
+        "song_id": song_id,
+        "found": True,
+        "tier": tier_str,
+        "lines": line_count,
+        "paths": saved_paths,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Fetch synced .lrc or plain .txt lyrics from LRCLIB")
+    parser.add_argument(
+        "--song",
+        default="",
+        help="Semicolon-separated song query (default: '01 - Agape;06 - Campus' unless --benchmark is set)",
+    )
+    parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Scan all songs in 'C:\\AutoCharter\\Benchmark Songs' and save .lrc/.txt sidecars",
+    )
+    args = parser.parse_args()
+
+    if args.benchmark:
+        songs = discover_songs(test_songs_dir=BENCHMARK_SONGS_DIR, only_in_test_dir=True)
+        matched = match_songs_query(songs, args.song) if args.song else songs
+    else:
+        songs = discover_songs()
+        query_use = args.song or "01 - Agape;06 - Campus"
+        matched = match_songs_query(songs, query_use)
+
+    if not matched:
+        raise ValueError(f"No songs matched '{args.song}'.")
+
+    results = []
+    for s in matched:
+        res = fetch_and_save_for_song(s)
+        results.append(res)
+
+    print("\n=== LYRIC SIDECAR SUMMARY ===", flush=True)
+    for r in results:
+        print(f"  - {r['song_id']:<68} : {r['tier']}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

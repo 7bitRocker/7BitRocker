@@ -2,7 +2,7 @@
 Loading beat grid from 'C:\AutoCharter\06 - Ghost Of A Good Thing_beat_grid.npz'...
 Loaded 615 beat anchors | Global BPM: 164.10 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
 Auto-skipped empty stems: PART BASS (bass.wav silent: RMS=0.00007)
-Auto-skipped silent drum stem (acoustic/drumless track): PART DRUMS (drums_rms=0.0022, onsets=70)
+Auto-skipped silent drum stem (acoustic/drumless track): PART DRUMS (drums_rms=0.0022, onsets=0)
 Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0240 = 24.8% of guitar_rms=0.0965, active_bars=28%, env_corr=0.00, onset_coin=64%)
 Building Track 0 dynamic conductor score for '06 - Ghost Of A Good Thing' (Tracks: PART GUITAR)...
 
@@ -16,9 +16,32 @@ PART GUITAR (tk=1, ch=1):
   - Easy   (60-62) : 197 gems (197 onsets, 0 chords, 30 sustains)
   - Markers        : Overdrive (116): 7
 
-Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261025_2123_7BR_v4.9]\notes.mid'.
+Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261026_1544_v5.1_vocals]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261025_2123_7BR_v4.9]\notes.mid...
+1. Loading beat grid ('C:\AutoCharter\06 - Ghost Of A Good Thing_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261026_1544_v5.1_vocals]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 5-track Format-1 SMF to 'C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261026_1544_v5.1_vocals]\notes.mid'
+   - Active Instruments       : PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=332 notes (38 phrases, 7 OD, HARM1=0, HARM2=0, Source=Tier 1 (.lrc: 06 - Ghost Of A Good Thing.lrc))
+   - EVENTS Track (tk=3)      : 379 text events (8 practice sections)
+   - BEAT Track (tk=4)        : 614 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261025_1028_7BR_v4.9]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261026_1544_v5.1_vocals]\album.png'
+4. Generated 'C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261026_1544_v5.1_vocals]\song.ini' (song_length = 224601 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261026_1544_v5.1_vocals] ===
+  - album.png       :    605,368 bytes (591.18 KB)
+  - bass.ogg        :  3,641,626 bytes (3.47 MB)
+  - drums.ogg       :  4,111,019 bytes (3.92 MB)
+  - guitar.ogg      :  5,360,328 bytes (5.11 MB)
+  - notes.mid       :     30,831 bytes (30.11 KB)
+  - song.ini        :        583 bytes (0.57 KB)
+  - song.ogg        :  3,820,334 bytes (3.64 MB)
+  - vocals.ogg      :  4,568,313 bytes (4.36 MB)
+
+Auditing C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261026_1544_v5.1_vocals]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -35,6 +58,11 @@ Auditing C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261025_2123_7BR_v4.
    PART GUITAR   | Hard   |    342 |    413 |     71 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    274 |    332 |     58 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    197 |    197 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    332 |           38 |       7 |          42 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)

@@ -1,84 +1,129 @@
-timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,drums_exp,keys_exp,transition_familiarity,density_spike_ratio,status
-2026-10-22 19:49,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.97,0.00,PASS
-2026-10-22 19:50,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.97,0.00,PASS
-2026-10-22 19:59,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
-2026-10-22 20:00,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
-2026-10-22 20:02,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
-2026-10-22 21:33,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
-2026-10-22 21:33,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
-2026-10-22 21:35,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
-2026-10-22 21:35,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.97,0.00,PASS
-2026-10-22 21:38,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
-2026-10-22 21:38,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
-2026-10-22 21:40,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
-2026-10-22 21:41,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
-2026-10-22 21:42,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
-2026-10-22 21:42,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.97,0.00,PASS
-2026-10-23 21:21,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0.96,0.00,PASS
-2026-10-23 21:22,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0.98,0.00,PASS
-2026-10-23 22:15,legacy,01 - Agape,folk_banjo,False,150.1,644,504,429,265,0,0,0,0.96,0.00,PASS
-2026-10-23 22:15,legacy,06 - Campus,indie_rock,False,163.0,419,338,283,150,0,0,0,0.98,0.00,PASS
-2026-10-23 23:09,legacy,GetBack4PizzaTMNT,classic_rock,False,176.0,230,184,156,107,0,0,0,0.97,0.00,PASS
-2026-10-23 23:11,legacy,KorokRockLegendofZelda,classic_rock,False,176.0,395,317,269,144,0,0,0,0.97,0.00,PASS
-2026-10-23 23:12,legacy,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,False,100.0,370,259,196,108,0,0,0,0.97,0.00,PASS
-2026-10-24 08:55,legacy,GetBack4PizzaTMNT,classic_rock,False,176.0,270,215,182,125,0,0,0,0.99,0.00,PASS
-2026-10-24 08:56,legacy,GetBack4PizzaTMNT,classic_rock,False,176.0,281,224,190,132,0,0,0,0.99,0.00,PASS
-2026-10-24 10:52,7BR_v4.1_benchmark,01 - Agape,folk_banjo,False,150.1,644,504,429,265,200,1031,0,0.9587,3.00,PASS
-2026-10-24 10:52,7BR_v4.1_benchmark,06 - Campus,indie_rock,False,163.0,419,338,283,150,353,1055,140,0.9811,4.00,PASS
-2026-10-24 10:53,7BR_v4.1_benchmark,GetBack4PizzaTMNT,classic_rock,True,176.0,281,224,190,132,177,1651,0,0.9865,4.00,PASS
-2026-10-24 10:53,7BR_v4.1_benchmark,KorokRockLegendofZelda,classic_rock,False,176.0,395,317,269,144,239,1237,0,0.9745,2.00,PASS
-2026-10-24 10:53,7BR_v4.1_benchmark,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,False,100.0,370,259,196,108,145,1034,0,0.9654,5.00,PASS
-2026-10-24 11:07,7BR_v4.2,01 - Agape,folk_banjo,False,150.1,644,577,450,288,200,947,0,0.9587,3.00,PASS
-2026-10-24 11:07,7BR_v4.2,06 - Campus,indie_rock,False,163.0,419,404,298,150,353,1055,140,0.9811,4.00,PASS
-2026-10-24 11:08,7BR_v4.2,GetBack4PizzaTMNT,classic_rock,True,176.0,355,342,277,164,176,1514,0,0.9833,3.00,PASS
-2026-10-24 11:08,7BR_v4.2,KorokRockLegendofZelda,classic_rock,True,176.0,452,440,304,158,239,1170,0,0.9635,2.33,PASS
-2026-10-24 11:09,7BR_v4.2,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,True,100.0,419,320,275,139,145,955,0,0.9584,5.00,PASS
-2026-10-24 12:16,7BR_v4.3,Goron Strength (Tribal) (Legend of Zelda) (Remix),keys_indie,False,114.2,325,234,183,89,269,1702,434,0.9284,4.00,PASS
-2026-10-24 12:18,7BR_v4.3,01 - Agape,folk_banjo,False,150.1,644,542,434,265,200,947,0,0.9587,3.00,PASS
-2026-10-24 12:24,7BR_v4.3,06 - Campus,indie_rock,False,163.0,419,353,281,150,353,1055,140,0.9811,4.00,PASS
-2026-10-24 12:24,7BR_v4.3,GetBack4PizzaTMNT,classic_rock,True,176.0,287,243,197,130,177,1514,0,0.9747,4.00,PASS
-2026-10-24 12:24,7BR_v4.3,Goron Strength (Tribal) (Legend of Zelda) (Remix),keys_indie,True,114.2,400,304,243,141,247,1702,434,0.9413,4.00,PASS
-2026-10-24 12:24,7BR_v4.3,KorokRockLegendofZelda,classic_rock,True,176.0,419,335,270,155,242,1170,0,0.9500,2.33,PASS
-2026-10-24 12:24,7BR_v4.3,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,True,100.0,349,296,234,115,138,955,0,0.9670,4.00,PASS
-2026-10-24 12:42,7BR_v4.3,01 - Good to Be Alive,classic_rock,False,154.2,466,391,310,177,343,757,0,0.9640,2.50,PASS
-2026-10-24 12:42,7BR_v4.3,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,323,261,174,88,82,344,210,0.9549,2.67,PASS
-2026-10-24 12:43,7BR_v4.3,01 - I See A Dreamer,indie_rock,False,127.2,551,432,342,164,178,1114,183,0.9470,5.00,PASS
-2026-10-24 20:28,7BR_v4.4,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,610,537,449,248,229,1109,579,0.9476,4.00,PASS
-2026-10-24 20:29,7BR_v4.4,01 - Good to Be Alive,classic_rock,False,154.2,570,501,419,207,349,757,0,0.9590,2.50,PASS
-2026-10-24 20:29,7BR_v4.4,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,334,296,176,89,109,344,239,0.9352,2.67,PASS
-2026-10-24 20:29,7BR_v4.4,01 - I See A Dreamer,indie_rock,False,127.2,583,503,383,190,312,1114,210,0.9507,5.00,PASS
-2026-10-24 21:21,7BR_v4.5,05 - Fresh Snow,indie_rock,False,108.0,725,611,134,84,169,972,224,0.9684,4.00,PASS
-2026-10-24 21:23,7BR_v4.5,05 - Fresh Snow,indie_rock,False,108.0,725,611,478,208,169,972,224,0.9684,4.00,PASS
-2026-10-24 22:47,7BR_v4.6,05 - Fresh Snow,indie_rock,False,108.0,725,611,478,208,408,972,224,0.9653,4.00,PASS
-2026-10-24 23:42,7BR_v4.7,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,420,972,0,0.9685,2.00,PASS
-2026-10-25 01:11,7BR_v4.8,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,972,0,0.9592,2.33,PASS
-2026-10-25 09:06,7BR_v4.8,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,947,0,0.9366,2.00,PASS
-2026-10-25 09:07,7BR_v4.8,01 - Good to Be Alive,classic_rock,False,154.2,493,420,329,177,407,757,0,0.9505,3.00,PASS
-2026-10-25 09:07,7BR_v4.8,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,328,258,175,89,142,344,209,0.9483,2.67,PASS
-2026-10-25 09:08,7BR_v4.8,01 - I See A Dreamer,indie_rock,False,127.2,638,453,367,166,396,1114,182,0.9420,5.00,PASS
-2026-10-25 09:09,7BR_v4.8,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1055,0,0.9601,3.67,PASS
-2026-10-25 09:09,7BR_v4.8,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,592,493,394,244,815,1109,502,0.9450,3.50,PASS
-2026-10-25 09:11,7BR_v4.8,Goron Strength (Tribal) (Legend of Zelda) (Remix),keys_indie,True,114.2,415,317,254,146,310,1702,432,0.9436,4.00,PASS
-2026-10-25 09:11,7BR_v4.8,KorokRockLegendofZelda,classic_rock,True,176.0,452,364,290,166,238,1170,0,0.9613,2.33,PASS
-2026-10-25 09:11,7BR_v4.8,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,True,100.0,432,336,273,123,378,955,0,0.9243,1.75,PASS
-2026-10-25 10:16,7BR_v4.9,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,909,0,0.9200,2.33,FAIL
-2026-10-25 10:18,7BR_v4.9,02 - Rapid Hope Loss,classic_rock,False,170.1,679,573,458,256,661,1094,0,0.9665,3.50,PASS
-2026-10-25 10:20,7BR_v4.9,03 - As Lovers Go,indie_rock,True,113.0,522,441,355,177,526,994,0,0.9432,2.50,PASS
-2026-10-25 10:23,7BR_v4.9,04 - Carry This Picture,indie_rock,False,163.0,568,483,389,192,489,376,0,0.9057,2.50,PASS
-2026-10-25 10:26,7BR_v4.9,05 - Bend And Not Break,classic_rock,False,140.1,852,726,582,305,1022,1292,0,0.9229,3.50,PASS
-2026-10-25 10:28,7BR_v4.9,06 - Ghost Of A Good Thing,indie_rock,False,164.1,477,400,318,195,0,0,166,0.9682,2.50,PASS
-2026-10-25 10:31,7BR_v4.9,07 - Am I Missing,classic_rock,True,148.1,667,559,449,261,649,994,0,0.9548,3.00,PASS
-2026-10-25 10:34,7BR_v4.9,08 - Morning Calls,classic_rock,False,147.1,680,572,457,228,796,948,0,0.9456,3.00,PASS
-2026-10-25 10:37,7BR_v4.9,09 - Carve Your Heart Out Yourself,classic_rock,False,105.1,546,417,329,179,568,1257,0,0.9132,3.00,PASS
-2026-10-25 10:41,7BR_v4.9,10 - So Beautiful,classic_rock,True,155.1,539,455,364,231,702,1134,0,0.9408,3.00,PASS
-2026-10-25 10:44,7BR_v4.9,11 - Hey Girl,classic_rock,False,116.0,636,548,419,178,568,1089,0,0.9185,2.00,PASS
+timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,drums_exp,keys_exp,vox_notes,harm1_notes,harm2_notes,lyric_tier,transition_familiarity,density_spike_ratio,status
+2026-10-22 19:49,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0,0,0,Unknown,0.97,0.00,PASS
+2026-10-22 19:50,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0,0,0,Unknown,0.97,0.00,PASS
+2026-10-22 19:59,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0,0,0,Unknown,0.98,0.00,PASS
+2026-10-22 20:00,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0,0,0,Unknown,0.96,0.00,PASS
+2026-10-22 20:02,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0,0,0,Unknown,0.96,0.00,PASS
+2026-10-22 21:33,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0,0,0,Unknown,0.96,0.00,PASS
+2026-10-22 21:33,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0,0,0,Unknown,0.98,0.00,PASS
+2026-10-22 21:35,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0,0,0,Unknown,0.96,0.00,PASS
+2026-10-22 21:35,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0,0,0,Unknown,0.97,0.00,PASS
+2026-10-22 21:38,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0,0,0,Unknown,0.96,0.00,PASS
+2026-10-22 21:38,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0,0,0,Unknown,0.98,0.00,PASS
+2026-10-22 21:40,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0,0,0,Unknown,0.96,0.00,PASS
+2026-10-22 21:41,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0,0,0,Unknown,0.98,0.00,PASS
+2026-10-22 21:42,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0,0,0,Unknown,0.96,0.00,PASS
+2026-10-22 21:42,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0,0,0,Unknown,0.97,0.00,PASS
+2026-10-23 21:21,legacy,01 - Agape,folk_banjo,False,150.1,0,0,0,0,0,0,0,0,0,0,Unknown,0.96,0.00,PASS
+2026-10-23 21:22,legacy,06 - Campus,indie_rock,False,163.0,0,0,0,0,0,0,0,0,0,0,Unknown,0.98,0.00,PASS
+2026-10-23 22:15,legacy,01 - Agape,folk_banjo,False,150.1,644,504,429,265,0,0,0,0,0,0,Unknown,0.96,0.00,PASS
+2026-10-23 22:15,legacy,06 - Campus,indie_rock,False,163.0,419,338,283,150,0,0,0,0,0,0,Unknown,0.98,0.00,PASS
+2026-10-23 23:09,legacy,GetBack4PizzaTMNT,classic_rock,False,176.0,230,184,156,107,0,0,0,0,0,0,Unknown,0.97,0.00,PASS
+2026-10-23 23:11,legacy,KorokRockLegendofZelda,classic_rock,False,176.0,395,317,269,144,0,0,0,0,0,0,Unknown,0.97,0.00,PASS
+2026-10-23 23:12,legacy,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,False,100.0,370,259,196,108,0,0,0,0,0,0,Unknown,0.97,0.00,PASS
+2026-10-24 08:55,legacy,GetBack4PizzaTMNT,classic_rock,False,176.0,270,215,182,125,0,0,0,0,0,0,Unknown,0.99,0.00,PASS
+2026-10-24 08:56,legacy,GetBack4PizzaTMNT,classic_rock,False,176.0,281,224,190,132,0,0,0,0,0,0,Unknown,0.99,0.00,PASS
+2026-10-24 10:52,7BR_v4.1_benchmark,01 - Agape,folk_banjo,False,150.1,644,504,429,265,200,1031,0,0,0,0,Unknown,0.9587,3.00,PASS
+2026-10-24 10:52,7BR_v4.1_benchmark,06 - Campus,indie_rock,False,163.0,419,338,283,150,353,1055,140,0,0,0,Unknown,0.9811,4.00,PASS
+2026-10-24 10:53,7BR_v4.1_benchmark,GetBack4PizzaTMNT,classic_rock,True,176.0,281,224,190,132,177,1651,0,0,0,0,Unknown,0.9865,4.00,PASS
+2026-10-24 10:53,7BR_v4.1_benchmark,KorokRockLegendofZelda,classic_rock,False,176.0,395,317,269,144,239,1237,0,0,0,0,Unknown,0.9745,2.00,PASS
+2026-10-24 10:53,7BR_v4.1_benchmark,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,False,100.0,370,259,196,108,145,1034,0,0,0,0,Unknown,0.9654,5.00,PASS
+2026-10-24 11:07,7BR_v4.2,01 - Agape,folk_banjo,False,150.1,644,577,450,288,200,947,0,0,0,0,Unknown,0.9587,3.00,PASS
+2026-10-24 11:07,7BR_v4.2,06 - Campus,indie_rock,False,163.0,419,404,298,150,353,1055,140,0,0,0,Unknown,0.9811,4.00,PASS
+2026-10-24 11:08,7BR_v4.2,GetBack4PizzaTMNT,classic_rock,True,176.0,355,342,277,164,176,1514,0,0,0,0,Unknown,0.9833,3.00,PASS
+2026-10-24 11:08,7BR_v4.2,KorokRockLegendofZelda,classic_rock,True,176.0,452,440,304,158,239,1170,0,0,0,0,Unknown,0.9635,2.33,PASS
+2026-10-24 11:09,7BR_v4.2,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,True,100.0,419,320,275,139,145,955,0,0,0,0,Unknown,0.9584,5.00,PASS
+2026-10-24 12:16,7BR_v4.3,Goron Strength (Tribal) (Legend of Zelda) (Remix),keys_indie,False,114.2,325,234,183,89,269,1702,434,0,0,0,Unknown,0.9284,4.00,PASS
+2026-10-24 12:18,7BR_v4.3,01 - Agape,folk_banjo,False,150.1,644,542,434,265,200,947,0,0,0,0,Unknown,0.9587,3.00,PASS
+2026-10-24 12:24,7BR_v4.3,06 - Campus,indie_rock,False,163.0,419,353,281,150,353,1055,140,0,0,0,Unknown,0.9811,4.00,PASS
+2026-10-24 12:24,7BR_v4.3,GetBack4PizzaTMNT,classic_rock,True,176.0,287,243,197,130,177,1514,0,0,0,0,Unknown,0.9747,4.00,PASS
+2026-10-24 12:24,7BR_v4.3,Goron Strength (Tribal) (Legend of Zelda) (Remix),keys_indie,True,114.2,400,304,243,141,247,1702,434,0,0,0,Unknown,0.9413,4.00,PASS
+2026-10-24 12:24,7BR_v4.3,KorokRockLegendofZelda,classic_rock,True,176.0,419,335,270,155,242,1170,0,0,0,0,Unknown,0.9500,2.33,PASS
+2026-10-24 12:24,7BR_v4.3,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,True,100.0,349,296,234,115,138,955,0,0,0,0,Unknown,0.9670,4.00,PASS
+2026-10-24 12:42,7BR_v4.3,01 - Good to Be Alive,classic_rock,False,154.2,466,391,310,177,343,757,0,0,0,0,Unknown,0.9640,2.50,PASS
+2026-10-24 12:42,7BR_v4.3,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,323,261,174,88,82,344,210,0,0,0,Unknown,0.9549,2.67,PASS
+2026-10-24 12:43,7BR_v4.3,01 - I See A Dreamer,indie_rock,False,127.2,551,432,342,164,178,1114,183,0,0,0,Unknown,0.9470,5.00,PASS
+2026-10-24 20:28,7BR_v4.4,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,610,537,449,248,229,1109,579,0,0,0,Unknown,0.9476,4.00,PASS
+2026-10-24 20:29,7BR_v4.4,01 - Good to Be Alive,classic_rock,False,154.2,570,501,419,207,349,757,0,0,0,0,Unknown,0.9590,2.50,PASS
+2026-10-24 20:29,7BR_v4.4,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,334,296,176,89,109,344,239,0,0,0,Unknown,0.9352,2.67,PASS
+2026-10-24 20:29,7BR_v4.4,01 - I See A Dreamer,indie_rock,False,127.2,583,503,383,190,312,1114,210,0,0,0,Unknown,0.9507,5.00,PASS
+2026-10-24 21:21,7BR_v4.5,05 - Fresh Snow,indie_rock,False,108.0,725,611,134,84,169,972,224,0,0,0,Unknown,0.9684,4.00,PASS
+2026-10-24 21:23,7BR_v4.5,05 - Fresh Snow,indie_rock,False,108.0,725,611,478,208,169,972,224,0,0,0,Unknown,0.9684,4.00,PASS
+2026-10-24 22:47,7BR_v4.6,05 - Fresh Snow,indie_rock,False,108.0,725,611,478,208,408,972,224,0,0,0,Unknown,0.9653,4.00,PASS
+2026-10-24 23:42,7BR_v4.7,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,420,972,0,0,0,0,Unknown,0.9685,2.00,PASS
+2026-10-25 01:11,7BR_v4.8,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,972,0,0,0,0,Unknown,0.9592,2.33,PASS
+2026-10-25 09:06,7BR_v4.8,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,947,0,0,0,0,Unknown,0.9366,2.00,PASS
+2026-10-25 09:07,7BR_v4.8,01 - Good to Be Alive,classic_rock,False,154.2,493,420,329,177,407,757,0,0,0,0,Unknown,0.9505,3.00,PASS
+2026-10-25 09:07,7BR_v4.8,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,328,258,175,89,142,344,209,0,0,0,Unknown,0.9483,2.67,PASS
+2026-10-25 09:08,7BR_v4.8,01 - I See A Dreamer,indie_rock,False,127.2,638,453,367,166,396,1114,182,0,0,0,Unknown,0.9420,5.00,PASS
+2026-10-25 09:09,7BR_v4.8,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1055,0,0,0,0,Unknown,0.9601,3.67,PASS
+2026-10-25 09:09,7BR_v4.8,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,592,493,394,244,815,1109,502,0,0,0,Unknown,0.9450,3.50,PASS
+2026-10-25 09:11,7BR_v4.8,Goron Strength (Tribal) (Legend of Zelda) (Remix),keys_indie,True,114.2,415,317,254,146,310,1702,432,0,0,0,Unknown,0.9436,4.00,PASS
+2026-10-25 09:11,7BR_v4.8,KorokRockLegendofZelda,classic_rock,True,176.0,452,364,290,166,238,1170,0,0,0,0,Unknown,0.9613,2.33,PASS
+2026-10-25 09:11,7BR_v4.8,UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity,classic_rock,True,100.0,432,336,273,123,378,955,0,0,0,0,Unknown,0.9243,1.75,PASS
+2026-10-25 10:16,7BR_v4.9,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,909,0,0,0,0,Unknown,0.9200,2.33,FAIL
+2026-10-25 10:18,7BR_v4.9,02 - Rapid Hope Loss,classic_rock,False,170.1,679,573,458,256,661,1094,0,0,0,0,Unknown,0.9665,3.50,PASS
+2026-10-25 10:20,7BR_v4.9,03 - As Lovers Go,indie_rock,True,113.0,522,441,355,177,526,994,0,0,0,0,Unknown,0.9432,2.50,PASS
+2026-10-25 10:23,7BR_v4.9,04 - Carry This Picture,indie_rock,False,163.0,568,483,389,192,489,376,0,0,0,0,Unknown,0.9057,2.50,PASS
+2026-10-25 10:26,7BR_v4.9,05 - Bend And Not Break,classic_rock,False,140.1,852,726,582,305,1022,1292,0,0,0,0,Unknown,0.9229,3.50,PASS
+2026-10-25 10:28,7BR_v4.9,06 - Ghost Of A Good Thing,indie_rock,False,164.1,477,400,318,195,0,0,166,0,0,0,Unknown,0.9682,2.50,PASS
+2026-10-25 10:31,7BR_v4.9,07 - Am I Missing,classic_rock,True,148.1,667,559,449,261,649,994,0,0,0,0,Unknown,0.9548,3.00,PASS
+2026-10-25 10:34,7BR_v4.9,08 - Morning Calls,classic_rock,False,147.1,680,572,457,228,796,948,0,0,0,0,Unknown,0.9456,3.00,PASS
+2026-10-25 10:37,7BR_v4.9,09 - Carve Your Heart Out Yourself,classic_rock,False,105.1,546,417,329,179,568,1257,0,0,0,0,Unknown,0.9132,3.00,PASS
+2026-10-25 10:41,7BR_v4.9,10 - So Beautiful,classic_rock,True,155.1,539,455,364,231,702,1134,0,0,0,0,Unknown,0.9408,3.00,PASS
+2026-10-25 10:44,7BR_v4.9,11 - Hey Girl,classic_rock,False,116.0,636,548,419,178,568,1089,0,0,0,0,Unknown,0.9185,2.00,PASS
 2026-10-25 10:47,7BR_v4.9,12 - If You Can't Leave It Be, Might As Well Make It Bleed,classic_rock,False,148.2,533,453,376,196,635,1138,0,0.9573,3.00,PASS
-2026-10-25 10:53,7BR_v4.9,13 - Several Ways To Die Trying,classic_rock,False,163.1,1028,871,699,414,1230,977,0,0.9321,2.33,PASS
-2026-10-25 12:47,7BR_v4.9,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,909,0,0.9200,2.33,PASS
-2026-10-25 21:23,7BR_v4.9,06 - Ghost Of A Good Thing,indie_rock,False,164.1,488,413,332,197,0,0,0,0.9778,2.50,PASS
-2026-10-25 22:11,7BR_v5.0,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,898,0,0.9592,2.33,PASS
-2026-10-25 22:12,7BR_v5.0,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,894,0,0.9601,3.67,PASS
-2026-10-25 22:12,7BR_v5.0,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,939,0,0.9200,2.33,PASS
-2026-10-25 22:23,7BR_v5.0,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1039,0,0.9592,2.33,PASS
-2026-10-25 22:23,7BR_v5.0,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1023,0,0.9601,3.67,PASS
-2026-10-25 22:23,7BR_v5.0,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,1040,0,0.9200,2.33,PASS
+2026-10-25 10:53,7BR_v4.9,13 - Several Ways To Die Trying,classic_rock,False,163.1,1028,871,699,414,1230,977,0,0,0,0,Unknown,0.9321,2.33,PASS
+2026-10-25 12:47,7BR_v4.9,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,909,0,0,0,0,Unknown,0.9200,2.33,PASS
+2026-10-25 21:23,7BR_v4.9,06 - Ghost Of A Good Thing,indie_rock,False,164.1,488,413,332,197,0,0,0,0,0,0,Unknown,0.9778,2.50,PASS
+2026-10-25 22:11,7BR_v5.0,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,898,0,0,0,0,Unknown,0.9592,2.33,PASS
+2026-10-25 22:12,7BR_v5.0,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,894,0,0,0,0,Unknown,0.9601,3.67,PASS
+2026-10-25 22:12,7BR_v5.0,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,939,0,0,0,0,Unknown,0.9200,2.33,PASS
+2026-10-25 22:23,7BR_v5.0,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1039,0,0,0,0,Unknown,0.9592,2.33,PASS
+2026-10-25 22:23,7BR_v5.0,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1023,0,0,0,0,Unknown,0.9601,3.67,PASS
+2026-10-25 22:23,7BR_v5.0,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,1040,0,0,0,0,Unknown,0.9200,2.33,PASS
+2026-10-26 13:15,v5.1_canary,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1023,0,0,0,0,Unknown,0.9601,3.67,PASS
+2026-10-26 13:15,v5.1_canary,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1016,0,0,0,0,Unknown,0.9366,2.33,PASS
+2026-10-26 13:22,v5.1_canary,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1023,0,0,0,0,Unknown,0.9601,3.67,PASS
+2026-10-26 13:22,v5.1_canary,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1016,0,0,0,0,Unknown,0.9366,2.33,PASS
+2026-10-26 13:28,v5.1_canary,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1023,0,0,0,0,Unknown,0.9601,3.67,PASS
+2026-10-26 13:27,v5.1_canary,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1016,0,0,0,0,Unknown,0.9366,2.33,PASS
+2026-10-26 15:14,v5.1_canary,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1023,0,0,0,0,Unknown,0.9601,3.67,PASS
+2026-10-26 15:16,v5.1_canary,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1016,0,0,0,0,Unknown,0.9366,2.33,PASS
+2026-10-26 15:18,v5.1_vocals,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1016,0,0,0,0,Unknown,0.9366,2.33,PASS
+2026-10-26 15:20,v5.1_vocals,01 - Albert's Shuffle,indie_rock,False,192.0,1217,1034,830,500,1169,2694,860,0,0,0,Unknown,0.9660,3.67,PASS
+2026-10-26 15:29,v5.1_vocals,01 - Good to Be Alive,classic_rock,False,154.2,493,420,329,177,407,704,0,0,0,0,Unknown,0.9505,3.00,PASS
+2026-10-26 15:29,v5.1_vocals,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,328,258,175,89,142,0,209,0,0,0,Unknown,0.9483,2.50,PASS
+2026-10-26 15:30,v5.1_vocals,01 - Hands Down,classic_rock,False,94.2,713,450,377,132,583,1040,0,0,0,0,Unknown,0.9200,2.33,PASS
+2026-10-26 15:31,v5.1_vocals,01 - I See A Dreamer,indie_rock,False,127.2,638,453,367,166,396,1055,182,0,0,0,Unknown,0.9420,5.00,PASS
+2026-10-26 15:32,v5.1_vocals,02 - Rapid Hope Loss,classic_rock,False,170.1,679,573,458,256,661,1142,0,0,0,0,Unknown,0.9665,3.50,PASS
+2026-10-26 15:34,v5.1_vocals,03 - As Lovers Go,indie_rock,True,113.0,522,441,355,177,526,990,0,0,0,0,Unknown,0.9432,2.50,PASS
+2026-10-26 15:35,v5.1_vocals,04 - Carry This Picture,indie_rock,False,163.0,568,483,389,192,489,417,0,0,0,0,Unknown,0.9057,2.00,PASS
+2026-10-26 15:37,v5.1_vocals,05 - Bend And Not Break,classic_rock,False,140.1,852,726,582,305,1022,1378,0,0,0,0,Unknown,0.9229,3.50,PASS
+2026-10-26 15:40,v5.1_vocals,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1039,0,0,0,0,Unknown,0.9592,2.33,PASS
+2026-10-26 15:42,v5.1_vocals,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1023,0,0,0,0,Unknown,0.9601,3.67,PASS
+2026-10-26 15:44,v5.1_vocals,06 - Ghost Of A Good Thing,indie_rock,False,164.1,488,413,332,197,0,0,0,0,0,0,Unknown,0.9778,2.50,PASS
+2026-10-26 15:44,v5.1_vocals,07 - Am I Missing,classic_rock,True,148.1,667,559,449,261,649,938,0,0,0,0,Unknown,0.9548,3.00,PASS
+2026-10-26 15:45,v5.1_vocals,08 - Morning Calls,classic_rock,False,147.1,680,572,457,228,796,1074,0,0,0,0,Unknown,0.9456,3.00,PASS
+2026-10-26 15:48,v5.1_vocals,09 - Carve Your Heart Out Yourself,classic_rock,False,105.1,546,417,329,179,568,1253,0,0,0,0,Unknown,0.9132,3.00,PASS
+2026-10-26 15:49,v5.1_vocals,10 - So Beautiful,classic_rock,True,155.1,539,455,364,231,702,1120,0,0,0,0,Unknown,0.9408,3.00,PASS
+2026-10-26 15:51,v5.1_vocals,11 - Hey Girl,classic_rock,False,116.0,636,548,419,178,568,1027,0,0,0,0,Unknown,0.9185,2.00,PASS
+2026-10-26 15:52,v5.1_vocals,12 - If You Can't Leave It Be, Might As Well Make It Bleed,classic_rock,False,148.2,533,453,376,196,635,1290,0,0.9573,3.00,PASS
+2026-10-26 15:54,v5.1_vocals,13 - Several Ways To Die Trying,classic_rock,False,163.1,1028,871,699,414,1230,1061,0,0,0,0,Unknown,0.9321,2.67,PASS
+2026-10-26 20:14,v5.2_bench,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1006,0,327,0,0,Tier 1 (.lrc: 01 - Agape.lrc),0.9366,2.33,PASS
+2026-10-26 20:16,v5.2_bench,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,328,258,175,89,142,0,298,0,0,0,Instrumental (Gated),0.9490,3.00,PASS
+2026-10-26 20:17,v5.2_bench,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1036,0,0,0,0,Instrumental (Gated),0.9592,2.33,PASS
+2026-10-26 20:19,v5.2_bench,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1003,0,301,0,0,Tier 1 (.lrc: 06 - Campus.lrc),0.9601,3.67,PASS
+2026-10-26 20:21,v5.2_bench,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,592,493,394,244,815,1135,67,824,824,224,Tier 4 (Acoustic Fallback),0.9707,6.00,PASS
+2026-10-26 20:23,v5.2_bench,01 - Move on Up (Single Edit),indie_rock,False,138.4,460,377,302,147,385,1760,243,191,0,0,Tier 1 (.lrc: 01 - Move on Up (Single Edit),0.9352,4.00,PASS
+2026-10-26 20:26,v5.2_bench,03 - The World Has Turned And Left Me Here,classic_rock,False,198.2,843,718,584,322,1262,1826,0,314,314,21,Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc),0.9165,2.67,PASS
+2026-10-26 20:30,v5.2_bench,05 - More Than Words,classic_rock,False,45.4,648,382,289,122,674,496,0,284,0,0,Tier 1 (.lrc: 05 - More Than Words.lrc),0.8684,2.00,PASS
+2026-10-26 20:33,v5.2_bench,05 - Stolen (Single Version),classic_rock,False,101.5,531,455,335,141,511,1041,0,200,0,0,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9205,3.00,PASS
+2026-10-26 20:37,v5.2_bench,08 - All Alright,keys_indie,False,108.3,557,431,339,174,457,1209,92,514,0,0,Tier 1 (.lrc: 08 - All Alright.lrc),0.9577,3.00,PASS
+2026-10-26 21:00,v5.2_bench,05 - More Than Words,classic_rock,False,92.5,763,521,401,238,757,0,0,284,284,127,Tier 1 (.lrc: 05 - More Than Words.lrc),0.9129,3.00,PASS
+2026-10-26 21:03,v5.2_bench,05 - More Than Words,classic_rock,False,92.5,756,517,399,238,0,0,0,284,284,127,Tier 1 (.lrc: 05 - More Than Words.lrc),0.9420,3.00,PASS
+2026-10-26 21:20,v5.2_bench,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1006,0,327,327,137,Tier 1 (.lrc: 01 - Agape.lrc),0.9366,2.33,PASS
+2026-10-26 21:21,v5.2_bench,01 - Move on Up (Single Edit),indie_rock,False,138.4,460,377,302,147,385,1760,243,191,191,62,Tier 1 (.lrc: 01 - Move on Up (Single Edit),0.9352,4.00,PASS
+2026-10-26 21:22,v5.2_bench,05 - Stolen (Single Version),classic_rock,False,101.5,531,455,335,141,511,1041,0,200,200,82,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9205,3.00,PASS
+2026-10-26 21:23,v5.2_bench,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1003,0,301,301,51,Tier 1 (.lrc: 06 - Campus.lrc),0.9601,3.67,PASS
+2026-10-26 21:23,v5.2_bench,08 - All Alright,keys_indie,False,108.3,557,431,339,174,457,1209,92,514,514,155,Tier 1 (.lrc: 08 - All Alright.lrc),0.9577,3.00,PASS

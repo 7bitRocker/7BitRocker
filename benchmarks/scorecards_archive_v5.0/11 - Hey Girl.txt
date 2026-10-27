@@ -1,5 +1,6 @@
 [PreAnalysis] gtr(rms=0.1238, crest=2.60, duty=0.31, pluck=3.66) | bass(rms=0.1239, crest=3.56) | piano(rms=0.0001) | other(rms=0.0001) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-7%)
 Loading beat grid from 'C:\AutoCharter\11 - Hey Girl_beat_grid.npz'...
+Upgrading Stage 2 PART DRUMS cache to v5.0 (reusing cached beat_times from 'C:\AutoCharter\11 - Hey Girl_beat_grid.npz')...
 Loaded 410 beat anchors | Global BPM: 116.04 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
 Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00013)
 Building Track 0 dynamic conductor score for '11 - Hey Girl' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
@@ -24,15 +25,38 @@ PART BASS (tk=2, ch=2):
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\11 - Hey Girl_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
-  - Expert (96-100): 1089 gems (Kick=250 [-0 fatigue], Snare=490, Hi-Hat=246, Crash=44, Pro Toms=59 [Y=20, B=19, G=20])
-  - Hard   (84-88) : 810 gems (528 onsets, 128 kicks)
-  - Medium (72-76) : 482 gems (348 onsets, 19 kicks)
+  - Expert (96-100): 1027 gems (Kick(96)=250 [-0 fatigue], Snare(97)=343 [-56 ghost], HiHat_Y(98)=58, Ride_B(99)=161, Crash_G(100)=65, Pro Toms=150 [Tom_Y(110)=50, Tom_B(111)=50, Tom_G(112)=50])
+  - Hard   (84-88) : 747 gems (527 onsets, 131 kicks)
+  - Medium (72-76) : 451 gems (346 onsets, 39 kicks)
   - Easy   (60-62) : 186 gems (186 onsets, 12 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\11 - Hey Girl [20261025_1044_7BR_v4.9]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\11 - Hey Girl [20261026_1551_v5.1_vocals]\notes.mid'.
 
-Auditing C:\AutoCharter\Output\11 - Hey Girl [20261025_1044_7BR_v4.9]\notes.mid...
+1. Loading beat grid ('C:\AutoCharter\11 - Hey Girl_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\11 - Hey Girl [20261026_1551_v5.1_vocals]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\11 - Hey Girl [20261026_1551_v5.1_vocals]\notes.mid'
+   - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 17 fills (85 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=350 notes (37 phrases, 6 OD, HARM1=0, HARM2=0, Source=Tier 1 (.lrc: 11 - Hey Girl.lrc))
+   - EVENTS Track (tk=5)      : 393 text events (8 practice sections)
+   - BEAT Track (tk=6)        : 409 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\11 - Hey Girl [20261025_1044_7BR_v4.9]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\11 - Hey Girl [20261026_1551_v5.1_vocals]\album.png'
+4. Generated 'C:\AutoCharter\Output\11 - Hey Girl [20261026_1551_v5.1_vocals]\song.ini' (song_length = 213891 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\11 - Hey Girl [20261026_1551_v5.1_vocals] ===
+  - album.png       :    605,368 bytes (591.18 KB)
+  - bass.ogg        :  3,726,684 bytes (3.55 MB)
+  - drums.ogg       :  4,866,072 bytes (4.64 MB)
+  - guitar.ogg      :  4,517,241 bytes (4.31 MB)
+  - notes.mid       :     57,131 bytes (55.79 KB)
+  - song.ini        :        568 bytes (0.55 KB)
+  - song.ogg        :  3,701,653 bytes (3.53 MB)
+  - vocals.ogg      :  3,881,889 bytes (3.70 MB)
+
+Auditing C:\AutoCharter\Output\11 - Hey Girl [20261026_1551_v5.1_vocals]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -53,19 +77,24 @@ Auditing C:\AutoCharter\Output\11 - Hey Girl [20261025_1044_7BR_v4.9]\notes.mid.
    PART BASS     | Hard   |    469 |    469 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Medium |    335 |    335 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Easy   |    177 |    177 |      0 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Expert |    671 |   1089 |    343 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Hard   |    528 |    810 |    282 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Medium |    348 |    482 |    134 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    680 |   1027 |    273 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    527 |    747 |    220 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    346 |    451 |    105 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Easy   |    186 |    186 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    350 |           37 |       6 |          44 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  90.58% (0.906)        | 2.00x (6.0 / 3.0 NPS)             
    PART BASS     | 0.000 ms / 0.000 ms               |  93.12% (0.931)        | 1.33x (4.0 / 3.0 NPS)             
-   PART DRUMS    | 0.000 ms / 0.000 ms               |  98.96% (0.990)        | 1.75x (7.0 / 4.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  98.67% (0.987)        | 2.00x (8.0 / 4.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  91.85% (0.919)        | 2.00x (7.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  91.85% (0.919)        | 2.00x (8.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
 transition_familiarity: 0.9185

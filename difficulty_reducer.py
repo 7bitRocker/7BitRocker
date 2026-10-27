@@ -845,21 +845,47 @@ def reduce_drum_difficulties(
     expert_note_events: list[NoteEvent],
     tk: int = 3,
     ch: int = 10,
+    global_bpm: float = 120.0,
 ) -> tuple[list[NoteEvent], dict]:
     """
     Generate Hard (MIDI 84-88), Medium (MIDI 72-76), and Easy (MIDI 60-64) NoteEvents
     for PART DRUMS following RB3 Customs rules:
-      - Hard (84-88): 8th-note skeleton, max 2 limbs per tick (never Kick + 2 hand gems).
-      - Medium (72-76): Quarter-note skeleton, Kick only paired with a hand gem on beat 1 downbeats.
-      - Easy (60-64): Half-note skeleton on 3 lanes (60=Kick, 61=Red, 62=Yellow), no chords and
-        NEVER pairing Kick with any hand gem.
+      - Hard (84-88): 8th-note skeleton, max 2 limbs per tick (never Kick + 2 hand gems),
+        remove Kicks during drum fills, and strip secondary pad on pre-crash flams.
+      - Medium (72-76): Quarter-note skeleton (strictly quarter-note right hand at >= 140 BPM),
+        zero limb-independent off-beat kicks/snares, no kicks in fills, and Kick only paired
+        with a hand gem on beat 1 downbeats.
+      - Easy (60-64): Half-note skeleton on 3 lanes (60=Kick, 61=Red, 62=Yellow), no chords,
+        NEVER pairing Kick with any hand gem, and max 1 kick/measure at >= 170 BPM.
     """
     by_tick = {}
+    tom_ticks_by_measure: dict[int, int] = {}
+    off16_snare_by_measure: dict[int, int] = {}
+    tom_g_ticks = set()
+
     for ev in expert_note_events:
         if isinstance(ev, NoteEvent):
             p = int(ev.n)
+            t_ev = int(ev.t)
+            m_idx = t_ev // TICKS_PER_MEASURE
             if 96 <= p <= 100:
-                by_tick.setdefault(int(ev.t), set()).add(p - 96)  # lane 0..4
+                by_tick.setdefault(t_ev, set()).add(p - 96)  # lane 0..4
+                if p == 97 and (t_ev % GRID_8TH != 0):
+                    off16_snare_by_measure[m_idx] = off16_snare_by_measure.get(m_idx, 0) + 1
+            elif p in (110, 111, 112):
+                tom_ticks_by_measure[m_idx] = tom_ticks_by_measure.get(m_idx, 0) + 1
+                if p == 112:
+                    tom_g_ticks.add(t_ev)
+
+    # Identify drum fill measures (>= 2 Pro Toms or >= 3 off-beat 16th snares in the bar)
+    fill_measures = {
+        m
+        for m in set(tom_ticks_by_measure.keys()) | set(off16_snare_by_measure.keys())
+        if tom_ticks_by_measure.get(m, 0) >= 2 or off16_snare_by_measure.get(m, 0) >= 3
+    }
+    crash_ticks = sorted(
+        t for t, lset in by_tick.items() if (4 in lset) and (t not in tom_g_ticks)
+    )
 
     sorted_ticks = sorted(by_tick.keys())
     reduced_events = []
@@ -870,20 +896,29 @@ def reduce_drum_difficulties(
     }
 
     # ------------------------------------------
-    # 1. HARD DRUMS (MIDI 84-88, 8th-note skeleton, max 2 limbs)
+    # 1. HARD DRUMS (MIDI 84-88, 8th-note skeleton, max 2 limbs, no kicks in fills, pre-crash flam relief)
     # ------------------------------------------
     last_hard_t = -999999
     last_hard_kick_t = -999999
     for t in sorted_ticks:
         if (t % GRID_8TH == 0 and t > last_hard_t) or (t - last_hard_t >= GRID_8TH):
+            m_idx = t // TICKS_PER_MEASURE
             lanes = sorted(by_tick[t])
             has_kick = 0 in lanes
             hand_lanes = [l for l in lanes if l > 0]
+
+            # Remove kicks during drum fills (unless kick is the only note on this tick)
+            if has_kick and m_idx in fill_measures and hand_lanes:
+                has_kick = False
 
             if has_kick and (t - last_hard_kick_t < GRID_8TH or len(hand_lanes) >= 2):
                 has_kick = False
             if len(hand_lanes) > 2:
                 hand_lanes = [hand_lanes[0], hand_lanes[-1]]
+
+            # Pre-crash flam relief on Hard: strip secondary hand pad if a crash follows within <= 240 ticks
+            if len(hand_lanes) >= 2 and any(0 < (ct - t) <= GRID_8TH for ct in crash_ticks):
+                hand_lanes = [hand_lanes[0]]
 
             out_lanes = ([0] if has_kick else []) + hand_lanes
             if not out_lanes:
@@ -908,22 +943,28 @@ def reduce_drum_difficulties(
             last_hard_t = t
 
     # ------------------------------------------
-    # 2. MEDIUM DRUMS (MIDI 72-76, Quarter-note skeleton + up to 2 eighth-note hand hits/bar, <= 2 limbs)
+    # 2. MEDIUM DRUMS (MIDI 72-76, Quarter-note skeleton, 140 BPM right-hand cap, <= 2 limbs)
     # ------------------------------------------
     last_med_t = -999999
     med_eighths_per_bar = {}
+    med_kicks_per_bar = {}
+    allow_med_8th = float(global_bpm) < 140.0
+
     for t in sorted_ticks:
         m_idx = t // TICKS_PER_MEASURE
         lanes = sorted(by_tick[t])
         has_kick = 0 in lanes
         hand_lanes = [l for l in lanes if l > 0]
+        right_hand_lanes = [l for l in hand_lanes if l >= 2]
 
         is_quarter = (t % GRID_4TH == 0 and t > last_med_t) or (t - last_med_t >= GRID_4TH)
+        # Only allow an off-beat 8th-note hand hit when < 140 BPM and a right-hand timekeeping gem is present
         is_extra_8th = (
-            not is_quarter
+            allow_med_8th
+            and not is_quarter
             and (t % GRID_8TH == 0)
             and (t - last_med_t >= GRID_8TH)
-            and bool(hand_lanes)
+            and bool(right_hand_lanes)
             and med_eighths_per_bar.get(m_idx, 0) < 1
         )
 
@@ -931,6 +972,15 @@ def reduce_drum_difficulties(
             if is_extra_8th and not is_quarter:
                 med_eighths_per_bar[m_idx] = med_eighths_per_bar.get(m_idx, 0) + 1
                 has_kick = False  # No kicks on off-beat 8th notes on Medium
+                # Eliminate limb-independent off-beat snares unless paired with right-hand gem
+                if 1 in hand_lanes and not right_hand_lanes:
+                    hand_lanes = [l for l in hand_lanes if l != 1]
+
+            # Remove kicks in fills, and cap kicks at >= 170 BPM to at most 1 per measure
+            if has_kick and m_idx in fill_measures and hand_lanes:
+                has_kick = False
+            if has_kick and float(global_bpm) >= 170.0 and med_kicks_per_bar.get(m_idx, 0) >= 1 and hand_lanes:
+                has_kick = False
 
             # Veto 3-limb hits
             if has_kick and len(hand_lanes) >= 2:
@@ -949,6 +999,9 @@ def reduce_drum_difficulties(
             else:
                 out_lanes = hand_lanes[:2]
 
+            if not out_lanes:
+                continue
+
             for l in out_lanes:
                 reduced_events.append(
                     NoteEvent(
@@ -964,13 +1017,16 @@ def reduce_drum_difficulties(
             counts["Medium"]["gems"] += len(out_lanes)
             if has_kick:
                 counts["Medium"]["kicks"] += 1
+                med_kicks_per_bar[m_idx] = med_kicks_per_bar.get(m_idx, 0) + 1
             last_med_t = t
 
     # ------------------------------------------
     # 3. EASY DRUMS (MIDI 60-64, Half-note skeleton + Beat 2/4 Snare backbeats on GRY 60-62, 1 limb, 0 chords)
     # ------------------------------------------
     last_easy_t = -999999
+    easy_kicks_per_bar = {}
     for t in sorted_ticks:
+        m_idx = t // TICKS_PER_MEASURE
         lanes = sorted(by_tick[t])
         is_half = (t % GRID_HALF == 0 and t > last_easy_t) or (t - last_easy_t >= GRID_HALF)
         is_snare_backbeat = (
@@ -997,6 +1053,15 @@ def reduce_drum_difficulties(
             else:
                 chosen_lane = 0  # Isolated Kick (60) alone
 
+            # At >= 170 BPM, cap Easy kicks to at most 1 kick per measure
+            if chosen_lane == 0 and float(global_bpm) >= 170.0 and easy_kicks_per_bar.get(m_idx, 0) >= 1:
+                if 1 in lanes:
+                    chosen_lane = 1
+                elif any(l >= 2 for l in lanes):
+                    chosen_lane = 2
+                else:
+                    continue
+
             reduced_events.append(
                 NoteEvent(
                     t=t,
@@ -1011,6 +1076,7 @@ def reduce_drum_difficulties(
             counts["Easy"]["gems"] += 1
             if chosen_lane == 0:
                 counts["Easy"]["kicks"] += 1
+                easy_kicks_per_bar[m_idx] = easy_kicks_per_bar.get(m_idx, 0) + 1
             last_easy_t = t
 
     return reduced_events, counts
