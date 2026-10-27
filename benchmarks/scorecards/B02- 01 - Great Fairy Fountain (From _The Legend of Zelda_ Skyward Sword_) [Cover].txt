@@ -33,31 +33,31 @@ PART KEYS (tk=3, ch=3):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\notes.mid'
+   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\notes.mid'
    - Active Instruments       : PART BASS, PART GUITAR, PART KEYS
    - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
    - Stage 5 Vocals/Harmonies : Skipped (Global RMS (0.00123) below vocal silence floor (0.003))
    - EVENTS Track (tk=4)      : 13 text events (8 practice sections)
    - BEAT Track (tk=5)        : 192 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261024_1221_7BR_v4.3]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\song.ini' (song_length = 88033 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_0822_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\song.ini' (song_length = 88033 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc] ===
   - album.png       :    355,932 bytes (347.59 KB)
   - bass.ogg        :  1,360,200 bytes (1.30 MB)
   - drums.ogg       :  1,517,428 bytes (1.45 MB)
   - guitar.ogg      :  1,583,903 bytes (1.51 MB)
   - keys.ogg        :  1,636,489 bytes (1.56 MB)
-  - notes.mid       :     16,838 bytes (16.44 KB)
-  - song.ini        :        687 bytes (0.67 KB)
+  - notes.mid       :     16,826 bytes (16.43 KB)
+  - song.ini        :        683 bytes (0.67 KB)
   - song.ogg        :  2,231,757 bytes (2.13 MB)
   - vocals.ogg      :  1,450,500 bytes (1.38 MB)
 
-Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD

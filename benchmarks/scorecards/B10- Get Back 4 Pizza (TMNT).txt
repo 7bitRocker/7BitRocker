@@ -41,29 +41,29 @@ PART KEYS (tk=4, ch=3):
 
 Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\Get Back 4 Pizza (TMNT)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\Get Back 4 Pizza (TMNT)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\notes.mid'
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
    - Drum Fill Lanes (120-124): 27 fills (135 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=824 notes (130 phrases, 7 OD, HARM1=824, HARM2=224, Source=Tier 4 (Acoustic Fallback))
    - EVENTS Track (tk=8)      : 1089 text events (8 practice sections)
    - BEAT Track (tk=9)        : 571 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-4. Generated 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\song.ini' (song_length = 194448 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_0835_v5.3_bench]'...
+4. Generated 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc]\song.ini' (song_length = 194448 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc] ===
   - bass.ogg        :  2,809,581 bytes (2.68 MB)
   - drums.ogg       :  4,283,171 bytes (4.08 MB)
   - guitar.ogg      :  4,091,768 bytes (3.90 MB)
   - keys.ogg        :  3,738,283 bytes (3.57 MB)
-  - notes.mid       :    103,371 bytes (100.95 KB)
-  - song.ini        :        595 bytes (0.58 KB)
+  - notes.mid       :    103,377 bytes (100.95 KB)
+  - song.ini        :        591 bytes (0.58 KB)
   - song.ogg        :  3,688,059 bytes (3.52 MB)
   - vocals.ogg      :  3,645,406 bytes (3.48 MB)
 
-Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -97,7 +97,7 @@ Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
    PART VOCALS   |    824 |          130 |       7 |           8 |           13 |      0 | PASS  
-   HARM1         |    824 |          115 |       6 |           8 |           13 |      0 | PASS  
+   HARM1         |    824 |          115 |       7 |           8 |           13 |      0 | PASS  
    HARM2         |    224 |          115 |       0 |           1 |            6 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):

@@ -34,7 +34,7 @@ MAX_BPM = 300.0
 VEL_GHOST = 64            # Magma-safe ghost note velocity (> 40 floor per RB3 spec)
 NOTE_VELOCITY = 100       # Standard RB3/YARG gem velocity
 VEL_ACCENT = 120          # Accented snare backbeat / crash velocity
-VEL_ROLL_LANE = 50        # Velocity 41-50 activates roll lanes on both Expert and Hard
+VEL_ROLL_LANE = 45        # Velocity 41-50 activates roll lanes on both Expert and Hard
 DRUMS_TRACK = 3
 DRUMS_CHANNEL = 10
 
@@ -1102,7 +1102,7 @@ def generate_drum_roll_lanes(
         if len(ticks_seq) < 8:
             return
         start_t = ticks_seq[0]
-        end_t = min(max_tick, ticks_seq[-1] + TAP_GATE_TICKS)
+        end_t = min(max_tick, ticks_seq[-1] + 15)
         if (ticks_seq[-1] - start_t + GRID_16TH) < 2 * TICKS_PER_BEAT:
             return
         pads = {p for t in ticks_seq for p in by_tick.get(t, [])}

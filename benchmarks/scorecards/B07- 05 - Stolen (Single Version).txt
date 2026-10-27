@@ -32,30 +32,30 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2033_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 13 fills (65 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=200 notes (29 phrases, 7 OD, HARM1=200, HARM2=82, Source=Tier 1 (.lrc: 05 - Stolen (Single Version).lrc))
-   - EVENTS Track (tk=7)      : 250 text events (8 practice sections)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=198 notes (29 phrases, 7 OD, HARM1=198, HARM2=70, Source=Tier 1 (.lrc: 05 - Stolen (Single Version).lrc))
+   - EVENTS Track (tk=7)      : 264 text events (8 practice sections)
    - BEAT Track (tk=8)        : 338 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2033_v5.2_bench]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\song.ini' (song_length = 199131 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_0831_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\song.ini' (song_length = 199131 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc] ===
   - album.png       :    340,336 bytes (332.36 KB)
   - bass.ogg        :  3,192,687 bytes (3.04 MB)
   - drums.ogg       :  4,653,062 bytes (4.44 MB)
   - guitar.ogg      :  4,093,978 bytes (3.90 MB)
-  - notes.mid       :     54,209 bytes (52.94 KB)
-  - song.ini        :        620 bytes (0.61 KB)
+  - notes.mid       :     54,186 bytes (52.92 KB)
+  - song.ini        :        616 bytes (0.60 KB)
   - song.ogg        :  3,594,468 bytes (3.43 MB)
   - vocals.ogg      :  3,808,030 bytes (3.63 MB)
 
-Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -84,9 +84,9 @@ Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    200 |           29 |       7 |          21 |            6 |      0 | PASS  
-   HARM1         |    200 |           29 |       7 |          21 |            6 |      0 | PASS  
-   HARM2         |     82 |           29 |       0 |           6 |            0 |      0 | PASS  
+   PART VOCALS   |    198 |           29 |       7 |           5 |            6 |      0 | PASS  
+   HARM1         |    198 |           29 |       7 |           5 |            6 |      0 | PASS  
+   HARM2         |     70 |           29 |       0 |           3 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)

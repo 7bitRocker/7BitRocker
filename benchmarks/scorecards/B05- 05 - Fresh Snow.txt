@@ -35,30 +35,30 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\05 - Fresh Snow_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\05 - Fresh Snow_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\notes.mid'
+   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\notes.mid'
    - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR
    - Drum Fill Lanes (120-124): 30 fills (150 NoteEvents)
    - Stage 5 Vocals/Harmonies : Skipped (Global RMS (0.00060) below vocal silence floor (0.003))
    - EVENTS Track (tk=4)      : 13 text events (8 practice sections)
    - BEAT Track (tk=5)        : 585 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\05 - Fresh Snow [20261024_2121_7BR_v4.5]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\song.ini' (song_length = 324754 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_0827_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\song.ini' (song_length = 324754 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc] ===
   - album.png       :    676,889 bytes (661.02 KB)
   - bass.ogg        :  5,349,478 bytes (5.10 MB)
   - drums.ogg       :  6,653,221 bytes (6.35 MB)
   - guitar.ogg      :  6,675,126 bytes (6.37 MB)
   - notes.mid       :     58,592 bytes (57.22 KB)
-  - song.ini        :        591 bytes (0.58 KB)
+  - song.ini        :        587 bytes (0.57 KB)
   - song.ogg        :  5,427,387 bytes (5.18 MB)
   - vocals.ogg      :  5,095,925 bytes (4.86 MB)
 
-Auditing C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD

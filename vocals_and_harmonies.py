@@ -20,6 +20,12 @@ from dataclasses import dataclass
 from typing import List, Tuple, Optional, Dict
 
 import numpy as np
+try:
+    import torch
+    import torchaudio
+    HAS_TORCHAUDIO = True
+except Exception:
+    HAS_TORCHAUDIO = False
 import librosa
 from scipy.signal import butter, sosfiltfilt, medfilt
 import pytakt as pt
@@ -55,7 +61,7 @@ MIN_PHRASE_GAP_TICKS = 30       # Minimum 1/64th note gap between adjacent phras
 MIN_OVERDRIVE_GAP_SEC = 0.605   # >600 ms inter-phrase rest required for OD deployment
 FIRST_VOCAL_MIN_SEC = 2.50      # Enforce 2.50s RB3/Magma gamertag rule before first vocal note
 
-# Standard RBN Contraction Overrides
+# Standard RBN Contraction & Syllabification Overrides
 RBN_CONTRACTIONS: Dict[str, List[str]] = {
     "it'd": ["It-", "'d"],
     "it'll": ["It-", "'ll"],
@@ -77,6 +83,20 @@ RBN_CONTRACTIONS: Dict[str, List[str]] = {
     "hasn't": ["Has-", "n't"],
     "hadn't": ["Had-", "n't"],
     "agape": ["A-", "ga-", "pe"],
+    "stolen": ["sto-", "len"],
+    "away": ["a-", "way"],
+    "alive": ["a-", "live"],
+    "around": ["a-", "round"],
+    "again": ["a-", "gain"],
+    "alone": ["a-", "lone"],
+    "apart": ["a-", "part"],
+    "awake": ["a-", "wake"],
+    "aware": ["a-", "ware"],
+    "open": ["o-", "pen"],
+    "cloudy": ["cloud-", "y"],
+    "liquor": ["liq-", "uor"],
+    "alright": ["al-", "right"],
+    "tonight": ["to-", "night"],
 }
 
 # Whisper ASR Hallucination Blacklist on residual stem bleed
@@ -101,6 +121,7 @@ class TimedWord:
     start_sec: float
     end_sec: float
     phrase_id: int = 0
+    syllable_spans: Optional[List[Tuple[str, float, float]]] = None
 
 
 @dataclass
@@ -570,6 +591,7 @@ class MelodicPitchExtractor:
         phrase_id: int,
         voicing_threshold: float = 0.25,
         min_melisma_dur_sec: float = 0.17,
+        syllable_spans: Optional[List[Tuple[str, float, float]]] = None,
     ) -> List[VocalNoteTube]:
         """
         Maps a word and its syllables into RBN-compliant VocalNoteTubes:
@@ -622,9 +644,11 @@ class MelodicPitchExtractor:
         )
         talkie_suffix = "^" if use_caret else "#"
 
-        # 2. Sub-divide word interval into syllable windows weighted by character/vowel length
+        # 2. Sub-divide word interval into syllable windows using CTC spans or internal vowel-onset peaks & consonant RMS dips
         n_syls = len(syllables)
-        if n_syls == 1:
+        if syllable_spans is not None and len(syllable_spans) == n_syls:
+            syl_spans = [(float(s0), max(float(s0) + 0.035, float(s1))) for _, s0, s1 in syllable_spans]
+        elif n_syls == 1:
             syl_spans = [(word_start_sec, word_end_sec)]
         else:
             weights = np.array(
@@ -634,14 +658,65 @@ class MelodicPitchExtractor:
             weights /= np.sum(weights)
             cum_w = np.concatenate([[0.0], np.cumsum(weights)])
             total_w_dur = max(0.06 * n_syls, word_end_sec - word_start_sec)
+
+            w_rms = (
+                rms_env[w_f0:w_f1]
+                if (rms_env is not None and len(rms_env) >= w_f1 and w_f1 > w_f0)
+                else np.array([], dtype=np.float64)
+            )
+            L_w = len(w_rms)
+            bound_secs = [word_start_sec + float(cum_w[idx]) * total_w_dur for idx in range(n_syls + 1)]
+
+            if L_w >= max(6, 3 * n_syls) and float(np.max(w_rms)) > 0.0:
+                max_w_rms = float(np.max(w_rms)) + 1e-8
+                valley_depth = 1.0 - (w_rms / max_w_rms)
+                pos_flux = np.zeros(L_w, dtype=np.float64)
+                for r_idx in range(L_w - 1):
+                    lookahead_hi = min(L_w, r_idx + 4)
+                    pos_flux[r_idx] = max(0.0, float(np.max(w_rms[r_idx + 1 : lookahead_hi]) - w_rms[r_idx])) / max_w_rms
+                b_affinity = 0.55 * valley_depth + 0.45 * pos_flux
+
+                min_step_f = max(2, int(round(0.045 / self.frame_sec)))
+                prev_r = 0
+                avg_syl_f = float(L_w) / float(n_syls)
+                search_rad = max(2, int(round(0.40 * avg_syl_f)))
+
+                for idx in range(1, n_syls):
+                    exp_r = float(cum_w[idx]) * float(L_w)
+                    rem_syls = n_syls - idx
+                    lo_r = max(prev_r + min_step_f, int(round(exp_r)) - search_rad)
+                    hi_r = min(L_w - rem_syls * min_step_f, int(round(exp_r)) + search_rad)
+                    if hi_r >= lo_r and lo_r > 0 and hi_r < L_w:
+                        cand_r = np.arange(lo_r, hi_r + 1, dtype=np.float64)
+                        dist_pen = 0.25 * ((cand_r - exp_r) / max(2.5, avg_syl_f)) ** 2
+                        scores = b_affinity[lo_r : hi_r + 1] - dist_pen
+                        best_r = lo_r + int(np.argmax(scores))
+                        bound_secs[idx] = word_start_sec + float(best_r) * self.frame_sec
+                        prev_r = best_r
+                    else:
+                        prev_r = max(prev_r + 1, min(L_w - 1, int(round(exp_r))))
+
             syl_spans = []
             for idx in range(n_syls):
-                s_t0 = word_start_sec + cum_w[idx] * total_w_dur
-                s_t1 = word_start_sec + cum_w[idx + 1] * total_w_dur
-                # Leave a 15ms micro-separation between syllables of a word
+                s_t0 = bound_secs[idx]
+                s_t1 = bound_secs[idx + 1]
+                # Clamp syllable tail if RMS drops below 25% of syllable peak
+                sf0 = max(0, int(round(s_t0 / self.frame_sec)))
+                sf1 = min(len(rms_env) if rms_env is not None else 0, max(sf0 + 1, int(round(s_t1 / self.frame_sec))))
+                if rms_env is not None and (sf1 - sf0) >= 4:
+                    s_rms = rms_env[sf0:sf1]
+                    s_peak = float(np.max(s_rms))
+                    if s_peak > 0.0:
+                        pk_i = int(np.argmax(s_rms))
+                        for tail_i in range(pk_i + 1, len(s_rms)):
+                            if float(np.max(s_rms[tail_i:])) < 0.25 * s_peak:
+                                clamped_t1 = float(sf0 + tail_i) * self.frame_sec
+                                s_t1 = max(s_t0 + 0.045, min(s_t1, clamped_t1))
+                                break
+                # Leave a 12ms micro-separation between syllables of a word
                 if idx < n_syls - 1 and (s_t1 - s_t0) > 0.05:
                     s_t1 -= 0.012
-                syl_spans.append((s_t0, s_t1))
+                syl_spans.append((s_t0, max(s_t0 + 0.035, s_t1)))
 
         tubes: List[VocalNoteTube] = []
         for syl_text, (s_start, s_end) in zip(syllables, syl_spans):
@@ -984,6 +1059,260 @@ def check_explicit_instrumental_lyrics(lyrics_path: Optional[str]) -> Optional[s
     return None
 
 
+_MMS_FA_CACHE: Dict[str, object] = {}
+CTC_SAMPLE_RATE = 16000
+CTC_HOP_SAMPLES = 320
+CTC_FRAME_SEC = CTC_HOP_SAMPLES / float(CTC_SAMPLE_RATE)  # 0.020s (20 ms per CTC frame)
+
+
+def _get_mms_fa_bundle() -> Tuple[Optional[object], Optional[Dict[str, int]]]:
+    """Lazy-loads and caches torchaudio.pipelines.MMS_FA model and character dictionary."""
+    if "loaded" in _MMS_FA_CACHE:
+        return _MMS_FA_CACHE.get("model"), _MMS_FA_CACHE.get("dict")  # type: ignore
+    try:
+        import torch  # noqa: F401
+        import torchaudio
+
+        bundle = torchaudio.pipelines.MMS_FA
+        model = bundle.get_model(with_star=False)
+        model.eval()
+        char_dict = dict(bundle.get_dict(star=None))
+        _MMS_FA_CACHE["model"] = model
+        _MMS_FA_CACHE["dict"] = char_dict
+        _MMS_FA_CACHE["loaded"] = True
+        return model, char_dict
+    except Exception:
+        _MMS_FA_CACHE["model"] = None
+        _MMS_FA_CACHE["dict"] = None
+        _MMS_FA_CACHE["loaded"] = True
+        return None, None
+
+
+def _get_or_compute_ctc_emissions(
+    y_audio: np.ndarray,
+    sr: int = SR,
+    stem_dir: Optional[str] = None,
+    min_duration_sec: float = 15.0,
+) -> Tuple[Optional[np.ndarray], Optional[Dict[str, int]]]:
+    """
+    Computes (or loads from `<stem_dir>/_mms_fa_emissions.npy`) the 20ms CTC character
+    log-probability emissions using `torchaudio.pipelines.MMS_FA` on 16 kHz vocal audio.
+    """
+    if y_audio is None or len(y_audio) < int(sr * min_duration_sec):
+        return None, None
+
+    model, char_dict = _get_mms_fa_bundle()
+    if model is None or char_dict is None:
+        return None, None
+
+    try:
+        import torch
+
+        y_16k = (
+            librosa.resample(y_audio, orig_sr=sr, target_sr=CTC_SAMPLE_RATE)
+            if sr != CTC_SAMPLE_RATE
+            else y_audio
+        )
+        expected_frames = len(y_16k) // CTC_HOP_SAMPLES
+        cache_file = (
+            os.path.join(stem_dir, "_mms_fa_emissions.npy")
+            if (stem_dir and os.path.isdir(stem_dir))
+            else None
+        )
+        if cache_file and os.path.isfile(cache_file):
+            try:
+                cached_em = np.load(cache_file)
+                if abs(int(cached_em.shape[0]) - expected_frames) <= 12:
+                    return cached_em.astype(np.float32), char_dict
+            except Exception:
+                pass
+
+        # Run MMS_FA in 30-second chunks to keep memory footprint low and CPU throughput fast
+        chunk_samples = 30 * CTC_SAMPLE_RATE
+        em_chunks: List[np.ndarray] = []
+        with torch.inference_mode():
+            for s0 in range(0, len(y_16k), chunk_samples):
+                seg = y_16k[s0 : s0 + chunk_samples]
+                if len(seg) < CTC_HOP_SAMPLES * 2:
+                    break
+                wav_t = torch.from_numpy(np.ascontiguousarray(seg, dtype=np.float32)).unsqueeze(0)
+                em_t, _ = model(wav_t)  # type: ignore
+                em_chunks.append(em_t[0].cpu().numpy().astype(np.float32))
+
+        if not em_chunks:
+            return None, None
+
+        full_em = np.concatenate(em_chunks, axis=0)
+        if cache_file:
+            try:
+                np.save(cache_file, full_em.astype(np.float16))
+            except Exception:
+                pass
+        return full_em, char_dict
+    except Exception:
+        return None, None
+
+
+def _align_line_words_with_ctc(
+    line_text: str,
+    win_start_sec: float,
+    win_end_sec: float,
+    phrase_id: int,
+    ctc_emissions: np.ndarray,
+    char_dict: Dict[str, int],
+    rms_env: Optional[np.ndarray],
+    frame_sec: float,
+    formatter: LyricFormatter,
+) -> Optional[List[TimedWord]]:
+    """
+    Aligns the words and internal syllables of `line_text` inside `[win_start_sec, win_end_sec]`
+    using `torchaudio.functional.forced_align` + `merge_tokens` on the MMS_FA CTC emissions,
+    clamping each syllable's tail where `rms_env` drops below `0.22 * syllable_peak_rms`.
+    """
+    words = [w for w in line_text.split() if w.strip()]
+    if not words or ctc_emissions is None or len(ctc_emissions) == 0:
+        return None
+
+    c_f0 = max(0, min(len(ctc_emissions) - 1, int(round(win_start_sec / CTC_FRAME_SEC))))
+    c_f1 = min(len(ctc_emissions), max(c_f0 + 2, int(round(win_end_sec / CTC_FRAME_SEC))))
+    em_slice = ctc_emissions[c_f0:c_f1]
+
+    digit_map = {
+        "0": "zero",
+        "1": "one",
+        "2": "two",
+        "3": "three",
+        "4": "four",
+        "5": "five",
+        "6": "six",
+        "7": "seven",
+        "8": "eight",
+        "9": "nine",
+    }
+
+    # Build per-word syllable list and character token sequence
+    word_syl_entries: List[Tuple[str, List[Tuple[str, List[int]]]]] = []
+    flat_ids: List[int] = []
+    for w_idx, w in enumerate(words):
+        syls = formatter.clean_and_syllabify_word(w, is_phrase_start=(w_idx == 0))
+        if not syls:
+            continue
+        s_list: List[Tuple[str, List[int]]] = []
+        for s_txt in syls:
+            norm_s = s_txt.lower()
+            for dg, d_word in digit_map.items():
+                norm_s = norm_s.replace(dg, d_word)
+            c_ids = [char_dict[c] for c in norm_s if c in char_dict and c not in ("-", "*")]
+            if not c_ids and "a" in char_dict:
+                c_ids = [char_dict["a"]]
+            if c_ids:
+                s_list.append((s_txt, c_ids))
+                flat_ids.extend(c_ids)
+        if s_list:
+            word_syl_entries.append((w, s_list))
+
+    if not flat_ids or em_slice.shape[0] <= len(flat_ids) * 2:
+        return None
+
+    try:
+        import torch
+        import torchaudio
+
+        em_tensor = torch.from_numpy(np.ascontiguousarray(em_slice, dtype=np.float32)).unsqueeze(0)
+        targets_tensor = torch.tensor([flat_ids], dtype=torch.int32)
+        alignments, scores = torchaudio.functional.forced_align(em_tensor, targets_tensor, blank=0)
+        token_spans = torchaudio.functional.merge_tokens(alignments[0], scores[0])
+        if len(token_spans) != len(flat_ids):
+            return None
+        mean_score = float(np.mean([float(sp.score) for sp in token_spans]))
+        if mean_score < -6.5:
+            return None
+    except Exception:
+        return None
+
+    base_sec = float(c_f0) * CTC_FRAME_SEC
+    # Extract flat syllable spans: [w_idx, syl_text, s_start_sec, s_ctc_end_sec]
+    flat_syls: List[List[object]] = []
+    cur_tok = 0
+    for w_idx, (_, s_list) in enumerate(word_syl_entries):
+        for s_txt, c_ids in s_list:
+            n_c = len(c_ids)
+            s_start = max(win_start_sec, base_sec + float(token_spans[cur_tok].start) * CTC_FRAME_SEC)
+            s_ctc_end = min(
+                win_end_sec,
+                base_sec + float(token_spans[cur_tok + n_c - 1].end) * CTC_FRAME_SEC,
+            )
+            flat_syls.append([w_idx, s_txt, s_start, max(s_start + 0.04, s_ctc_end)])
+            cur_tok += n_c
+
+    if not flat_syls:
+        return None
+
+    # Enforce monotonic starts and clamp each syllable's vowel tail where rms_env drops below 0.22 * peak_rms
+    M = len(flat_syls)
+    for m in range(M):
+        s_start = float(flat_syls[m][2])  # type: ignore
+        s_ctc_end = float(flat_syls[m][3])  # type: ignore
+        if m > 0:
+            prev_end = float(flat_syls[m - 1][3])  # type: ignore
+            if s_start < prev_end + 0.012:
+                prev_start = float(flat_syls[m - 1][2])  # type: ignore
+                s_start = max(s_start, prev_start + 0.050)
+                flat_syls[m - 1][3] = max(prev_start + 0.038, s_start - 0.012)
+                flat_syls[m][2] = s_start
+
+        if m + 1 < M:
+            next_start = float(flat_syls[m + 1][2])  # type: ignore
+            s_limit = max(s_start + 0.050, next_start - 0.015)
+        else:
+            s_limit = min(win_end_sec, max(s_start + 0.080, s_ctc_end + 1.50))
+
+        s_end = max(min(s_limit, s_ctc_end), s_limit)
+        if rms_env is not None and len(rms_env) > 0:
+            rf0 = max(0, int(round(s_start / frame_sec)))
+            rf1 = min(len(rms_env), max(rf0 + 1, int(round(s_limit / frame_sec))))
+            if (rf1 - rf0) >= 4:
+                s_rms = rms_env[rf0:rf1]
+                s_peak = float(np.max(s_rms))
+                if s_peak > 0.0:
+                    pk_rel = int(np.argmax(s_rms))
+                    ctc_rel = max(0, int(round((s_ctc_end - s_start) / frame_sec)))
+                    start_chk = max(pk_rel + 1, min(len(s_rms) - 1, ctc_rel))
+                    decay_thr = 0.22 * s_peak
+                    for rel_i in range(start_chk, len(s_rms)):
+                        look_hi = min(len(s_rms), rel_i + 4)
+                        if float(np.max(s_rms[rel_i:look_hi])) < decay_thr:
+                            clamped_e = float(rf0 + rel_i) * frame_sec
+                            s_end = max(s_start + 0.050, min(s_limit, max(s_ctc_end, clamped_e)))
+                            break
+
+        flat_syls[m][3] = max(s_start + 0.045, min(s_limit, s_end))
+
+    # Group aligned syllables back into TimedWords
+    syls_by_w: Dict[int, List[Tuple[str, float, float]]] = {}
+    for w_idx_obj, s_txt_obj, s_s_obj, s_e_obj in flat_syls:
+        syls_by_w.setdefault(int(w_idx_obj), []).append(  # type: ignore
+            (str(s_txt_obj), float(s_s_obj), float(s_e_obj))  # type: ignore
+        )
+
+    aligned_words: List[TimedWord] = []
+    for w_idx, (w_text, _) in enumerate(word_syl_entries):
+        w_syls = syls_by_w.get(w_idx, [])
+        if not w_syls:
+            continue
+        aligned_words.append(
+            TimedWord(
+                text=w_text,
+                start_sec=w_syls[0][1],
+                end_sec=w_syls[-1][2],
+                phrase_id=phrase_id,
+                syllable_spans=w_syls,
+            )
+        )
+
+    return aligned_words if aligned_words else None
+
+
 def parse_and_align_lyrics_file(
     lyrics_path: str,
     y_formant: np.ndarray,
@@ -991,10 +1320,13 @@ def parse_and_align_lyrics_file(
     formatter: LyricFormatter,
     sr: int = SR,
     hop_length: int = HOP_LENGTH,
+    y_vox: Optional[np.ndarray] = None,
+    stem_dir: Optional[str] = None,
 ) -> Optional[ParsedLyricBundle]:
     """
-    Loads a synced .lrc or plain .txt lyric file and aligns every word to the
-    acoustic vocal phrase islands and formant vowel-onset peaks.
+    Loads a synced .lrc or plain .txt lyric file and aligns every word and syllable using
+    `torchaudio.pipelines.MMS_FA` CTC forced alignment (with automatic fallback to the
+    Acoustic Sub-Island & Vowel-Peak Dynamic Aligner).
     Also extracts [Section] headers and (parenthetical backing vocals) for HARM2!
     """
     if not lyrics_path or not os.path.exists(lyrics_path):
@@ -1066,16 +1398,19 @@ def parse_and_align_lyrics_file(
             plain_lines.append((lead_txt, back_txt, pending_sec_tag))
             pending_sec_tag = None
 
-    # Pre-compute formant onset strength envelope so words snap to real sung vowel attacks
+    # Pre-compute formant onset strength, RMS envelopes, and 16 kHz MMS_FA CTC emissions
     onset_env = librosa.onset.onset_strength(y=y_formant, sr=sr, hop_length=hop_length)
+    rms_full = librosa.feature.rms(y=y_formant, frame_length=1024, hop_length=hop_length)[0]
     frame_sec = hop_length / float(sr)
+    ctc_emissions, char_dict = _get_or_compute_ctc_emissions(
+        y_vox if y_vox is not None else y_formant, sr=sr, stem_dir=stem_dir
+    )
 
     lead_words: List[TimedWord] = []
     backing_words: List[TimedWord] = []
 
     # PATH A: Timestamped .LRC Alignment
     if lrc_lines:
-        rms_full = librosa.feature.rms(y=y_formant, frame_length=1024, hop_length=hop_length)[0]
         cur_pid = 0
         for idx_ln, (t_start_raw, explicit_end, lead_txt, back_txt) in enumerate(lrc_lines):
             t_start = max(FIRST_VOCAL_MIN_SEC, t_start_raw)
@@ -1091,8 +1426,11 @@ def parse_and_align_lyrics_file(
                 max(1, len(formatter.clean_and_syllabify_word(w, is_phrase_start=False)))
                 for w in line_words
             )
-            dyn_cap = max(5.2, 0.42 * float(max(1, n_syls)))
-            max_line_end = min(t_start + dyn_cap, max(t_start + 0.35, next_t - 0.10))
+            if ctc_emissions is not None:
+                dyn_cap = max(9.8, 0.70 * float(max(1, n_syls)))
+            else:
+                dyn_cap = max(5.2, 0.42 * float(max(1, n_syls)))
+            max_line_end = min(t_start + dyn_cap, max(t_start + 0.35, next_t - 0.08))
 
             # Split long, syllable-dense LRC lines (>= 14 syllables and >= 4.5s) at deepest mid-line RMS valley
             l_words = [w for w in lead_txt.split() if w.strip()]
@@ -1117,18 +1455,45 @@ def parse_and_align_lyrics_file(
 
                 lead_words.extend(
                     _align_line_words_to_acoustic_window(
-                        lead_part1, t_start, max(t_start + 0.25, split_sec - 0.04), cur_pid, onset_env, frame_sec, formatter
+                        lead_part1,
+                        t_start,
+                        max(t_start + 0.25, split_sec - 0.04),
+                        cur_pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
                 lead_words.extend(
                     _align_line_words_to_acoustic_window(
-                        lead_part2, min(max_line_end - 0.20, split_sec + 0.04), max_line_end, cur_pid + 1, onset_env, frame_sec, formatter
+                        lead_part2,
+                        min(max_line_end - 0.20, split_sec + 0.04),
+                        max_line_end,
+                        cur_pid + 1,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
                 if back_txt:
                     backing_words.extend(
                         _align_line_words_to_acoustic_window(
-                            back_txt, t_start, max_line_end, cur_pid, onset_env, frame_sec, formatter
+                            back_txt,
+                            t_start,
+                            max_line_end,
+                            cur_pid,
+                            onset_env,
+                            frame_sec,
+                            formatter,
+                            rms_env=rms_full,
+                            ctc_emissions=ctc_emissions,
+                            char_dict=char_dict,
                         )
                     )
                 cur_pid += 2
@@ -1137,13 +1502,31 @@ def parse_and_align_lyrics_file(
             if lead_txt:
                 lead_words.extend(
                     _align_line_words_to_acoustic_window(
-                        lead_txt, t_start, max_line_end, cur_pid, onset_env, frame_sec, formatter
+                        lead_txt,
+                        t_start,
+                        max_line_end,
+                        cur_pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
             if back_txt:
                 backing_words.extend(
                     _align_line_words_to_acoustic_window(
-                        back_txt, t_start, max_line_end, cur_pid, onset_env, frame_sec, formatter
+                        back_txt,
+                        t_start,
+                        max_line_end,
+                        cur_pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
             cur_pid += 1
@@ -1164,13 +1547,31 @@ def parse_and_align_lyrics_file(
             if lead_txt:
                 lead_words.extend(
                     _align_line_words_to_acoustic_window(
-                        lead_txt, p_start, p_end, pid, onset_env, frame_sec, formatter
+                        lead_txt,
+                        p_start,
+                        p_end,
+                        pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
             if back_txt:
                 backing_words.extend(
                     _align_line_words_to_acoustic_window(
-                        back_txt, p_start, p_end, pid, onset_env, frame_sec, formatter
+                        back_txt,
+                        p_start,
+                        p_end,
+                        pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
         return ParsedLyricBundle(
@@ -1178,6 +1579,69 @@ def parse_and_align_lyrics_file(
         )
 
     return None
+
+
+def _detect_sub_island_vowel_peaks(
+    isl_onset: np.ndarray,
+    isl_rms: np.ndarray,
+    wait_frames: int = 6,
+) -> Tuple[List[int], List[float]]:
+    """
+    Detects prominent vowel-nucleus attack peaks inside a voiced sub-island
+    with a minimum separation of `wait_frames` (~70 ms at 11.6 ms/frame).
+    Returns (peak_rel_frames, normalized_prominences).
+    """
+    L = min(len(isl_onset), len(isl_rms))
+    if L <= 0:
+        return [0], [1.0]
+    if L < 3:
+        return [0], [1.0]
+
+    max_on = float(np.max(isl_onset[:L])) if float(np.max(isl_onset[:L])) > 0 else 1.0
+    norm_on = isl_onset[:L] / max_on
+
+    rms_slice = isl_rms[:L]
+    rms_flux = np.maximum(0.0, np.diff(rms_slice, prepend=rms_slice[0]))
+    max_fl = float(np.max(rms_flux)) if float(np.max(rms_flux)) > 0 else 1.0
+    norm_fl = rms_flux / max_fl
+
+    max_rm = float(np.max(rms_slice)) if float(np.max(rms_slice)) > 0 else 1.0
+    norm_rm = rms_slice / max_rm
+
+    attack_curve = 0.50 * norm_on + 0.35 * norm_fl + 0.15 * norm_rm
+    c_max = float(np.max(attack_curve))
+    if c_max <= 0.0:
+        return [0], [1.0]
+    attack_curve = attack_curve / c_max
+
+    # Candidate local maxima (including near-start attack frame)
+    raw_peaks: List[Tuple[int, float]] = []
+    first_win = min(L, max(2, wait_frames // 2 + 1))
+    first_pk = int(np.argmax(attack_curve[:first_win]))
+    raw_peaks.append((first_pk, max(0.35, float(attack_curve[first_pk]))))
+
+    for i in range(1, L - 1):
+        val = float(attack_curve[i])
+        if val >= 0.14 and val >= float(attack_curve[i - 1]) and val >= float(attack_curve[i + 1]):
+            if val > float(attack_curve[i - 1]) or val > float(attack_curve[i + 1]):
+                raw_peaks.append((i, val))
+
+    # Greedy non-maximum suppression with wait_frames spacing, keeping strongest peaks
+    raw_peaks.sort(key=lambda x: x[1], reverse=True)
+    selected: List[Tuple[int, float]] = []
+    for pk_f, pk_val in raw_peaks:
+        if all(abs(pk_f - s_f) >= wait_frames for s_f, _ in selected):
+            selected.append((pk_f, pk_val))
+
+    if not selected:
+        return [0], [1.0]
+
+    selected.sort(key=lambda x: x[0])
+    # Ensure the first peak anchors near the start of the sub-island
+    if selected[0][0] >= wait_frames:
+        selected.insert(0, (0, max(0.30, float(attack_curve[0]))))
+
+    return [p[0] for p in selected], [p[1] for p in selected]
 
 
 def _align_line_words_to_acoustic_window(
@@ -1188,59 +1652,291 @@ def _align_line_words_to_acoustic_window(
     onset_env: np.ndarray,
     frame_sec: float,
     formatter: LyricFormatter,
+    rms_env: Optional[np.ndarray] = None,
+    f0_hz: Optional[np.ndarray] = None,
+    ctc_emissions: Optional[np.ndarray] = None,
+    char_dict: Optional[Dict[str, int]] = None,
 ) -> List[TimedWord]:
     """
-    Distributes the words of a single lyric line across [win_start_sec, win_end_sec]
-    by weighting each word by its phonetic syllable count and snapping word onsets
-    to local formant vowel-attack peaks.
+    Hybrid MMS_FA CTC Forced Aligner + Acoustic Sub-Island & Vowel-Peak Dynamic Aligner:
+    0. When `ctc_emissions` and `char_dict` are available, aligns every word and internal
+       syllable to its exact phoneme/character spans via `torchaudio.functional.forced_align`
+       and clamps trailing decay where `rms_env < 0.22 * syllable_peak_rms`.
+    1. Otherwise, segments [win_start_sec, win_end_sec] into active voiced sub-islands where
+       rms_env stays above max(0.0025, 0.22 * p85_line_rms), splitting at any
+       mid-line pause/valley lasting >= 7 frames (~80 ms) so words never bridge
+       across a mid-sentence vocal pause.
+    2. Allocates the line's words across the detected sub-islands proportionally
+       to each sub-island's acoustic duration, energy, and vowel-onset peak count.
+    3. Within each sub-island, aligns the assigned words onto prominent vowel-onset
+       peaks (wait=6 frames / ~70 ms) via Monotonic Dynamic Programming and clamps
+       each word's end_sec to the frame where rms_env drops below 0.25 * peak_rms.
     """
+    if ctc_emissions is not None and char_dict is not None:
+        ctc_words = _align_line_words_with_ctc(
+            line_text=line_text,
+            win_start_sec=win_start_sec,
+            win_end_sec=win_end_sec,
+            phrase_id=phrase_id,
+            ctc_emissions=ctc_emissions,
+            char_dict=char_dict,
+            rms_env=rms_env,
+            frame_sec=frame_sec,
+            formatter=formatter,
+        )
+        if ctc_words:
+            return ctc_words
     words = [w for w in line_text.split() if w.strip()]
     if not words:
         return []
 
-    f0 = max(0, int(round(win_start_sec / frame_sec)))
-    f1 = min(len(onset_env), max(f0 + 2, int(round(win_end_sec / frame_sec))))
+    max_len = min(len(onset_env), len(rms_env)) if rms_env is not None else len(onset_env)
+    if max_len <= 0:
+        return []
+
+    f0 = max(0, min(max_len - 1, int(round(win_start_sec / frame_sec))))
+    f1 = min(max_len, max(f0 + 2, int(round(win_end_sec / frame_sec))))
     sub_env = onset_env[f0:f1]
+    sub_rms = rms_env[f0:f1] if rms_env is not None else sub_env
 
-    # Trim leading/trailing silence inside the phrase window
-    if len(sub_env) >= 4 and np.max(sub_env) > 0:
-        active_idx = np.where(sub_env >= 0.15 * np.max(sub_env))[0]
-        if len(active_idx) > 0:
-            win_start_sec = max(win_start_sec, (f0 + int(active_idx[0])) * frame_sec)
-            win_end_sec = min(win_end_sec, (f0 + int(active_idx[-1]) + 3) * frame_sec)
-
-    total_dur = max(0.12 * len(words), win_end_sec - win_start_sec)
-
-    # Weight each word by its syllable count so multi-syllable words get proportional time
     syl_counts = [
         max(1, len(formatter.clean_and_syllabify_word(w, is_phrase_start=False)))
         for w in words
     ]
-    weights = np.array(syl_counts, dtype=np.float64)
-    weights /= np.sum(weights)
-    cum_w = np.concatenate([[0.0], np.cumsum(weights)])
 
+    # --- 1. Mid-Line Pause / Sub-Island Segmentation ---
+    pos_rms = sub_rms[sub_rms > 0]
+    p85_line_rms = float(np.percentile(pos_rms, 85)) if len(pos_rms) > 0 else 0.0
+    if rms_env is not None:
+        isl_thr = max(0.0025, 0.22 * p85_line_rms)
+    else:
+        isl_thr = 0.15 * float(np.max(sub_env)) if len(sub_env) > 0 and float(np.max(sub_env)) > 0 else 0.0
+
+    active_mask = (sub_rms >= isl_thr).astype(bool) if len(sub_rms) > 0 else np.zeros(0, dtype=bool)
+    if f0_hz is not None and len(f0_hz) >= f1 and len(active_mask) > 0:
+        sub_f0 = f0_hz[f0:f1]
+        unvoiced = np.isnan(sub_f0) | (sub_f0 <= 0.0)
+        # Mark unvoiced frames with low energy as inactive
+        active_mask = active_mask & (~(unvoiced & (sub_rms < 0.35 * p85_line_rms)))
+
+    # Bridge consonant micro-dips shorter than 7 frames (~80 ms); split on pauses >= 7 frames
+    min_pause_frames = 7
+    n_sub = len(active_mask)
+    if n_sub > 0 and np.any(active_mask):
+        idx_true = np.where(active_mask)[0]
+        first_act, last_act = int(idx_true[0]), int(idx_true[-1])
+        run_start = None
+        for r_i in range(first_act, last_act + 1):
+            if not active_mask[r_i]:
+                if run_start is None:
+                    run_start = r_i
+            else:
+                if run_start is not None:
+                    if (r_i - run_start) < min_pause_frames:
+                        active_mask[run_start:r_i] = True
+                    run_start = None
+
+        sub_islands: List[Tuple[int, int]] = []
+        in_isl = False
+        isl_s = 0
+        for r_i in range(n_sub):
+            if active_mask[r_i] and not in_isl:
+                in_isl = True
+                isl_s = r_i
+            elif not active_mask[r_i] and in_isl:
+                in_isl = False
+                if (r_i - isl_s) >= 2:
+                    sub_islands.append((f0 + isl_s, min(f1, f0 + r_i)))
+        if in_isl and (n_sub - isl_s) >= 1:
+            sub_islands.append((f0 + isl_s, min(f1, f0 + n_sub)))
+    else:
+        sub_islands = []
+
+    if not sub_islands:
+        sub_islands = [(f0, f1)]
+
+    # If more sub-islands than words, drop tiny low-energy noise blips or merge closest islands
+    while len(sub_islands) > len(words):
+        if len(sub_islands) >= 2:
+            # Find adjacent pair with smallest pause gap
+            best_pair = min(
+                range(len(sub_islands) - 1),
+                key=lambda i: sub_islands[i + 1][0] - sub_islands[i][1],
+            )
+            merged = (sub_islands[best_pair][0], sub_islands[best_pair + 1][1])
+            sub_islands = sub_islands[:best_pair] + [merged] + sub_islands[best_pair + 2 :]
+        else:
+            break
+
+    # --- 2. Allocate Words Across Sub-Islands ---
+    n_isl = len(sub_islands)
+    n_words = len(words)
+    if n_isl == 1:
+        island_word_slices = [(0, n_words)]
+    else:
+        isl_scores = []
+        for is_f0, is_f1 in sub_islands:
+            loc_on = onset_env[is_f0:is_f1]
+            loc_rm = rms_env[is_f0:is_f1] if rms_env is not None else loc_on
+            pks, _ = _detect_sub_island_vowel_peaks(loc_on, loc_rm, wait_frames=6)
+            dur_f = float(max(1, is_f1 - is_f0))
+            eng_v = float(np.sum(loc_rm)) / (p85_line_rms + 1e-6)
+            pk_cnt = float(max(1, len(pks)))
+            isl_scores.append((dur_f, eng_v, pk_cnt))
+
+        tot_dur = sum(s[0] for s in isl_scores) + 1e-8
+        tot_eng = sum(s[1] for s in isl_scores) + 1e-8
+        tot_pks = sum(s[2] for s in isl_scores) + 1e-8
+        isl_weights = np.array(
+            [0.40 * (s[0] / tot_dur) + 0.35 * (s[1] / tot_eng) + 0.25 * (s[2] / tot_pks) for s in isl_scores],
+            dtype=np.float64,
+        )
+        isl_weights /= np.sum(isl_weights)
+        cum_isl = np.cumsum(isl_weights)
+
+        w_weights_all = np.array(syl_counts, dtype=np.float64)
+        w_weights_all /= np.sum(w_weights_all)
+        cum_w_all = np.cumsum(w_weights_all)
+
+        # Pick strictly increasing word split boundaries b_1 < b_2 < ... < b_{n_isl-1} in 1..n_words-1
+        split_indices = [0]
+        prev_b = 0
+        for m in range(n_isl - 1):
+            rem_islands = (n_isl - 1) - m
+            lo_b = prev_b + 1
+            hi_b = n_words - rem_islands
+            target_cum = float(cum_isl[m])
+            best_b = min(
+                range(lo_b, hi_b + 1),
+                key=lambda b: abs(float(cum_w_all[b - 1]) - target_cum),
+            )
+            split_indices.append(best_b)
+            prev_b = best_b
+        split_indices.append(n_words)
+        island_word_slices = [(split_indices[m], split_indices[m + 1]) for m in range(n_isl)]
+
+    # --- 3. Monotonic DP Word-to-Vowel-Peak Alignment Within Each Sub-Island ---
     aligned: List[TimedWord] = []
-    for idx, w in enumerate(words):
-        raw_s = win_start_sec + cum_w[idx] * total_dur
-        raw_e = win_start_sec + cum_w[idx + 1] * total_dur
+    for (is_f0, is_f1), (w_idx0, w_idx1) in zip(sub_islands, island_word_slices):
+        isl_words = words[w_idx0:w_idx1]
+        isl_syls = syl_counts[w_idx0:w_idx1]
+        K = len(isl_words)
+        if K == 0:
+            continue
 
-        # Snap word start to the strongest formant vowel onset within ±45ms of raw_s
-        if idx > 0:
-            center_f = int(round(raw_s / frame_sec))
-            lo_f = max(f0, center_f - 2)
-            hi_f = min(len(onset_env) - 1, center_f + 3)
-            if hi_f > lo_f:
-                best_f = lo_f + int(np.argmax(onset_env[lo_f : hi_f + 1]))
-                snapped_s = best_f * frame_sec
-                if aligned and snapped_s > aligned[-1].start_sec + 0.06:
-                    raw_s = snapped_s
-                    aligned[-1].end_sec = max(aligned[-1].start_sec + 0.05, raw_s - 0.015)
+        isl_start_sec = max(win_start_sec, float(is_f0) * frame_sec)
+        isl_end_sec = min(win_end_sec, float(is_f1 + 1) * frame_sec)
+        if isl_end_sec <= isl_start_sec + 0.05 * K:
+            isl_end_sec = min(win_end_sec, isl_start_sec + max(0.08 * K, float(max(2, is_f1 - is_f0)) * frame_sec))
 
-        if idx < len(words) - 1 and (raw_e - raw_s) > 0.08:
-            raw_e -= 0.015
+        loc_on = onset_env[is_f0:is_f1]
+        loc_rm = rms_env[is_f0:is_f1] if rms_env is not None else loc_on
+        L_isl = len(loc_rm)
 
-        aligned.append(TimedWord(text=w, start_sec=raw_s, end_sec=raw_e, phrase_id=phrase_id))
+        w_w = np.array(isl_syls, dtype=np.float64)
+        w_w /= np.sum(w_w)
+        cum_w = np.concatenate([[0.0], np.cumsum(w_w)])
+
+        pk_frames, pk_proms = _detect_sub_island_vowel_peaks(loc_on, loc_rm, wait_frames=6)
+
+        if K == 1 or L_isl < 4:
+            first_offset_f = pk_frames[0] if (pk_frames and pk_frames[0] <= 3) else 0
+            w_starts = [isl_start_sec + float(first_offset_f) * frame_sec]
+        else:
+            # Combine detected vowel-onset peaks with a fine fallback grid so DP always has >= K states
+            cand_map: Dict[int, float] = {}
+            for pf, pp in zip(pk_frames, pk_proms):
+                if 0 <= pf < L_isl:
+                    cand_map[int(pf)] = float(pp)
+            step_grid = 1 if L_isl < 3 * K else 2
+            for gf in range(0, L_isl, step_grid):
+                if gf not in cand_map:
+                    cand_map[gf] = 0.0
+
+            cand_frames = sorted(cand_map.keys())
+            cand_proms = [cand_map[cf] for cf in cand_frames]
+            C = len(cand_frames)
+
+            if C < K:
+                isl_dur = max(0.06 * K, isl_end_sec - isl_start_sec)
+                w_starts = [isl_start_sec + float(cum_w[k]) * isl_dur for k in range(K)]
+            else:
+                span_f = float(max(1, L_isl - 1))
+                exp_f = [float(cum_w[k]) * span_f for k in range(K)]
+                min_df = max(1, min(int(round(0.055 / frame_sec)), max(1, (L_isl - 1) // max(1, K))))
+
+                INF = 1e12
+                dp = np.full((K, C), INF, dtype=np.float64)
+                back = np.zeros((K, C), dtype=np.int32)
+
+                # Base case k = 0: anchor near the start of the sub-island
+                for c_i in range(C - (K - 1)):
+                    cf = float(cand_frames[c_i])
+                    dp[0, c_i] = 1.8 * (cf / max(4.0, span_f)) ** 2 - 0.45 * cand_proms[c_i]
+
+                # Transitions k = 1 .. K - 1
+                for k in range(1, K):
+                    exp_step = max(2.5, (float(cum_w[k]) - float(cum_w[k - 1])) * span_f)
+                    rem_k = (K - 1) - k
+                    for c_i in range(k, C - rem_k):
+                        cf = float(cand_frames[c_i])
+                        unary = 0.65 * ((cf - exp_f[k]) / max(5.0, span_f)) ** 2 - 0.50 * cand_proms[c_i]
+                        best_prev_cost = INF
+                        best_prev_idx = k - 1
+                        for p_i in range(k - 1, c_i):
+                            df = cand_frames[c_i] - cand_frames[p_i]
+                            if df < min_df and c_i - p_i > 1:
+                                continue
+                            step_pen = 0.75 * ((float(df) - exp_step) / max(5.0, span_f)) ** 2
+                            if df < min_df:
+                                step_pen += 2.0
+                            cand_cost = dp[k - 1, p_i] + step_pen
+                            if cand_cost < best_prev_cost:
+                                best_prev_cost = cand_cost
+                                best_prev_idx = p_i
+                        dp[k, c_i] = best_prev_cost + unary
+                        back[k, c_i] = best_prev_idx
+
+                best_last_c = int(np.argmin(dp[K - 1, :]))
+                chosen_c = [0] * K
+                chosen_c[K - 1] = best_last_c
+                for k in range(K - 1, 0, -1):
+                    chosen_c[k - 1] = int(back[k, chosen_c[k]])
+
+                w_starts = [isl_start_sec + float(cand_frames[c_idx]) * frame_sec for c_idx in chosen_c]
+
+        # Enforce strictly increasing word starts and clamp each word's end_sec via RMS decay
+        for k, w_txt in enumerate(isl_words):
+            raw_s = w_starts[k]
+            if aligned and raw_s < aligned[-1].end_sec + 0.012:
+                raw_s = max(raw_s, aligned[-1].start_sec + 0.055)
+                aligned[-1].end_sec = max(aligned[-1].start_sec + 0.045, raw_s - 0.012)
+
+            if k + 1 < K:
+                w_limit = max(raw_s + 0.055, w_starts[k + 1] - 0.015)
+            else:
+                w_limit = max(raw_s + 0.065, isl_end_sec)
+
+            raw_e = w_limit
+            # Clamp word tail where rms_env drops below 0.25 * syllable_peak_rms
+            if rms_env is not None:
+                wf0 = max(0, int(round(raw_s / frame_sec)))
+                wf1 = min(len(rms_env), max(wf0 + 1, int(round(w_limit / frame_sec))))
+                if (wf1 - wf0) >= 4:
+                    w_rms_slice = rms_env[wf0:wf1]
+                    w_peak = float(np.max(w_rms_slice))
+                    if w_peak > 0.0:
+                        pk_rel = int(np.argmax(w_rms_slice))
+                        decay_thr = 0.25 * w_peak
+                        for rel_i in range(pk_rel + 1, len(w_rms_slice)):
+                            # Confirm energy stays below 0.25 * w_peak for at least 3 frames (or to end of word)
+                            look_end = min(len(w_rms_slice), rel_i + 3)
+                            if float(np.max(w_rms_slice[rel_i:look_end])) < decay_thr:
+                                clamped_e = float(wf0 + rel_i) * frame_sec
+                                raw_e = max(raw_s + 0.06, min(w_limit, clamped_e))
+                                break
+
+            aligned.append(TimedWord(text=w_txt, start_sec=raw_s, end_sec=raw_e, phrase_id=phrase_id))
 
     return aligned
 
@@ -1594,6 +2290,82 @@ def build_phrase_markers_and_overdrive(
         else:
             merged.append(sp)
 
+    # Enforce RB3 Pitched-to-Talkie 120-Tick MIDI 105 Phrase Buffer and Static HUD '%' Range Divider (>= 26 semitones)
+    for idx in range(len(merged) - 1):
+        curr_sp = merged[idx]
+        next_sp = merged[idx + 1]
+        curr_notes = [
+            n for n in all_tubes if curr_sp.start_tick <= n.start_tick and n.end_tick <= curr_sp.end_tick
+        ]
+        next_notes = [
+            n for n in all_tubes if next_sp.start_tick <= n.start_tick and n.end_tick <= next_sp.end_tick
+        ]
+
+        if curr_notes and next_notes:
+            last_curr = max(curr_notes, key=lambda n: (n.end_tick, n.start_tick))
+            first_next = min(next_notes, key=lambda n: (n.start_tick, n.end_tick))
+            curr_ends_pitched = (not last_curr.unpitched) and (
+                not str(last_curr.lyric).rstrip("%$").endswith(("#", "^"))
+            )
+            next_starts_talkie = bool(first_next.unpitched) or (
+                str(first_next.lyric).rstrip("%$").endswith(("#", "^"))
+            )
+
+            if curr_ends_pitched and next_starts_talkie:
+                min_next_start = min(n.start_tick for n in next_notes)
+                # Trim unnecessary leading pad on next_sp if needed to open the 120-tick gap
+                if next_sp.start_tick - curr_sp.end_tick < 120 and next_sp.start_tick < min_next_start:
+                    after_limit = (
+                        merged[idx + 2].start_tick
+                        if (idx + 2) < len(merged)
+                        else (max_end_tick if max_end_tick is not None else min_next_start + MIN_PHRASE_TICKS)
+                    )
+                    if next_sp.end_tick - min_next_start < MIN_PHRASE_TICKS:
+                        next_sp.end_tick = min(after_limit, max(next_sp.end_tick, min_next_start + MIN_PHRASE_TICKS))
+                    if next_sp.end_tick - min_next_start >= MIN_PHRASE_TICKS:
+                        next_sp.start_tick = min_next_start
+
+                # Clamp any note tail in curr_notes if needed to leave >= 120 ticks before next_sp.start_tick
+                target_max_end = next_sp.start_tick - 120
+                for cn in curr_notes:
+                    if cn.end_tick > target_max_end and cn.start_tick + GRID_128TH <= target_max_end:
+                        cn.end_tick = max(cn.start_tick + GRID_128TH, target_max_end)
+
+                max_curr_end = max(n.end_tick for n in curr_notes)
+                desired_end = max(max_curr_end, min(curr_sp.end_tick, next_sp.start_tick - 120))
+                if desired_end - curr_sp.start_tick < MIN_PHRASE_TICKS:
+                    prev_limit = 0 if idx == 0 else merged[idx - 1].end_tick
+                    curr_sp.start_tick = max(
+                        prev_limit,
+                        min(curr_sp.start_tick, desired_end - MIN_PHRASE_TICKS),
+                    )
+                curr_sp.end_tick = max(desired_end, curr_sp.start_tick + MIN_PHRASE_TICKS)
+
+        # Static HUD Range Divider ('%' on >= 26-semitone median pitch jump between phrases)
+        curr_lead = [
+            n for n in tubes if curr_sp.start_tick <= n.start_tick and n.end_tick <= curr_sp.end_tick
+        ]
+        next_lead = [
+            n for n in tubes if next_sp.start_tick <= n.start_tick and n.end_tick <= next_sp.end_tick
+        ]
+        p_curr = [
+            n.midi_pitch
+            for n in curr_lead
+            if not n.unpitched and not str(n.lyric).rstrip("%$").endswith(("#", "^"))
+        ]
+        p_next = [
+            n.midi_pitch
+            for n in next_lead
+            if not n.unpitched and not str(n.lyric).rstrip("%$").endswith(("#", "^"))
+        ]
+        if p_curr and p_next:
+            med_curr = float(np.median(p_curr))
+            med_next = float(np.median(p_next))
+            if abs(med_next - med_curr) >= 26.0:
+                last_lead_note = max(curr_lead, key=lambda n: (n.start_tick, n.end_tick))
+                if not str(last_lead_note.lyric).endswith(("%", "$", "+")):
+                    last_lead_note.lyric = f"{last_lead_note.lyric}%"
+
     # Select Overdrive phrases (every 3rd or 4th phrase, max 7 per song, requiring >605ms rest gap)
     od_count = 0
     last_od_idx = -4
@@ -1860,6 +2632,7 @@ def _words_to_quantized_tubes(
             flatness=flatness,
             rms_env=rms_env,
             phrase_id=tw.phrase_id,
+            syllable_spans=tw.syllable_spans,
         )
         if pitch_shift_semitones != 0:
             for wt in word_tubes:
@@ -1950,7 +2723,14 @@ def transcribe_stem_to_tubes(
     bundle: Optional[ParsedLyricBundle] = None
     if resolved_lyrics_path:
         bundle = parse_and_align_lyrics_file(
-            resolved_lyrics_path, y_formant, phrase_spans, formatter, sr=SR, hop_length=HOP_LENGTH
+            resolved_lyrics_path,
+            y_formant,
+            phrase_spans,
+            formatter,
+            sr=SR,
+            hop_length=HOP_LENGTH,
+            y_vox=y_vox,
+            stem_dir=stem_dir,
         )
         if bundle is not None and bundle.is_explicit_instrumental:
             return [], [], [], True
@@ -2217,6 +2997,28 @@ def build_vocals_and_harmonies_tracks(
         ensemble_phrases = build_phrase_markers_and_overdrive(
             lead_tubes, extra_harmony_tubes=harm2_tubes, max_end_tick=max_phrase_end_tick
         )
+        # Synchronize HARM1 Overdrive markers with PART VOCALS solo_phrases
+        solo_od_spans = [sp for sp in solo_phrases if sp.is_overdrive]
+        if solo_od_spans and ensemble_phrases:
+            for esp in ensemble_phrases:
+                esp.is_overdrive = False
+            for s_od in solo_od_spans:
+                # Find the overlapping or closest non-OD ensemble phrase
+                candidates = [
+                    esp
+                    for esp in ensemble_phrases[: max(1, len(ensemble_phrases) - 1)]
+                    if not esp.is_overdrive
+                    and not (esp.end_tick <= s_od.start_tick or esp.start_tick >= s_od.end_tick)
+                ]
+                if not candidates:
+                    candidates = [
+                        esp
+                        for esp in ensemble_phrases[: max(1, len(ensemble_phrases) - 1)]
+                        if not esp.is_overdrive
+                    ]
+                if candidates:
+                    best_esp = min(candidates, key=lambda e: abs(e.start_tick - s_od.start_tick))
+                    best_esp.is_overdrive = True
         harm1_track = build_pytakt_vocal_track(
             track_name="HARM1",
             track_num=tk_cursor,

@@ -40,31 +40,31 @@ PART KEYS (tk=4, ch=3):
 
 Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2037_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\08 - All Alright_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\08 - All Alright_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\notes.mid'
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
    - Drum Fill Lanes (120-124): 18 fills (90 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=514 notes (61 phrases, 5 OD, HARM1=514, HARM2=155, Source=Tier 1 (.lrc: 08 - All Alright.lrc))
-   - EVENTS Track (tk=8)      : 593 text events (8 practice sections)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=486 notes (61 phrases, 6 OD, HARM1=486, HARM2=98, Source=Tier 1 (.lrc: 08 - All Alright.lrc))
+   - EVENTS Track (tk=8)      : 595 text events (8 practice sections)
    - BEAT Track (tk=9)        : 433 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2037_v5.2_bench]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\song.ini' (song_length = 237505 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_0834_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\song.ini' (song_length = 237505 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc] ===
   - album.png       :    198,718 bytes (194.06 KB)
   - bass.ogg        :  4,242,798 bytes (4.05 MB)
   - drums.ogg       :  4,800,214 bytes (4.58 MB)
   - guitar.ogg      :  4,686,717 bytes (4.47 MB)
   - keys.ogg        :  4,566,527 bytes (4.35 MB)
-  - notes.mid       :     74,159 bytes (72.42 KB)
-  - song.ini        :        596 bytes (0.58 KB)
+  - notes.mid       :     72,360 bytes (70.66 KB)
+  - song.ini        :        592 bytes (0.58 KB)
   - song.ogg        :  5,009,499 bytes (4.78 MB)
   - vocals.ogg      :  5,110,369 bytes (4.87 MB)
 
-Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -97,9 +97,9 @@ Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    514 |           61 |       5 |          56 |            0 |      0 | PASS  
-   HARM1         |    514 |           61 |       5 |          56 |            0 |      0 | PASS  
-   HARM2         |    155 |           61 |       0 |          13 |            0 |      0 | PASS  
+   PART VOCALS   |    486 |           61 |       6 |          26 |            1 |      0 | PASS  
+   HARM1         |    486 |           61 |       6 |          26 |            1 |      0 | PASS  
+   HARM2         |     98 |           61 |       0 |          10 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)

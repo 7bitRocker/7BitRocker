@@ -1,5 +1,10 @@
 import os
 import numpy as np
+try:
+    import torch  # noqa: F401
+    import torchaudio  # noqa: F401
+except Exception:
+    pass
 import pytest
 import pytakt as pt
 from pytakt import Pitch, NoteEvent, MetaEvent, EventList, tempo, timesig, title, trackname, M_TEXT
@@ -1601,8 +1606,8 @@ def test_v52_drum_engine_upgrades():
         for i in range(8)
     ]
     roll_lanes = generate_drum_roll_lanes(roll_input, max_tick=7680, tk=3, ch=10)
-    assert any(int(ev.n) == int(PITCH_ROLL_1LANE) and int(ev.v) == 50 for ev in roll_lanes)
-    assert any(int(ev.n) == int(PITCH_ROLL_2LANE) and int(ev.v) == 50 for ev in roll_lanes)
+    assert any(int(ev.n) == int(PITCH_ROLL_1LANE) and 41 <= int(ev.v) <= 50 for ev in roll_lanes)
+    assert any(int(ev.n) == int(PITCH_ROLL_2LANE) and 41 <= int(ev.v) <= 50 for ev in roll_lanes)
 
     trk_1x = pt.EventList(
         [pt.NoteEvent(t=1920, n=PITCH_KICK, L=60, v=100, tk=3, ch=10)],
@@ -1909,6 +1914,268 @@ def test_v5_2_quarter_time_acoustic_bleed_and_parallel_duet(tmp_path):
     assert len(duet_harm2) == 3
     assert all(h.midi_pitch == 64 for h in duet_harm2)
     assert [h.lyric for h in duet_harm2] == ["More", "than", "words"]
+
+
+def test_v5_2_3_sub_island_and_dp_vowel_peak_lyric_aligner():
+    """Verify v5.2.3 Acoustic Sub-Island & Vowel-Peak Dynamic Aligner:
+    1. A lyric line sung as two burst clusters separated by a 0.60s mid-line pause
+       ('Say it to me, don't let me go') aligns the first cluster onto [1.0s, 1.8s]
+       and the second cluster onto [2.4s, 3.2s], leaving the [1.82s, 2.38s] pause empty.
+    2. Multi-syllable word internal boundary snapping in MelodicPitchExtractor.resolve_word_to_tubes
+       snaps the syllable split onto the acoustic consonant RMS valley / vowel attack peak."""
+    from vocals_and_harmonies import (
+        LyricFormatter,
+        MelodicPitchExtractor,
+        _align_line_words_to_acoustic_window,
+    )
+
+    frame_sec = 256.0 / 22050.0  # ~11.61 ms per frame
+    total_sec = 4.0
+    n_frames = int(round(total_sec / frame_sec))
+    rms_env = np.zeros(n_frames, dtype=np.float64)
+    onset_env = np.zeros(n_frames, dtype=np.float64)
+
+    # Cluster 1: 4 word vowel bursts in [1.00s, 1.75s]
+    cluster1_peaks_sec = [1.02, 1.20, 1.38, 1.56]
+    # Cluster 2: 4 word vowel bursts in [2.40s, 3.15s] (after a 0.65s pause in [1.75s, 2.40s])
+    cluster2_peaks_sec = [2.42, 2.60, 2.78, 2.96]
+
+    for pk_s in cluster1_peaks_sec + cluster2_peaks_sec:
+        pk_f = int(round(pk_s / frame_sec))
+        onset_env[max(0, pk_f - 1) : min(n_frames, pk_f + 2)] = [0.4, 1.0, 0.3]
+        for f_i in range(max(0, pk_f - 1), min(n_frames, pk_f + 13)):
+            dist = abs(f_i - pk_f)
+            rms_env[f_i] = max(rms_env[f_i], 0.20 * np.exp(-0.18 * dist))
+
+    formatter = LyricFormatter()
+    line_text = "Say it to me don't let me go"
+    aligned = _align_line_words_to_acoustic_window(
+        line_text=line_text,
+        win_start_sec=0.95,
+        win_end_sec=3.35,
+        phrase_id=0,
+        onset_env=onset_env,
+        frame_sec=frame_sec,
+        formatter=formatter,
+        rms_env=rms_env,
+    )
+
+    assert len(aligned) == 8
+    first_half = aligned[:4]
+    second_half = aligned[4:]
+
+    # First 4 words must stay strictly inside the first sung cluster (<= 1.85s)
+    assert all(w.start_sec >= 0.95 and w.end_sec <= 1.85 for w in first_half)
+    # Last 4 words must start in the second sung cluster (>= 2.35s), leaving the 0.60s pause empty!
+    assert all(w.start_sec >= 2.35 and w.end_sec <= 3.35 for w in second_half)
+    # Gap between the two half-line clusters must be >= 0.50s (never linearly bridged)
+    assert (second_half[0].start_sec - first_half[-1].end_sec) >= 0.50
+
+    # 2. Verify multi-syllable boundary snapping in resolve_word_to_tubes
+    extractor = MelodicPitchExtractor(sr=22050, hop_length=256)
+    f0_hz = np.full(n_frames, 261.63, dtype=np.float64)  # C4
+    voiced_probs = np.full(n_frames, 0.95, dtype=np.float64)
+    flatness = np.full(n_frames, 0.02, dtype=np.float64)
+
+    # Create a 2-syllable word 'ba-by' in [1.00s, 1.50s] where the consonant dip happens at 1.18s
+    w_rms = np.full(n_frames, 0.15, dtype=np.float64)
+    dip_f = int(round(1.18 / frame_sec))
+    w_rms[dip_f - 1 : dip_f + 2] = 0.01  # Sharp consonant RMS valley at 1.18s
+    w_rms[dip_f + 2 : dip_f + 6] = 0.25  # Second syllable vowel onset immediately after
+
+    tubes = extractor.resolve_word_to_tubes(
+        word_text="baby",
+        syllables=["ba-", "by"],
+        word_start_sec=1.00,
+        word_end_sec=1.50,
+        f0_hz=f0_hz,
+        voiced_probs=voiced_probs,
+        flatness=flatness,
+        rms_env=w_rms,
+        phrase_id=0,
+    )
+    assert len(tubes) == 2
+    # Second syllable should snap to the consonant dip / vowel onset around 1.18s (±0.03s) rather than 1.25s midpoint
+    assert abs(tubes[1].start_sec - 1.18) <= 0.035
+
+
+def test_v5_3_green_light_guardrails():
+    """Verify v5.3 Green-Light Playability & Engine Guardrails:
+    1. RB3 Pitched-to-Talkie 120-tick MIDI 105 phrase buffer (while keeping phrases >= 480 ticks)
+       and Static HUD '%' range divider on >= 26-semitone phrase jumps.
+    2. 5-lane whammy sustain threshold aligned to 100 BPM (< 100 BPM = 240 ticks, >= 100 BPM = 360 ticks).
+    3. Drum Roll Lane (126/127) +15-tick tail offset with velocity in 41..50.
+    4. 12-measure Endgame Unison cutoff & 8-measure Solo OD cutoff on >= 20-measure scores."""
+    from vocals_and_harmonies import VocalNoteTube, build_phrase_markers_and_overdrive
+    from guitar_and_bass import get_tempo_sustain_params
+    from tempo_and_drums import build_dynamic_conductor, generate_drum_roll_lanes
+    from package_song import build_drum_fills_events_and_beat
+    from auditor import compute_carv_scorecard
+
+    # 1a. Pitched-to-Talkie 120-tick MIDI 105 phrase buffer & >= 26-semitone '%' range divider
+    tubes_vox = [
+        VocalNoteTube(
+            start_sec=3.0,
+            end_sec=3.5,
+            midi_pitch=48,  # C3
+            lyric="Sing",
+            phrase_id=0,
+            unpitched=False,
+            start_tick=2880,
+            end_tick=3360,
+        ),
+        VocalNoteTube(
+            start_sec=4.0,
+            end_sec=4.5,
+            midi_pitch=76,  # E5 (+28 semitones jump -> triggers '%')
+            lyric="High",
+            phrase_id=1,
+            unpitched=False,
+            start_tick=3900,
+            end_tick=4380,
+        ),
+        VocalNoteTube(
+            start_sec=4.6,
+            end_sec=5.1,
+            midi_pitch=60,
+            lyric="Shout#",
+            phrase_id=2,
+            unpitched=True,
+            start_tick=4500,
+            end_tick=4980,
+        ),
+    ]
+    spans = build_phrase_markers_and_overdrive(tubes_vox, max_end_tick=9600)
+    assert len(spans) == 3
+    # Phrase 0 -> Phrase 1 jumps +28 semitones, so Phrase 0's final note gets '%'
+    assert tubes_vox[0].lyric == "Sing%"
+    # Phrase 1 (pitched) -> Phrase 2 (talkie 'Shout#') must have >= 120-tick MIDI 105 gap and both >= 480 ticks
+    assert (spans[2].start_tick - spans[1].end_tick) >= 120
+    assert all((sp.end_tick - sp.start_tick) >= 480 for sp in spans)
+
+    # 2. 5-Lane Whammy Sustain Threshold at 100 BPM
+    assert get_tempo_sustain_params(65.0) == (240, 60)
+    assert get_tempo_sustain_params(92.5) == (240, 120)
+    assert get_tempo_sustain_params(100.0) == (360, 120)
+    assert get_tempo_sustain_params(140.0) == (360, 120)
+    assert get_tempo_sustain_params(175.0) == (600, 240)
+
+    # 3. Drum Roll Lane (126/127) +15-tick tail offset with velocity in 41..50
+    roll_notes = [
+        pt.NoteEvent(t=1920 + i * 120, n=pt.Pitch(97), L=60, v=100, tk=3, ch=10)
+        for i in range(8)
+    ]
+    rolls = generate_drum_roll_lanes(roll_notes, max_tick=9600, tk=3, ch=10)
+    assert len(rolls) == 1
+    last_hit_start = 1920 + 7 * 120
+    assert int(rolls[0].t) == 1920
+    assert int(rolls[0].t + rolls[0].L) == last_hit_start + 15
+    assert 41 <= int(rolls[0].v) <= 50
+
+    # 4. 12-measure Unison OD cutoff & 8-measure Solo OD cutoff on a 24-measure score
+    total_bars = 24
+    beat_ticks = np.arange(0, total_bars * 4 + 1, dtype=np.int64) * 480
+    beat_times = beat_ticks.astype(np.float64) / 480.0 * 0.5  # 120 BPM
+    t0 = build_dynamic_conductor(
+        beat_times,
+        120.0,
+        song_title="v5.3 Guardrail Test",
+        track_headers=[("PART GUITAR", 1, 1), ("PART BASS", 2, 2)],
+    )
+    gtr_evs = [
+        pt.MetaEvent(0, pt.M_TRACKNAME, "PART GUITAR", tk=1, dt=0),
+        pt.NoteEvent(t=3 * 1920, n=pt.Pitch(96), L=60, v=100, tk=1, ch=1),
+        # Safe Unison at Measure 6 (< 24 - 12 = 12) -> KEPT
+        pt.NoteEvent(t=6 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=1, ch=1),
+        # Late Unison at Measure 14 (>= 24 - 12 = 12) -> STRIPPED
+        pt.NoteEvent(t=14 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=1, ch=1),
+        # Late Solo OD at Measure 18 (>= 24 - 8 = 16) -> STRIPPED
+        pt.NoteEvent(t=18 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=1, ch=1),
+    ]
+    bass_evs = [
+        pt.MetaEvent(0, pt.M_TRACKNAME, "PART BASS", tk=2, dt=0),
+        pt.NoteEvent(t=3 * 1920, n=pt.Pitch(96), L=60, v=100, tk=2, ch=2),
+        # Safe Unison partner at Measure 6 -> KEPT
+        pt.NoteEvent(t=6 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=2, ch=2),
+        # Late Unison partner at Measure 14 -> STRIPPED
+        pt.NoteEvent(t=14 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=2, ch=2),
+        # Safe Solo OD at Measure 13 (< 24 - 8 = 16, solo only) -> KEPT
+        pt.NoteEvent(t=13 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=2, ch=2),
+    ]
+    end_t = int(beat_ticks[-1])
+    base_score = t0 & pt.EventList(gtr_evs, duration=end_t) & pt.EventList(bass_evs, duration=end_t)
+    packaged_score, _ = build_drum_fills_events_and_beat(
+        base_score, beat_times, beat_ticks, stem_dir=None, global_bpm=120.0
+    )
+    od_ticks_by_tk = {}
+    for ev in packaged_score.stream():
+        if isinstance(ev, pt.NoteEvent) and int(ev.n) == 116:
+            od_ticks_by_tk.setdefault(int(ev.tk), []).append(int(ev.t) // 1920)
+
+    assert od_ticks_by_tk.get(1) == [6]
+    assert od_ticks_by_tk.get(2) == [6, 13]
+    card = compute_carv_scorecard(packaged_score)
+    assert card["endgame_od_violations"] == 0
+    assert card["all_ok"] is True
+
+    # 5. MMS_FA CTC Forced Alignment of multi-syllable words ('You have stolen my heart')
+    from vocals_and_harmonies import LyricFormatter, _align_line_words_with_ctc
+
+    fmt = LyricFormatter()
+    assert fmt.clean_and_syllabify_word("stolen") == ["sto-", "len"]
+    char_dict = {
+        "-": 0,
+        "y": 1,
+        "o": 2,
+        "u": 3,
+        "h": 4,
+        "a": 5,
+        "v": 6,
+        "e": 7,
+        "s": 8,
+        "t": 9,
+        "l": 10,
+        "n": 11,
+        "m": 12,
+        "r": 13,
+    }
+    # 500 CTC frames (10.0s at 20ms/frame): spike each syllable's characters at known timestamps
+    ctc_em = np.full((500, 14), -10.0, dtype=np.float32)
+    ctc_em[:, 0] = -0.05  # Default blank '-'
+    syl_targets = [
+        ("you", 50),    # 1.00s
+        ("have", 90),   # 1.80s
+        ("sto", 130),   # 2.60s
+        ("len", 175),   # 3.50s
+        ("my", 220),    # 4.40s
+        ("heart", 265), # 5.30s
+    ]
+    for s_chars, f_start in syl_targets:
+        for idx_c, ch in enumerate(s_chars):
+            f_pos = f_start + idx_c * 2
+            ctc_em[f_pos, :] = -10.0
+            ctc_em[f_pos, char_dict[ch]] = -0.01
+
+    ctc_words = _align_line_words_with_ctc(
+        line_text="You have stolen my heart",
+        win_start_sec=0.0,
+        win_end_sec=8.0,
+        phrase_id=0,
+        ctc_emissions=ctc_em,
+        char_dict=char_dict,
+        rms_env=None,
+        frame_sec=256.0 / 22050.0,
+        formatter=fmt,
+    )
+    assert ctc_words is not None and len(ctc_words) == 5
+    stolen_w = ctc_words[2]
+    assert stolen_w.text == "stolen"
+    assert stolen_w.syllable_spans is not None and len(stolen_w.syllable_spans) == 2
+    assert abs(stolen_w.syllable_spans[0][1] - 2.60) <= 0.04  # 'sto-' starts at 2.60s
+    assert abs(stolen_w.syllable_spans[1][1] - 3.50) <= 0.04  # 'len' starts at 3.50s
+
+
+
 
 
 

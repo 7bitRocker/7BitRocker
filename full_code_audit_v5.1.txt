@@ -1652,7 +1652,7 @@ def main():
 if __name__ == "__main__":
     main()
 
-=== FILE: tempo_and_drums.py (1804 lines, 73737 bytes) ===
+=== FILE: tempo_and_drums.py (1804 lines, 73725 bytes) ===
 import os
 import sys
 import argparse
@@ -1689,7 +1689,7 @@ MAX_BPM = 300.0
 VEL_GHOST = 64            # Magma-safe ghost note velocity (> 40 floor per RB3 spec)
 NOTE_VELOCITY = 100       # Standard RB3/YARG gem velocity
 VEL_ACCENT = 120          # Accented snare backbeat / crash velocity
-VEL_ROLL_LANE = 50        # Velocity 41-50 activates roll lanes on both Expert and Hard
+VEL_ROLL_LANE = 45        # Velocity 41-50 activates roll lanes on both Expert and Hard
 DRUMS_TRACK = 3
 DRUMS_CHANNEL = 10
 
@@ -2757,7 +2757,7 @@ def generate_drum_roll_lanes(
         if len(ticks_seq) < 8:
             return
         start_t = ticks_seq[0]
-        end_t = min(max_tick, ticks_seq[-1] + TAP_GATE_TICKS)
+        end_t = min(max_tick, ticks_seq[-1] + 15)
         if (ticks_seq[-1] - start_t + GRID_16TH) < 2 * TICKS_PER_BEAT:
             return
         pads = {p for t in ticks_seq for p in by_tick.get(t, [])}
@@ -3458,7 +3458,7 @@ def main():
 if __name__ == "__main__":
     main()
 
-=== FILE: guitar_and_bass.py (5222 lines, 231047 bytes) ===
+=== FILE: guitar_and_bass.py (5225 lines, 231188 bytes) ===
 import os
 import sys
 import argparse
@@ -3534,12 +3534,15 @@ def lowpass_filter(y: np.ndarray, sr: int, cutoff_hz: float) -> np.ndarray:
 def get_tempo_sustain_params(global_bpm: float) -> tuple[int, int]:
     """
     Compute tempo-scaled (min_sustain_ticks, sustain_gap_ticks) per RB3 Customs rules:
-      - 40–70 BPM:   min_sustain = 240 (1/8 note),  sustain_gap = 60  (1/32 note)
-      - 71–160 BPM:  min_sustain = 360 (3/16 note), sustain_gap = 120 (1/16 note)
-      - 161–300 BPM: min_sustain = 600 (5/16 note), sustain_gap = 240 (1/8 note)
+      - 40–70 BPM:    min_sustain = 240 (1/8 note),  sustain_gap = 60  (1/32 note)
+      - 71–99.9 BPM:  min_sustain = 240 (1/8 note),  sustain_gap = 120 (1/16 note)
+      - 100–160 BPM:  min_sustain = 360 (3/16 note), sustain_gap = 120 (1/16 note)
+      - 161–300 BPM:  min_sustain = 600 (5/16 note), sustain_gap = 240 (1/8 note)
     """
     if global_bpm <= 70.0:
         return 240, 60
+    elif global_bpm < 100.0:
+        return 240, 120
     elif global_bpm <= 160.0:
         return 360, 120
     else:
@@ -10683,7 +10686,7 @@ def reduce_drum_difficulties(
 
     return reduced_events, counts
 
-=== FILE: vocals_and_harmonies.py (2260 lines, 89847 bytes) ===
+=== FILE: vocals_and_harmonies.py (3062 lines, 124349 bytes) ===
 """
 Stage 5: PART VOCALS, HARM1 & HARM2 Autocharting Engine for 7-Bit Rocker (v5.1)
 -------------------------------------------------------------------------------
@@ -10706,6 +10709,12 @@ from dataclasses import dataclass
 from typing import List, Tuple, Optional, Dict
 
 import numpy as np
+try:
+    import torch
+    import torchaudio
+    HAS_TORCHAUDIO = True
+except Exception:
+    HAS_TORCHAUDIO = False
 import librosa
 from scipy.signal import butter, sosfiltfilt, medfilt
 import pytakt as pt
@@ -10741,7 +10750,7 @@ MIN_PHRASE_GAP_TICKS = 30       # Minimum 1/64th note gap between adjacent phras
 MIN_OVERDRIVE_GAP_SEC = 0.605   # >600 ms inter-phrase rest required for OD deployment
 FIRST_VOCAL_MIN_SEC = 2.50      # Enforce 2.50s RB3/Magma gamertag rule before first vocal note
 
-# Standard RBN Contraction Overrides
+# Standard RBN Contraction & Syllabification Overrides
 RBN_CONTRACTIONS: Dict[str, List[str]] = {
     "it'd": ["It-", "'d"],
     "it'll": ["It-", "'ll"],
@@ -10763,6 +10772,20 @@ RBN_CONTRACTIONS: Dict[str, List[str]] = {
     "hasn't": ["Has-", "n't"],
     "hadn't": ["Had-", "n't"],
     "agape": ["A-", "ga-", "pe"],
+    "stolen": ["sto-", "len"],
+    "away": ["a-", "way"],
+    "alive": ["a-", "live"],
+    "around": ["a-", "round"],
+    "again": ["a-", "gain"],
+    "alone": ["a-", "lone"],
+    "apart": ["a-", "part"],
+    "awake": ["a-", "wake"],
+    "aware": ["a-", "ware"],
+    "open": ["o-", "pen"],
+    "cloudy": ["cloud-", "y"],
+    "liquor": ["liq-", "uor"],
+    "alright": ["al-", "right"],
+    "tonight": ["to-", "night"],
 }
 
 # Whisper ASR Hallucination Blacklist on residual stem bleed
@@ -10787,6 +10810,7 @@ class TimedWord:
     start_sec: float
     end_sec: float
     phrase_id: int = 0
+    syllable_spans: Optional[List[Tuple[str, float, float]]] = None
 
 
 @dataclass
@@ -11256,6 +11280,7 @@ class MelodicPitchExtractor:
         phrase_id: int,
         voicing_threshold: float = 0.25,
         min_melisma_dur_sec: float = 0.17,
+        syllable_spans: Optional[List[Tuple[str, float, float]]] = None,
     ) -> List[VocalNoteTube]:
         """
         Maps a word and its syllables into RBN-compliant VocalNoteTubes:
@@ -11308,9 +11333,11 @@ class MelodicPitchExtractor:
         )
         talkie_suffix = "^" if use_caret else "#"
 
-        # 2. Sub-divide word interval into syllable windows weighted by character/vowel length
+        # 2. Sub-divide word interval into syllable windows using CTC spans or internal vowel-onset peaks & consonant RMS dips
         n_syls = len(syllables)
-        if n_syls == 1:
+        if syllable_spans is not None and len(syllable_spans) == n_syls:
+            syl_spans = [(float(s0), max(float(s0) + 0.035, float(s1))) for _, s0, s1 in syllable_spans]
+        elif n_syls == 1:
             syl_spans = [(word_start_sec, word_end_sec)]
         else:
             weights = np.array(
@@ -11320,14 +11347,65 @@ class MelodicPitchExtractor:
             weights /= np.sum(weights)
             cum_w = np.concatenate([[0.0], np.cumsum(weights)])
             total_w_dur = max(0.06 * n_syls, word_end_sec - word_start_sec)
+
+            w_rms = (
+                rms_env[w_f0:w_f1]
+                if (rms_env is not None and len(rms_env) >= w_f1 and w_f1 > w_f0)
+                else np.array([], dtype=np.float64)
+            )
+            L_w = len(w_rms)
+            bound_secs = [word_start_sec + float(cum_w[idx]) * total_w_dur for idx in range(n_syls + 1)]
+
+            if L_w >= max(6, 3 * n_syls) and float(np.max(w_rms)) > 0.0:
+                max_w_rms = float(np.max(w_rms)) + 1e-8
+                valley_depth = 1.0 - (w_rms / max_w_rms)
+                pos_flux = np.zeros(L_w, dtype=np.float64)
+                for r_idx in range(L_w - 1):
+                    lookahead_hi = min(L_w, r_idx + 4)
+                    pos_flux[r_idx] = max(0.0, float(np.max(w_rms[r_idx + 1 : lookahead_hi]) - w_rms[r_idx])) / max_w_rms
+                b_affinity = 0.55 * valley_depth + 0.45 * pos_flux
+
+                min_step_f = max(2, int(round(0.045 / self.frame_sec)))
+                prev_r = 0
+                avg_syl_f = float(L_w) / float(n_syls)
+                search_rad = max(2, int(round(0.40 * avg_syl_f)))
+
+                for idx in range(1, n_syls):
+                    exp_r = float(cum_w[idx]) * float(L_w)
+                    rem_syls = n_syls - idx
+                    lo_r = max(prev_r + min_step_f, int(round(exp_r)) - search_rad)
+                    hi_r = min(L_w - rem_syls * min_step_f, int(round(exp_r)) + search_rad)
+                    if hi_r >= lo_r and lo_r > 0 and hi_r < L_w:
+                        cand_r = np.arange(lo_r, hi_r + 1, dtype=np.float64)
+                        dist_pen = 0.25 * ((cand_r - exp_r) / max(2.5, avg_syl_f)) ** 2
+                        scores = b_affinity[lo_r : hi_r + 1] - dist_pen
+                        best_r = lo_r + int(np.argmax(scores))
+                        bound_secs[idx] = word_start_sec + float(best_r) * self.frame_sec
+                        prev_r = best_r
+                    else:
+                        prev_r = max(prev_r + 1, min(L_w - 1, int(round(exp_r))))
+
             syl_spans = []
             for idx in range(n_syls):
-                s_t0 = word_start_sec + cum_w[idx] * total_w_dur
-                s_t1 = word_start_sec + cum_w[idx + 1] * total_w_dur
-                # Leave a 15ms micro-separation between syllables of a word
+                s_t0 = bound_secs[idx]
+                s_t1 = bound_secs[idx + 1]
+                # Clamp syllable tail if RMS drops below 25% of syllable peak
+                sf0 = max(0, int(round(s_t0 / self.frame_sec)))
+                sf1 = min(len(rms_env) if rms_env is not None else 0, max(sf0 + 1, int(round(s_t1 / self.frame_sec))))
+                if rms_env is not None and (sf1 - sf0) >= 4:
+                    s_rms = rms_env[sf0:sf1]
+                    s_peak = float(np.max(s_rms))
+                    if s_peak > 0.0:
+                        pk_i = int(np.argmax(s_rms))
+                        for tail_i in range(pk_i + 1, len(s_rms)):
+                            if float(np.max(s_rms[tail_i:])) < 0.25 * s_peak:
+                                clamped_t1 = float(sf0 + tail_i) * self.frame_sec
+                                s_t1 = max(s_t0 + 0.045, min(s_t1, clamped_t1))
+                                break
+                # Leave a 12ms micro-separation between syllables of a word
                 if idx < n_syls - 1 and (s_t1 - s_t0) > 0.05:
                     s_t1 -= 0.012
-                syl_spans.append((s_t0, s_t1))
+                syl_spans.append((s_t0, max(s_t0 + 0.035, s_t1)))
 
         tubes: List[VocalNoteTube] = []
         for syl_text, (s_start, s_end) in zip(syllables, syl_spans):
@@ -11670,6 +11748,260 @@ def check_explicit_instrumental_lyrics(lyrics_path: Optional[str]) -> Optional[s
     return None
 
 
+_MMS_FA_CACHE: Dict[str, object] = {}
+CTC_SAMPLE_RATE = 16000
+CTC_HOP_SAMPLES = 320
+CTC_FRAME_SEC = CTC_HOP_SAMPLES / float(CTC_SAMPLE_RATE)  # 0.020s (20 ms per CTC frame)
+
+
+def _get_mms_fa_bundle() -> Tuple[Optional[object], Optional[Dict[str, int]]]:
+    """Lazy-loads and caches torchaudio.pipelines.MMS_FA model and character dictionary."""
+    if "loaded" in _MMS_FA_CACHE:
+        return _MMS_FA_CACHE.get("model"), _MMS_FA_CACHE.get("dict")  # type: ignore
+    try:
+        import torch  # noqa: F401
+        import torchaudio
+
+        bundle = torchaudio.pipelines.MMS_FA
+        model = bundle.get_model(with_star=False)
+        model.eval()
+        char_dict = dict(bundle.get_dict(star=None))
+        _MMS_FA_CACHE["model"] = model
+        _MMS_FA_CACHE["dict"] = char_dict
+        _MMS_FA_CACHE["loaded"] = True
+        return model, char_dict
+    except Exception:
+        _MMS_FA_CACHE["model"] = None
+        _MMS_FA_CACHE["dict"] = None
+        _MMS_FA_CACHE["loaded"] = True
+        return None, None
+
+
+def _get_or_compute_ctc_emissions(
+    y_audio: np.ndarray,
+    sr: int = SR,
+    stem_dir: Optional[str] = None,
+    min_duration_sec: float = 15.0,
+) -> Tuple[Optional[np.ndarray], Optional[Dict[str, int]]]:
+    """
+    Computes (or loads from `<stem_dir>/_mms_fa_emissions.npy`) the 20ms CTC character
+    log-probability emissions using `torchaudio.pipelines.MMS_FA` on 16 kHz vocal audio.
+    """
+    if y_audio is None or len(y_audio) < int(sr * min_duration_sec):
+        return None, None
+
+    model, char_dict = _get_mms_fa_bundle()
+    if model is None or char_dict is None:
+        return None, None
+
+    try:
+        import torch
+
+        y_16k = (
+            librosa.resample(y_audio, orig_sr=sr, target_sr=CTC_SAMPLE_RATE)
+            if sr != CTC_SAMPLE_RATE
+            else y_audio
+        )
+        expected_frames = len(y_16k) // CTC_HOP_SAMPLES
+        cache_file = (
+            os.path.join(stem_dir, "_mms_fa_emissions.npy")
+            if (stem_dir and os.path.isdir(stem_dir))
+            else None
+        )
+        if cache_file and os.path.isfile(cache_file):
+            try:
+                cached_em = np.load(cache_file)
+                if abs(int(cached_em.shape[0]) - expected_frames) <= 12:
+                    return cached_em.astype(np.float32), char_dict
+            except Exception:
+                pass
+
+        # Run MMS_FA in 30-second chunks to keep memory footprint low and CPU throughput fast
+        chunk_samples = 30 * CTC_SAMPLE_RATE
+        em_chunks: List[np.ndarray] = []
+        with torch.inference_mode():
+            for s0 in range(0, len(y_16k), chunk_samples):
+                seg = y_16k[s0 : s0 + chunk_samples]
+                if len(seg) < CTC_HOP_SAMPLES * 2:
+                    break
+                wav_t = torch.from_numpy(np.ascontiguousarray(seg, dtype=np.float32)).unsqueeze(0)
+                em_t, _ = model(wav_t)  # type: ignore
+                em_chunks.append(em_t[0].cpu().numpy().astype(np.float32))
+
+        if not em_chunks:
+            return None, None
+
+        full_em = np.concatenate(em_chunks, axis=0)
+        if cache_file:
+            try:
+                np.save(cache_file, full_em.astype(np.float16))
+            except Exception:
+                pass
+        return full_em, char_dict
+    except Exception:
+        return None, None
+
+
+def _align_line_words_with_ctc(
+    line_text: str,
+    win_start_sec: float,
+    win_end_sec: float,
+    phrase_id: int,
+    ctc_emissions: np.ndarray,
+    char_dict: Dict[str, int],
+    rms_env: Optional[np.ndarray],
+    frame_sec: float,
+    formatter: LyricFormatter,
+) -> Optional[List[TimedWord]]:
+    """
+    Aligns the words and internal syllables of `line_text` inside `[win_start_sec, win_end_sec]`
+    using `torchaudio.functional.forced_align` + `merge_tokens` on the MMS_FA CTC emissions,
+    clamping each syllable's tail where `rms_env` drops below `0.22 * syllable_peak_rms`.
+    """
+    words = [w for w in line_text.split() if w.strip()]
+    if not words or ctc_emissions is None or len(ctc_emissions) == 0:
+        return None
+
+    c_f0 = max(0, min(len(ctc_emissions) - 1, int(round(win_start_sec / CTC_FRAME_SEC))))
+    c_f1 = min(len(ctc_emissions), max(c_f0 + 2, int(round(win_end_sec / CTC_FRAME_SEC))))
+    em_slice = ctc_emissions[c_f0:c_f1]
+
+    digit_map = {
+        "0": "zero",
+        "1": "one",
+        "2": "two",
+        "3": "three",
+        "4": "four",
+        "5": "five",
+        "6": "six",
+        "7": "seven",
+        "8": "eight",
+        "9": "nine",
+    }
+
+    # Build per-word syllable list and character token sequence
+    word_syl_entries: List[Tuple[str, List[Tuple[str, List[int]]]]] = []
+    flat_ids: List[int] = []
+    for w_idx, w in enumerate(words):
+        syls = formatter.clean_and_syllabify_word(w, is_phrase_start=(w_idx == 0))
+        if not syls:
+            continue
+        s_list: List[Tuple[str, List[int]]] = []
+        for s_txt in syls:
+            norm_s = s_txt.lower()
+            for dg, d_word in digit_map.items():
+                norm_s = norm_s.replace(dg, d_word)
+            c_ids = [char_dict[c] for c in norm_s if c in char_dict and c not in ("-", "*")]
+            if not c_ids and "a" in char_dict:
+                c_ids = [char_dict["a"]]
+            if c_ids:
+                s_list.append((s_txt, c_ids))
+                flat_ids.extend(c_ids)
+        if s_list:
+            word_syl_entries.append((w, s_list))
+
+    if not flat_ids or em_slice.shape[0] <= len(flat_ids) * 2:
+        return None
+
+    try:
+        import torch
+        import torchaudio
+
+        em_tensor = torch.from_numpy(np.ascontiguousarray(em_slice, dtype=np.float32)).unsqueeze(0)
+        targets_tensor = torch.tensor([flat_ids], dtype=torch.int32)
+        alignments, scores = torchaudio.functional.forced_align(em_tensor, targets_tensor, blank=0)
+        token_spans = torchaudio.functional.merge_tokens(alignments[0], scores[0])
+        if len(token_spans) != len(flat_ids):
+            return None
+        mean_score = float(np.mean([float(sp.score) for sp in token_spans]))
+        if mean_score < -6.5:
+            return None
+    except Exception:
+        return None
+
+    base_sec = float(c_f0) * CTC_FRAME_SEC
+    # Extract flat syllable spans: [w_idx, syl_text, s_start_sec, s_ctc_end_sec]
+    flat_syls: List[List[object]] = []
+    cur_tok = 0
+    for w_idx, (_, s_list) in enumerate(word_syl_entries):
+        for s_txt, c_ids in s_list:
+            n_c = len(c_ids)
+            s_start = max(win_start_sec, base_sec + float(token_spans[cur_tok].start) * CTC_FRAME_SEC)
+            s_ctc_end = min(
+                win_end_sec,
+                base_sec + float(token_spans[cur_tok + n_c - 1].end) * CTC_FRAME_SEC,
+            )
+            flat_syls.append([w_idx, s_txt, s_start, max(s_start + 0.04, s_ctc_end)])
+            cur_tok += n_c
+
+    if not flat_syls:
+        return None
+
+    # Enforce monotonic starts and clamp each syllable's vowel tail where rms_env drops below 0.22 * peak_rms
+    M = len(flat_syls)
+    for m in range(M):
+        s_start = float(flat_syls[m][2])  # type: ignore
+        s_ctc_end = float(flat_syls[m][3])  # type: ignore
+        if m > 0:
+            prev_end = float(flat_syls[m - 1][3])  # type: ignore
+            if s_start < prev_end + 0.012:
+                prev_start = float(flat_syls[m - 1][2])  # type: ignore
+                s_start = max(s_start, prev_start + 0.050)
+                flat_syls[m - 1][3] = max(prev_start + 0.038, s_start - 0.012)
+                flat_syls[m][2] = s_start
+
+        if m + 1 < M:
+            next_start = float(flat_syls[m + 1][2])  # type: ignore
+            s_limit = max(s_start + 0.050, next_start - 0.015)
+        else:
+            s_limit = min(win_end_sec, max(s_start + 0.080, s_ctc_end + 1.50))
+
+        s_end = max(min(s_limit, s_ctc_end), s_limit)
+        if rms_env is not None and len(rms_env) > 0:
+            rf0 = max(0, int(round(s_start / frame_sec)))
+            rf1 = min(len(rms_env), max(rf0 + 1, int(round(s_limit / frame_sec))))
+            if (rf1 - rf0) >= 4:
+                s_rms = rms_env[rf0:rf1]
+                s_peak = float(np.max(s_rms))
+                if s_peak > 0.0:
+                    pk_rel = int(np.argmax(s_rms))
+                    ctc_rel = max(0, int(round((s_ctc_end - s_start) / frame_sec)))
+                    start_chk = max(pk_rel + 1, min(len(s_rms) - 1, ctc_rel))
+                    decay_thr = 0.22 * s_peak
+                    for rel_i in range(start_chk, len(s_rms)):
+                        look_hi = min(len(s_rms), rel_i + 4)
+                        if float(np.max(s_rms[rel_i:look_hi])) < decay_thr:
+                            clamped_e = float(rf0 + rel_i) * frame_sec
+                            s_end = max(s_start + 0.050, min(s_limit, max(s_ctc_end, clamped_e)))
+                            break
+
+        flat_syls[m][3] = max(s_start + 0.045, min(s_limit, s_end))
+
+    # Group aligned syllables back into TimedWords
+    syls_by_w: Dict[int, List[Tuple[str, float, float]]] = {}
+    for w_idx_obj, s_txt_obj, s_s_obj, s_e_obj in flat_syls:
+        syls_by_w.setdefault(int(w_idx_obj), []).append(  # type: ignore
+            (str(s_txt_obj), float(s_s_obj), float(s_e_obj))  # type: ignore
+        )
+
+    aligned_words: List[TimedWord] = []
+    for w_idx, (w_text, _) in enumerate(word_syl_entries):
+        w_syls = syls_by_w.get(w_idx, [])
+        if not w_syls:
+            continue
+        aligned_words.append(
+            TimedWord(
+                text=w_text,
+                start_sec=w_syls[0][1],
+                end_sec=w_syls[-1][2],
+                phrase_id=phrase_id,
+                syllable_spans=w_syls,
+            )
+        )
+
+    return aligned_words if aligned_words else None
+
+
 def parse_and_align_lyrics_file(
     lyrics_path: str,
     y_formant: np.ndarray,
@@ -11677,10 +12009,13 @@ def parse_and_align_lyrics_file(
     formatter: LyricFormatter,
     sr: int = SR,
     hop_length: int = HOP_LENGTH,
+    y_vox: Optional[np.ndarray] = None,
+    stem_dir: Optional[str] = None,
 ) -> Optional[ParsedLyricBundle]:
     """
-    Loads a synced .lrc or plain .txt lyric file and aligns every word to the
-    acoustic vocal phrase islands and formant vowel-onset peaks.
+    Loads a synced .lrc or plain .txt lyric file and aligns every word and syllable using
+    `torchaudio.pipelines.MMS_FA` CTC forced alignment (with automatic fallback to the
+    Acoustic Sub-Island & Vowel-Peak Dynamic Aligner).
     Also extracts [Section] headers and (parenthetical backing vocals) for HARM2!
     """
     if not lyrics_path or not os.path.exists(lyrics_path):
@@ -11752,16 +12087,19 @@ def parse_and_align_lyrics_file(
             plain_lines.append((lead_txt, back_txt, pending_sec_tag))
             pending_sec_tag = None
 
-    # Pre-compute formant onset strength envelope so words snap to real sung vowel attacks
+    # Pre-compute formant onset strength, RMS envelopes, and 16 kHz MMS_FA CTC emissions
     onset_env = librosa.onset.onset_strength(y=y_formant, sr=sr, hop_length=hop_length)
+    rms_full = librosa.feature.rms(y=y_formant, frame_length=1024, hop_length=hop_length)[0]
     frame_sec = hop_length / float(sr)
+    ctc_emissions, char_dict = _get_or_compute_ctc_emissions(
+        y_vox if y_vox is not None else y_formant, sr=sr, stem_dir=stem_dir
+    )
 
     lead_words: List[TimedWord] = []
     backing_words: List[TimedWord] = []
 
     # PATH A: Timestamped .LRC Alignment
     if lrc_lines:
-        rms_full = librosa.feature.rms(y=y_formant, frame_length=1024, hop_length=hop_length)[0]
         cur_pid = 0
         for idx_ln, (t_start_raw, explicit_end, lead_txt, back_txt) in enumerate(lrc_lines):
             t_start = max(FIRST_VOCAL_MIN_SEC, t_start_raw)
@@ -11777,8 +12115,11 @@ def parse_and_align_lyrics_file(
                 max(1, len(formatter.clean_and_syllabify_word(w, is_phrase_start=False)))
                 for w in line_words
             )
-            dyn_cap = max(5.2, 0.42 * float(max(1, n_syls)))
-            max_line_end = min(t_start + dyn_cap, max(t_start + 0.35, next_t - 0.10))
+            if ctc_emissions is not None:
+                dyn_cap = max(9.8, 0.70 * float(max(1, n_syls)))
+            else:
+                dyn_cap = max(5.2, 0.42 * float(max(1, n_syls)))
+            max_line_end = min(t_start + dyn_cap, max(t_start + 0.35, next_t - 0.08))
 
             # Split long, syllable-dense LRC lines (>= 14 syllables and >= 4.5s) at deepest mid-line RMS valley
             l_words = [w for w in lead_txt.split() if w.strip()]
@@ -11803,18 +12144,45 @@ def parse_and_align_lyrics_file(
 
                 lead_words.extend(
                     _align_line_words_to_acoustic_window(
-                        lead_part1, t_start, max(t_start + 0.25, split_sec - 0.04), cur_pid, onset_env, frame_sec, formatter
+                        lead_part1,
+                        t_start,
+                        max(t_start + 0.25, split_sec - 0.04),
+                        cur_pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
                 lead_words.extend(
                     _align_line_words_to_acoustic_window(
-                        lead_part2, min(max_line_end - 0.20, split_sec + 0.04), max_line_end, cur_pid + 1, onset_env, frame_sec, formatter
+                        lead_part2,
+                        min(max_line_end - 0.20, split_sec + 0.04),
+                        max_line_end,
+                        cur_pid + 1,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
                 if back_txt:
                     backing_words.extend(
                         _align_line_words_to_acoustic_window(
-                            back_txt, t_start, max_line_end, cur_pid, onset_env, frame_sec, formatter
+                            back_txt,
+                            t_start,
+                            max_line_end,
+                            cur_pid,
+                            onset_env,
+                            frame_sec,
+                            formatter,
+                            rms_env=rms_full,
+                            ctc_emissions=ctc_emissions,
+                            char_dict=char_dict,
                         )
                     )
                 cur_pid += 2
@@ -11823,13 +12191,31 @@ def parse_and_align_lyrics_file(
             if lead_txt:
                 lead_words.extend(
                     _align_line_words_to_acoustic_window(
-                        lead_txt, t_start, max_line_end, cur_pid, onset_env, frame_sec, formatter
+                        lead_txt,
+                        t_start,
+                        max_line_end,
+                        cur_pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
             if back_txt:
                 backing_words.extend(
                     _align_line_words_to_acoustic_window(
-                        back_txt, t_start, max_line_end, cur_pid, onset_env, frame_sec, formatter
+                        back_txt,
+                        t_start,
+                        max_line_end,
+                        cur_pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
             cur_pid += 1
@@ -11850,13 +12236,31 @@ def parse_and_align_lyrics_file(
             if lead_txt:
                 lead_words.extend(
                     _align_line_words_to_acoustic_window(
-                        lead_txt, p_start, p_end, pid, onset_env, frame_sec, formatter
+                        lead_txt,
+                        p_start,
+                        p_end,
+                        pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
             if back_txt:
                 backing_words.extend(
                     _align_line_words_to_acoustic_window(
-                        back_txt, p_start, p_end, pid, onset_env, frame_sec, formatter
+                        back_txt,
+                        p_start,
+                        p_end,
+                        pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_full,
+                        ctc_emissions=ctc_emissions,
+                        char_dict=char_dict,
                     )
                 )
         return ParsedLyricBundle(
@@ -11864,6 +12268,69 @@ def parse_and_align_lyrics_file(
         )
 
     return None
+
+
+def _detect_sub_island_vowel_peaks(
+    isl_onset: np.ndarray,
+    isl_rms: np.ndarray,
+    wait_frames: int = 6,
+) -> Tuple[List[int], List[float]]:
+    """
+    Detects prominent vowel-nucleus attack peaks inside a voiced sub-island
+    with a minimum separation of `wait_frames` (~70 ms at 11.6 ms/frame).
+    Returns (peak_rel_frames, normalized_prominences).
+    """
+    L = min(len(isl_onset), len(isl_rms))
+    if L <= 0:
+        return [0], [1.0]
+    if L < 3:
+        return [0], [1.0]
+
+    max_on = float(np.max(isl_onset[:L])) if float(np.max(isl_onset[:L])) > 0 else 1.0
+    norm_on = isl_onset[:L] / max_on
+
+    rms_slice = isl_rms[:L]
+    rms_flux = np.maximum(0.0, np.diff(rms_slice, prepend=rms_slice[0]))
+    max_fl = float(np.max(rms_flux)) if float(np.max(rms_flux)) > 0 else 1.0
+    norm_fl = rms_flux / max_fl
+
+    max_rm = float(np.max(rms_slice)) if float(np.max(rms_slice)) > 0 else 1.0
+    norm_rm = rms_slice / max_rm
+
+    attack_curve = 0.50 * norm_on + 0.35 * norm_fl + 0.15 * norm_rm
+    c_max = float(np.max(attack_curve))
+    if c_max <= 0.0:
+        return [0], [1.0]
+    attack_curve = attack_curve / c_max
+
+    # Candidate local maxima (including near-start attack frame)
+    raw_peaks: List[Tuple[int, float]] = []
+    first_win = min(L, max(2, wait_frames // 2 + 1))
+    first_pk = int(np.argmax(attack_curve[:first_win]))
+    raw_peaks.append((first_pk, max(0.35, float(attack_curve[first_pk]))))
+
+    for i in range(1, L - 1):
+        val = float(attack_curve[i])
+        if val >= 0.14 and val >= float(attack_curve[i - 1]) and val >= float(attack_curve[i + 1]):
+            if val > float(attack_curve[i - 1]) or val > float(attack_curve[i + 1]):
+                raw_peaks.append((i, val))
+
+    # Greedy non-maximum suppression with wait_frames spacing, keeping strongest peaks
+    raw_peaks.sort(key=lambda x: x[1], reverse=True)
+    selected: List[Tuple[int, float]] = []
+    for pk_f, pk_val in raw_peaks:
+        if all(abs(pk_f - s_f) >= wait_frames for s_f, _ in selected):
+            selected.append((pk_f, pk_val))
+
+    if not selected:
+        return [0], [1.0]
+
+    selected.sort(key=lambda x: x[0])
+    # Ensure the first peak anchors near the start of the sub-island
+    if selected[0][0] >= wait_frames:
+        selected.insert(0, (0, max(0.30, float(attack_curve[0]))))
+
+    return [p[0] for p in selected], [p[1] for p in selected]
 
 
 def _align_line_words_to_acoustic_window(
@@ -11874,59 +12341,291 @@ def _align_line_words_to_acoustic_window(
     onset_env: np.ndarray,
     frame_sec: float,
     formatter: LyricFormatter,
+    rms_env: Optional[np.ndarray] = None,
+    f0_hz: Optional[np.ndarray] = None,
+    ctc_emissions: Optional[np.ndarray] = None,
+    char_dict: Optional[Dict[str, int]] = None,
 ) -> List[TimedWord]:
     """
-    Distributes the words of a single lyric line across [win_start_sec, win_end_sec]
-    by weighting each word by its phonetic syllable count and snapping word onsets
-    to local formant vowel-attack peaks.
+    Hybrid MMS_FA CTC Forced Aligner + Acoustic Sub-Island & Vowel-Peak Dynamic Aligner:
+    0. When `ctc_emissions` and `char_dict` are available, aligns every word and internal
+       syllable to its exact phoneme/character spans via `torchaudio.functional.forced_align`
+       and clamps trailing decay where `rms_env < 0.22 * syllable_peak_rms`.
+    1. Otherwise, segments [win_start_sec, win_end_sec] into active voiced sub-islands where
+       rms_env stays above max(0.0025, 0.22 * p85_line_rms), splitting at any
+       mid-line pause/valley lasting >= 7 frames (~80 ms) so words never bridge
+       across a mid-sentence vocal pause.
+    2. Allocates the line's words across the detected sub-islands proportionally
+       to each sub-island's acoustic duration, energy, and vowel-onset peak count.
+    3. Within each sub-island, aligns the assigned words onto prominent vowel-onset
+       peaks (wait=6 frames / ~70 ms) via Monotonic Dynamic Programming and clamps
+       each word's end_sec to the frame where rms_env drops below 0.25 * peak_rms.
     """
+    if ctc_emissions is not None and char_dict is not None:
+        ctc_words = _align_line_words_with_ctc(
+            line_text=line_text,
+            win_start_sec=win_start_sec,
+            win_end_sec=win_end_sec,
+            phrase_id=phrase_id,
+            ctc_emissions=ctc_emissions,
+            char_dict=char_dict,
+            rms_env=rms_env,
+            frame_sec=frame_sec,
+            formatter=formatter,
+        )
+        if ctc_words:
+            return ctc_words
     words = [w for w in line_text.split() if w.strip()]
     if not words:
         return []
 
-    f0 = max(0, int(round(win_start_sec / frame_sec)))
-    f1 = min(len(onset_env), max(f0 + 2, int(round(win_end_sec / frame_sec))))
+    max_len = min(len(onset_env), len(rms_env)) if rms_env is not None else len(onset_env)
+    if max_len <= 0:
+        return []
+
+    f0 = max(0, min(max_len - 1, int(round(win_start_sec / frame_sec))))
+    f1 = min(max_len, max(f0 + 2, int(round(win_end_sec / frame_sec))))
     sub_env = onset_env[f0:f1]
+    sub_rms = rms_env[f0:f1] if rms_env is not None else sub_env
 
-    # Trim leading/trailing silence inside the phrase window
-    if len(sub_env) >= 4 and np.max(sub_env) > 0:
-        active_idx = np.where(sub_env >= 0.15 * np.max(sub_env))[0]
-        if len(active_idx) > 0:
-            win_start_sec = max(win_start_sec, (f0 + int(active_idx[0])) * frame_sec)
-            win_end_sec = min(win_end_sec, (f0 + int(active_idx[-1]) + 3) * frame_sec)
-
-    total_dur = max(0.12 * len(words), win_end_sec - win_start_sec)
-
-    # Weight each word by its syllable count so multi-syllable words get proportional time
     syl_counts = [
         max(1, len(formatter.clean_and_syllabify_word(w, is_phrase_start=False)))
         for w in words
     ]
-    weights = np.array(syl_counts, dtype=np.float64)
-    weights /= np.sum(weights)
-    cum_w = np.concatenate([[0.0], np.cumsum(weights)])
 
+    # --- 1. Mid-Line Pause / Sub-Island Segmentation ---
+    pos_rms = sub_rms[sub_rms > 0]
+    p85_line_rms = float(np.percentile(pos_rms, 85)) if len(pos_rms) > 0 else 0.0
+    if rms_env is not None:
+        isl_thr = max(0.0025, 0.22 * p85_line_rms)
+    else:
+        isl_thr = 0.15 * float(np.max(sub_env)) if len(sub_env) > 0 and float(np.max(sub_env)) > 0 else 0.0
+
+    active_mask = (sub_rms >= isl_thr).astype(bool) if len(sub_rms) > 0 else np.zeros(0, dtype=bool)
+    if f0_hz is not None and len(f0_hz) >= f1 and len(active_mask) > 0:
+        sub_f0 = f0_hz[f0:f1]
+        unvoiced = np.isnan(sub_f0) | (sub_f0 <= 0.0)
+        # Mark unvoiced frames with low energy as inactive
+        active_mask = active_mask & (~(unvoiced & (sub_rms < 0.35 * p85_line_rms)))
+
+    # Bridge consonant micro-dips shorter than 7 frames (~80 ms); split on pauses >= 7 frames
+    min_pause_frames = 7
+    n_sub = len(active_mask)
+    if n_sub > 0 and np.any(active_mask):
+        idx_true = np.where(active_mask)[0]
+        first_act, last_act = int(idx_true[0]), int(idx_true[-1])
+        run_start = None
+        for r_i in range(first_act, last_act + 1):
+            if not active_mask[r_i]:
+                if run_start is None:
+                    run_start = r_i
+            else:
+                if run_start is not None:
+                    if (r_i - run_start) < min_pause_frames:
+                        active_mask[run_start:r_i] = True
+                    run_start = None
+
+        sub_islands: List[Tuple[int, int]] = []
+        in_isl = False
+        isl_s = 0
+        for r_i in range(n_sub):
+            if active_mask[r_i] and not in_isl:
+                in_isl = True
+                isl_s = r_i
+            elif not active_mask[r_i] and in_isl:
+                in_isl = False
+                if (r_i - isl_s) >= 2:
+                    sub_islands.append((f0 + isl_s, min(f1, f0 + r_i)))
+        if in_isl and (n_sub - isl_s) >= 1:
+            sub_islands.append((f0 + isl_s, min(f1, f0 + n_sub)))
+    else:
+        sub_islands = []
+
+    if not sub_islands:
+        sub_islands = [(f0, f1)]
+
+    # If more sub-islands than words, drop tiny low-energy noise blips or merge closest islands
+    while len(sub_islands) > len(words):
+        if len(sub_islands) >= 2:
+            # Find adjacent pair with smallest pause gap
+            best_pair = min(
+                range(len(sub_islands) - 1),
+                key=lambda i: sub_islands[i + 1][0] - sub_islands[i][1],
+            )
+            merged = (sub_islands[best_pair][0], sub_islands[best_pair + 1][1])
+            sub_islands = sub_islands[:best_pair] + [merged] + sub_islands[best_pair + 2 :]
+        else:
+            break
+
+    # --- 2. Allocate Words Across Sub-Islands ---
+    n_isl = len(sub_islands)
+    n_words = len(words)
+    if n_isl == 1:
+        island_word_slices = [(0, n_words)]
+    else:
+        isl_scores = []
+        for is_f0, is_f1 in sub_islands:
+            loc_on = onset_env[is_f0:is_f1]
+            loc_rm = rms_env[is_f0:is_f1] if rms_env is not None else loc_on
+            pks, _ = _detect_sub_island_vowel_peaks(loc_on, loc_rm, wait_frames=6)
+            dur_f = float(max(1, is_f1 - is_f0))
+            eng_v = float(np.sum(loc_rm)) / (p85_line_rms + 1e-6)
+            pk_cnt = float(max(1, len(pks)))
+            isl_scores.append((dur_f, eng_v, pk_cnt))
+
+        tot_dur = sum(s[0] for s in isl_scores) + 1e-8
+        tot_eng = sum(s[1] for s in isl_scores) + 1e-8
+        tot_pks = sum(s[2] for s in isl_scores) + 1e-8
+        isl_weights = np.array(
+            [0.40 * (s[0] / tot_dur) + 0.35 * (s[1] / tot_eng) + 0.25 * (s[2] / tot_pks) for s in isl_scores],
+            dtype=np.float64,
+        )
+        isl_weights /= np.sum(isl_weights)
+        cum_isl = np.cumsum(isl_weights)
+
+        w_weights_all = np.array(syl_counts, dtype=np.float64)
+        w_weights_all /= np.sum(w_weights_all)
+        cum_w_all = np.cumsum(w_weights_all)
+
+        # Pick strictly increasing word split boundaries b_1 < b_2 < ... < b_{n_isl-1} in 1..n_words-1
+        split_indices = [0]
+        prev_b = 0
+        for m in range(n_isl - 1):
+            rem_islands = (n_isl - 1) - m
+            lo_b = prev_b + 1
+            hi_b = n_words - rem_islands
+            target_cum = float(cum_isl[m])
+            best_b = min(
+                range(lo_b, hi_b + 1),
+                key=lambda b: abs(float(cum_w_all[b - 1]) - target_cum),
+            )
+            split_indices.append(best_b)
+            prev_b = best_b
+        split_indices.append(n_words)
+        island_word_slices = [(split_indices[m], split_indices[m + 1]) for m in range(n_isl)]
+
+    # --- 3. Monotonic DP Word-to-Vowel-Peak Alignment Within Each Sub-Island ---
     aligned: List[TimedWord] = []
-    for idx, w in enumerate(words):
-        raw_s = win_start_sec + cum_w[idx] * total_dur
-        raw_e = win_start_sec + cum_w[idx + 1] * total_dur
+    for (is_f0, is_f1), (w_idx0, w_idx1) in zip(sub_islands, island_word_slices):
+        isl_words = words[w_idx0:w_idx1]
+        isl_syls = syl_counts[w_idx0:w_idx1]
+        K = len(isl_words)
+        if K == 0:
+            continue
 
-        # Snap word start to the strongest formant vowel onset within ±45ms of raw_s
-        if idx > 0:
-            center_f = int(round(raw_s / frame_sec))
-            lo_f = max(f0, center_f - 2)
-            hi_f = min(len(onset_env) - 1, center_f + 3)
-            if hi_f > lo_f:
-                best_f = lo_f + int(np.argmax(onset_env[lo_f : hi_f + 1]))
-                snapped_s = best_f * frame_sec
-                if aligned and snapped_s > aligned[-1].start_sec + 0.06:
-                    raw_s = snapped_s
-                    aligned[-1].end_sec = max(aligned[-1].start_sec + 0.05, raw_s - 0.015)
+        isl_start_sec = max(win_start_sec, float(is_f0) * frame_sec)
+        isl_end_sec = min(win_end_sec, float(is_f1 + 1) * frame_sec)
+        if isl_end_sec <= isl_start_sec + 0.05 * K:
+            isl_end_sec = min(win_end_sec, isl_start_sec + max(0.08 * K, float(max(2, is_f1 - is_f0)) * frame_sec))
 
-        if idx < len(words) - 1 and (raw_e - raw_s) > 0.08:
-            raw_e -= 0.015
+        loc_on = onset_env[is_f0:is_f1]
+        loc_rm = rms_env[is_f0:is_f1] if rms_env is not None else loc_on
+        L_isl = len(loc_rm)
 
-        aligned.append(TimedWord(text=w, start_sec=raw_s, end_sec=raw_e, phrase_id=phrase_id))
+        w_w = np.array(isl_syls, dtype=np.float64)
+        w_w /= np.sum(w_w)
+        cum_w = np.concatenate([[0.0], np.cumsum(w_w)])
+
+        pk_frames, pk_proms = _detect_sub_island_vowel_peaks(loc_on, loc_rm, wait_frames=6)
+
+        if K == 1 or L_isl < 4:
+            first_offset_f = pk_frames[0] if (pk_frames and pk_frames[0] <= 3) else 0
+            w_starts = [isl_start_sec + float(first_offset_f) * frame_sec]
+        else:
+            # Combine detected vowel-onset peaks with a fine fallback grid so DP always has >= K states
+            cand_map: Dict[int, float] = {}
+            for pf, pp in zip(pk_frames, pk_proms):
+                if 0 <= pf < L_isl:
+                    cand_map[int(pf)] = float(pp)
+            step_grid = 1 if L_isl < 3 * K else 2
+            for gf in range(0, L_isl, step_grid):
+                if gf not in cand_map:
+                    cand_map[gf] = 0.0
+
+            cand_frames = sorted(cand_map.keys())
+            cand_proms = [cand_map[cf] for cf in cand_frames]
+            C = len(cand_frames)
+
+            if C < K:
+                isl_dur = max(0.06 * K, isl_end_sec - isl_start_sec)
+                w_starts = [isl_start_sec + float(cum_w[k]) * isl_dur for k in range(K)]
+            else:
+                span_f = float(max(1, L_isl - 1))
+                exp_f = [float(cum_w[k]) * span_f for k in range(K)]
+                min_df = max(1, min(int(round(0.055 / frame_sec)), max(1, (L_isl - 1) // max(1, K))))
+
+                INF = 1e12
+                dp = np.full((K, C), INF, dtype=np.float64)
+                back = np.zeros((K, C), dtype=np.int32)
+
+                # Base case k = 0: anchor near the start of the sub-island
+                for c_i in range(C - (K - 1)):
+                    cf = float(cand_frames[c_i])
+                    dp[0, c_i] = 1.8 * (cf / max(4.0, span_f)) ** 2 - 0.45 * cand_proms[c_i]
+
+                # Transitions k = 1 .. K - 1
+                for k in range(1, K):
+                    exp_step = max(2.5, (float(cum_w[k]) - float(cum_w[k - 1])) * span_f)
+                    rem_k = (K - 1) - k
+                    for c_i in range(k, C - rem_k):
+                        cf = float(cand_frames[c_i])
+                        unary = 0.65 * ((cf - exp_f[k]) / max(5.0, span_f)) ** 2 - 0.50 * cand_proms[c_i]
+                        best_prev_cost = INF
+                        best_prev_idx = k - 1
+                        for p_i in range(k - 1, c_i):
+                            df = cand_frames[c_i] - cand_frames[p_i]
+                            if df < min_df and c_i - p_i > 1:
+                                continue
+                            step_pen = 0.75 * ((float(df) - exp_step) / max(5.0, span_f)) ** 2
+                            if df < min_df:
+                                step_pen += 2.0
+                            cand_cost = dp[k - 1, p_i] + step_pen
+                            if cand_cost < best_prev_cost:
+                                best_prev_cost = cand_cost
+                                best_prev_idx = p_i
+                        dp[k, c_i] = best_prev_cost + unary
+                        back[k, c_i] = best_prev_idx
+
+                best_last_c = int(np.argmin(dp[K - 1, :]))
+                chosen_c = [0] * K
+                chosen_c[K - 1] = best_last_c
+                for k in range(K - 1, 0, -1):
+                    chosen_c[k - 1] = int(back[k, chosen_c[k]])
+
+                w_starts = [isl_start_sec + float(cand_frames[c_idx]) * frame_sec for c_idx in chosen_c]
+
+        # Enforce strictly increasing word starts and clamp each word's end_sec via RMS decay
+        for k, w_txt in enumerate(isl_words):
+            raw_s = w_starts[k]
+            if aligned and raw_s < aligned[-1].end_sec + 0.012:
+                raw_s = max(raw_s, aligned[-1].start_sec + 0.055)
+                aligned[-1].end_sec = max(aligned[-1].start_sec + 0.045, raw_s - 0.012)
+
+            if k + 1 < K:
+                w_limit = max(raw_s + 0.055, w_starts[k + 1] - 0.015)
+            else:
+                w_limit = max(raw_s + 0.065, isl_end_sec)
+
+            raw_e = w_limit
+            # Clamp word tail where rms_env drops below 0.25 * syllable_peak_rms
+            if rms_env is not None:
+                wf0 = max(0, int(round(raw_s / frame_sec)))
+                wf1 = min(len(rms_env), max(wf0 + 1, int(round(w_limit / frame_sec))))
+                if (wf1 - wf0) >= 4:
+                    w_rms_slice = rms_env[wf0:wf1]
+                    w_peak = float(np.max(w_rms_slice))
+                    if w_peak > 0.0:
+                        pk_rel = int(np.argmax(w_rms_slice))
+                        decay_thr = 0.25 * w_peak
+                        for rel_i in range(pk_rel + 1, len(w_rms_slice)):
+                            # Confirm energy stays below 0.25 * w_peak for at least 3 frames (or to end of word)
+                            look_end = min(len(w_rms_slice), rel_i + 3)
+                            if float(np.max(w_rms_slice[rel_i:look_end])) < decay_thr:
+                                clamped_e = float(wf0 + rel_i) * frame_sec
+                                raw_e = max(raw_s + 0.06, min(w_limit, clamped_e))
+                                break
+
+            aligned.append(TimedWord(text=w_txt, start_sec=raw_s, end_sec=raw_e, phrase_id=phrase_id))
 
     return aligned
 
@@ -12280,6 +12979,82 @@ def build_phrase_markers_and_overdrive(
         else:
             merged.append(sp)
 
+    # Enforce RB3 Pitched-to-Talkie 120-Tick MIDI 105 Phrase Buffer and Static HUD '%' Range Divider (>= 26 semitones)
+    for idx in range(len(merged) - 1):
+        curr_sp = merged[idx]
+        next_sp = merged[idx + 1]
+        curr_notes = [
+            n for n in all_tubes if curr_sp.start_tick <= n.start_tick and n.end_tick <= curr_sp.end_tick
+        ]
+        next_notes = [
+            n for n in all_tubes if next_sp.start_tick <= n.start_tick and n.end_tick <= next_sp.end_tick
+        ]
+
+        if curr_notes and next_notes:
+            last_curr = max(curr_notes, key=lambda n: (n.end_tick, n.start_tick))
+            first_next = min(next_notes, key=lambda n: (n.start_tick, n.end_tick))
+            curr_ends_pitched = (not last_curr.unpitched) and (
+                not str(last_curr.lyric).rstrip("%$").endswith(("#", "^"))
+            )
+            next_starts_talkie = bool(first_next.unpitched) or (
+                str(first_next.lyric).rstrip("%$").endswith(("#", "^"))
+            )
+
+            if curr_ends_pitched and next_starts_talkie:
+                min_next_start = min(n.start_tick for n in next_notes)
+                # Trim unnecessary leading pad on next_sp if needed to open the 120-tick gap
+                if next_sp.start_tick - curr_sp.end_tick < 120 and next_sp.start_tick < min_next_start:
+                    after_limit = (
+                        merged[idx + 2].start_tick
+                        if (idx + 2) < len(merged)
+                        else (max_end_tick if max_end_tick is not None else min_next_start + MIN_PHRASE_TICKS)
+                    )
+                    if next_sp.end_tick - min_next_start < MIN_PHRASE_TICKS:
+                        next_sp.end_tick = min(after_limit, max(next_sp.end_tick, min_next_start + MIN_PHRASE_TICKS))
+                    if next_sp.end_tick - min_next_start >= MIN_PHRASE_TICKS:
+                        next_sp.start_tick = min_next_start
+
+                # Clamp any note tail in curr_notes if needed to leave >= 120 ticks before next_sp.start_tick
+                target_max_end = next_sp.start_tick - 120
+                for cn in curr_notes:
+                    if cn.end_tick > target_max_end and cn.start_tick + GRID_128TH <= target_max_end:
+                        cn.end_tick = max(cn.start_tick + GRID_128TH, target_max_end)
+
+                max_curr_end = max(n.end_tick for n in curr_notes)
+                desired_end = max(max_curr_end, min(curr_sp.end_tick, next_sp.start_tick - 120))
+                if desired_end - curr_sp.start_tick < MIN_PHRASE_TICKS:
+                    prev_limit = 0 if idx == 0 else merged[idx - 1].end_tick
+                    curr_sp.start_tick = max(
+                        prev_limit,
+                        min(curr_sp.start_tick, desired_end - MIN_PHRASE_TICKS),
+                    )
+                curr_sp.end_tick = max(desired_end, curr_sp.start_tick + MIN_PHRASE_TICKS)
+
+        # Static HUD Range Divider ('%' on >= 26-semitone median pitch jump between phrases)
+        curr_lead = [
+            n for n in tubes if curr_sp.start_tick <= n.start_tick and n.end_tick <= curr_sp.end_tick
+        ]
+        next_lead = [
+            n for n in tubes if next_sp.start_tick <= n.start_tick and n.end_tick <= next_sp.end_tick
+        ]
+        p_curr = [
+            n.midi_pitch
+            for n in curr_lead
+            if not n.unpitched and not str(n.lyric).rstrip("%$").endswith(("#", "^"))
+        ]
+        p_next = [
+            n.midi_pitch
+            for n in next_lead
+            if not n.unpitched and not str(n.lyric).rstrip("%$").endswith(("#", "^"))
+        ]
+        if p_curr and p_next:
+            med_curr = float(np.median(p_curr))
+            med_next = float(np.median(p_next))
+            if abs(med_next - med_curr) >= 26.0:
+                last_lead_note = max(curr_lead, key=lambda n: (n.start_tick, n.end_tick))
+                if not str(last_lead_note.lyric).endswith(("%", "$", "+")):
+                    last_lead_note.lyric = f"{last_lead_note.lyric}%"
+
     # Select Overdrive phrases (every 3rd or 4th phrase, max 7 per song, requiring >605ms rest gap)
     od_count = 0
     last_od_idx = -4
@@ -12546,6 +13321,7 @@ def _words_to_quantized_tubes(
             flatness=flatness,
             rms_env=rms_env,
             phrase_id=tw.phrase_id,
+            syllable_spans=tw.syllable_spans,
         )
         if pitch_shift_semitones != 0:
             for wt in word_tubes:
@@ -12636,7 +13412,14 @@ def transcribe_stem_to_tubes(
     bundle: Optional[ParsedLyricBundle] = None
     if resolved_lyrics_path:
         bundle = parse_and_align_lyrics_file(
-            resolved_lyrics_path, y_formant, phrase_spans, formatter, sr=SR, hop_length=HOP_LENGTH
+            resolved_lyrics_path,
+            y_formant,
+            phrase_spans,
+            formatter,
+            sr=SR,
+            hop_length=HOP_LENGTH,
+            y_vox=y_vox,
+            stem_dir=stem_dir,
         )
         if bundle is not None and bundle.is_explicit_instrumental:
             return [], [], [], True
@@ -12903,6 +13686,28 @@ def build_vocals_and_harmonies_tracks(
         ensemble_phrases = build_phrase_markers_and_overdrive(
             lead_tubes, extra_harmony_tubes=harm2_tubes, max_end_tick=max_phrase_end_tick
         )
+        # Synchronize HARM1 Overdrive markers with PART VOCALS solo_phrases
+        solo_od_spans = [sp for sp in solo_phrases if sp.is_overdrive]
+        if solo_od_spans and ensemble_phrases:
+            for esp in ensemble_phrases:
+                esp.is_overdrive = False
+            for s_od in solo_od_spans:
+                # Find the overlapping or closest non-OD ensemble phrase
+                candidates = [
+                    esp
+                    for esp in ensemble_phrases[: max(1, len(ensemble_phrases) - 1)]
+                    if not esp.is_overdrive
+                    and not (esp.end_tick <= s_od.start_tick or esp.start_tick >= s_od.end_tick)
+                ]
+                if not candidates:
+                    candidates = [
+                        esp
+                        for esp in ensemble_phrases[: max(1, len(ensemble_phrases) - 1)]
+                        if not esp.is_overdrive
+                    ]
+                if candidates:
+                    best_esp = min(candidates, key=lambda e: abs(e.start_tick - s_od.start_tick))
+                    best_esp.is_overdrive = True
         harm1_track = build_pytakt_vocal_track(
             track_name="HARM1",
             track_num=tk_cursor,
@@ -12945,7 +13750,7 @@ def build_vocals_and_harmonies_tracks(
     }
     return tracks, summary
 
-=== FILE: package_song.py (996 lines, 38085 bytes) ===
+=== FILE: package_song.py (1018 lines, 39365 bytes) ===
 import os
 import re
 import sys
@@ -13314,6 +14119,21 @@ def build_drum_fills_events_and_beat(
     min_tick_grid_250s = int(np.ceil(float(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))))
     min_gem_tick = max(min_tick_track0_250s, min_tick_grid_250s)
 
+    # Identify multi-instrument Unison Overdrive measures across PART GUITAR / BASS / DRUMS / KEYS
+    unison_od_measures: set[int] = set()
+    if total_measures >= 20:
+        od_tracks_by_measure: dict[int, set[int]] = {}
+        for ev in base_score.stream():
+            if isinstance(ev, NoteEvent) and int(ev.n) == int(PITCH_OVERDRIVE):
+                tk_num = int(getattr(ev, "tk", 0))
+                if tk_num in inst_tks and int(ev.t) < end_tick:
+                    m_idx = int(ev.t) // TICKS_PER_MEASURE
+                    od_tracks_by_measure.setdefault(m_idx, set()).add(tk_num)
+        unison_od_measures = {m for m, tks in od_tracks_by_measure.items() if len(tks) >= 2}
+
+    unison_cutoff_tick = (total_measures - 12) * TICKS_PER_MEASURE
+    solo_od_cutoff_tick = (total_measures - 8) * TICKS_PER_MEASURE
+
     cleaned_events = []
     playable_notes = []
     drum_od_intervals = []
@@ -13349,6 +14169,13 @@ def build_drum_fills_events_and_beat(
             continue
         if isinstance(ev, NoteEvent):
             p = int(ev.n)
+            # Enforce 12-measure Unison OD cutoff & 8-measure Solo OD cutoff on full-length songs (>= 20 measures)
+            if total_measures >= 20 and tk_num in inst_tks and p == int(PITCH_OVERDRIVE):
+                m_idx = int(ev.t) // TICKS_PER_MEASURE
+                if int(ev.t) >= solo_od_cutoff_tick:
+                    continue
+                if m_idx in unison_od_measures and int(ev.t) >= unison_cutoff_tick:
+                    continue
             if tk_num in inst_tks and 60 <= p <= 112 and int(ev.t) < min_gem_tick:
                 continue
             if int(ev.t + ev.L) > end_tick:
@@ -13501,7 +14328,7 @@ def build_drum_fills_events_and_beat(
         for tube in vocal_summary["lead_tubes"]:
             if tube.lyric == "+":
                 continue
-            clean_ch_lyric = tube.lyric.rstrip("#^$").replace("=", "-")
+            clean_ch_lyric = tube.lyric.rstrip("#^$%").replace("=", "-")
             if clean_ch_lyric:
                 events_track.append(
                     MetaEvent(int(tube.start_tick), M_TEXT, f"[lyric {clean_ch_lyric}]", tk=events_tk)
@@ -13943,7 +14770,7 @@ def main():
 if __name__ == "__main__":
     main()
 
-=== FILE: auditor.py (743 lines, 30509 bytes) ===
+=== FILE: auditor.py (786 lines, 33117 bytes) ===
 import os
 import sys
 import numpy as np
@@ -14068,10 +14895,12 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
             [ev for ev in trk_evs if isinstance(ev, pt.NoteEvent) and int(ev.n) == 105],
             key=lambda e: int(e.t),
         )
-        lyric_ticks = {
-            int(ev.t) for ev in trk_evs
-            if isinstance(ev, pt.MetaEvent) and getattr(ev, "mtype", None) == pt.M_LYRIC
-        }
+        lyric_by_tick: dict[int, str] = {}
+        for ev in trk_evs:
+            if isinstance(ev, pt.MetaEvent) and getattr(ev, "mtype", None) == pt.M_LYRIC:
+                val = ev.value.decode("utf-8", "ignore") if isinstance(ev.value, bytes) else str(ev.value)
+                lyric_by_tick[int(ev.t)] = val
+        lyric_ticks = set(lyric_by_tick.keys())
 
         # 1. Every vocal note (36-83) must have a matching M_LYRIC at the exact same tick
         for n in notes:
@@ -14083,12 +14912,33 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
             if not any(int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L)) for p in phrases):
                 errors.append(f"{trk_name}: Orphan vocal note at tick {int(n.t)} outside MIDI 105 phrase")
 
-        # 3. Phrase markers must not overlap and must be >= 480 ticks
+        # 3. Phrase markers must not overlap, must be >= 480 ticks, and must leave >= 120 ticks before talkie phrases
         for i, p in enumerate(phrases):
             if int(p.L) < 480:
                 errors.append(f"{trk_name}: MIDI 105 phrase at tick {int(p.t)} shorter than 480 ticks")
-            if i + 1 < len(phrases) and (int(p.t) + int(p.L)) > int(phrases[i + 1].t):
-                errors.append(f"{trk_name}: Overlapping MIDI 105 phrases at tick {int(p.t)}")
+            if i + 1 < len(phrases):
+                p_next = phrases[i + 1]
+                if (int(p.t) + int(p.L)) > int(p_next.t):
+                    errors.append(f"{trk_name}: Overlapping MIDI 105 phrases at tick {int(p.t)}")
+                else:
+                    notes_in_p = [
+                        n for n in notes if int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L))
+                    ]
+                    notes_in_next = [
+                        n
+                        for n in notes
+                        if int(p_next.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p_next.t) + int(p_next.L))
+                    ]
+                    if notes_in_p and notes_in_next:
+                        last_n = max(notes_in_p, key=lambda e: (int(e.t) + int(e.L), int(e.t)))
+                        first_nxt = min(notes_in_next, key=lambda e: (int(e.t), int(e.t) + int(e.L)))
+                        last_lyr = lyric_by_tick.get(int(last_n.t), "").rstrip("%$")
+                        first_nxt_lyr = lyric_by_tick.get(int(first_nxt.t), "").rstrip("%$")
+                        if (not last_lyr.endswith(("#", "^"))) and first_nxt_lyr.endswith(("#", "^")):
+                            if int(p_next.t) - (int(p.t) + int(p.L)) < 120:
+                                errors.append(
+                                    f"{trk_name}: Pitched-to-talkie MIDI 105 phrase gap < 120 ticks at tick {int(p.t)}"
+                                )
 
     return errors
 
@@ -14347,6 +15197,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
 
     # Per-instrument structures
     inst_notes = {name: [] for name in INSTRUMENT_NAMES if name in track_map.values()}
+    inst_od_starts = {name: [] for name in INSTRUMENT_NAMES if name in track_map.values()}
     drum_od_intervals = []
     drum_fill_intervals = set()
     forbidden_5lane_pitches = 0
@@ -14380,10 +15231,27 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
                 if 60 <= p <= 100:
                     playable_gem_ticks.append(t_ev)
                     inst_notes[t_name].append((t_ev, p, dur))
-                elif t_name == "PART DRUMS" and p == 116:
-                    drum_od_intervals.append((t_ev, t_ev + dur))
+                elif p == 116:
+                    inst_od_starts[t_name].append(t_ev)
+                    if t_name == "PART DRUMS":
+                        drum_od_intervals.append((t_ev, t_ev + dur))
                 elif t_name == "PART DRUMS" and 120 <= p <= 124:
                     drum_fill_intervals.add((t_ev, t_ev + dur))
+
+    endgame_od_violations = 0
+    if end_tick is not None and (end_tick // TICKS_PER_MEASURE) >= 20:
+        total_measures = end_tick // TICKS_PER_MEASURE
+        solo_od_cutoff = (total_measures - 8) * TICKS_PER_MEASURE
+        unison_od_cutoff = (total_measures - 12) * TICKS_PER_MEASURE
+        od_by_measure: dict[int, set[str]] = {}
+        for i_name, od_ticks in inst_od_starts.items():
+            for t_od in od_ticks:
+                if t_od >= solo_od_cutoff:
+                    endgame_od_violations += 1
+                od_by_measure.setdefault(t_od // TICKS_PER_MEASURE, set()).add(i_name)
+        for m_idx, i_set in od_by_measure.items():
+            if len(i_set) >= 2 and (m_idx * TICKS_PER_MEASURE) >= unison_od_cutoff:
+                endgame_od_violations += 1
 
     if playable_gem_ticks:
         first_gem_tick = int(min(playable_gem_ticks))
@@ -14513,7 +15381,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
                 val = ev.value.decode("utf-8", "ignore") if isinstance(ev.value, bytes) else str(ev.value)
                 v_lyrics[int(ev.t)] = val
         melisma_cnt = sum(1 for n in v_notes if v_lyrics.get(int(n.t)) == "+")
-        talkie_cnt = sum(1 for n in v_notes if v_lyrics.get(int(n.t), "").endswith(("#", "^")))
+        talkie_cnt = sum(1 for n in v_notes if v_lyrics.get(int(n.t), "").rstrip("%$").endswith(("#", "^")))
         trk_errs = [e for e in vocal_errors if e.startswith(f"{v_name}:")]
         vocal_rows.append(
             {
@@ -14539,6 +15407,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         and (forbidden_5lane_pitches == 0)
         and (range_shift_events == 0)
         and (drum_fill_od_overlaps == 0)
+        and (endgame_od_violations == 0)
         and (len(vocal_errors) == 0)
     )
 
@@ -14564,6 +15433,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         "forbidden_5lane_pitches": forbidden_5lane_pitches,
         "range_shift_events": range_shift_events,
         "drum_fill_od_overlaps": drum_fill_od_overlaps,
+        "endgame_od_violations": endgame_od_violations,
         "vocal_rows": vocal_rows,
         "vocal_errors": vocal_errors,
         "cge_metrics": cge_metrics,
@@ -15001,9 +15871,14 @@ def main():
 if __name__ == "__main__":
     main()
 
-=== FILE: tests/test_autocharter.py (1920 lines, 89077 bytes) ===
+=== FILE: tests/test_autocharter.py (2187 lines, 100117 bytes) ===
 import os
 import numpy as np
+try:
+    import torch  # noqa: F401
+    import torchaudio  # noqa: F401
+except Exception:
+    pass
 import pytest
 import pytakt as pt
 from pytakt import Pitch, NoteEvent, MetaEvent, EventList, tempo, timesig, title, trackname, M_TEXT
@@ -16605,8 +17480,8 @@ def test_v52_drum_engine_upgrades():
         for i in range(8)
     ]
     roll_lanes = generate_drum_roll_lanes(roll_input, max_tick=7680, tk=3, ch=10)
-    assert any(int(ev.n) == int(PITCH_ROLL_1LANE) and int(ev.v) == 50 for ev in roll_lanes)
-    assert any(int(ev.n) == int(PITCH_ROLL_2LANE) and int(ev.v) == 50 for ev in roll_lanes)
+    assert any(int(ev.n) == int(PITCH_ROLL_1LANE) and 41 <= int(ev.v) <= 50 for ev in roll_lanes)
+    assert any(int(ev.n) == int(PITCH_ROLL_2LANE) and 41 <= int(ev.v) <= 50 for ev in roll_lanes)
 
     trk_1x = pt.EventList(
         [pt.NoteEvent(t=1920, n=PITCH_KICK, L=60, v=100, tk=3, ch=10)],
@@ -16915,15 +17790,265 @@ def test_v5_2_quarter_time_acoustic_bleed_and_parallel_duet(tmp_path):
     assert [h.lyric for h in duet_harm2] == ["More", "than", "words"]
 
 
+def test_v5_2_3_sub_island_and_dp_vowel_peak_lyric_aligner():
+    """Verify v5.2.3 Acoustic Sub-Island & Vowel-Peak Dynamic Aligner:
+    1. A lyric line sung as two burst clusters separated by a 0.60s mid-line pause
+       ('Say it to me, don't let me go') aligns the first cluster onto [1.0s, 1.8s]
+       and the second cluster onto [2.4s, 3.2s], leaving the [1.82s, 2.38s] pause empty.
+    2. Multi-syllable word internal boundary snapping in MelodicPitchExtractor.resolve_word_to_tubes
+       snaps the syllable split onto the acoustic consonant RMS valley / vowel attack peak."""
+    from vocals_and_harmonies import (
+        LyricFormatter,
+        MelodicPitchExtractor,
+        _align_line_words_to_acoustic_window,
+    )
+
+    frame_sec = 256.0 / 22050.0  # ~11.61 ms per frame
+    total_sec = 4.0
+    n_frames = int(round(total_sec / frame_sec))
+    rms_env = np.zeros(n_frames, dtype=np.float64)
+    onset_env = np.zeros(n_frames, dtype=np.float64)
+
+    # Cluster 1: 4 word vowel bursts in [1.00s, 1.75s]
+    cluster1_peaks_sec = [1.02, 1.20, 1.38, 1.56]
+    # Cluster 2: 4 word vowel bursts in [2.40s, 3.15s] (after a 0.65s pause in [1.75s, 2.40s])
+    cluster2_peaks_sec = [2.42, 2.60, 2.78, 2.96]
+
+    for pk_s in cluster1_peaks_sec + cluster2_peaks_sec:
+        pk_f = int(round(pk_s / frame_sec))
+        onset_env[max(0, pk_f - 1) : min(n_frames, pk_f + 2)] = [0.4, 1.0, 0.3]
+        for f_i in range(max(0, pk_f - 1), min(n_frames, pk_f + 13)):
+            dist = abs(f_i - pk_f)
+            rms_env[f_i] = max(rms_env[f_i], 0.20 * np.exp(-0.18 * dist))
+
+    formatter = LyricFormatter()
+    line_text = "Say it to me don't let me go"
+    aligned = _align_line_words_to_acoustic_window(
+        line_text=line_text,
+        win_start_sec=0.95,
+        win_end_sec=3.35,
+        phrase_id=0,
+        onset_env=onset_env,
+        frame_sec=frame_sec,
+        formatter=formatter,
+        rms_env=rms_env,
+    )
+
+    assert len(aligned) == 8
+    first_half = aligned[:4]
+    second_half = aligned[4:]
+
+    # First 4 words must stay strictly inside the first sung cluster (<= 1.85s)
+    assert all(w.start_sec >= 0.95 and w.end_sec <= 1.85 for w in first_half)
+    # Last 4 words must start in the second sung cluster (>= 2.35s), leaving the 0.60s pause empty!
+    assert all(w.start_sec >= 2.35 and w.end_sec <= 3.35 for w in second_half)
+    # Gap between the two half-line clusters must be >= 0.50s (never linearly bridged)
+    assert (second_half[0].start_sec - first_half[-1].end_sec) >= 0.50
+
+    # 2. Verify multi-syllable boundary snapping in resolve_word_to_tubes
+    extractor = MelodicPitchExtractor(sr=22050, hop_length=256)
+    f0_hz = np.full(n_frames, 261.63, dtype=np.float64)  # C4
+    voiced_probs = np.full(n_frames, 0.95, dtype=np.float64)
+    flatness = np.full(n_frames, 0.02, dtype=np.float64)
+
+    # Create a 2-syllable word 'ba-by' in [1.00s, 1.50s] where the consonant dip happens at 1.18s
+    w_rms = np.full(n_frames, 0.15, dtype=np.float64)
+    dip_f = int(round(1.18 / frame_sec))
+    w_rms[dip_f - 1 : dip_f + 2] = 0.01  # Sharp consonant RMS valley at 1.18s
+    w_rms[dip_f + 2 : dip_f + 6] = 0.25  # Second syllable vowel onset immediately after
+
+    tubes = extractor.resolve_word_to_tubes(
+        word_text="baby",
+        syllables=["ba-", "by"],
+        word_start_sec=1.00,
+        word_end_sec=1.50,
+        f0_hz=f0_hz,
+        voiced_probs=voiced_probs,
+        flatness=flatness,
+        rms_env=w_rms,
+        phrase_id=0,
+    )
+    assert len(tubes) == 2
+    # Second syllable should snap to the consonant dip / vowel onset around 1.18s (±0.03s) rather than 1.25s midpoint
+    assert abs(tubes[1].start_sec - 1.18) <= 0.035
 
 
+def test_v5_3_green_light_guardrails():
+    """Verify v5.3 Green-Light Playability & Engine Guardrails:
+    1. RB3 Pitched-to-Talkie 120-tick MIDI 105 phrase buffer (while keeping phrases >= 480 ticks)
+       and Static HUD '%' range divider on >= 26-semitone phrase jumps.
+    2. 5-lane whammy sustain threshold aligned to 100 BPM (< 100 BPM = 240 ticks, >= 100 BPM = 360 ticks).
+    3. Drum Roll Lane (126/127) +15-tick tail offset with velocity in 41..50.
+    4. 12-measure Endgame Unison cutoff & 8-measure Solo OD cutoff on >= 20-measure scores."""
+    from vocals_and_harmonies import VocalNoteTube, build_phrase_markers_and_overdrive
+    from guitar_and_bass import get_tempo_sustain_params
+    from tempo_and_drums import build_dynamic_conductor, generate_drum_roll_lanes
+    from package_song import build_drum_fills_events_and_beat
+    from auditor import compute_carv_scorecard
 
+    # 1a. Pitched-to-Talkie 120-tick MIDI 105 phrase buffer & >= 26-semitone '%' range divider
+    tubes_vox = [
+        VocalNoteTube(
+            start_sec=3.0,
+            end_sec=3.5,
+            midi_pitch=48,  # C3
+            lyric="Sing",
+            phrase_id=0,
+            unpitched=False,
+            start_tick=2880,
+            end_tick=3360,
+        ),
+        VocalNoteTube(
+            start_sec=4.0,
+            end_sec=4.5,
+            midi_pitch=76,  # E5 (+28 semitones jump -> triggers '%')
+            lyric="High",
+            phrase_id=1,
+            unpitched=False,
+            start_tick=3900,
+            end_tick=4380,
+        ),
+        VocalNoteTube(
+            start_sec=4.6,
+            end_sec=5.1,
+            midi_pitch=60,
+            lyric="Shout#",
+            phrase_id=2,
+            unpitched=True,
+            start_tick=4500,
+            end_tick=4980,
+        ),
+    ]
+    spans = build_phrase_markers_and_overdrive(tubes_vox, max_end_tick=9600)
+    assert len(spans) == 3
+    # Phrase 0 -> Phrase 1 jumps +28 semitones, so Phrase 0's final note gets '%'
+    assert tubes_vox[0].lyric == "Sing%"
+    # Phrase 1 (pitched) -> Phrase 2 (talkie 'Shout#') must have >= 120-tick MIDI 105 gap and both >= 480 ticks
+    assert (spans[2].start_tick - spans[1].end_tick) >= 120
+    assert all((sp.end_tick - sp.start_tick) >= 480 for sp in spans)
 
+    # 2. 5-Lane Whammy Sustain Threshold at 100 BPM
+    assert get_tempo_sustain_params(65.0) == (240, 60)
+    assert get_tempo_sustain_params(92.5) == (240, 120)
+    assert get_tempo_sustain_params(100.0) == (360, 120)
+    assert get_tempo_sustain_params(140.0) == (360, 120)
+    assert get_tempo_sustain_params(175.0) == (600, 240)
 
+    # 3. Drum Roll Lane (126/127) +15-tick tail offset with velocity in 41..50
+    roll_notes = [
+        pt.NoteEvent(t=1920 + i * 120, n=pt.Pitch(97), L=60, v=100, tk=3, ch=10)
+        for i in range(8)
+    ]
+    rolls = generate_drum_roll_lanes(roll_notes, max_tick=9600, tk=3, ch=10)
+    assert len(rolls) == 1
+    last_hit_start = 1920 + 7 * 120
+    assert int(rolls[0].t) == 1920
+    assert int(rolls[0].t + rolls[0].L) == last_hit_start + 15
+    assert 41 <= int(rolls[0].v) <= 50
 
+    # 4. 12-measure Unison OD cutoff & 8-measure Solo OD cutoff on a 24-measure score
+    total_bars = 24
+    beat_ticks = np.arange(0, total_bars * 4 + 1, dtype=np.int64) * 480
+    beat_times = beat_ticks.astype(np.float64) / 480.0 * 0.5  # 120 BPM
+    t0 = build_dynamic_conductor(
+        beat_times,
+        120.0,
+        song_title="v5.3 Guardrail Test",
+        track_headers=[("PART GUITAR", 1, 1), ("PART BASS", 2, 2)],
+    )
+    gtr_evs = [
+        pt.MetaEvent(0, pt.M_TRACKNAME, "PART GUITAR", tk=1, dt=0),
+        pt.NoteEvent(t=3 * 1920, n=pt.Pitch(96), L=60, v=100, tk=1, ch=1),
+        # Safe Unison at Measure 6 (< 24 - 12 = 12) -> KEPT
+        pt.NoteEvent(t=6 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=1, ch=1),
+        # Late Unison at Measure 14 (>= 24 - 12 = 12) -> STRIPPED
+        pt.NoteEvent(t=14 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=1, ch=1),
+        # Late Solo OD at Measure 18 (>= 24 - 8 = 16) -> STRIPPED
+        pt.NoteEvent(t=18 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=1, ch=1),
+    ]
+    bass_evs = [
+        pt.MetaEvent(0, pt.M_TRACKNAME, "PART BASS", tk=2, dt=0),
+        pt.NoteEvent(t=3 * 1920, n=pt.Pitch(96), L=60, v=100, tk=2, ch=2),
+        # Safe Unison partner at Measure 6 -> KEPT
+        pt.NoteEvent(t=6 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=2, ch=2),
+        # Late Unison partner at Measure 14 -> STRIPPED
+        pt.NoteEvent(t=14 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=2, ch=2),
+        # Safe Solo OD at Measure 13 (< 24 - 8 = 16, solo only) -> KEPT
+        pt.NoteEvent(t=13 * 1920, n=pt.Pitch(116), L=1920, v=100, tk=2, ch=2),
+    ]
+    end_t = int(beat_ticks[-1])
+    base_score = t0 & pt.EventList(gtr_evs, duration=end_t) & pt.EventList(bass_evs, duration=end_t)
+    packaged_score, _ = build_drum_fills_events_and_beat(
+        base_score, beat_times, beat_ticks, stem_dir=None, global_bpm=120.0
+    )
+    od_ticks_by_tk = {}
+    for ev in packaged_score.stream():
+        if isinstance(ev, pt.NoteEvent) and int(ev.n) == 116:
+            od_ticks_by_tk.setdefault(int(ev.tk), []).append(int(ev.t) // 1920)
 
+    assert od_ticks_by_tk.get(1) == [6]
+    assert od_ticks_by_tk.get(2) == [6, 13]
+    card = compute_carv_scorecard(packaged_score)
+    assert card["endgame_od_violations"] == 0
+    assert card["all_ok"] is True
 
-=== FILE: benchmarks/SCOREBOARD.md (1095 lines, 88394 bytes) ===
+    # 5. MMS_FA CTC Forced Alignment of multi-syllable words ('You have stolen my heart')
+    from vocals_and_harmonies import LyricFormatter, _align_line_words_with_ctc
+
+    fmt = LyricFormatter()
+    assert fmt.clean_and_syllabify_word("stolen") == ["sto-", "len"]
+    char_dict = {
+        "-": 0,
+        "y": 1,
+        "o": 2,
+        "u": 3,
+        "h": 4,
+        "a": 5,
+        "v": 6,
+        "e": 7,
+        "s": 8,
+        "t": 9,
+        "l": 10,
+        "n": 11,
+        "m": 12,
+        "r": 13,
+    }
+    # 500 CTC frames (10.0s at 20ms/frame): spike each syllable's characters at known timestamps
+    ctc_em = np.full((500, 14), -10.0, dtype=np.float32)
+    ctc_em[:, 0] = -0.05  # Default blank '-'
+    syl_targets = [
+        ("you", 50),    # 1.00s
+        ("have", 90),   # 1.80s
+        ("sto", 130),   # 2.60s
+        ("len", 175),   # 3.50s
+        ("my", 220),    # 4.40s
+        ("heart", 265), # 5.30s
+    ]
+    for s_chars, f_start in syl_targets:
+        for idx_c, ch in enumerate(s_chars):
+            f_pos = f_start + idx_c * 2
+            ctc_em[f_pos, :] = -10.0
+            ctc_em[f_pos, char_dict[ch]] = -0.01
+
+    ctc_words = _align_line_words_with_ctc(
+        line_text="You have stolen my heart",
+        win_start_sec=0.0,
+        win_end_sec=8.0,
+        phrase_id=0,
+        ctc_emissions=ctc_em,
+        char_dict=char_dict,
+        rms_env=None,
+        frame_sec=256.0 / 22050.0,
+        formatter=fmt,
+    )
+    assert ctc_words is not None and len(ctc_words) == 5
+    stolen_w = ctc_words[2]
+    assert stolen_w.text == "stolen"
+    assert stolen_w.syllable_spans is not None and len(stolen_w.syllable_spans) == 2
+    assert abs(stolen_w.syllable_spans[0][1] - 2.60) <= 0.04  # 'sto-' starts at 2.60s
+    assert abs(stolen_w.syllable_spans[1][1] - 3.50) <= 0.04  # 'len' starts at 3.50s
+
+=== FILE: benchmarks/SCOREBOARD.md (1095 lines, 89399 bytes) ===
 # 7-Bit Rocker (`v5.2`) -- Official Playability, Vocals & CARV Benchmark Scoreboard
 
 This file is automatically generated by `autocharter.py --audit` from the per-song scorecards in [`benchmarks/scorecards/`](scorecards/) and [`benchmarks/benchmark_history.csv`](benchmark_history.csv).
@@ -16932,15 +18057,15 @@ This file is automatically generated by `autocharter.py --audit` from the per-so
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
-| **B01- 01 - Agape** | `folk_banjo` | `False` | `150.1` | `673 / 567 / 450 / 266` | `797` | `1006` | *(skipped)* | `327` (`37p` / `7od` / `19+` / `11#`) | `327 / 137` | `Tier 1 (.lrc: 01 - Agape.lrc)` | `93.66%` | `2.33x` | **PASS** |
+| **B01- 01 - Agape** | `folk_banjo` | `False` | `150.1` | `673 / 567 / 450 / 266` | `797` | `1006` | *(skipped)* | `315` (`37p` / `7od` / `7+` / `17#`) | `315 / 77` | `Tier 1 (.lrc: 01 - Agape.lrc)` | `93.66%` | `2.33x` | **PASS** |
 | **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `keys_indie` | `False` | `130.0` | `328 / 258 / 175 / 89` | `142` | *(skipped)* | `298` | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `94.90%` | `3.00x` | **PASS** |
-| **B03- 01 - Move on Up (Single Edit)** | `indie_rock` | `False` | `138.4` | `460 / 377 / 302 / 147` | `385` | `1760` | `243` | `191` (`21p` / `7od` / `17+` / `5#`) | `191 / 62` | `Tier 1 (.lrc: 01 - Move on Up (Single Edit)` | `93.52%` | `4.00x` | **PASS** |
-| **B04- 03 - The World Has Turned And Left Me Here** | `classic_rock` | `False` | `198.2` | `843 / 718 / 584 / 322` | `1262` | `1826` | *(skipped)* | `314` (`38p` / `6od` / `34+` / `1#`) | `314 / 21` | `Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc)` | `91.65%` | `2.67x` | **PASS** |
+| **B03- 01 - Move on Up (Single Edit)** | `indie_rock` | `False` | `138.4` | `460 / 377 / 302 / 147` | `385` | `1760` | `243` | `184` (`21p` / `6od` / `10+` / `0#`) | `184 / 36` | `Tier 1 (.lrc: 01 - Move on Up (Single Edit)` | `93.52%` | `4.00x` | **PASS** |
+| **B04- 03 - The World Has Turned And Left Me Here** | `classic_rock` | `False` | `198.2` | `843 / 718 / 584 / 322` | `1262` | `1826` | *(skipped)* | `298` (`38p` / `7od` / `15+` / `2#`) | `298 / 21` | `Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc)` | `91.65%` | `2.67x` | **PASS** |
 | **B05- 05 - Fresh Snow** | `indie_rock` | `False` | `108.0` | `1115 / 887 / 723 / 263` | `809` | `1036` | *(skipped)* | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `95.92%` | `2.33x` | **PASS** |
-| **B06- 05 - More Than Words** | `classic_rock` | `False` | `92.5` | `756 / 517 / 399 / 238` | *(skipped)* | *(skipped)* | *(skipped)* | `284` (`35p` / `7od` / `24+` / `7#`) | `284 / 127` | `Tier 1 (.lrc: 05 - More Than Words.lrc)` | `94.20%` | `3.00x` | **PASS** |
-| **B07- 05 - Stolen (Single Version)** | `classic_rock` | `False` | `101.5` | `531 / 455 / 335 / 141` | `511` | `1041` | *(skipped)* | `200` (`29p` / `7od` / `21+` / `6#`) | `200 / 82` | `Tier 1 (.lrc: 05 - Stolen (Single Version)` | `92.05%` | `3.00x` | **PASS** |
-| **B08- 06 - Campus** | `indie_rock` | `False` | `163.0` | `674 / 510 / 413 / 168` | `626` | `1003` | *(skipped)* | `301` (`30p` / `4od` / `30+` / `0#`) | `301 / 51` | `Tier 1 (.lrc: 06 - Campus.lrc)` | `96.01%` | `3.67x` | **PASS** |
-| **B09- 08 - All Alright** | `keys_indie` | `False` | `108.3` | `557 / 431 / 339 / 174` | `457` | `1209` | `92` | `514` (`61p` / `5od` / `56+` / `0#`) | `514 / 155` | `Tier 1 (.lrc: 08 - All Alright.lrc)` | `95.77%` | `3.00x` | **PASS** |
+| **B06- 05 - More Than Words** | `classic_rock` | `False` | `92.5` | `756 / 517 / 399 / 238` | *(skipped)* | *(skipped)* | *(skipped)* | `283` (`36p` / `4od` / `21+` / `6#`) | `283 / 104` | `Tier 1 (.lrc: 05 - More Than Words.lrc)` | `94.20%` | `3.00x` | **PASS** |
+| **B07- 05 - Stolen (Single Version)** | `classic_rock` | `False` | `101.5` | `531 / 455 / 335 / 141` | `511` | `1041` | *(skipped)* | `198` (`29p` / `7od` / `5+` / `6#`) | `198 / 70` | `Tier 1 (.lrc: 05 - Stolen (Single Version)` | `92.05%` | `3.00x` | **PASS** |
+| **B08- 06 - Campus** | `indie_rock` | `False` | `163.0` | `674 / 510 / 413 / 168` | `626` | `1003` | *(skipped)* | `283` (`30p` / `6od` / `8+` / `0#`) | `283 / 17` | `Tier 1 (.lrc: 06 - Campus.lrc)` | `96.01%` | `3.67x` | **PASS** |
+| **B09- 08 - All Alright** | `keys_indie` | `False` | `108.3` | `557 / 431 / 339 / 174` | `457` | `1209` | `92` | `486` (`61p` / `6od` / `26+` / `1#`) | `486 / 98` | `Tier 1 (.lrc: 08 - All Alright.lrc)` | `95.77%` | `3.00x` | **PASS** |
 | **B10- Get Back 4 Pizza (TMNT)** | `classic_rock` | `True` | `176.0` | `592 / 493 / 394 / 244` | `815` | `1135` | `67` | `824` (`130p` / `7od` / `8+` / `13#`) | `824 / 224` | `Tier 4 (Acoustic Fallback)` | `97.07%` | `6.00x` | **PASS** |
 
 ---
@@ -16986,30 +18111,30 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261026_2014_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\agape_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B01- Bear's Den - Agape [20261026_2120_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\agape_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1140_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261026_2120_v5.2_bench]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1140_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 32 fills (160 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=327 notes (37 phrases, 7 OD, HARM1=327, HARM2=137, Source=Tier 1 (.lrc: 01 - Agape.lrc))
+   - Stage 5 Vocals/Harmonies : PART VOCALS=315 notes (37 phrases, 7 OD, HARM1=315, HARM2=77, Source=Tier 1 (.lrc: 01 - Agape.lrc))
    - EVENTS Track (tk=7)      : 395 text events (8 practice sections)
    - BEAT Track (tk=8)        : 645 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261026_1518_v5.1_vocals]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261026_2120_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261026_2120_v5.2_bench]\song.ini' (song_length = 257567 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_0821_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1140_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1140_v5.3_ctc]\song.ini' (song_length = 257567 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B01- Bear's Den - Agape [20261026_2120_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1140_v5.3_ctc] ===
   - album.png       :    603,941 bytes (589.79 KB)
   - bass.ogg        :  3,985,215 bytes (3.80 MB)
   - drums.ogg       :  5,204,720 bytes (4.96 MB)
   - guitar.ogg      :  6,022,915 bytes (5.74 MB)
-  - notes.mid       :     76,093 bytes (74.31 KB)
-  - song.ini        :        576 bytes (0.56 KB)
+  - notes.mid       :     74,700 bytes (72.95 KB)
+  - song.ini        :        572 bytes (0.56 KB)
   - song.ogg        :  4,582,535 bytes (4.37 MB)
   - vocals.ogg      :  4,967,385 bytes (4.74 MB)
 
-Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261026_2120_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1140_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -17038,9 +18163,9 @@ Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261026_2120_v5.2_bench
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    327 |           37 |       7 |          19 |           11 |      0 | PASS  
-   HARM1         |    327 |           37 |       7 |          19 |           11 |      0 | PASS  
-   HARM2         |    137 |           37 |       0 |           6 |            0 |      0 | PASS  
+   PART VOCALS   |    315 |           37 |       7 |           7 |           17 |      0 | PASS  
+   HARM1         |    315 |           37 |       7 |           7 |           17 |      0 | PASS  
+   HARM2         |     77 |           37 |       0 |           3 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -17093,31 +18218,31 @@ PART KEYS (tk=3, ch=3):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\notes.mid'
+   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\notes.mid'
    - Active Instruments       : PART BASS, PART GUITAR, PART KEYS
    - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
    - Stage 5 Vocals/Harmonies : Skipped (Global RMS (0.00123) below vocal silence floor (0.003))
    - EVENTS Track (tk=4)      : 13 text events (8 practice sections)
    - BEAT Track (tk=5)        : 192 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261024_1221_7BR_v4.3]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\song.ini' (song_length = 88033 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_0822_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\song.ini' (song_length = 88033 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc] ===
   - album.png       :    355,932 bytes (347.59 KB)
   - bass.ogg        :  1,360,200 bytes (1.30 MB)
   - drums.ogg       :  1,517,428 bytes (1.45 MB)
   - guitar.ogg      :  1,583,903 bytes (1.51 MB)
   - keys.ogg        :  1,636,489 bytes (1.56 MB)
-  - notes.mid       :     16,838 bytes (16.44 KB)
-  - song.ini        :        687 bytes (0.67 KB)
+  - notes.mid       :     16,826 bytes (16.43 KB)
+  - song.ini        :        683 bytes (0.67 KB)
   - song.ogg        :  2,231,757 bytes (2.13 MB)
   - vocals.ogg      :  1,450,500 bytes (1.38 MB)
 
-Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1142_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -17200,31 +18325,31 @@ PART KEYS (tk=4, ch=3):
 
 Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261026_2023_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\01 - Move on Up (Single Edit)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261026_2121_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\01 - Move on Up (Single Edit)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1143_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261026_2121_v5.2_bench]\notes.mid'
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1143_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
    - Drum Fill Lanes (120-124): 18 fills (90 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=191 notes (21 phrases, 7 OD, HARM1=191, HARM2=62, Source=Tier 1 (.lrc: 01 - Move on Up (Single Edit).lrc))
+   - Stage 5 Vocals/Harmonies : PART VOCALS=184 notes (21 phrases, 6 OD, HARM1=184, HARM2=36, Source=Tier 1 (.lrc: 01 - Move on Up (Single Edit).lrc))
    - EVENTS Track (tk=8)      : 229 text events (8 practice sections)
    - BEAT Track (tk=9)        : 386 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261026_2023_v5.2_bench]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261026_2121_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261026_2121_v5.2_bench]\song.ini' (song_length = 165825 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_0822_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1143_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1143_v5.3_ctc]\song.ini' (song_length = 165825 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261026_2121_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1143_v5.3_ctc] ===
   - album.png       :    351,245 bytes (343.01 KB)
   - bass.ogg        :  2,865,545 bytes (2.73 MB)
   - drums.ogg       :  3,993,574 bytes (3.81 MB)
   - guitar.ogg      :  3,289,296 bytes (3.14 MB)
   - keys.ogg        :  3,284,818 bytes (3.13 MB)
-  - notes.mid       :     62,906 bytes (61.43 KB)
-  - song.ini        :        609 bytes (0.59 KB)
+  - notes.mid       :     62,236 bytes (60.78 KB)
+  - song.ini        :        605 bytes (0.59 KB)
   - song.ogg        :  3,547,848 bytes (3.38 MB)
   - vocals.ogg      :  2,851,042 bytes (2.72 MB)
 
-Auditing C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261026_2121_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1143_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -17257,9 +18382,9 @@ Auditing C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261026_2121
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    191 |           21 |       7 |          17 |            5 |      0 | PASS  
-   HARM1         |    191 |           21 |       7 |          17 |            5 |      0 | PASS  
-   HARM2         |     62 |           21 |       0 |           3 |            0 |      0 | PASS  
+   PART VOCALS   |    184 |           21 |       6 |          10 |            0 |      0 | PASS  
+   HARM1         |    184 |           21 |       6 |          10 |            0 |      0 | PASS  
+   HARM2         |     36 |           21 |       0 |           2 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -17313,30 +18438,30 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 45 fills (225 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=314 notes (38 phrases, 6 OD, HARM1=314, HARM2=21, Source=Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc))
-   - EVENTS Track (tk=7)      : 369 text events (8 practice sections)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=298 notes (38 phrases, 7 OD, HARM1=298, HARM2=21, Source=Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc))
+   - EVENTS Track (tk=7)      : 372 text events (8 practice sections)
    - BEAT Track (tk=8)        : 857 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\song.ini' (song_length = 259500 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_0825_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\song.ini' (song_length = 259500 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc] ===
   - album.png       :    229,975 bytes (224.58 KB)
   - bass.ogg        :  4,546,975 bytes (4.34 MB)
   - drums.ogg       :  6,205,134 bytes (5.92 MB)
   - guitar.ogg      :  5,368,609 bytes (5.12 MB)
-  - notes.mid       :    100,709 bytes (98.35 KB)
-  - song.ini        :        609 bytes (0.59 KB)
+  - notes.mid       :    100,399 bytes (98.05 KB)
+  - song.ini        :        605 bytes (0.59 KB)
   - song.ogg        :  4,507,946 bytes (4.30 MB)
   - vocals.ogg      :  4,810,866 bytes (4.59 MB)
 
-Auditing C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -17365,9 +18490,9 @@ Auditing C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    314 |           38 |       6 |          34 |            1 |      0 | PASS  
-   HARM1         |    314 |           38 |       6 |          34 |            1 |      0 | PASS  
-   HARM2         |     21 |           38 |       0 |           1 |            0 |      0 | PASS  
+   PART VOCALS   |    298 |           38 |       7 |          15 |            2 |      0 | PASS  
+   HARM1         |    298 |           38 |       7 |          15 |            2 |      0 | PASS  
+   HARM2         |     21 |           38 |       0 |           2 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -17422,30 +18547,30 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\05 - Fresh Snow_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\05 - Fresh Snow_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\notes.mid'
+   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\notes.mid'
    - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR
    - Drum Fill Lanes (120-124): 30 fills (150 NoteEvents)
    - Stage 5 Vocals/Harmonies : Skipped (Global RMS (0.00060) below vocal silence floor (0.003))
    - EVENTS Track (tk=4)      : 13 text events (8 practice sections)
    - BEAT Track (tk=5)        : 585 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\05 - Fresh Snow [20261024_2121_7BR_v4.5]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\song.ini' (song_length = 324754 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_0827_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\song.ini' (song_length = 324754 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc] ===
   - album.png       :    676,889 bytes (661.02 KB)
   - bass.ogg        :  5,349,478 bytes (5.10 MB)
   - drums.ogg       :  6,653,221 bytes (6.35 MB)
   - guitar.ogg      :  6,675,126 bytes (6.37 MB)
   - notes.mid       :     58,592 bytes (57.22 KB)
-  - song.ini        :        591 bytes (0.58 KB)
+  - song.ini        :        587 bytes (0.57 KB)
   - song.ogg        :  5,427,387 bytes (5.18 MB)
   - vocals.ogg      :  5,095,925 bytes (4.86 MB)
 
-Auditing C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261026_2017_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -17507,30 +18632,30 @@ PART GUITAR (tk=1, ch=1):
 
 Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid'
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=284 notes (35 phrases, 7 OD, HARM1=284, HARM2=127, Source=Tier 1 (.lrc: 05 - More Than Words.lrc))
-   - EVENTS Track (tk=5)      : 343 text events (8 practice sections)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=283 notes (36 phrases, 4 OD, HARM1=283, HARM2=104, Source=Tier 1 (.lrc: 05 - More Than Words.lrc))
+   - EVENTS Track (tk=5)      : 347 text events (8 practice sections)
    - BEAT Track (tk=6)        : 512 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\song.ini' (song_length = 334158 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_0831_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\song.ini' (song_length = 334158 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc] ===
   - album.png       :    482,581 bytes (471.27 KB)
   - bass.ogg        :  4,656,123 bytes (4.44 MB)
   - drums.ogg       :  5,714,997 bytes (5.45 MB)
   - guitar.ogg      :  6,102,321 bytes (5.82 MB)
-  - notes.mid       :     38,453 bytes (37.55 KB)
-  - song.ini        :        599 bytes (0.58 KB)
+  - notes.mid       :     38,103 bytes (37.21 KB)
+  - song.ini        :        595 bytes (0.58 KB)
   - song.ogg        :  4,392,227 bytes (4.19 MB)
   - vocals.ogg      :  6,145,642 bytes (5.86 MB)
 
-Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -17551,9 +18676,9 @@ Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_ben
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    284 |           35 |       7 |          24 |            7 |      0 | PASS  
-   HARM1         |    284 |           35 |       7 |          24 |            7 |      0 | PASS  
-   HARM2         |    127 |           35 |       0 |           9 |            0 |      0 | PASS  
+   PART VOCALS   |    283 |           36 |       4 |          21 |            6 |      0 | PASS  
+   HARM1         |    283 |           36 |       4 |          21 |            6 |      0 | PASS  
+   HARM2         |    104 |           36 |       0 |           4 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -17603,30 +18728,30 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2033_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 13 fills (65 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=200 notes (29 phrases, 7 OD, HARM1=200, HARM2=82, Source=Tier 1 (.lrc: 05 - Stolen (Single Version).lrc))
-   - EVENTS Track (tk=7)      : 250 text events (8 practice sections)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=198 notes (29 phrases, 7 OD, HARM1=198, HARM2=70, Source=Tier 1 (.lrc: 05 - Stolen (Single Version).lrc))
+   - EVENTS Track (tk=7)      : 264 text events (8 practice sections)
    - BEAT Track (tk=8)        : 338 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2033_v5.2_bench]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\song.ini' (song_length = 199131 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_0831_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\song.ini' (song_length = 199131 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc] ===
   - album.png       :    340,336 bytes (332.36 KB)
   - bass.ogg        :  3,192,687 bytes (3.04 MB)
   - drums.ogg       :  4,653,062 bytes (4.44 MB)
   - guitar.ogg      :  4,093,978 bytes (3.90 MB)
-  - notes.mid       :     54,209 bytes (52.94 KB)
-  - song.ini        :        620 bytes (0.61 KB)
+  - notes.mid       :     54,186 bytes (52.92 KB)
+  - song.ini        :        616 bytes (0.60 KB)
   - song.ogg        :  3,594,468 bytes (3.43 MB)
   - vocals.ogg      :  3,808,030 bytes (3.63 MB)
 
-Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1150_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -17655,9 +18780,9 @@ Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    200 |           29 |       7 |          21 |            6 |      0 | PASS  
-   HARM1         |    200 |           29 |       7 |          21 |            6 |      0 | PASS  
-   HARM2         |     82 |           29 |       0 |           6 |            0 |      0 | PASS  
+   PART VOCALS   |    198 |           29 |       7 |           5 |            6 |      0 | PASS  
+   HARM1         |    198 |           29 |       7 |           5 |            6 |      0 | PASS  
+   HARM2         |     70 |           29 |       0 |           3 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -17712,30 +18837,30 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B08- 06 - Campus [20261026_2019_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\campus_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B08- 06 - Campus [20261026_2123_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\campus_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B08- 06 - Campus [20261027_1151_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B08- 06 - Campus [20261026_2123_v5.2_bench]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B08- 06 - Campus [20261027_1151_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 23 fills (115 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=301 notes (30 phrases, 4 OD, HARM1=301, HARM2=51, Source=Tier 1 (.lrc: 06 - Campus.lrc))
-   - EVENTS Track (tk=7)      : 344 text events (8 practice sections)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=283 notes (30 phrases, 6 OD, HARM1=283, HARM2=17, Source=Tier 1 (.lrc: 06 - Campus.lrc))
+   - EVENTS Track (tk=7)      : 348 text events (8 practice sections)
    - BEAT Track (tk=8)        : 480 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\06 - Campus [20261022_1949_indie_rock]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B08- 06 - Campus [20261026_2123_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B08- 06 - Campus [20261026_2123_v5.2_bench]\song.ini' (song_length = 176509 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B08- 06 - Campus [20261027_0832_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B08- 06 - Campus [20261027_1151_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B08- 06 - Campus [20261027_1151_v5.3_ctc]\song.ini' (song_length = 176509 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B08- 06 - Campus [20261026_2123_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B08- 06 - Campus [20261027_1151_v5.3_ctc] ===
   - album.png       :    312,605 bytes (305.28 KB)
   - bass.ogg        :  2,661,182 bytes (2.54 MB)
   - drums.ogg       :  3,299,862 bytes (3.15 MB)
   - guitar.ogg      :  3,181,939 bytes (3.03 MB)
-  - notes.mid       :     64,703 bytes (63.19 KB)
-  - song.ini        :        590 bytes (0.58 KB)
+  - notes.mid       :     63,689 bytes (62.20 KB)
+  - song.ini        :        586 bytes (0.57 KB)
   - song.ogg        :  2,849,492 bytes (2.72 MB)
   - vocals.ogg      :  3,052,446 bytes (2.91 MB)
 
-Auditing C:\AutoCharter\Output\B08- 06 - Campus [20261026_2123_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B08- 06 - Campus [20261027_1151_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -17764,9 +18889,9 @@ Auditing C:\AutoCharter\Output\B08- 06 - Campus [20261026_2123_v5.2_bench]\notes
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    301 |           30 |       4 |          30 |            0 |      0 | PASS  
-   HARM1         |    301 |           30 |       4 |          30 |            0 |      0 | PASS  
-   HARM2         |     51 |           30 |       0 |           1 |            0 |      0 | PASS  
+   PART VOCALS   |    283 |           30 |       6 |           8 |            0 |      0 | PASS  
+   HARM1         |    283 |           30 |       6 |           8 |            0 |      0 | PASS  
+   HARM2         |     17 |           30 |       0 |           1 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -17826,31 +18951,31 @@ PART KEYS (tk=4, ch=3):
 
 Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2037_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\08 - All Alright_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\08 - All Alright_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\notes.mid'
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
    - Drum Fill Lanes (120-124): 18 fills (90 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=514 notes (61 phrases, 5 OD, HARM1=514, HARM2=155, Source=Tier 1 (.lrc: 08 - All Alright.lrc))
-   - EVENTS Track (tk=8)      : 593 text events (8 practice sections)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=486 notes (61 phrases, 6 OD, HARM1=486, HARM2=98, Source=Tier 1 (.lrc: 08 - All Alright.lrc))
+   - EVENTS Track (tk=8)      : 595 text events (8 practice sections)
    - BEAT Track (tk=9)        : 433 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2037_v5.2_bench]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\song.ini' (song_length = 237505 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_0834_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\song.ini' (song_length = 237505 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc] ===
   - album.png       :    198,718 bytes (194.06 KB)
   - bass.ogg        :  4,242,798 bytes (4.05 MB)
   - drums.ogg       :  4,800,214 bytes (4.58 MB)
   - guitar.ogg      :  4,686,717 bytes (4.47 MB)
   - keys.ogg        :  4,566,527 bytes (4.35 MB)
-  - notes.mid       :     74,159 bytes (72.42 KB)
-  - song.ini        :        596 bytes (0.58 KB)
+  - notes.mid       :     72,360 bytes (70.66 KB)
+  - song.ini        :        592 bytes (0.58 KB)
   - song.ogg        :  5,009,499 bytes (4.78 MB)
   - vocals.ogg      :  5,110,369 bytes (4.87 MB)
 
-Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1152_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -17883,9 +19008,9 @@ Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261026_2123_v5.2_bench]\
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    514 |           61 |       5 |          56 |            0 |      0 | PASS  
-   HARM1         |    514 |           61 |       5 |          56 |            0 |      0 | PASS  
-   HARM2         |    155 |           61 |       0 |          13 |            0 |      0 | PASS  
+   PART VOCALS   |    486 |           61 |       6 |          26 |            1 |      0 | PASS  
+   HARM1         |    486 |           61 |       6 |          26 |            1 |      0 | PASS  
+   HARM2         |     98 |           61 |       0 |          10 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -17947,29 +19072,29 @@ PART KEYS (tk=4, ch=3):
 
 Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\Get Back 4 Pizza (TMNT)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\Get Back 4 Pizza (TMNT)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\notes.mid'
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
    - Drum Fill Lanes (120-124): 27 fills (135 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=824 notes (130 phrases, 7 OD, HARM1=824, HARM2=224, Source=Tier 4 (Acoustic Fallback))
    - EVENTS Track (tk=8)      : 1089 text events (8 practice sections)
    - BEAT Track (tk=9)        : 571 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-4. Generated 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\song.ini' (song_length = 194448 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_0835_v5.3_bench]'...
+4. Generated 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc]\song.ini' (song_length = 194448 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc] ===
   - bass.ogg        :  2,809,581 bytes (2.68 MB)
   - drums.ogg       :  4,283,171 bytes (4.08 MB)
   - guitar.ogg      :  4,091,768 bytes (3.90 MB)
   - keys.ogg        :  3,738,283 bytes (3.57 MB)
-  - notes.mid       :    103,371 bytes (100.95 KB)
-  - song.ini        :        595 bytes (0.58 KB)
+  - notes.mid       :    103,377 bytes (100.95 KB)
+  - song.ini        :        591 bytes (0.58 KB)
   - song.ogg        :  3,688,059 bytes (3.52 MB)
   - vocals.ogg      :  3,645,406 bytes (3.48 MB)
 
-Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1153_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -18003,7 +19128,7 @@ Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261026_2021_v5.2_
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
    PART VOCALS   |    824 |          130 |       7 |           8 |           13 |      0 | PASS  
-   HARM1         |    824 |          115 |       6 |           8 |           13 |      0 | PASS  
+   HARM1         |    824 |          115 |       7 |           8 |           13 |      0 | PASS  
    HARM2         |    224 |          115 |       0 |           1 |            6 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):

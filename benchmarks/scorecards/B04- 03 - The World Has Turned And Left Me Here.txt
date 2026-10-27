@@ -33,30 +33,30 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 45 fills (225 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=314 notes (38 phrases, 6 OD, HARM1=314, HARM2=21, Source=Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc))
-   - EVENTS Track (tk=7)      : 369 text events (8 practice sections)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=298 notes (38 phrases, 7 OD, HARM1=298, HARM2=21, Source=Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc))
+   - EVENTS Track (tk=7)      : 372 text events (8 practice sections)
    - BEAT Track (tk=8)        : 857 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\song.ini' (song_length = 259500 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_0825_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\song.ini' (song_length = 259500 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc] ===
   - album.png       :    229,975 bytes (224.58 KB)
   - bass.ogg        :  4,546,975 bytes (4.34 MB)
   - drums.ogg       :  6,205,134 bytes (5.92 MB)
   - guitar.ogg      :  5,368,609 bytes (5.12 MB)
-  - notes.mid       :    100,709 bytes (98.35 KB)
-  - song.ini        :        609 bytes (0.59 KB)
+  - notes.mid       :    100,399 bytes (98.05 KB)
+  - song.ini        :        605 bytes (0.59 KB)
   - song.ogg        :  4,507,946 bytes (4.30 MB)
   - vocals.ogg      :  4,810,866 bytes (4.59 MB)
 
-Auditing C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261026_2026_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1144_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -85,9 +85,9 @@ Auditing C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    314 |           38 |       6 |          34 |            1 |      0 | PASS  
-   HARM1         |    314 |           38 |       6 |          34 |            1 |      0 | PASS  
-   HARM2         |     21 |           38 |       0 |           1 |            0 |      0 | PASS  
+   PART VOCALS   |    298 |           38 |       7 |          15 |            2 |      0 | PASS  
+   HARM1         |    298 |           38 |       7 |          15 |            2 |      0 | PASS  
+   HARM2         |     21 |           38 |       0 |           2 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)

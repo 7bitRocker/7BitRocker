@@ -122,10 +122,12 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
             [ev for ev in trk_evs if isinstance(ev, pt.NoteEvent) and int(ev.n) == 105],
             key=lambda e: int(e.t),
         )
-        lyric_ticks = {
-            int(ev.t) for ev in trk_evs
-            if isinstance(ev, pt.MetaEvent) and getattr(ev, "mtype", None) == pt.M_LYRIC
-        }
+        lyric_by_tick: dict[int, str] = {}
+        for ev in trk_evs:
+            if isinstance(ev, pt.MetaEvent) and getattr(ev, "mtype", None) == pt.M_LYRIC:
+                val = ev.value.decode("utf-8", "ignore") if isinstance(ev.value, bytes) else str(ev.value)
+                lyric_by_tick[int(ev.t)] = val
+        lyric_ticks = set(lyric_by_tick.keys())
 
         # 1. Every vocal note (36-83) must have a matching M_LYRIC at the exact same tick
         for n in notes:
@@ -137,12 +139,33 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
             if not any(int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L)) for p in phrases):
                 errors.append(f"{trk_name}: Orphan vocal note at tick {int(n.t)} outside MIDI 105 phrase")
 
-        # 3. Phrase markers must not overlap and must be >= 480 ticks
+        # 3. Phrase markers must not overlap, must be >= 480 ticks, and must leave >= 120 ticks before talkie phrases
         for i, p in enumerate(phrases):
             if int(p.L) < 480:
                 errors.append(f"{trk_name}: MIDI 105 phrase at tick {int(p.t)} shorter than 480 ticks")
-            if i + 1 < len(phrases) and (int(p.t) + int(p.L)) > int(phrases[i + 1].t):
-                errors.append(f"{trk_name}: Overlapping MIDI 105 phrases at tick {int(p.t)}")
+            if i + 1 < len(phrases):
+                p_next = phrases[i + 1]
+                if (int(p.t) + int(p.L)) > int(p_next.t):
+                    errors.append(f"{trk_name}: Overlapping MIDI 105 phrases at tick {int(p.t)}")
+                else:
+                    notes_in_p = [
+                        n for n in notes if int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L))
+                    ]
+                    notes_in_next = [
+                        n
+                        for n in notes
+                        if int(p_next.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p_next.t) + int(p_next.L))
+                    ]
+                    if notes_in_p and notes_in_next:
+                        last_n = max(notes_in_p, key=lambda e: (int(e.t) + int(e.L), int(e.t)))
+                        first_nxt = min(notes_in_next, key=lambda e: (int(e.t), int(e.t) + int(e.L)))
+                        last_lyr = lyric_by_tick.get(int(last_n.t), "").rstrip("%$")
+                        first_nxt_lyr = lyric_by_tick.get(int(first_nxt.t), "").rstrip("%$")
+                        if (not last_lyr.endswith(("#", "^"))) and first_nxt_lyr.endswith(("#", "^")):
+                            if int(p_next.t) - (int(p.t) + int(p.L)) < 120:
+                                errors.append(
+                                    f"{trk_name}: Pitched-to-talkie MIDI 105 phrase gap < 120 ticks at tick {int(p.t)}"
+                                )
 
     return errors
 
@@ -401,6 +424,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
 
     # Per-instrument structures
     inst_notes = {name: [] for name in INSTRUMENT_NAMES if name in track_map.values()}
+    inst_od_starts = {name: [] for name in INSTRUMENT_NAMES if name in track_map.values()}
     drum_od_intervals = []
     drum_fill_intervals = set()
     forbidden_5lane_pitches = 0
@@ -434,10 +458,27 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
                 if 60 <= p <= 100:
                     playable_gem_ticks.append(t_ev)
                     inst_notes[t_name].append((t_ev, p, dur))
-                elif t_name == "PART DRUMS" and p == 116:
-                    drum_od_intervals.append((t_ev, t_ev + dur))
+                elif p == 116:
+                    inst_od_starts[t_name].append(t_ev)
+                    if t_name == "PART DRUMS":
+                        drum_od_intervals.append((t_ev, t_ev + dur))
                 elif t_name == "PART DRUMS" and 120 <= p <= 124:
                     drum_fill_intervals.add((t_ev, t_ev + dur))
+
+    endgame_od_violations = 0
+    if end_tick is not None and (end_tick // TICKS_PER_MEASURE) >= 20:
+        total_measures = end_tick // TICKS_PER_MEASURE
+        solo_od_cutoff = (total_measures - 8) * TICKS_PER_MEASURE
+        unison_od_cutoff = (total_measures - 12) * TICKS_PER_MEASURE
+        od_by_measure: dict[int, set[str]] = {}
+        for i_name, od_ticks in inst_od_starts.items():
+            for t_od in od_ticks:
+                if t_od >= solo_od_cutoff:
+                    endgame_od_violations += 1
+                od_by_measure.setdefault(t_od // TICKS_PER_MEASURE, set()).add(i_name)
+        for m_idx, i_set in od_by_measure.items():
+            if len(i_set) >= 2 and (m_idx * TICKS_PER_MEASURE) >= unison_od_cutoff:
+                endgame_od_violations += 1
 
     if playable_gem_ticks:
         first_gem_tick = int(min(playable_gem_ticks))
@@ -567,7 +608,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
                 val = ev.value.decode("utf-8", "ignore") if isinstance(ev.value, bytes) else str(ev.value)
                 v_lyrics[int(ev.t)] = val
         melisma_cnt = sum(1 for n in v_notes if v_lyrics.get(int(n.t)) == "+")
-        talkie_cnt = sum(1 for n in v_notes if v_lyrics.get(int(n.t), "").endswith(("#", "^")))
+        talkie_cnt = sum(1 for n in v_notes if v_lyrics.get(int(n.t), "").rstrip("%$").endswith(("#", "^")))
         trk_errs = [e for e in vocal_errors if e.startswith(f"{v_name}:")]
         vocal_rows.append(
             {
@@ -593,6 +634,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         and (forbidden_5lane_pitches == 0)
         and (range_shift_events == 0)
         and (drum_fill_od_overlaps == 0)
+        and (endgame_od_violations == 0)
         and (len(vocal_errors) == 0)
     )
 
@@ -618,6 +660,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         "forbidden_5lane_pitches": forbidden_5lane_pitches,
         "range_shift_events": range_shift_events,
         "drum_fill_od_overlaps": drum_fill_od_overlaps,
+        "endgame_od_violations": endgame_od_violations,
         "vocal_rows": vocal_rows,
         "vocal_errors": vocal_errors,
         "cge_metrics": cge_metrics,

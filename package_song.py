@@ -366,6 +366,21 @@ def build_drum_fills_events_and_beat(
     min_tick_grid_250s = int(np.ceil(float(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))))
     min_gem_tick = max(min_tick_track0_250s, min_tick_grid_250s)
 
+    # Identify multi-instrument Unison Overdrive measures across PART GUITAR / BASS / DRUMS / KEYS
+    unison_od_measures: set[int] = set()
+    if total_measures >= 20:
+        od_tracks_by_measure: dict[int, set[int]] = {}
+        for ev in base_score.stream():
+            if isinstance(ev, NoteEvent) and int(ev.n) == int(PITCH_OVERDRIVE):
+                tk_num = int(getattr(ev, "tk", 0))
+                if tk_num in inst_tks and int(ev.t) < end_tick:
+                    m_idx = int(ev.t) // TICKS_PER_MEASURE
+                    od_tracks_by_measure.setdefault(m_idx, set()).add(tk_num)
+        unison_od_measures = {m for m, tks in od_tracks_by_measure.items() if len(tks) >= 2}
+
+    unison_cutoff_tick = (total_measures - 12) * TICKS_PER_MEASURE
+    solo_od_cutoff_tick = (total_measures - 8) * TICKS_PER_MEASURE
+
     cleaned_events = []
     playable_notes = []
     drum_od_intervals = []
@@ -401,6 +416,13 @@ def build_drum_fills_events_and_beat(
             continue
         if isinstance(ev, NoteEvent):
             p = int(ev.n)
+            # Enforce 12-measure Unison OD cutoff & 8-measure Solo OD cutoff on full-length songs (>= 20 measures)
+            if total_measures >= 20 and tk_num in inst_tks and p == int(PITCH_OVERDRIVE):
+                m_idx = int(ev.t) // TICKS_PER_MEASURE
+                if int(ev.t) >= solo_od_cutoff_tick:
+                    continue
+                if m_idx in unison_od_measures and int(ev.t) >= unison_cutoff_tick:
+                    continue
             if tk_num in inst_tks and 60 <= p <= 112 and int(ev.t) < min_gem_tick:
                 continue
             if int(ev.t + ev.L) > end_tick:
@@ -553,7 +575,7 @@ def build_drum_fills_events_and_beat(
         for tube in vocal_summary["lead_tubes"]:
             if tube.lyric == "+":
                 continue
-            clean_ch_lyric = tube.lyric.rstrip("#^$").replace("=", "-")
+            clean_ch_lyric = tube.lyric.rstrip("#^$%").replace("=", "-")
             if clean_ch_lyric:
                 events_track.append(
                     MetaEvent(int(tube.start_tick), M_TEXT, f"[lyric {clean_ch_lyric}]", tk=events_tk)

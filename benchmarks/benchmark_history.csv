@@ -127,3 +127,34 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-26 21:22,v5.2_bench,05 - Stolen (Single Version),classic_rock,False,101.5,531,455,335,141,511,1041,0,200,200,82,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9205,3.00,PASS
 2026-10-26 21:23,v5.2_bench,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1003,0,301,301,51,Tier 1 (.lrc: 06 - Campus.lrc),0.9601,3.67,PASS
 2026-10-26 21:23,v5.2_bench,08 - All Alright,keys_indie,False,108.3,557,431,339,174,457,1209,92,514,514,155,Tier 1 (.lrc: 08 - All Alright.lrc),0.9577,3.00,PASS
+2026-10-27 07:32,v5.2_bench,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1006,0,317,317,83,Tier 1 (.lrc: 01 - Agape.lrc),0.9366,2.33,PASS
+2026-10-27 07:33,v5.2_bench,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,328,258,175,89,142,0,298,0,0,0,Instrumental (Gated),0.9490,3.00,PASS
+2026-10-27 07:34,v5.2_bench,01 - Move on Up (Single Edit),indie_rock,False,138.4,460,377,302,147,385,1760,243,178,0,0,Tier 1 (.lrc: 01 - Move on Up (Single Edit),0.9352,4.00,PASS
+2026-10-27 07:35,v5.2_bench,03 - The World Has Turned And Left Me Here,classic_rock,False,198.2,843,718,584,322,1262,1826,0,298,298,21,Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc),0.9165,2.67,PASS
+2026-10-27 07:37,v5.2_bench,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1036,0,0,0,0,Instrumental (Gated),0.9592,2.33,PASS
+2026-10-27 07:39,v5.2_bench,05 - More Than Words,classic_rock,False,92.5,756,517,399,238,0,0,0,280,280,101,Tier 1 (.lrc: 05 - More Than Words.lrc),0.9420,3.00,PASS
+2026-10-27 07:40,v5.2_bench,05 - Stolen (Single Version),classic_rock,False,101.5,531,455,335,141,511,1041,0,187,187,65,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9205,3.00,PASS
+2026-10-27 07:40,v5.2_bench,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1003,0,279,0,0,Tier 1 (.lrc: 06 - Campus.lrc),0.9601,3.67,PASS
+2026-10-27 07:42,v5.2_bench,08 - All Alright,keys_indie,False,108.3,557,431,339,174,457,1209,92,480,480,95,Tier 1 (.lrc: 08 - All Alright.lrc),0.9577,3.00,PASS
+2026-10-27 07:42,v5.2_bench,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,592,493,394,244,815,1135,67,824,824,224,Tier 4 (Acoustic Fallback),0.9707,6.00,PASS
+2026-10-27 08:21,v5.3_bench,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1006,0,317,317,83,Tier 1 (.lrc: 01 - Agape.lrc),0.9366,2.33,PASS
+2026-10-27 08:22,v5.3_bench,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,328,258,175,89,142,0,298,0,0,0,Instrumental (Gated),0.9490,3.00,PASS
+2026-10-27 08:22,v5.3_bench,01 - Move on Up (Single Edit),indie_rock,False,138.4,460,377,302,147,385,1760,243,178,0,0,Tier 1 (.lrc: 01 - Move on Up (Single Edit),0.9352,4.00,PASS
+2026-10-27 08:25,v5.3_bench,03 - The World Has Turned And Left Me Here,classic_rock,False,198.2,843,718,584,322,1262,1826,0,298,298,21,Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc),0.9165,2.67,PASS
+2026-10-27 08:27,v5.3_bench,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1036,0,0,0,0,Instrumental (Gated),0.9592,2.33,PASS
+2026-10-27 08:31,v5.3_bench,05 - More Than Words,classic_rock,False,92.5,756,517,399,238,0,0,0,280,280,101,Tier 1 (.lrc: 05 - More Than Words.lrc),0.9420,3.00,PASS
+2026-10-27 08:31,v5.3_bench,05 - Stolen (Single Version),classic_rock,False,101.5,531,455,335,141,511,1041,0,187,187,65,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9205,3.00,PASS
+2026-10-27 08:32,v5.3_bench,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1003,0,279,0,0,Tier 1 (.lrc: 06 - Campus.lrc),0.9601,3.67,PASS
+2026-10-27 08:34,v5.3_bench,08 - All Alright,keys_indie,False,108.3,557,431,339,174,457,1209,92,480,480,95,Tier 1 (.lrc: 08 - All Alright.lrc),0.9577,3.00,PASS
+2026-10-27 08:35,v5.3_bench,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,592,493,394,244,815,1135,67,824,824,224,Tier 4 (Acoustic Fallback),0.9707,6.00,PASS
+2026-10-27 09:28,v5.3_ctc,05 - Stolen (Single Version),classic_rock,False,101.5,531,455,335,141,511,1041,0,198,198,71,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9205,3.00,PASS
+2026-10-27 11:40,v5.3_ctc,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1006,0,315,315,77,Tier 1 (.lrc: 01 - Agape.lrc),0.9366,2.33,PASS
+2026-10-27 11:42,v5.3_ctc,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,328,258,175,89,142,0,298,0,0,0,Instrumental (Gated),0.9490,3.00,PASS
+2026-10-27 11:43,v5.3_ctc,01 - Move on Up (Single Edit),indie_rock,False,138.4,460,377,302,147,385,1760,243,184,184,36,Tier 1 (.lrc: 01 - Move on Up (Single Edit),0.9352,4.00,PASS
+2026-10-27 11:44,v5.3_ctc,03 - The World Has Turned And Left Me Here,classic_rock,False,198.2,843,718,584,322,1262,1826,0,298,298,21,Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc),0.9165,2.67,PASS
+2026-10-27 11:46,v5.3_ctc,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1036,0,0,0,0,Instrumental (Gated),0.9592,2.33,PASS
+2026-10-27 11:49,v5.3_ctc,05 - More Than Words,classic_rock,False,92.5,756,517,399,238,0,0,0,283,283,104,Tier 1 (.lrc: 05 - More Than Words.lrc),0.9420,3.00,PASS
+2026-10-27 11:50,v5.3_ctc,05 - Stolen (Single Version),classic_rock,False,101.5,531,455,335,141,511,1041,0,198,198,70,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9205,3.00,PASS
+2026-10-27 11:51,v5.3_ctc,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1003,0,283,283,17,Tier 1 (.lrc: 06 - Campus.lrc),0.9601,3.67,PASS
+2026-10-27 11:52,v5.3_ctc,08 - All Alright,keys_indie,False,108.3,557,431,339,174,457,1209,92,486,486,98,Tier 1 (.lrc: 08 - All Alright.lrc),0.9577,3.00,PASS
+2026-10-27 11:53,v5.3_ctc,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,592,493,394,244,815,1135,67,824,824,224,Tier 4 (Acoustic Fallback),0.9707,6.00,PASS

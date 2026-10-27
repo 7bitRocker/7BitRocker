@@ -18,30 +18,30 @@ PART GUITAR (tk=1, ch=1):
 
 Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid'
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=284 notes (35 phrases, 7 OD, HARM1=284, HARM2=127, Source=Tier 1 (.lrc: 05 - More Than Words.lrc))
-   - EVENTS Track (tk=5)      : 343 text events (8 practice sections)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=283 notes (36 phrases, 4 OD, HARM1=283, HARM2=104, Source=Tier 1 (.lrc: 05 - More Than Words.lrc))
+   - EVENTS Track (tk=5)      : 347 text events (8 practice sections)
    - BEAT Track (tk=6)        : 512 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\album.png'
-4. Generated 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\song.ini' (song_length = 334158 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_0831_v5.3_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\album.png'
+4. Generated 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\song.ini' (song_length = 334158 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc] ===
   - album.png       :    482,581 bytes (471.27 KB)
   - bass.ogg        :  4,656,123 bytes (4.44 MB)
   - drums.ogg       :  5,714,997 bytes (5.45 MB)
   - guitar.ogg      :  6,102,321 bytes (5.82 MB)
-  - notes.mid       :     38,453 bytes (37.55 KB)
-  - song.ini        :        599 bytes (0.58 KB)
+  - notes.mid       :     38,103 bytes (37.21 KB)
+  - song.ini        :        595 bytes (0.58 KB)
   - song.ogg        :  4,392,227 bytes (4.19 MB)
   - vocals.ogg      :  6,145,642 bytes (5.86 MB)
 
-Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_bench]\notes.mid...
+Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1149_v5.3_ctc]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -62,9 +62,9 @@ Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2103_v5.2_ben
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    284 |           35 |       7 |          24 |            7 |      0 | PASS  
-   HARM1         |    284 |           35 |       7 |          24 |            7 |      0 | PASS  
-   HARM2         |    127 |           35 |       0 |           9 |            0 |      0 | PASS  
+   PART VOCALS   |    283 |           36 |       4 |          21 |            6 |      0 | PASS  
+   HARM1         |    283 |           36 |       4 |          21 |            6 |      0 | PASS  
+   HARM2         |    104 |           36 |       0 |           4 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)

@@ -73,12 +73,15 @@ def lowpass_filter(y: np.ndarray, sr: int, cutoff_hz: float) -> np.ndarray:
 def get_tempo_sustain_params(global_bpm: float) -> tuple[int, int]:
     """
     Compute tempo-scaled (min_sustain_ticks, sustain_gap_ticks) per RB3 Customs rules:
-      - 40–70 BPM:   min_sustain = 240 (1/8 note),  sustain_gap = 60  (1/32 note)
-      - 71–160 BPM:  min_sustain = 360 (3/16 note), sustain_gap = 120 (1/16 note)
-      - 161–300 BPM: min_sustain = 600 (5/16 note), sustain_gap = 240 (1/8 note)
+      - 40–70 BPM:    min_sustain = 240 (1/8 note),  sustain_gap = 60  (1/32 note)
+      - 71–99.9 BPM:  min_sustain = 240 (1/8 note),  sustain_gap = 120 (1/16 note)
+      - 100–160 BPM:  min_sustain = 360 (3/16 note), sustain_gap = 120 (1/16 note)
+      - 161–300 BPM:  min_sustain = 600 (5/16 note), sustain_gap = 240 (1/8 note)
     """
     if global_bpm <= 70.0:
         return 240, 60
+    elif global_bpm < 100.0:
+        return 240, 120
     elif global_bpm <= 160.0:
         return 360, 120
     else:
