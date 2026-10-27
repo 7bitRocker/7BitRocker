@@ -647,6 +647,150 @@ def fuse_hybrid_demucs_stems(ft_dir: str, s6_dir: str, out_dir: str):
     sf.write(os.path.join(out_dir, "other.wav"), out_o, sr)
 
 
+def ensure_universal_lead_in_pad(
+    stem_dir: str,
+    mix_wav: str,
+    target_start_sec: float = 2.70,
+    reseparate: bool = False,
+    grid_npz: str = "",
+) -> float:
+    """
+    Universal Multiplatform Lead-In Normalizer (RB3 Xbox 360 / Magma / YARG / Clone Hero):
+    Ensures the audio in `stem_dir` (and `mix_wav`) has at least `target_start_sec` (2.70s)
+    of leading silence before the first audible transient so chart gems never appear before
+    2.60s and early intro notes in the first 2.5s of a track are never dropped.
+    """
+    import numpy as np
+    import soundfile as sf
+
+    if not stem_dir or not os.path.isdir(stem_dir):
+        return 0.0
+
+    pad_marker = os.path.join(stem_dir, ".lead_in_pad_sec")
+    if os.path.isfile(pad_marker) and not reseparate:
+        try:
+            with open(pad_marker, "r", encoding="utf-8") as f:
+                return float(f.read().strip())
+        except Exception:
+            pass
+
+    y_ref = None
+    sr_ref = 44100
+    if mix_wav and os.path.isfile(mix_wav):
+        try:
+            y_m, sr_ref = sf.read(mix_wav, always_2d=True, dtype="float32")
+            y_ref = np.mean(y_m, axis=1)
+        except Exception:
+            y_ref = None
+
+    if y_ref is None:
+        canon_stems = ("drums.wav", "bass.wav", "guitar.wav", "piano.wav", "vocals.wav", "other.wav")
+        for s_name in canon_stems:
+            sp = os.path.join(stem_dir, s_name)
+            if os.path.isfile(sp):
+                try:
+                    y_s, sr_s = sf.read(sp, always_2d=True, dtype="float32")
+                    sr_ref = sr_s
+                    mono_s = np.mean(y_s, axis=1)
+                    if y_ref is None:
+                        y_ref = mono_s.copy()
+                    else:
+                        n_min = min(len(y_ref), len(mono_s))
+                        y_ref = y_ref[:n_min] + mono_s[:n_min]
+                except Exception:
+                    continue
+
+    if y_ref is None or len(y_ref) == 0:
+        return 0.0
+
+    win_len = max(1, int(round(0.025 * sr_ref)))
+    n_wins = len(y_ref) // win_len
+    if n_wins <= 0:
+        return 0.0
+
+    frames = y_ref[: n_wins * win_len].reshape((n_wins, win_len))
+    frame_rms = np.sqrt(np.mean(frames ** 2, axis=1))
+    pos_rms = frame_rms[frame_rms > 1e-5]
+    p95_rms = float(np.percentile(pos_rms, 95)) if pos_rms.size > 0 else 0.0
+    thresh = max(0.003, 0.04 * p95_rms)
+    active_idx = np.where(frame_rms > thresh)[0]
+    if active_idx.size > 0:
+        first_audio_sec = float(active_idx[0] * win_len) / float(sr_ref)
+    else:
+        first_audio_sec = float(target_start_sec)
+
+    if first_audio_sec < target_start_sec:
+        pad_sec = round(float(target_start_sec - first_audio_sec), 3)
+    else:
+        pad_sec = 0.0
+
+    if pad_sec > 0.05:
+        stem_wavs = (
+            "drums.wav",
+            "bass.wav",
+            "guitar.wav",
+            "piano.wav",
+            "vocals.wav",
+            "other.wav",
+            "vocals_lead.wav",
+            "vocals_backing.wav",
+        )
+        wav_targets = [
+            os.path.join(stem_dir, w_name)
+            for w_name in stem_wavs
+            if os.path.isfile(os.path.join(stem_dir, w_name))
+        ]
+        if mix_wav and os.path.isfile(mix_wav):
+            if os.path.abspath(mix_wav) not in {os.path.abspath(p) for p in wav_targets}:
+                wav_targets.append(mix_wav)
+
+        for wav_p in wav_targets:
+            try:
+                info = sf.info(wav_p)
+                data, sr_w = sf.read(wav_p, always_2d=True, dtype="float32")
+                pad_samples = int(round(pad_sec * sr_w))
+                if pad_samples > 0:
+                    zeros = np.zeros((pad_samples, data.shape[1]), dtype=np.float32)
+                    padded = np.concatenate([zeros, data], axis=0)
+                    out_arr = padded[:, 0] if info.channels == 1 else padded
+                    sf.write(wav_p, out_arr, sr_w, subtype=info.subtype)
+            except Exception:
+                pass
+
+        base_id = os.path.basename(os.path.normpath(stem_dir))
+        stale_paths = [
+            os.path.join(stem_dir, ".stem_analysis_cache.json"),
+            os.path.join(stem_dir, "_mms_fa_emissions.npy"),
+            grid_npz,
+            KNOWN_METADATA.get(base_id, {}).get("grid_npz", ""),
+            os.path.join(ROOT_DIR, f"{base_id}_beat_grid.npz"),
+        ]
+        for f_name in os.listdir(stem_dir):
+            if f_name.lower().endswith(".ogg"):
+                stale_paths.append(os.path.join(stem_dir, f_name))
+        for sp in stale_paths:
+            if sp and os.path.isfile(sp):
+                try:
+                    os.remove(sp)
+                except Exception:
+                    pass
+
+        print(
+            f"  [LeadInPad] Prepended {pad_sec:.2f}s of leading silence so audio starts at {target_start_sec:.2f}s (>= 2.60s RB3/YARG/CH universal rule)",
+            flush=True,
+        )
+    else:
+        pad_sec = 0.0
+
+    try:
+        with open(pad_marker, "w", encoding="utf-8") as f:
+            f.write(f"{pad_sec:.4f}\n")
+    except Exception:
+        pass
+
+    return pad_sec
+
+
 def ensure_stems_and_mix(
     song_entry: dict,
     stem_mode: str = "6s",
@@ -657,6 +801,7 @@ def ensure_stems_and_mix(
     stem_dir = song_entry["stem_dir"]
     meta = KNOWN_METADATA.get(song_id, {})
     mix_wav = meta.get("mix_wav", os.path.join(TEST_SONGS_DIR, f"{song_id}_fixed.wav"))
+    grid_npz = meta.get("grid_npz", os.path.join(ROOT_DIR, f"{song_id}_beat_grid.npz"))
 
     if not os.path.exists(mix_wav) and song_entry.get("audio_path"):
         ffmpeg_exe = find_ffmpeg_executable()
@@ -690,6 +835,9 @@ def ensure_stems_and_mix(
             or (has_lead_src and not os.path.exists(os.path.join(stem_dir, "vocals_lead.wav")))
         ):
             ingest_multistem_folder(raw_stems_dir, stem_dir, mix_wav)
+        ensure_universal_lead_in_pad(
+            stem_dir, mix_wav, target_start_sec=2.70, reseparate=reseparate, grid_npz=grid_npz
+        )
         return stem_dir, mix_wav
 
     mode_changed = (prev_mode is not None) and (prev_mode != stem_mode) and ("--stem-mode" in sys.argv)
@@ -725,6 +873,9 @@ def ensure_stems_and_mix(
         with open(mode_file, "w", encoding="utf-8") as f:
             f.write(stem_mode)
 
+    ensure_universal_lead_in_pad(
+        stem_dir, mix_wav, target_start_sec=2.70, reseparate=reseparate, grid_npz=grid_npz
+    )
     return stem_dir, mix_wav
 
 
@@ -957,6 +1108,27 @@ def run_pipeline_for_song(
                     m = re.search(rf"{diff_key}.*?(\d+)\s+gems", line)
                     if m:
                         gem_counts[diff_key] = int(m.group(1))
+
+    if not no_vocals and not lyrics_path:
+        try:
+            from vocals_and_harmonies import discover_lyrics_file_or_tags
+
+            existing_lyr, _ = discover_lyrics_file_or_tags(
+                stem_dir=stem_dir,
+                song_title=str(song_title),
+                song_id=song_id,
+                audio_path=song_entry.get("audio_path"),
+                album_dir=song_entry.get("album_dir"),
+            )
+            lrclib_marker = os.path.join(stem_dir, ".lrclib_checked")
+            if not existing_lyr and not os.path.exists(lrclib_marker):
+                from fetch_lyrics import fetch_and_save_for_song
+
+                fetch_and_save_for_song(song_entry, overwrite=False)
+                with open(lrclib_marker, "w", encoding="utf-8") as f:
+                    f.write("1\n")
+        except Exception:
+            pass
 
     print(f"\n--- Stage 4: Packaging Clone Hero / YARG Folder for '{song_id}' ---", flush=True)
 

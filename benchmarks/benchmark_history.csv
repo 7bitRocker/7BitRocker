@@ -158,3 +158,13 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-27 11:51,v5.3_ctc,06 - Campus,indie_rock,False,163.0,674,510,413,168,626,1003,0,283,283,17,Tier 1 (.lrc: 06 - Campus.lrc),0.9601,3.67,PASS
 2026-10-27 11:52,v5.3_ctc,08 - All Alright,keys_indie,False,108.3,557,431,339,174,457,1209,92,486,486,98,Tier 1 (.lrc: 08 - All Alright.lrc),0.9577,3.00,PASS
 2026-10-27 11:53,v5.3_ctc,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,592,493,394,244,815,1135,67,824,824,224,Tier 4 (Acoustic Fallback),0.9707,6.00,PASS
+2026-10-27 16:58,v5.3.1_universal,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1006,0,317,317,81,Tier 1 (.lrc: 01 - Agape.lrc),0.9366,2.33,PASS
+2026-10-27 16:59,v5.3.1_universal,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,247,206,150,83,129,0,263,0,0,0,Instrumental (Gated),0.9652,2.50,PASS
+2026-10-27 17:00,v5.3.1_universal,01 - Move on Up (Single Edit),indie_rock,False,138.4,461,388,311,155,417,1829,242,188,188,34,Tier 1 (.lrc: 01 - Move on Up (Single Edit),0.9499,3.00,PASS
+2026-10-27 17:02,v5.3.1_universal,03 - The World Has Turned And Left Me Here,classic_rock,False,198.2,842,717,585,325,1280,1788,0,290,290,21,Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc),0.9149,2.67,PASS
+2026-10-27 17:05,v5.3.1_universal,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1036,0,0,0,0,Instrumental (Gated),0.9592,2.33,PASS
+2026-10-27 17:08,v5.3.1_universal,05 - More Than Words,classic_rock,False,91.0,773,646,477,229,0,0,0,280,280,101,Tier 1 (.lrc: 05 - More Than Words.lrc),0.9158,3.00,PASS
+2026-10-27 17:11,v5.3.1_universal,05 - Stolen (Single Version),classic_rock,False,101.5,569,490,327,146,510,1037,0,199,199,65,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9390,2.33,PASS
+2026-10-27 17:13,v5.3.1_universal,06 - Campus,indie_rock,False,163.0,559,439,347,155,601,1052,0,289,289,17,Tier 1 (.lrc: 06 - Campus.lrc),0.9530,3.67,PASS
+2026-10-27 17:14,v5.3.1_universal,08 - All Alright,keys_indie,False,106.5,567,443,346,174,477,1227,96,488,488,99,Tier 1 (.lrc: 08 - All Alright.lrc),0.9360,3.00,PASS
+2026-10-27 17:17,v5.3.1_universal,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,613,510,411,248,868,1141,57,500,500,137,Tier 4 (Acoustic Fallback),0.9182,7.00,PASS

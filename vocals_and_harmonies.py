@@ -1153,6 +1153,29 @@ def _get_or_compute_ctc_emissions(
         return None, None
 
 
+def _read_lead_in_pad_sec(
+    stem_dir: Optional[str] = None,
+    lyrics_path: Optional[str] = None,
+) -> float:
+    """Reads `<stem_dir>/.lead_in_pad_sec` (defaulting to 0.0 if absent)."""
+    cand_dirs = []
+    if stem_dir and os.path.isdir(stem_dir):
+        cand_dirs.append(stem_dir)
+    if lyrics_path and os.path.exists(lyrics_path):
+        l_dir = os.path.dirname(os.path.abspath(lyrics_path))
+        if l_dir not in cand_dirs:
+            cand_dirs.append(l_dir)
+    for d in cand_dirs:
+        p = os.path.join(d, ".lead_in_pad_sec")
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    return max(0.0, float(f.read().strip()))
+            except Exception:
+                pass
+    return 0.0
+
+
 def _align_line_words_with_ctc(
     line_text: str,
     win_start_sec: float,
@@ -1173,8 +1196,22 @@ def _align_line_words_with_ctc(
     if not words or ctc_emissions is None or len(ctc_emissions) == 0:
         return None
 
+    # Trim trailing silence inside [win_start_sec, win_end_sec] before running forced_align
+    eff_end_sec = win_end_sec
+    if rms_env is not None and len(rms_env) > 0:
+        r_f0 = max(0, int(round(win_start_sec / frame_sec)))
+        r_f1 = min(len(rms_env), max(r_f0 + 2, int(round(win_end_sec / frame_sec))))
+        if (r_f1 - r_f0) >= 8:
+            sub_r = rms_env[r_f0:r_f1]
+            p85_r = float(np.percentile(sub_r, 85)) if len(sub_r) > 0 else 0.0
+            act_thr = max(0.0025, 0.14 * p85_r)
+            act_rel = np.where(sub_r >= act_thr)[0]
+            if act_rel.size > 0:
+                last_act_sec = float(r_f0 + int(act_rel[-1]) + 1) * frame_sec + 0.18
+                eff_end_sec = max(win_start_sec + 0.35, min(win_end_sec, last_act_sec))
+
     c_f0 = max(0, min(len(ctc_emissions) - 1, int(round(win_start_sec / CTC_FRAME_SEC))))
-    c_f1 = min(len(ctc_emissions), max(c_f0 + 2, int(round(win_end_sec / CTC_FRAME_SEC))))
+    c_f1 = min(len(ctc_emissions), max(c_f0 + 2, int(round(eff_end_sec / CTC_FRAME_SEC))))
     em_slice = ctc_emissions[c_f0:c_f1]
 
     digit_map = {
@@ -1354,6 +1391,7 @@ def parse_and_align_lyrics_file(
     plain_lines: List[Tuple[str, str, Optional[str]]] = []  # (lead_text, backing_text, pending_section)
     section_markers: List[Tuple[float, str]] = []
     pending_sec_tag: Optional[str] = None
+    lead_in_pad_sec = _read_lead_in_pad_sec(stem_dir=stem_dir, lyrics_path=lyrics_path)
 
     for ln in non_empty:
         # 1. Check for [Verse 1], [Chorus], etc.
@@ -1366,7 +1404,7 @@ def parse_and_align_lyrics_file(
         # 2. Check for timestamped LRC line: [mm:ss.xx]
         lrc_m = lrc_regex.match(ln)
         if lrc_m:
-            t_sec = int(lrc_m.group(1)) * 60.0 + float(lrc_m.group(2))
+            t_sec = int(lrc_m.group(1)) * 60.0 + float(lrc_m.group(2)) + lead_in_pad_sec
             body = lrc_m.group(3).strip()
             if not body:
                 if lrc_lines and lrc_lines[-1][1] is None and t_sec > lrc_lines[-1][0]:
@@ -1417,7 +1455,16 @@ def parse_and_align_lyrics_file(
             if explicit_end is not None and explicit_end > t_start:
                 next_t = explicit_end
             elif idx_ln + 1 < len(lrc_lines):
-                next_t = max(t_start + 0.35, lrc_lines[idx_ln + 1][0])
+                next_raw_t = max(t_start + 0.35, lrc_lines[idx_ln + 1][0])
+                next_t = next_raw_t
+                if len(rms_full) > 0:
+                    v_lo = max(0, int(round(max(t_start + 0.35, next_raw_t - 0.20) / frame_sec)))
+                    v_hi = min(len(rms_full), max(v_lo + 1, int(round((next_raw_t + 1.10) / frame_sec))))
+                    f_raw = min(len(rms_full) - 1, max(0, int(round(next_raw_t / frame_sec))))
+                    if v_hi > v_lo:
+                        v_idx = v_lo + int(np.argmin(rms_full[v_lo:v_hi]))
+                        if float(rms_full[v_idx]) < 0.65 * float(rms_full[f_raw]):
+                            next_t = max(next_raw_t, float(v_idx) * frame_sec)
             else:
                 next_t = t_start + 4.0
 
@@ -2121,10 +2168,10 @@ def _extract_acoustic_vowel_words(
             post_max=3,
             pre_avg=4,
             post_avg=4,
-            delta=float(np.std(sub_env) * 0.35 + 0.05),
-            wait=5,  # >= 58 ms minimum inter-syllable spacing
+            delta=float(np.std(sub_env) * 0.50 + 0.08),
+            wait=12,  # >= 140 ms minimum inter-syllable spacing
         )
-        onset_frames = sorted(set([0] + [int(p) for p in peaks if p >= 4]))
+        onset_frames = sorted(set([0] + [int(p) for p in peaks if p >= 10]))
 
         for idx, rel_f in enumerate(onset_frames):
             abs_f_start = f0 + rel_f
@@ -2713,7 +2760,12 @@ def transcribe_stem_to_tubes(
     Full stem-to-quantized-VocalNoteTubes pipeline for Lead or Backing vocal audio.
     Returns (lead_tubes, parenthetical_backing_tubes, section_markers, is_explicit_instrumental).
     """
-    phrase_spans = detect_active_vocal_phrases(y_formant, sr=SR, hop_length=HOP_LENGTH)
+    phrase_spans = detect_active_vocal_phrases(
+        y_formant,
+        sr=SR,
+        hop_length=HOP_LENGTH,
+        min_rest_sec=(0.30 if resolved_lyrics_path else 0.38),
+    )
     if not phrase_spans:
         return [], [], [], False
 

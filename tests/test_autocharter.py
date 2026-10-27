@@ -2175,6 +2175,66 @@ def test_v5_3_green_light_guardrails():
     assert abs(stolen_w.syllable_spans[1][1] - 3.50) <= 0.04  # 'len' starts at 3.50s
 
 
+def test_v5_3_1_universal_lead_in_pad_and_lrc_shift(tmp_path):
+    """Verify v5.3.1 Universal Multiplatform Lead-In Normalizer:
+    - Audio starting at 0.10s is padded by +2.60s to 2.70s once (never double-padded on repeat calls)
+    - Writes `<stem_dir>/.lead_in_pad_sec`
+    - Shifts `.lrc` line and section timestamps by `+2.60s` so lyrics remain locked to the padded audio."""
+    import soundfile as sf
+    from autocharter import ensure_universal_lead_in_pad
+    from vocals_and_harmonies import LyricFormatter, parse_and_align_lyrics_file
+
+    sr = 22050
+    orig_dur = 8.0
+    t = np.arange(int(sr * orig_dur), dtype=np.float32) / float(sr)
+    y = np.zeros_like(t)
+    # Audio burst starts at 0.10s
+    mask = t >= 0.10
+    y[mask] = (0.35 * np.sin(2.0 * np.pi * 220.0 * t[mask])).astype(np.float32)
+
+    stem_dir = tmp_path / "stems_pad"
+    stem_dir.mkdir()
+    mix_wav = tmp_path / "mix_pad.wav"
+    sf.write(str(mix_wav), np.column_stack([y, y]), sr, subtype="PCM_16")
+    for s_name in ("drums.wav", "bass.wav", "guitar.wav", "piano.wav", "vocals.wav", "other.wav"):
+        sf.write(str(stem_dir / s_name), np.column_stack([y, y]), sr, subtype="PCM_16")
+
+    pad1 = ensure_universal_lead_in_pad(str(stem_dir), str(mix_wav), target_start_sec=2.70)
+    assert abs(pad1 - 2.60) <= 0.03
+    assert (stem_dir / ".lead_in_pad_sec").is_file()
+    info_padded = sf.info(str(stem_dir / "vocals.wav"))
+    assert abs(info_padded.duration - (orig_dur + pad1)) <= 0.02
+
+    # Second call must read `.lead_in_pad_sec` and never double-pad
+    pad2 = ensure_universal_lead_in_pad(str(stem_dir), str(mix_wav), target_start_sec=2.70)
+    assert pad2 == pad1
+    assert abs(sf.info(str(stem_dir / "vocals.wav")).duration - info_padded.duration) <= 1e-4
+
+    # Verify parse_and_align_lyrics_file shifts .lrc timestamps by +pad1 (+2.60s)
+    lrc_path = stem_dir / "lyrics.lrc"
+    lrc_path.write_text(
+        "[00:01.00] [Verse 1]\n"
+        "[00:01.00] Hello world\n",
+        encoding="utf-8",
+    )
+    y_padded_vox, _ = sf.read(str(stem_dir / "vocals.wav"), always_2d=True, dtype="float32")
+    y_mono = np.mean(y_padded_vox, axis=1)
+    bundle = parse_and_align_lyrics_file(
+        str(lrc_path),
+        y_mono,
+        [(3.60, 6.00)],
+        LyricFormatter(),
+        sr=sr,
+        stem_dir=str(stem_dir),
+    )
+    assert bundle is not None
+    assert len(bundle.section_markers) == 1
+    assert abs(bundle.section_markers[0][0] - (1.00 + pad1)) <= 0.03
+    assert len(bundle.lead_words) == 2
+    assert abs(bundle.lead_words[0].start_sec - (1.00 + pad1)) <= 0.15
+
+
+
 
 
 
