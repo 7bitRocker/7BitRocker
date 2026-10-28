@@ -1,0 +1,102 @@
+[PreAnalysis] gtr(rms=0.1268, crest=2.56, duty=0.28, pluck=1.36) | bass(rms=0.0803, crest=3.39) | piano(rms=0.0001) | other(rms=0.0051) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.01, bass_gtr_gap=-2%)
+Loading beat grid from 'C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz'...
+Loaded 869 beat anchors | Global BPM: 198.17 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00014)
+Building Track 0 dynamic conductor score for '03 - The World Has Turned And Left Me Here' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (03 - The World Has Turned And Left Me Here | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.02, active_bars=98%, calibrated_delta=0.047 -> 584 onsets (2.30 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 842 gems (671 onsets: 500 single, 171 chords, 8 collapsed) | Sustains: 157 (217 gems) | HOPOs (101): 70 | Force Strums (102): 0
+  - Hard   (84-88) : 717 gems (564 onsets, 153 chords, 140 sustains, 27 HOPOs)
+  - Medium (72-76) : 585 gems (451 onsets, 134 chords, 109 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 325 gems (325 onsets, 0 chords, 44 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.49, active_bars=95%, calibrated_delta=0.102 -> 259 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +981 pocket re-plucks, +0 plateau/climax pulses, 146 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 40 secondary guitar notes across 10 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 1280 gems (1280 onsets: 1280 single, 0 chords) | Sustains: 22 (22 gems) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 983 gems (983 onsets, 22 sustains, 0 HOPOs)
+  - Medium (72-76) : 786 gems (786 onsets, 15 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 413 gems (413 onsets, 4 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1788 gems (Kick(96)=609 [-0 fatigue], Snare(97)=622 [-1 ghost], HiHat_Y(98)=352, Ride_B(99)=117, Crash_G(100)=57, Pro Toms=31 [Tom_Y(110)=13, Tom_B(111)=11, Tom_G(112)=7])
+  - Hard   (84-88) : 1469 gems (873 onsets, 320 kicks)
+  - Medium (72-76) : 1044 gems (727 onsets, 39 kicks)
+  - Easy   (60-62) : 614 gems (614 onsets, 17 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_2023_v5.3.2]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_2023_v5.3.2]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_2023_v5.3.2]\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 48 fills (240 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=290 notes (38 phrases, 6 OD, HARM1=290, HARM2=21, Source=Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc))
+   - EVENTS Track (tk=7)      : 372 text events (8 practice sections)
+   - BEAT Track (tk=8)        : 868 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1702_v5.3.1_universal]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_2023_v5.3.2]\album.png'
+4. Generated 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_2023_v5.3.2]\song.ini' (song_length = 262486 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_2023_v5.3.2] ===
+  - album.png       :    229,975 bytes (224.58 KB)
+  - bass.ogg        :  4,543,853 bytes (4.33 MB)
+  - drums.ogg       :  6,196,546 bytes (5.91 MB)
+  - guitar.ogg      :  5,375,706 bytes (5.13 MB)
+  - notes.mid       :    100,894 bytes (98.53 KB)
+  - song.ini        :        601 bytes (0.59 KB)
+  - song.ogg        :  4,506,414 bytes (4.30 MB)
+  - vocals.ogg      :  4,806,787 bytes (4.58 MB)
+
+Auditing C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_2023_v5.3.2]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=184.85 BPM, max=217.74 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.67s (tick 3960) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 416640, last BEAT=tick 416160 (868 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    671 |    842 |    171 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    564 |    717 |    153 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    451 |    585 |    134 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    325 |    325 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |   1280 |   1280 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    983 |    983 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    786 |    786 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    413 |    413 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    925 |   1788 |    606 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    873 |   1469 |    596 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    727 |   1044 |    317 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    614 |    614 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    290 |           38 |       6 |           7 |            0 |      0 | PASS  
+   HARM1         |    290 |           36 |       6 |           7 |            0 |      0 | PASS  
+   HARM2         |     21 |           36 |       0 |           1 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  97.91% (0.979)        | 2.67x (8.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  85.07% (0.851)        | 1.40x (7.0 / 5.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  99.03% (0.990)        | 1.75x (7.0 / 4.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  91.49% (0.915)        | 2.67x (8.0 / 4.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9149

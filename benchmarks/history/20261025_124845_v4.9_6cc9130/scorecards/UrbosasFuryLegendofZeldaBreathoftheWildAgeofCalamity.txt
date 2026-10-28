@@ -1,0 +1,75 @@
+[PreAnalysis] gtr(rms=0.0336, crest=4.33, duty=0.30, pluck=0.92) | bass(rms=0.0845, crest=4.26) | piano(rms=0.0002) | other(rms=0.0080) -> preset='classic_rock' | ai_mode=True (vocal_duck_ratio=0.79, bass_gtr_gap=7%)
+Loading beat grid from 'C:\AutoCharter\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity_beat_grid.npz'...
+Loaded 268 beat anchors | Global BPM: 99.98 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: True
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00020)
+Building Track 0 dynamic conductor score for 'UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem + AI Anti-Ducking & Rhythm Pocket, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=3.82, active_bars=83%, calibrated_delta=0.063 -> 389 onsets (2.95 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 4 measures
+  [MacroCrescendo] PART GUITAR: Build=Bars 47-56 (1:53.0-2:17.0) | Plateau=Bars 57-57 (2:17.0-2:19.4) | Climax=Bars 58-64 (2:19.4-2:36.1) -> +30 subdivided strums, 29 power chords
+  [AIMode] PART GUITAR: synthesized 8 Rhythm Pocket root-chug notes across 3 vocal-ducked measures
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 432 gems (377 onsets: 322 single, 55 chords, 8 collapsed) | Sustains: 37 (43 gems) | HOPOs (101): 44 | Force Strums (102): 0
+  - Hard   (84-88) : 336 gems (282 onsets, 54 chords, 31 sustains, 14 HOPOs)
+  - Medium (72-76) : 273 gems (226 onsets, 47 chords, 14 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 123 gems (123 onsets, 0 chords, 12 sustains)
+  - Markers        : Overdrive (116): 5
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.83, active_bars=91%, calibrated_delta=0.025 -> 391 onsets (2.72 active NPS)
+  [BassPulse] PART BASS: +11 pocket re-plucks, +5 plateau/climax pulses, 8 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 21 secondary guitar notes across 4 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 378 gems (378 onsets: 378 single, 0 chords) | Sustains: 36 (36 gems) | HOPOs (101): 64 | Force Strums (102): 0
+  - Hard   (84-88) : 284 gems (284 onsets, 25 sustains, 25 HOPOs)
+  - Medium (72-76) : 227 gems (227 onsets, 11 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 124 gems (124 onsets, 11 sustains)
+  - Markers        : Overdrive (116): 5
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 955 gems (Kick=278 [-4 fatigue], Snare=349, Hi-Hat=265, Crash=37, Pro Toms=26 [Y=9, B=8, G=9])
+  - Hard   (84-88) : 583 gems (367 onsets, 56 kicks)
+  - Medium (72-76) : 477 gems (311 onsets, 21 kicks)
+  - Easy   (60-62) : 209 gems (209 onsets, 7 kicks, 0 chords)
+  - Markers        : Overdrive (116): 5
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity [20261025_0911_7BR_v4.8]\notes.mid'.
+
+Auditing C:\AutoCharter\Output\UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity [20261025_0911_7BR_v4.8]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=93.21 BPM, max=110.50 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.57s (tick 1920) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 128160, last BEAT=tick 127680 (267 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    377 |    432 |     55 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    282 |    336 |     54 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    226 |    273 |     47 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    123 |    123 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    378 |    378 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    284 |    284 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    227 |    227 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    124 |    124 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    570 |    955 |    295 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    367 |    583 |    216 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    311 |    477 |    166 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    209 |    209 |      0 |          0 |           0 |            0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  94.68% (0.947)        | 1.67x (5.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  90.19% (0.902)        | 1.67x (5.0 / 3.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  92.44% (0.924)        | 1.75x (7.0 / 4.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  92.43% (0.924)        | 1.75x (7.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9243

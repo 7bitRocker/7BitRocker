@@ -31,32 +31,32 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 299 gems (299 onsets, 2 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\agape_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\agape_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 32 fills (160 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=317 notes (35 phrases, 7 OD, HARM1=317, HARM2=81, Source=Tier 1 (.lrc: 01 - Agape.lrc))
+   - Stage 5 Vocals/Harmonies : PART VOCALS=317 notes (35 phrases, 7 OD, HARM1=317, HARM2=80, Source=Tier 1 (.lrc: 01 - Agape.lrc))
    - EVENTS Track (tk=7)      : 391 text events (8 practice sections)
-   - BEAT Track (tk=8)        : 645 beat markers (Pitch 12/13)
+   - BEAT Track (tk=8)        : 649 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1140_v5.3_ctc]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\song.ini' (song_length = 257567 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2020_v5.3.2]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\album.png'
+4. Generated 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\song.ini' (song_length = 257567 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing] ===
   - album.png       :    603,941 bytes (589.79 KB)
   - bass.ogg        :  3,985,215 bytes (3.80 MB)
   - drums.ogg       :  5,204,720 bytes (4.96 MB)
   - guitar.ogg      :  6,022,915 bytes (5.74 MB)
-  - notes.mid       :     74,737 bytes (72.99 KB)
-  - song.ini        :        588 bytes (0.57 KB)
+  - notes.mid       :     74,749 bytes (73.00 KB)
+  - song.ini        :        600 bytes (0.59 KB)
   - song.ogg        :  4,582,535 bytes (4.37 MB)
   - vocals.ogg      :  4,967,385 bytes (4.74 MB)
 
-Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -64,7 +64,7 @@ Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_uni
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=137.30 BPM, max=168.11 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 4.86s (tick 6240) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 309600, last BEAT=tick 309120 (645 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 311520, last BEAT=tick 311040 (649 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
@@ -87,7 +87,7 @@ Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_uni
    --------------------------------------------------------------------------------------------
    PART VOCALS   |    317 |           35 |       7 |           9 |           18 |      0 | PASS  
    HARM1         |    317 |           35 |       7 |           9 |           18 |      0 | PASS  
-   HARM2         |     81 |           35 |       0 |           3 |            0 |      0 | PASS  
+   HARM2         |     80 |           35 |       0 |           3 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)

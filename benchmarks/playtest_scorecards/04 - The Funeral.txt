@@ -1,0 +1,102 @@
+[PreAnalysis] gtr(rms=0.1247, crest=3.11, duty=0.32, pluck=2.01) | bass(rms=0.0726, crest=3.10) | piano(rms=0.0028) | other(rms=0.0027) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.32, bass_gtr_gap=-29%)
+Loading beat grid from 'C:\AutoCharter\04 - The Funeral_beat_grid.npz'...
+Loaded 475 beat anchors | Global BPM: 81.95 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0028 = 2.3% of guitar_rms=0.1247, active_bars=2%, env_corr=0.00, onset_coin=53%)
+Building Track 0 dynamic conductor score for '04 - The Funeral' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (04 - The Funeral | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.58, active_bars=96%, calibrated_delta=0.039 -> 718 onsets (2.30 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 900 gems (787 onsets: 674 single, 113 chords, 100 collapsed) | Sustains: 319 (419 gems) | HOPOs (101): 225 | Force Strums (102): 0
+  - Hard   (84-88) : 602 gems (508 onsets, 94 chords, 235 sustains, 38 HOPOs)
+  - Medium (72-76) : 472 gems (406 onsets, 66 chords, 122 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 215 gems (215 onsets, 0 chords, 92 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.35, active_bars=67%, calibrated_delta=0.092 -> 228 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +239 pocket re-plucks, +0 plateau/climax pulses, 21 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 201 secondary guitar notes across 35 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 664 gems (664 onsets: 664 single, 0 chords) | Sustains: 216 (216 gems) | HOPOs (101): 37 | Force Strums (102): 0
+  - Hard   (84-88) : 480 gems (480 onsets, 163 sustains, 8 HOPOs)
+  - Medium (72-76) : 384 gems (384 onsets, 89 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 224 gems (224 onsets, 61 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\04 - The Funeral_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 871 gems (Kick(96)=479 [-8 fatigue], Snare(97)=257 [-24 ghost], HiHat_Y(98)=12, Ride_B(99)=119, Crash_G(100)=1, Pro Toms=3 [Tom_Y(110)=1, Tom_B(111)=1, Tom_G(112)=1])
+  - Hard   (84-88) : 556 gems (391 onsets, 248 kicks)
+  - Medium (72-76) : 345 gems (289 onsets, 124 kicks)
+  - Easy   (60-62) : 158 gems (158 onsets, 58 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\04 - The Funeral\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\04 - The Funeral_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\04 - The Funeral\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\04 - The Funeral\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 22 fills (110 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=244 notes (31 phrases, 7 OD, HARM1=244, HARM2=28, Source=Tier 1 (.lrc: 04 - The Funeral.lrc))
+   - EVENTS Track (tk=7)      : 314 text events (8 practice sections)
+   - BEAT Track (tk=8)        : 474 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\04 - The Funeral\album.png'
+4. Generated 'C:\AutoCharter\Output\04 - The Funeral\song.ini' (song_length = 323177 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\04 - The Funeral ===
+  - album.png       :    630,948 bytes (616.16 KB)
+  - bass.ogg        :  5,029,085 bytes (4.80 MB)
+  - drums.ogg       :  7,043,714 bytes (6.72 MB)
+  - guitar.ogg      :  6,568,900 bytes (6.26 MB)
+  - notes.mid       :     60,934 bytes (59.51 KB)
+  - song.ini        :        527 bytes (0.51 KB)
+  - song.ogg        :  5,653,984 bytes (5.39 MB)
+  - vocals.ogg      :  6,036,142 bytes (5.76 MB)
+
+Auditing C:\AutoCharter\Output\04 - The Funeral\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=73.06 BPM, max=91.78 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.75s (tick 1920) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 227520, last BEAT=tick 227040 (474 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    787 |    900 |    113 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    508 |    602 |     94 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    406 |    472 |     66 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    215 |    215 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    664 |    664 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    480 |    480 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    384 |    384 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    224 |    224 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    537 |    871 |    250 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    391 |    556 |    165 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    289 |    345 |     56 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    158 |    158 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    244 |           31 |       7 |           5 |            0 |      0 | PASS  
+   HARM1         |    244 |           31 |       7 |           5 |            0 |      0 | PASS  
+   HARM2         |     28 |           31 |       0 |           0 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  91.73% (0.917)        | 2.00x (6.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  90.50% (0.905)        | 2.00x (4.0 / 2.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  92.54% (0.925)        | 3.00x (6.0 / 2.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  91.11% (0.911)        | 3.00x (6.0 / 2.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9111

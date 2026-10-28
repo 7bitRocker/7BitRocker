@@ -1,0 +1,102 @@
+[PreAnalysis] gtr(rms=0.1555, crest=3.72, duty=0.31, pluck=0.20) | bass(rms=0.0086, crest=2.86) | piano(rms=0.0002) | other(rms=0.0027) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-93%)
+Loading beat grid from 'C:\AutoCharter\03 - Broken Headlights_beat_grid.npz'...
+Loaded 572 beat anchors | Global BPM: 165.71 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00020)
+Building Track 0 dynamic conductor score for '03 - Broken Headlights' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (03 - Broken Headlights | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=3.87, active_bars=92%, calibrated_delta=0.279 -> 376 onsets (2.02 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 507 gems (431 onsets: 355 single, 76 chords, 7 collapsed) | Sustains: 123 (156 gems) | HOPOs (101): 61 | Force Strums (102): 0
+  - Hard   (84-88) : 427 gems (362 onsets, 65 chords, 110 sustains, 33 HOPOs)
+  - Medium (72-76) : 341 gems (290 onsets, 51 chords, 62 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 188 gems (188 onsets, 0 chords, 45 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.60, active_bars=18%, calibrated_delta=0.128 -> 53 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +11 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 300 secondary guitar notes across 88 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 364 gems (364 onsets: 364 single, 0 chords) | Sustains: 75 (75 gems) | HOPOs (101): 22 | Force Strums (102): 0
+  - Hard   (84-88) : 306 gems (306 onsets, 63 sustains, 11 HOPOs)
+  - Medium (72-76) : 245 gems (245 onsets, 47 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 176 gems (176 onsets, 28 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\03 - Broken Headlights_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 80 gems (Kick(96)=3 [-0 fatigue], Snare(97)=14 [-0 ghost], HiHat_Y(98)=3, Ride_B(99)=60, Crash_G(100)=0, Pro Toms=0 [Tom_Y(110)=0, Tom_B(111)=0, Tom_G(112)=0])
+  - Hard   (84-88) : 63 gems (54 onsets, 3 kicks)
+  - Medium (72-76) : 43 gems (38 onsets, 0 kicks)
+  - Easy   (60-62) : 28 gems (28 onsets, 0 kicks, 0 chords)
+  - Markers        : Overdrive (116): 1
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\03 - Broken Headlights\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\03 - Broken Headlights_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\03 - Broken Headlights\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\03 - Broken Headlights\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 32 fills (160 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=309 notes (31 phrases, 7 OD, HARM1=309, HARM2=59, Source=Tier 1 (.lrc: 03 - Broken Headlights.lrc))
+   - EVENTS Track (tk=7)      : 365 text events (8 practice sections)
+   - BEAT Track (tk=8)        : 571 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\03 - Broken Headlights\album.png'
+4. Generated 'C:\AutoCharter\Output\03 - Broken Headlights\song.ini' (song_length = 202772 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\03 - Broken Headlights ===
+  - album.png       :    346,290 bytes (338.17 KB)
+  - bass.ogg        :  3,059,937 bytes (2.92 MB)
+  - drums.ogg       :  3,554,695 bytes (3.39 MB)
+  - guitar.ogg      :  3,651,574 bytes (3.48 MB)
+  - notes.mid       :     46,329 bytes (45.24 KB)
+  - song.ini        :        537 bytes (0.52 KB)
+  - song.ogg        :  3,140,898 bytes (3.00 MB)
+  - vocals.ogg      :  3,567,741 bytes (3.40 MB)
+
+Auditing C:\AutoCharter\Output\03 - Broken Headlights\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=145.82 BPM, max=185.60 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.77s (tick 4080) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 274080, last BEAT=tick 273600 (571 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    431 |    507 |     76 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    362 |    427 |     65 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    290 |    341 |     51 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    188 |    188 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    364 |    364 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    306 |    306 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    245 |    245 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    176 |    176 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |     70 |     80 |     10 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |     54 |     63 |      9 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |     38 |     43 |      5 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |     28 |     28 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    309 |           31 |       7 |          19 |            0 |      0 | PASS  
+   HARM1         |    309 |           31 |       7 |          19 |            0 |      0 | PASS  
+   HARM2         |     59 |           31 |       0 |           2 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.51% (0.965)        | 4.00x (8.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  97.25% (0.972)        | 2.50x (5.0 / 2.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 3.60x (9.0 / 2.5 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.88% (0.969)        | 4.00x (9.0 / 2.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9688

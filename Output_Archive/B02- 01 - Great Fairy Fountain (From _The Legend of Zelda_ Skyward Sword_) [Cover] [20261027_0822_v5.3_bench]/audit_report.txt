@@ -1,0 +1,96 @@
+[PreAnalysis] gtr(rms=0.0019, crest=2.98, duty=1.00, pluck=0.04) | bass(rms=0.0012, crest=2.24) | piano(rms=0.0132) | other(rms=0.1128) -> preset='keys_indie' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-32%)
+Loading beat grid from 'C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz'...
+Loaded 193 beat anchors | Global BPM: 130.00 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
+Auto-skipped silent drum stem (acoustic/drumless track): PART DRUMS (drums_rms=0.0012, onsets=0)
+Building Track 0 dynamic conductor score for '01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]' (Tracks: PART GUITAR, PART BASS, PART KEYS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] | keys_indie) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.45, active_bars=74%, calibrated_delta=0.066 -> 150 onsets (2.32 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 143 melodic hook notes (150-3200 Hz) across 39 measures
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 328 gems (311 onsets: 294 single, 17 chords, 3 collapsed) | Sustains: 37 (41 gems) | HOPOs (101): 38 | Force Strums (102): 0
+  - Hard   (84-88) : 258 gems (241 onsets, 17 chords, 37 sustains, 18 HOPOs)
+  - Medium (72-76) : 175 gems (165 onsets, 10 chords, 15 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 89 gems (89 onsets, 0 chords, 28 sustains)
+  - Markers        : Overdrive (116): 4
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=1.95, active_bars=96%, calibrated_delta=0.203 -> 87 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +57 pocket re-plucks, +0 plateau/climax pulses, 4 harmonic overtone (+7/+12) steps
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 142 gems (142 onsets: 142 single, 0 chords) | Sustains: 50 (50 gems) | HOPOs (101): 5 | Force Strums (102): 0
+  - Hard   (84-88) : 119 gems (119 onsets, 43 sustains, 3 HOPOs)
+  - Medium (72-76) : 95 gems (95 onsets, 21 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 63 gems (63 onsets, 23 sustains)
+  - Markers        : Overdrive (116): 4
+Transcribing PART KEYS (tk=3, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
+PART KEYS (tk=3, ch=3):
+  - Expert (96-100): 298 gems (177 onsets: 79 single, 98 chords [75 dyads, 23 triads]) | Sustains: 27 (39 gems, 11 broken) | HOPOs (101): 3 | Force Strums (102): 0
+  - Hard   (84-88) : 250 gems (149 onsets, 83 chords [18 triads], 25 sustains, 0 HOPOs)
+  - Medium (72-76) : 182 gems (116 onsets, 66 chords, 15 sustains)
+  - Easy   (60-64) : 69 gems (69 onsets, 0 chords, 31 sustains)
+  - Markers        : Overdrive (116): 4
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261026_2016_v5.2_bench]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_0822_v5.3_bench]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_0822_v5.3_bench]\notes.mid'
+   - Active Instruments       : PART BASS, PART GUITAR, PART KEYS
+   - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
+   - Stage 5 Vocals/Harmonies : Skipped (Global RMS (0.00123) below vocal silence floor (0.003))
+   - EVENTS Track (tk=4)      : 13 text events (8 practice sections)
+   - BEAT Track (tk=5)        : 192 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_0733_v5.2_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_0822_v5.3_bench]\album.png'
+4. Generated 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_0822_v5.3_bench]\song.ini' (song_length = 88033 ms, diff_keys = 3)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_0822_v5.3_bench] ===
+  - album.png       :    355,932 bytes (347.59 KB)
+  - bass.ogg        :  1,360,200 bytes (1.30 MB)
+  - drums.ogg       :  1,517,428 bytes (1.45 MB)
+  - guitar.ogg      :  1,583,903 bytes (1.51 MB)
+  - keys.ogg        :  1,636,489 bytes (1.56 MB)
+  - notes.mid       :     16,826 bytes (16.43 KB)
+  - song.ini        :        687 bytes (0.67 KB)
+  - song.ogg        :  2,231,757 bytes (2.13 MB)
+  - vocals.ogg      :  1,450,500 bytes (1.38 MB)
+
+Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_0822_v5.3_bench]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=127.08 BPM, max=144.38 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.63s (tick 2760) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 92160, last BEAT=tick 91680 (192 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    311 |    328 |     17 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    241 |    258 |     17 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    165 |    175 |     10 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |     89 |     89 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    142 |    142 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    119 |    119 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     95 |     95 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     63 |     63 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    177 |    298 |     98 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    149 |    250 |     83 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    116 |    182 |     66 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     69 |     69 |      0 |          0 |           0 |            0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  91.94% (0.919)        | 1.50x (6.0 / 4.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  97.87% (0.979)        | 2.00x (4.0 / 2.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  94.89% (0.949)        | 3.00x (6.0 / 2.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  94.90% (0.949)        | 3.00x (6.0 / 2.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9490

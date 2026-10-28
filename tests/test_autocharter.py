@@ -2234,6 +2234,283 @@ def test_v5_3_1_universal_lead_in_pad_and_lrc_shift(tmp_path):
     assert abs(bundle.lead_words[0].start_sec - (1.00 + pad1)) <= 0.15
 
 
+def test_v5_3_2_keys_cqt_arbitrage_and_full_tail_pad(tmp_path):
+    """
+    Verify v5.3.2 fixes:
+    1) Read-only CQT-domain upper-register `other.wav` (>= 260 Hz) arbitrage + 4s sliding local
+       onset ceiling in `extract_playable_keys_cqt` still detects -12 dB post-0:16 chords after a
+       loud 0:03-0:16 piano intro even with overlapping `C_gtr`, without hallucinating notes in rests.
+    2) `ensure_universal_lead_in_pad` / `_ensure_padded_mix_wav` produces `<stem_dir>/mix_padded.wav`
+       matching `drums.wav` to the exact final sample (`min(len(y_stem), len(y_mix)) == len(y_stem)`)
+       and `extract_beat_grid` extends `beat_times[-1] >= full_stem_duration_sec + 1.0`.
+    """
+    import soundfile as sf
+    from autocharter import ensure_stems_and_mix, ensure_universal_lead_in_pad
+    from keys_and_synths import extract_playable_keys_cqt, make_tempo_interpolators
+
+    # --- Part A: Loud 0:03-0:16 intro followed by -12 dB post-0:16 chords + C_gtr overlap ---
+    sr = 22050
+    dur_sec = 36.0
+    n_samples = int(sr * dur_sec)
+    t_arr = np.arange(n_samples, dtype=np.float64) / float(sr)
+    beat_times = np.arange(0.0, dur_sec + 1.5, 0.5, dtype=np.float64)  # 120 BPM
+    beat_ticks = np.arange(len(beat_times), dtype=np.int64) * 480
+
+    y_piano = np.zeros(n_samples, dtype=np.float32)
+    y_other = np.zeros(n_samples, dtype=np.float32)
+    y_guitar = np.zeros(n_samples, dtype=np.float32)
+
+    def _add_chord_hit(buf: np.ndarray, t0: float, hold: float, freqs: list[float], amp: float):
+        i0 = int(round(t0 * sr))
+        i1 = min(n_samples, int(round((t0 + hold) * sr)))
+        if i1 <= i0 + 16:
+            return
+        local_t = np.arange(i1 - i0, dtype=np.float64) / float(sr)
+        env = np.minimum(1.0, local_t / 0.008) * np.exp(-2.2 * local_t)
+        sig = np.zeros_like(local_t)
+        for f_hz in freqs:
+            sig += np.sin(2.0 * np.pi * f_hz * local_t) + 0.35 * np.sin(4.0 * np.pi * f_hz * local_t)
+        sig /= max(1, len(freqs))
+        buf[i0:i1] += (amp * env * sig).astype(np.float32)
+
+    # Loud solo piano intro (3.0s - 15.5s, 0 dB = 0.50 amp)
+    intro_chords = [
+        [261.63, 329.63, 392.00],  # C4 major
+        [293.66, 369.99, 440.00],  # D4 major
+        [329.63, 392.00, 493.88],  # E4 minor
+        [349.23, 440.00, 523.25],  # F4 major
+    ]
+    for idx_hit, h_sec in enumerate(np.arange(3.0, 15.6, 1.0)):
+        _add_chord_hit(y_piano, float(h_sec), 0.75, intro_chords[idx_hit % 4], amp=0.50)
+
+    # Post-0:16 band arrangement (17.0s - 30.5s): -12 dB (0.25x = 0.125 amp) upper-register
+    # keyboard chords (>= 260 Hz) routed into `other.wav` + residual -18 dB in `piano.wav`,
+    # with overlapping mid-register rhythm guitar in `guitar.wav`.
+    verse_keys_chords = [
+        [523.25, 659.25, 783.99],  # C5 major
+        [587.33, 739.99, 880.00],  # D5 major
+        [440.00, 523.25, 659.25],  # A4 minor
+        [392.00, 493.88, 587.33],  # G4 major
+    ]
+    gtr_chords = [
+        [130.81, 196.00, 261.63],  # C3 power chord
+        [146.83, 220.00, 293.66],  # D3 power chord
+    ]
+    for idx_hit, h_sec in enumerate(np.arange(17.0, 30.6, 1.0)):
+        kc = verse_keys_chords[idx_hit % 4]
+        _add_chord_hit(y_other, float(h_sec), 0.70, kc, amp=0.125)
+        _add_chord_hit(y_piano, float(h_sec), 0.70, kc, amp=0.055)
+        _add_chord_hit(y_guitar, float(h_sec), 0.45, gtr_chords[idx_hit % 2], amp=0.14)
+
+    # 31.5s - 36.0s is pure rest (silence)
+    time_to_tick_fn, tick_to_bpm_fn = make_tempo_interpolators(beat_times, beat_ticks, global_bpm=120.0)
+    events = extract_playable_keys_cqt(
+        y_piano,
+        sr,
+        time_to_tick_fn,
+        tick_to_bpm_fn,
+        y_guitar=y_guitar,
+        y_other=y_other,
+    )
+    event_secs = [float(np.interp(ev.tick_start, beat_ticks, beat_times)) for ev in events]
+    intro_events = [s for s in event_secs if 2.8 <= s <= 16.2]
+    post16_events = [s for s in event_secs if 16.8 <= s <= 31.2]
+    rest_events = [s for s in event_secs if s >= 32.5]
+
+    assert len(intro_events) >= 8, f"Expected intro piano events, got {len(intro_events)}"
+    assert len(post16_events) >= 8, (
+        f"Expected -12 dB post-0:16 keyboard chords to be recovered via CQT arbitrage + local ceiling, got {len(post16_events)}"
+    )
+    assert len(rest_events) == 0, f"Expected 0 hallucinated notes in trailing rest, got {rest_events}"
+
+    # --- Part B: Full tail duration preservation after `ensure_universal_lead_in_pad` ---
+    orig_dur = 10.0
+    n_orig = int(sr * orig_dur)
+    t_orig = np.arange(n_orig, dtype=np.float32) / float(sr)
+    # Audio active from 0.20s right up to 9.95s (including distinct tail marker in last 1.0s)
+    y_stem_sig = np.zeros(n_orig, dtype=np.float32)
+    act = (t_orig >= 0.20) & (t_orig <= 9.95)
+    y_stem_sig[act] = (0.30 * np.sin(2.0 * np.pi * 220.0 * t_orig[act])).astype(np.float32)
+
+    stem_dir = tmp_path / "stems_tail"
+    stem_dir.mkdir()
+    for s_name in ("drums.wav", "bass.wav", "guitar.wav", "piano.wav", "vocals.wav", "other.wav"):
+        sf.write(str(stem_dir / s_name), np.column_stack([y_stem_sig, y_stem_sig]), sr, subtype="PCM_16")
+
+    # Simulate an unpadded / slightly shorter source mix path (or non-WAV path where direct sf.write fails)
+    short_mix_wav = tmp_path / "unpadded_short_mix.mp3"  # intentionally non-existing/non-WAV path
+    pad_sec = ensure_universal_lead_in_pad(str(stem_dir), str(short_mix_wav), target_start_sec=2.70)
+    assert abs(pad_sec - 2.50) <= 0.04
+
+    mix_padded_path = stem_dir / "mix_padded.wav"
+    assert mix_padded_path.is_file(), "Expected `<stem_dir>/mix_padded.wav` to be generated"
+
+    y_drums_pad, _ = sf.read(str(stem_dir / "drums.wav"), always_2d=True, dtype="float32")
+    y_mix_pad, _ = sf.read(str(mix_padded_path), always_2d=True, dtype="float32")
+    assert len(y_mix_pad) == len(y_drums_pad), "Padded mix and padded stems must match to the exact final sample"
+    assert abs((len(y_mix_pad) / float(sr)) - (orig_dur + pad_sec)) <= 0.02
+
+    # `min(len(y_stem), len(y_mix))` must preserve 100% of the tail (including the last `pad_sec` seconds!)
+    min_len = min(len(y_drums_pad), len(y_mix_pad))
+    tail_rms = float(np.sqrt(np.mean(y_mix_pad[min_len - int(0.8 * sr) : min_len - int(0.1 * sr)] ** 2)))
+    assert tail_rms > 0.10, f"Expected full tail signal preserved in final second of mix_padded.wav, got rms={tail_rms}"
+
+    # Verify `ensure_stems_and_mix` routes `mix_wav` to `mix_padded.wav` and `extract_beat_grid` covers `full_dur + 1.0s`
+    _, resolved_mix_wav = ensure_stems_and_mix(
+        {"id": "stems_tail", "stem_dir": str(stem_dir), "audio_path": ""},
+        stem_mode="6s",
+        reseparate=False,
+    )
+    assert os.path.abspath(resolved_mix_wav) == os.path.abspath(str(mix_padded_path))
+
+    grid_out = str(tmp_path / "tail_grid.npz")
+    bt_out, _, _ = extract_beat_grid(
+        np.mean(y_drums_pad, axis=1),
+        sr,
+        grid_out=grid_out,
+        stem_dir=str(stem_dir),
+        mix_wav=resolved_mix_wav,
+    )
+    full_padded_dur = float(len(y_drums_pad)) / float(sr)
+    assert float(bt_out[-1]) >= full_padded_dur + 1.0 - 1e-3, (
+        f"Expected beat_times[-1] ({bt_out[-1]:.3f}s) >= full_padded_dur + 1.0s ({full_padded_dur + 1.0:.3f}s)"
+    )
+
+
+def test_v5_3_2_history_archive_and_playtest_input_dir(tmp_path, monkeypatch):
+    """
+    Verify v5.3.2 workflow upgrades:
+    1) Non-benchmark `--input-dir` / `--chart-queue` discovery (`only_in_test_dir=True, benchmark_mode=False`)
+       discovers root & album-subfolder songs strictly inside the target folder WITHOUT `B01-` prefixes.
+    2) `record_audit_benchmark(..., playtest_mode=True)` writes to `playtest_scorecards/` and
+       `PLAYTEST_SONGS.md` without modifying `SCOREBOARD.md`.
+    3) `archive_benchmark_snapshot` saves `SCOREBOARD.md` + `scorecards/*.txt` into `benchmarks/history/`
+       and appends a chronological summary table to `SCOREBOARD_HISTORY.md`.
+    """
+    import autocharter as ac
+
+    # 1. Non-benchmark playtest discovery vs benchmark discovery
+    playtest_dir = tmp_path / "Songs to Chart"
+    playtest_dir.mkdir()
+    (playtest_dir / "01 - Permanent.mp3").write_bytes(b"fake_mp3_1")
+    album_sub = playtest_dir / "The Oh Hellos" / "Dear Wormwood"
+    album_sub.mkdir(parents=True)
+    (album_sub / "11 - Dear Wormwood.mp3").write_bytes(b"fake_mp3_2")
+
+    fake_demucs = tmp_path / "stems_demucs_6s"
+    unrelated_stem = fake_demucs / "99 - Unrelated Cached Stem"
+    unrelated_stem.mkdir(parents=True)
+    (unrelated_stem / "drums.wav").write_bytes(b"fake_wav")
+
+    pt_songs = ac.discover_songs(
+        test_songs_dir=str(playtest_dir),
+        demucs_6s_dir=str(fake_demucs),
+        only_in_test_dir=True,
+        benchmark_mode=False,
+    )
+    assert [s["id"] for s in pt_songs] == ["01 - Permanent", "11 - Dear Wormwood"]
+    for s in pt_songs:
+        assert "bench_idx" not in s
+        assert "bench_prefix" not in s
+        assert s.get("album_dir")
+
+    bench_songs = ac.discover_songs(
+        test_songs_dir=str(playtest_dir),
+        demucs_6s_dir=str(fake_demucs),
+        only_in_test_dir=True,
+        benchmark_mode=True,
+    )
+    assert [s["bench_prefix"] for s in bench_songs] == ["B01- ", "B02- "]
+
+    # 2. Isolated playtest scorecards vs official SCOREBOARD.md + history archiving
+    fake_bench_root = tmp_path / "benchmarks"
+    fake_sc_dir = fake_bench_root / "scorecards"
+    fake_pt_sc_dir = fake_bench_root / "playtest_scorecards"
+    fake_hist_dir = fake_bench_root / "history"
+    fake_hist_md = fake_bench_root / "SCOREBOARD_HISTORY.md"
+    fake_pt_md = fake_bench_root / "PLAYTEST_SONGS.md"
+    fake_out_root = tmp_path / "Output"
+    fake_sc_dir.mkdir(parents=True)
+    fake_out_root.mkdir(parents=True)
+
+    monkeypatch.setattr(ac, "BENCHMARKS_DIR", str(fake_bench_root))
+    monkeypatch.setattr(ac, "SCORECARDS_DIR", str(fake_sc_dir))
+    monkeypatch.setattr(ac, "PLAYTEST_SCORECARDS_DIR", str(fake_pt_sc_dir))
+    monkeypatch.setattr(ac, "PLAYTEST_SONGS_MD", str(fake_pt_md))
+    monkeypatch.setattr(ac, "HISTORY_DIR", str(fake_hist_dir))
+    monkeypatch.setattr(ac, "SCOREBOARD_HISTORY_MD", str(fake_hist_md))
+    monkeypatch.setattr(ac, "OUTPUT_ROOT", str(fake_out_root))
+
+    official_sb = fake_bench_root / "SCOREBOARD.md"
+    official_sb.write_text(
+        "# Official Scoreboard\n\n| Song | Status |\n| :--- | :---: |\n| **B01- 01 - Agape** | **PASS** |\n",
+        encoding="utf-8",
+    )
+    (fake_sc_dir / "B01- 01 - Agape.txt").write_text("Global BPM: 112.0\nAudit passed.\n", encoding="utf-8")
+
+    pt_out_dir = fake_out_root / "01 - Permanent"
+    pt_out_dir.mkdir()
+    ac.record_audit_benchmark(
+        song_id="01 - Permanent",
+        genre_key="indie_rock",
+        global_bpm=124.0,
+        timestamp_str="2026-10-27 21:00",
+        final_tag="v5.3.2",
+        out_dir=str(pt_out_dir),
+        stage3_stdout="Loaded beat anchors | Global BPM: 124.00 | Genre Preset: indie_rock | AI Mode: False",
+        audit_stdout="PART GUITAR | Expert | 200 | 250 |\ntransition_familiarity: 0.9900\nAudit passed.",
+        gem_counts={"Expert": 250, "Hard": 200, "Medium": 150, "Easy": 100},
+        stage4_stdout="Source=Tier 1 (.lrc)",
+        bench_prefix="",
+        playtest_mode=True,
+    )
+
+    assert (fake_pt_sc_dir / "01 - Permanent.txt").is_file()
+    assert fake_pt_md.is_file()
+    assert "**01 - Permanent**" in fake_pt_md.read_text(encoding="utf-8")
+    # Official SCOREBOARD.md and official scorecards/ must remain completely untouched
+    assert "01 - Permanent" not in official_sb.read_text(encoding="utf-8")
+    assert not (fake_sc_dir / "01 - Permanent.txt").exists()
+
+    # 3. Archive benchmark snapshot & append to SCOREBOARD_HISTORY.md
+    snap_dir = ac.archive_benchmark_snapshot(tag="v5.3.2_unit_test", append_to_history_md=True)
+    assert snap_dir is not None and os.path.isdir(snap_dir)
+    assert os.path.isfile(os.path.join(snap_dir, "SCOREBOARD.md"))
+    assert os.path.isfile(os.path.join(snap_dir, "scorecards", "B01- 01 - Agape.txt"))
+    assert fake_hist_md.is_file()
+    assert "v5.3.2_unit_test" in fake_hist_md.read_text(encoding="utf-8")
+
+    # 4. CLI flags parse cleanly
+    monkeypatch.setattr(
+        "sys.argv",
+        ["autocharter.py", "--chart-queue", "--audit", "--tag", "v5.3.2"],
+    )
+    parsed_args = ac.parse_args()
+    assert parsed_args.chart_queue is True
+    assert parsed_args.audit is True
+    assert parsed_args.tag == "v5.3.2"
+
+    # 5. Regression guard: `_align_line_words_to_acoustic_window` with L_isl < 4 frames and K >= 2 words
+    from vocals_and_harmonies import LyricFormatter, _align_line_words_to_acoustic_window
+
+    tiny_onset = np.ones(10, dtype=np.float32) * 0.5
+    tiny_rms = np.ones(10, dtype=np.float32) * 0.1
+    short_words = _align_line_words_to_acoustic_window(
+        line_text="water bridges",
+        win_start_sec=0.01,
+        win_end_sec=0.03,  # < 4 frames (~2 frames at 11.6ms/frame) with K > 1 syllables
+        onset_env=tiny_onset,
+        frame_sec=512.0 / 44100.0,
+        phrase_id=1,
+        formatter=LyricFormatter(),
+        rms_env=tiny_rms,
+    )
+    assert len(short_words) >= 2
+    assert short_words[1].start_sec > short_words[0].start_sec
+
+
+
+
 
 
 

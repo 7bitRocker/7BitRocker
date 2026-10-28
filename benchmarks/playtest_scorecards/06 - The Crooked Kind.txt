@@ -1,0 +1,102 @@
+[PreAnalysis] gtr(rms=0.0739, crest=4.69, duty=0.27, pluck=0.62) | bass(rms=0.0640, crest=4.09) | piano(rms=0.0232) | other(rms=0.0293) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.32, bass_gtr_gap=-11%)
+Loading beat grid from 'C:\AutoCharter\06 - The Crooked Kind_beat_grid.npz'...
+Loaded 392 beat anchors | Global BPM: 82.53 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
+Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0232 = 31.3% of guitar_rms=0.0739, active_bars=57%, env_corr=0.24, onset_coin=56%)
+Building Track 0 dynamic conductor score for '06 - The Crooked Kind' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (06 - The Crooked Kind | indie_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=4.19, active_bars=92%, calibrated_delta=0.151 -> 527 onsets (2.02 active NPS)
+  [MacroCrescendo] PART GUITAR: Build=Bars 49-66 (2:21.4-3:13.7) | Plateau=Bars 67-73 (3:13.7-3:34.1) | Climax=Bars 74-94 (3:34.1-4:35.2) -> +153 subdivided strums, 74 power chords
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 875 gems (752 onsets: 629 single, 123 chords, 54 collapsed) | Sustains: 190 (231 gems) | HOPOs (101): 144 | Force Strums (102): 0
+  - Hard   (84-88) : 611 gems (488 onsets, 123 chords, 162 sustains, 46 HOPOs)
+  - Medium (72-76) : 484 gems (376 onsets, 108 chords, 107 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 181 gems (181 onsets, 0 chords, 71 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=3.07, active_bars=82%, calibrated_delta=0.025 -> 619 onsets (2.67 active NPS)
+  [BassPulse] PART BASS: +5 pocket re-plucks, +116 plateau/climax pulses, 22 harmonic overtone (+7/+12) steps
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 683 gems (683 onsets: 683 single, 0 chords) | Sustains: 194 (194 gems) | HOPOs (101): 121 | Force Strums (102): 0
+  - Hard   (84-88) : 397 gems (397 onsets, 154 sustains, 17 HOPOs)
+  - Medium (72-76) : 318 gems (318 onsets, 104 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 157 gems (157 onsets, 65 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\06 - The Crooked Kind_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 910 gems (Kick(96)=271 [-0 fatigue], Snare(97)=276 [-12 ghost], HiHat_Y(98)=193, Ride_B(99)=105, Crash_G(100)=23, Pro Toms=42 [Tom_Y(110)=12, Tom_B(111)=17, Tom_G(112)=13])
+  - Hard   (84-88) : 509 gems (386 onsets, 35 kicks)
+  - Medium (72-76) : 393 gems (301 onsets, 8 kicks)
+  - Easy   (60-62) : 222 gems (222 onsets, 4 kicks, 0 chords)
+  - Markers        : Overdrive (116): 6
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\06 - The Crooked Kind\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\06 - The Crooked Kind_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\06 - The Crooked Kind\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\06 - The Crooked Kind\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 19 fills (95 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=268 notes (31 phrases, 7 OD, HARM1=268, HARM2=33, Source=Tier 1 (.lrc: 06 - The Crooked Kind.lrc))
+   - EVENTS Track (tk=7)      : 333 text events (8 practice sections)
+   - BEAT Track (tk=8)        : 391 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\06 - The Crooked Kind\album.png'
+4. Generated 'C:\AutoCharter\Output\06 - The Crooked Kind\song.ini' (song_length = 282059 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\06 - The Crooked Kind ===
+  - album.png       :    507,925 bytes (496.02 KB)
+  - bass.ogg        :  4,384,898 bytes (4.18 MB)
+  - drums.ogg       :  5,074,170 bytes (4.84 MB)
+  - guitar.ogg      :  6,185,225 bytes (5.90 MB)
+  - notes.mid       :     59,936 bytes (58.53 KB)
+  - song.ini        :        535 bytes (0.52 KB)
+  - song.ogg        :  4,935,900 bytes (4.71 MB)
+  - vocals.ogg      :  4,938,987 bytes (4.71 MB)
+
+Auditing C:\AutoCharter\Output\06 - The Crooked Kind\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=80.91 BPM, max=90.26 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.66s (tick 1800) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 187680, last BEAT=tick 187200 (391 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    752 |    875 |    123 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    488 |    611 |    123 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    376 |    484 |    108 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    181 |    181 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    683 |    683 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    397 |    397 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    318 |    318 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    157 |    157 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    638 |    910 |    231 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    386 |    509 |    123 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    301 |    393 |     92 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    222 |    222 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    268 |           31 |       7 |          10 |            4 |      0 | PASS  
+   HARM1         |    268 |           31 |       7 |          10 |            4 |      0 | PASS  
+   HARM2         |     33 |           31 |       0 |           0 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  93.74% (0.937)        | 2.00x (6.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  92.23% (0.922)        | 2.00x (6.0 / 3.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  97.49% (0.975)        | 2.00x (6.0 / 3.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  92.99% (0.930)        | 2.00x (6.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9299

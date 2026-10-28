@@ -1,0 +1,91 @@
+[PreAnalysis] gtr(rms=0.1319, crest=4.32, duty=0.38, pluck=0.29) | bass(rms=0.0125, crest=3.27) | piano(rms=0.0093) | other(rms=0.0195) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.11, bass_gtr_gap=-80%)
+Loading beat grid from 'C:\AutoCharter\09 - Just What to Say (feat. Chrissy Costanza)_beat_grid.npz'...
+Loaded 605 beat anchors | Global BPM: 168.01 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
+Auto-skipped percussive guitar-slap bleed in drums.wav: PART DRUMS (drums_rms=0.0019 = 1.4% of guitar_rms=0.1319, hat_ratio=0.008, env_corr=0.00, onset_coin=67%)
+Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0093 = 7.1% of guitar_rms=0.1319, active_bars=20%, env_corr=0.00, onset_coin=18%)
+Building Track 0 dynamic conductor score for '09 - Just What to Say (feat. Chrissy Costanza)' (Tracks: PART GUITAR, PART BASS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (09 - Just What to Say (feat. Chrissy Costanza) | indie_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=3.36, active_bars=92%, calibrated_delta=0.085 -> 397 onsets (2.02 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 479 gems (428 onsets: 377 single, 51 chords, 4 collapsed) | Sustains: 85 (94 gems) | HOPOs (101): 23 | Force Strums (102): 0
+  - Hard   (84-88) : 402 gems (360 onsets, 42 chords, 69 sustains, 9 HOPOs)
+  - Medium (72-76) : 323 gems (288 onsets, 35 chords, 55 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 202 gems (202 onsets, 0 chords, 24 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.36, active_bars=13%, calibrated_delta=0.075 -> 56 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +60 pocket re-plucks, +0 plateau/climax pulses, 6 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 254 secondary guitar notes across 78 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 370 gems (370 onsets: 370 single, 0 chords) | Sustains: 60 (60 gems) | HOPOs (101): 6 | Force Strums (102): 0
+  - Hard   (84-88) : 311 gems (311 onsets, 54 sustains, 5 HOPOs)
+  - Medium (72-76) : 249 gems (249 onsets, 40 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 179 gems (179 onsets, 28 sustains)
+  - Markers        : Overdrive (116): 7
+
+Wrote 3-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\09 - Just What to Say (feat. Chrissy Costanza)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 8-track Format-1 SMF to 'C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=380 notes (43 phrases, 6 OD, HARM1=380, HARM2=102, Source=Tier 1 (.lrc: 09 - Just What to Say (feat. Chrissy Costanza).lrc))
+   - EVENTS Track (tk=6)      : 471 text events (8 practice sections)
+   - BEAT Track (tk=7)        : 604 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\album.png'
+4. Generated 'C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\song.ini' (song_length = 213935 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza) ===
+  - album.png       :    262,101 bytes (255.96 KB)
+  - bass.ogg        :  3,312,046 bytes (3.16 MB)
+  - drums.ogg       :  3,657,393 bytes (3.49 MB)
+  - guitar.ogg      :  3,996,760 bytes (3.81 MB)
+  - notes.mid       :     48,889 bytes (47.74 KB)
+  - song.ini        :        572 bytes (0.56 KB)
+  - song.ogg        :  3,566,305 bytes (3.40 MB)
+  - vocals.ogg      :  4,004,890 bytes (3.82 MB)
+
+Auditing C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=150.23 BPM, max=185.52 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.78s (tick 4080) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 289920, last BEAT=tick 289440 (604 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    428 |    479 |     51 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    360 |    402 |     42 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    288 |    323 |     35 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    202 |    202 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    370 |    370 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    311 |    311 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    249 |    249 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    179 |    179 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    380 |           43 |       6 |           8 |           55 |      0 | PASS  
+   HARM1         |    380 |           43 |       6 |           8 |           55 |      0 | PASS  
+   HARM2         |    102 |           43 |       0 |           4 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  98.36% (0.984)        | 3.50x (7.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  94.85% (0.949)        | 3.00x (6.0 / 2.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.61% (0.966)        | 3.50x (7.0 / 2.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9661

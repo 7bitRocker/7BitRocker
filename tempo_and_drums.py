@@ -234,7 +234,17 @@ def extract_beat_grid(
     )
     global_bpm = float(np.atleast_1d(tempo_est)[0])
     core_beats = np.asarray(beat_times, dtype=np.float64)
-    track_duration = float(len(y_track)) / float(sr)
+    track_duration = max(float(len(y_track)) / float(sr), float(len(y)) / float(sr))
+    if stem_dir and os.path.isdir(stem_dir):
+        try:
+            import soundfile as sf
+
+            for _s_fn in ("drums.wav", "guitar.wav", "vocals.wav", "other.wav", "bass.wav", "piano.wav"):
+                _sp = os.path.join(stem_dir, _s_fn)
+                if os.path.isfile(_sp):
+                    track_duration = max(track_duration, float(sf.info(_sp).duration))
+        except Exception:
+            pass
 
     # 1. Fix half-time tempo via snare backbeat phase verification (subdivide beat intervals with midpoints)
     if len(core_beats) >= 2 and verify_half_time_via_snare(y, sr, core_beats, global_bpm):
@@ -389,8 +399,9 @@ def extract_beat_grid(
             if len(tail_slice) >= 2
             else default_period
         )
-        if full_beat_times[-1] < track_duration:
-            rem_sec = track_duration - float(full_beat_times[-1])
+        target_end_sec = track_duration + 1.0
+        if full_beat_times[-1] < target_end_sec:
+            rem_sec = target_end_sec - float(full_beat_times[-1])
             n_tail = max(1, int(np.ceil(rem_sec / tail_period)))
             tail_beats = float(full_beat_times[-1]) + np.arange(1, n_tail + 1, dtype=np.float64) * tail_period
             full_beat_times = np.concatenate([full_beat_times, tail_beats])
@@ -401,6 +412,14 @@ def extract_beat_grid(
         if np.any((diffs < min_period_allowed) | (diffs > max_period_allowed)):
             clamped_diffs = np.clip(diffs, min_period_allowed, max_period_allowed)
             full_beat_times = np.concatenate([[0.0], np.cumsum(clamped_diffs)])
+
+    # Re-verify tail coverage after period clamping so `full_beat_times[-1] >= full_stem_duration_sec + 1.0s`
+    target_end_sec = track_duration + 1.0
+    if len(full_beat_times) >= 1 and float(full_beat_times[-1]) < target_end_sec:
+        rem_sec = target_end_sec - float(full_beat_times[-1])
+        n_tail = max(1, int(np.ceil(rem_sec / default_period)))
+        tail_beats = float(full_beat_times[-1]) + np.arange(1, n_tail + 1, dtype=np.float64) * default_period
+        full_beat_times = np.concatenate([full_beat_times, tail_beats])
 
     # Quantize beat timestamps to exact integer microseconds so SMF 24-bit integer tempo events integrate with 0 drift
     full_beat_times = np.round(full_beat_times * 1e6) / 1e6

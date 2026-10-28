@@ -1,0 +1,73 @@
+[PreAnalysis] gtr(rms=0.0971, crest=3.65, duty=0.32, pluck=1.56) | bass(rms=0.1152, crest=3.02) | piano(rms=0.0001) | other(rms=0.0001) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.10, bass_gtr_gap=-8%)
+Loading beat grid from 'C:\AutoCharter\05 - Bend And Not Break_beat_grid.npz'...
+Loaded 717 beat anchors | Global BPM: 140.07 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00011)
+Building Track 0 dynamic conductor score for '05 - Bend And Not Break' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (05 - Bend And Not Break | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=3.57, active_bars=97%, calibrated_delta=0.200 -> 600 onsets (2.02 active NPS)
+  [MacroCrescendo] PART GUITAR: Build=Bars 0-16 (0:00.0-0:29.4) | Plateau=Bars 17-17 (0:29.4-0:31.1) | Climax=Bars 18-27 (0:31.1-0:48.3) -> +47 subdivided strums, 41 power chords
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 852 gems (717 onsets: 582 single, 135 chords, 8 collapsed) | Sustains: 391 (475 gems) | HOPOs (101): 66 | Force Strums (102): 0
+  - Hard   (84-88) : 726 gems (602 onsets, 124 chords, 358 sustains, 35 HOPOs)
+  - Medium (72-76) : 582 gems (482 onsets, 100 chords, 126 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 305 gems (305 onsets, 0 chords, 189 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.70, active_bars=85%, calibrated_delta=0.120 -> 272 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +569 pocket re-plucks, +79 plateau/climax pulses, 109 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 103 secondary guitar notes across 21 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 1022 gems (1022 onsets: 1022 single, 0 chords) | Sustains: 142 (142 gems) | HOPOs (101): 24 | Force Strums (102): 0
+  - Hard   (84-88) : 779 gems (779 onsets, 132 sustains, 8 HOPOs)
+  - Medium (72-76) : 623 gems (623 onsets, 37 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 336 gems (336 onsets, 77 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\05 - Bend And Not Break_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1292 gems (Kick=354 [-0 fatigue], Snare=452, Hi-Hat=416, Crash=15, Pro Toms=55 [Y=18, B=19, G=18])
+  - Hard   (84-88) : 1120 gems (772 onsets, 220 kicks)
+  - Medium (72-76) : 939 gems (652 onsets, 125 kicks)
+  - Easy   (60-62) : 480 gems (480 onsets, 81 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\05 - Bend And Not Break [20261025_1026_7BR_v4.9]\notes.mid'.
+
+Auditing C:\AutoCharter\Output\05 - Bend And Not Break [20261025_1026_7BR_v4.9]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=128.91 BPM, max=153.11 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.68s (tick 2760) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 343680, last BEAT=tick 343200 (716 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    717 |    852 |    135 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    602 |    726 |    124 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    482 |    582 |    100 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    305 |    305 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |   1022 |   1022 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    779 |    779 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    623 |    623 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    336 |    336 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    820 |   1292 |    349 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    772 |   1120 |    348 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    652 |    939 |    287 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    480 |    480 |      0 |          0 |           0 |            0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  95.95% (0.959)        | 3.50x (7.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  88.64% (0.886)        | 1.50x (6.0 / 4.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  98.41% (0.984)        | 2.33x (7.0 / 3.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  92.29% (0.923)        | 3.50x (7.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9229

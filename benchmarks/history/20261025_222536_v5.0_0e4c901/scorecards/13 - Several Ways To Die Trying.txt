@@ -1,0 +1,72 @@
+[PreAnalysis] gtr(rms=0.1073, crest=3.72, duty=0.27, pluck=2.17) | bass(rms=0.1290, crest=4.30) | piano(rms=0.0030) | other(rms=0.0003) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.31, bass_gtr_gap=-30%)
+Loading beat grid from 'C:\AutoCharter\13 - Several Ways To Die Trying_beat_grid.npz'...
+Loaded 1000 beat anchors | Global BPM: 163.10 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0030 = 2.8% of guitar_rms=0.1073, active_bars=100%)
+Building Track 0 dynamic conductor score for '13 - Several Ways To Die Trying' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (13 - Several Ways To Die Trying | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.94, active_bars=93%, calibrated_delta=0.050 -> 786 onsets (2.30 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 1028 gems (866 onsets: 704 single, 162 chords, 11 collapsed) | Sustains: 156 (194 gems) | HOPOs (101): 76 | Force Strums (102): 0
+  - Hard   (84-88) : 871 gems (727 onsets, 144 chords, 134 sustains, 28 HOPOs)
+  - Medium (72-76) : 699 gems (582 onsets, 117 chords, 96 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 414 gems (414 onsets, 0 chords, 35 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.60, active_bars=65%, calibrated_delta=0.088 -> 248 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +689 pocket re-plucks, +0 plateau/climax pulses, 103 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 293 secondary guitar notes across 78 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 1230 gems (1230 onsets: 1230 single, 0 chords) | Sustains: 61 (61 gems) | HOPOs (101): 17 | Force Strums (102): 0
+  - Hard   (84-88) : 1004 gems (1004 onsets, 55 sustains, 12 HOPOs)
+  - Medium (72-76) : 803 gems (803 onsets, 31 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 448 gems (448 onsets, 7 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\13 - Several Ways To Die Trying_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 977 gems (Kick=405 [-0 fatigue], Snare=412, Hi-Hat=118, Crash=9, Pro Toms=33 [Y=11, B=11, G=11])
+  - Hard   (84-88) : 817 gems (543 onsets, 290 kicks)
+  - Medium (72-76) : 611 gems (500 onsets, 104 kicks)
+  - Easy   (60-62) : 393 gems (393 onsets, 39 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261025_1053_7BR_v4.9]\notes.mid'.
+
+Auditing C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261025_1053_7BR_v4.9]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=156.19 BPM, max=178.54 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.77s (tick 3600) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 479520, last BEAT=tick 479040 (999 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    866 |   1028 |    162 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    727 |    871 |    144 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    582 |    699 |    117 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    414 |    414 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |   1230 |   1230 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |   1004 |   1004 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    803 |    803 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    448 |    448 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    639 |    977 |    285 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    543 |    817 |    274 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    500 |    611 |    111 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    393 |    393 |      0 |          0 |           0 |            0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  97.80% (0.978)        | 2.33x (7.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  88.61% (0.886)        | 1.50x (6.0 / 4.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  99.53% (0.995)        | 2.33x (7.0 / 3.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.21% (0.932)        | 2.33x (7.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9321

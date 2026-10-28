@@ -1,4 +1,6 @@
-=== FILE: autocharter.py (1824 lines, 71247 bytes) ===
+========================================================================================
+FILE: autocharter.py
+========================================================================================
 import os
 import sys
 import subprocess
@@ -15,11 +17,16 @@ from package_song import find_ffmpeg_executable, extract_audio_metadata
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 TEST_SONGS_DIR = os.path.join(ROOT_DIR, "Test Songs")
 BENCHMARK_SONGS_DIR = os.path.join(ROOT_DIR, "Benchmark Songs")
+DEFAULT_CHART_QUEUE_DIR = r"C:\Users\aebur\Music\Songs to Chart"
 DEMUCS_OUT_ROOT = os.path.join(ROOT_DIR, "stems_demucs")
 DEMUCS_6S_DIR = os.path.join(DEMUCS_OUT_ROOT, "htdemucs_6s")
 OUTPUT_ROOT = os.path.join(ROOT_DIR, "Output")
 BENCHMARKS_DIR = os.path.join(ROOT_DIR, "benchmarks")
 SCORECARDS_DIR = os.path.join(BENCHMARKS_DIR, "scorecards")
+HISTORY_DIR = os.path.join(BENCHMARKS_DIR, "history")
+SCOREBOARD_HISTORY_MD = os.path.join(BENCHMARKS_DIR, "SCOREBOARD_HISTORY.md")
+PLAYTEST_SCORECARDS_DIR = os.path.join(BENCHMARKS_DIR, "playtest_scorecards")
+PLAYTEST_SONGS_MD = os.path.join(BENCHMARKS_DIR, "PLAYTEST_SONGS.md")
 PYTHON_EXE = sys.executable
 DEMUCS_EXE = os.path.join(os.path.dirname(PYTHON_EXE), "Scripts", "demucs.exe")
 
@@ -93,21 +100,22 @@ def discover_songs(
     test_songs_dir: str = TEST_SONGS_DIR,
     demucs_6s_dir: str = DEMUCS_6S_DIR,
     only_in_test_dir: bool = False,
+    benchmark_mode: bool | None = None,
 ) -> list[dict]:
     """
     Discover all songs in `test_songs_dir` (including Multi-Stem folders and nested Artist/Album subfolders)
     and `stems_demucs/htdemucs_6s`. When `only_in_test_dir=True` (or when scanning `Benchmark Songs`),
     only songs physically present in `test_songs_dir` are returned while reusing matching `demucs_6s_dir` stems.
+    `B01-`..`B10-` prefixes are attached only when `benchmark_mode` is active (or scanning `Benchmark Songs`).
     """
     songs_by_id = {}
-    strict_dir = bool(
-        only_in_test_dir
-        or (
-            test_songs_dir
-            and os.path.normcase(os.path.abspath(test_songs_dir))
-            == os.path.normcase(os.path.abspath(BENCHMARK_SONGS_DIR))
-        )
+    is_bench_dir = bool(
+        test_songs_dir
+        and os.path.normcase(os.path.abspath(test_songs_dir))
+        == os.path.normcase(os.path.abspath(BENCHMARK_SONGS_DIR))
     )
+    use_bench_prefix = is_bench_dir if benchmark_mode is None else bool(benchmark_mode)
+    strict_dir = bool(only_in_test_dir or is_bench_dir or use_bench_prefix)
 
     if not strict_dir and os.path.exists(demucs_6s_dir):
         for entry in sorted(os.listdir(demucs_6s_dir)):
@@ -200,16 +208,18 @@ def discover_songs(
                 base = os.path.splitext(fname)[0]
                 if base in songs_by_id:
                     songs_by_id[base]["audio_path"] = full_p
+                    songs_by_id[base].setdefault("album_dir", test_songs_dir)
                 else:
                     songs_by_id[base] = {
                         "id": base,
                         "stem_dir": os.path.join(demucs_6s_dir, base),
                         "audio_path": full_p,
+                        "album_dir": test_songs_dir,
                         "track_num": _parse_leading_track_num(base),
                     }
 
     sorted_songs = [songs_by_id[k] for k in sorted(songs_by_id.keys())]
-    if strict_dir:
+    if use_bench_prefix:
         for idx_b, s_item in enumerate(sorted_songs, start=1):
             s_item["bench_idx"] = idx_b
             s_item["bench_prefix"] = f"B{idx_b:02d}- "
@@ -648,6 +658,142 @@ def fuse_hybrid_demucs_stems(ft_dir: str, s6_dir: str, out_dir: str):
     sf.write(os.path.join(out_dir, "other.wav"), out_o, sr)
 
 
+def _ensure_padded_mix_wav(
+    stem_dir: str,
+    mix_wav: str,
+    pad_sec: float,
+    reseparate: bool = False,
+    grid_npz: str = "",
+) -> tuple[str, bool]:
+    """
+    Guarantee `<stem_dir>/mix_padded.wav` exists with the exact frame count and sample rate
+    of `<stem_dir>/drums.wav` whenever `pad_sec > 0.05`, even when `mix_wav` is an `.mp3`,
+    missing, or slightly shorter than the Demucs stems (`len(y_mix) == len(y_stem)`).
+    """
+    import librosa
+    import numpy as np
+    import soundfile as sf
+
+    if pad_sec <= 0.05 or not stem_dir or not os.path.isdir(stem_dir):
+        return mix_wav, False
+
+    canon_stems = ("drums.wav", "bass.wav", "guitar.wav", "piano.wav", "vocals.wav", "other.wav")
+    ref_stem = ""
+    for s_name in canon_stems:
+        sp = os.path.join(stem_dir, s_name)
+        if os.path.isfile(sp):
+            ref_stem = sp
+            break
+    if not ref_stem:
+        return mix_wav, False
+
+    try:
+        ref_info = sf.info(ref_stem)
+        target_frames = int(ref_info.frames)
+        sr_target = int(ref_info.samplerate)
+        n_ch_target = max(1, min(2, int(ref_info.channels)))
+        stem_dur_sec = float(ref_info.duration)
+    except Exception:
+        return mix_wav, False
+
+    if target_frames <= 0:
+        return mix_wav, False
+
+    mix_padded_path = os.path.join(stem_dir, "mix_padded.wav")
+    need_write = True
+    if not reseparate and os.path.isfile(mix_padded_path):
+        try:
+            mp_info = sf.info(mix_padded_path)
+            if int(mp_info.frames) == target_frames and int(mp_info.samplerate) == sr_target:
+                need_write = False
+        except Exception:
+            need_write = True
+
+    if need_write:
+        y_m = None
+        if mix_wav and os.path.isfile(mix_wav) and os.path.abspath(mix_wav) != os.path.abspath(mix_padded_path):
+            try:
+                y_raw, sr_m = sf.read(mix_wav, always_2d=True, dtype="float32")
+                if int(sr_m) != sr_target:
+                    ch_list = [
+                        librosa.resample(y_raw[:, c], orig_sr=int(sr_m), target_sr=sr_target)
+                        for c in range(y_raw.shape[1])
+                    ]
+                    min_c = min(len(ch_a) for ch_a in ch_list)
+                    y_m = np.stack([ch_a[:min_c] for ch_a in ch_list], axis=1).astype(np.float32)
+                else:
+                    y_m = y_raw
+            except Exception:
+                try:
+                    y_lb, _ = librosa.load(mix_wav, sr=sr_target, mono=False)
+                    if y_lb.ndim == 1:
+                        y_m = y_lb[:, None].astype(np.float32)
+                    else:
+                        y_m = y_lb.T.astype(np.float32)
+                except Exception:
+                    y_m = None
+
+        if y_m is not None and len(y_m) > 0:
+            if y_m.shape[1] == 1 and n_ch_target == 2:
+                y_m = np.repeat(y_m, 2, axis=1)
+            elif y_m.shape[1] > n_ch_target:
+                y_m = y_m[:, :n_ch_target]
+
+            pad_samples = int(round(pad_sec * sr_target))
+            # Prepend lead-in silence if `mix_wav` was not yet padded (e.g. `.mp3` source)
+            if pad_samples > 0 and len(y_m) <= target_frames - max(16, int(round(0.5 * pad_samples))):
+                lead_zeros = np.zeros((pad_samples, y_m.shape[1]), dtype=np.float32)
+                y_m = np.concatenate([lead_zeros, y_m], axis=0)
+
+            if len(y_m) < target_frames:
+                tail_zeros = np.zeros((target_frames - len(y_m), y_m.shape[1]), dtype=np.float32)
+                y_m = np.concatenate([y_m, tail_zeros], axis=0)
+            elif len(y_m) > target_frames:
+                y_m = y_m[:target_frames]
+        else:
+            # Synthesize exact-length padded mix directly from the padded stems in `stem_dir`
+            y_m = np.zeros((target_frames, n_ch_target), dtype=np.float32)
+            for s_name in canon_stems:
+                sp = os.path.join(stem_dir, s_name)
+                if os.path.isfile(sp):
+                    try:
+                        y_s, sr_s = sf.read(sp, always_2d=True, dtype="float32")
+                        if int(sr_s) != sr_target:
+                            continue
+                        if y_s.shape[1] == 1 and n_ch_target == 2:
+                            y_s = np.repeat(y_s, 2, axis=1)
+                        elif y_s.shape[1] > n_ch_target:
+                            y_s = y_s[:, :n_ch_target]
+                        n_copy = min(target_frames, len(y_s))
+                        y_m[:n_copy] += y_s[:n_copy]
+                    except Exception:
+                        continue
+            pk = float(np.max(np.abs(y_m))) if len(y_m) > 0 else 0.0
+            if pk > 0.98:
+                y_m *= float(0.95 / pk)
+
+        out_arr = y_m[:, 0] if n_ch_target == 1 else y_m
+        sf.write(mix_padded_path, out_arr, sr_target, subtype="PCM_16")
+
+    # Invalidate any cached beat grid whose last beat fails to cover `stem_dur_sec + 1.0s`
+    base_id = os.path.basename(os.path.normpath(stem_dir))
+    cand_grids = [
+        grid_npz,
+        KNOWN_METADATA.get(base_id, {}).get("grid_npz", ""),
+        os.path.join(ROOT_DIR, f"{base_id}_beat_grid.npz"),
+    ]
+    for gp in cand_grids:
+        if gp and os.path.isfile(gp):
+            try:
+                bt_arr = np.load(gp)["beat_times"]
+                if len(bt_arr) == 0 or float(bt_arr[-1]) < stem_dur_sec + 0.95:
+                    os.remove(gp)
+            except Exception:
+                pass
+
+    return mix_padded_path, need_write
+
+
 def ensure_universal_lead_in_pad(
     stem_dir: str,
     mix_wav: str,
@@ -671,7 +817,12 @@ def ensure_universal_lead_in_pad(
     if os.path.isfile(pad_marker) and not reseparate:
         try:
             with open(pad_marker, "r", encoding="utf-8") as f:
-                return float(f.read().strip())
+                pad_existing = float(f.read().strip())
+            if pad_existing > 0.05:
+                _ensure_padded_mix_wav(
+                    stem_dir, mix_wav, pad_existing, reseparate=False, grid_npz=grid_npz
+                )
+            return pad_existing
         except Exception:
             pass
 
@@ -776,6 +927,10 @@ def ensure_universal_lead_in_pad(
                 except Exception:
                     pass
 
+        _ensure_padded_mix_wav(
+            stem_dir, mix_wav, pad_sec, reseparate=True, grid_npz=grid_npz
+        )
+
         print(
             f"  [LeadInPad] Prepended {pad_sec:.2f}s of leading silence so audio starts at {target_start_sec:.2f}s (>= 2.60s RB3/YARG/CH universal rule)",
             flush=True,
@@ -807,6 +962,7 @@ def ensure_stems_and_mix(
     if not os.path.exists(mix_wav) and song_entry.get("audio_path"):
         ffmpeg_exe = find_ffmpeg_executable()
         if ffmpeg_exe:
+            os.makedirs(os.path.dirname(os.path.abspath(mix_wav)), exist_ok=True)
             print(f"Converting '{song_entry['audio_path']}' -> '{mix_wav}' (44.1kHz 16-bit WAV)...", flush=True)
             subprocess.run(
                 [ffmpeg_exe, "-y", "-loglevel", "error", "-i", song_entry["audio_path"], "-ar", "44100", "-ac", "2", "-sample_fmt", "s16", mix_wav],
@@ -836,9 +992,12 @@ def ensure_stems_and_mix(
             or (has_lead_src and not os.path.exists(os.path.join(stem_dir, "vocals_lead.wav")))
         ):
             ingest_multistem_folder(raw_stems_dir, stem_dir, mix_wav)
-        ensure_universal_lead_in_pad(
+        pad_sec = ensure_universal_lead_in_pad(
             stem_dir, mix_wav, target_start_sec=2.70, reseparate=reseparate, grid_npz=grid_npz
         )
+        mix_padded_cand = os.path.join(stem_dir, "mix_padded.wav")
+        if pad_sec > 0.05 and os.path.isfile(mix_padded_cand):
+            mix_wav = mix_padded_cand
         return stem_dir, mix_wav
 
     mode_changed = (prev_mode is not None) and (prev_mode != stem_mode) and ("--stem-mode" in sys.argv)
@@ -874,10 +1033,60 @@ def ensure_stems_and_mix(
         with open(mode_file, "w", encoding="utf-8") as f:
             f.write(stem_mode)
 
-    ensure_universal_lead_in_pad(
+    pad_sec = ensure_universal_lead_in_pad(
         stem_dir, mix_wav, target_start_sec=2.70, reseparate=reseparate, grid_npz=grid_npz
     )
+    mix_padded_cand = os.path.join(stem_dir, "mix_padded.wav")
+    if pad_sec > 0.05 and os.path.isfile(mix_padded_cand):
+        mix_wav = mix_padded_cand
     return stem_dir, mix_wav
+
+
+def batch_preseparate_stems(
+    songs: list[dict],
+    stem_mode: str = "6s",
+    reseparate: bool = False,
+) -> None:
+    """
+    When running a multi-song batch in 6-stem Demucs mode, separate all pending audio tracks
+    in a single `demucs -n htdemucs_6s` invocation so PyTorch and model weights load only once.
+    """
+    if stem_mode != "6s" or len(songs) < 2 or not os.path.isfile(DEMUCS_EXE):
+        return
+
+    pending_entries = []
+    pending_srcs = []
+    for s in songs:
+        if s.get("raw_stems_dir") and os.path.isdir(s["raw_stems_dir"]):
+            continue
+        s_dir = s["stem_dir"]
+        if not reseparate and os.path.isfile(os.path.join(s_dir, "drums.wav")):
+            continue
+        src_audio = s.get("audio_path")
+        if src_audio and os.path.isfile(src_audio):
+            pending_entries.append(s)
+            pending_srcs.append(src_audio)
+
+    if len(pending_srcs) < 2:
+        return
+
+    n_jobs = max(4, min(12, (os.cpu_count() or 8) - 2))
+    print(
+        f"\n=== Batch Pre-Separating {len(pending_srcs)} Tracks via Demucs (htdemucs_6s, -j {n_jobs}) ===",
+        flush=True,
+    )
+    subprocess.run(
+        [DEMUCS_EXE, "-n", "htdemucs_6s", "-j", str(n_jobs), "-o", DEMUCS_OUT_ROOT, *pending_srcs],
+        check=True,
+    )
+    for s in pending_entries:
+        s_dir = s["stem_dir"]
+        if os.path.isdir(s_dir):
+            try:
+                with open(os.path.join(s_dir, ".stem_mode"), "w", encoding="utf-8") as f:
+                    f.write("6s")
+            except Exception:
+                pass
 
 
 def _find_latest_packaged_output_for_song(song_id: str, base_out_folder: str) -> str | None:
@@ -930,6 +1139,7 @@ def run_pipeline_for_song(
     vocals_only: bool = False,
     use_whisper: bool = False,
     lyrics_path: str = "",
+    playtest_mode: bool = False,
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
     song_id = song_entry["id"]
@@ -996,6 +1206,9 @@ def run_pipeline_for_song(
     if vocals_only or ("--vocals-only" in sys.argv):
         prev_pkg_dir = _find_latest_packaged_output_for_song(song_id, base_out_folder)
 
+    if playtest_mode and ("--keep-versions" not in sys.argv):
+        keep_versions = False
+
     if keep_versions:
         out_folder = f"{out_folder} [{timestamp_safe}_{final_tag}]"
 
@@ -1004,6 +1217,171 @@ def run_pipeline_for_song(
     midi_out = os.path.join(out_dir, "notes.mid")
 
     force_stage2 = bool(reseparate or mode_switched or refresh_grid or ("--refresh-grid" in sys.argv))
+
+    # Fast reuse of an already-compiled Output/<song> package when stems, lyrics, and DSP modules are unchanged
+    allow_fast_reuse = not (
+        force_stage2
+        or refresh_drums
+        or ("--refresh-drums" in sys.argv)
+        or vocals_only
+        or ("--vocals-only" in sys.argv)
+        or ("--no-cache" in sys.argv)
+    )
+    if allow_fast_reuse:
+        cand_pkg_dir = _find_latest_packaged_output_for_song(song_id, base_out_folder)
+        if (
+            cand_pkg_dir
+            and os.path.isfile(os.path.join(cand_pkg_dir, "notes.mid"))
+            and os.path.isfile(os.path.join(cand_pkg_dir, "audit_report.txt"))
+            and os.path.isfile(os.path.join(cand_pkg_dir, "song.ogg"))
+        ):
+            import json
+            import re
+            import shutil
+            import soundfile as sf
+            from package_song import write_song_ini
+
+            cand_mid = os.path.join(cand_pkg_dir, "notes.mid")
+            mid_mtime = os.path.getmtime(cand_mid)
+            compiler_modules = (
+                "tempo_and_drums.py",
+                "guitar_and_bass.py",
+                "keys_and_synths.py",
+                "difficulty_reducer.py",
+                "vocals_and_harmonies.py",
+                "package_song.py",
+                "auditor.py",
+            )
+            dep_paths = [os.path.join(ROOT_DIR, m_fn) for m_fn in compiler_modules]
+            for s_fn in ("drums.wav", "vocals.wav", "piano.wav", "other.wav"):
+                dep_paths.append(os.path.join(stem_dir, s_fn))
+            if os.path.isfile(grid_npz):
+                dep_paths.append(grid_npz)
+            try:
+                from vocals_and_harmonies import discover_lyrics_file_or_tags
+
+                ex_lyr, _ = discover_lyrics_file_or_tags(
+                    stem_dir=stem_dir,
+                    song_title=str(song_title),
+                    song_id=song_id,
+                    audio_path=song_entry.get("audio_path"),
+                    album_dir=song_entry.get("album_dir"),
+                )
+                if ex_lyr and os.path.isfile(ex_lyr):
+                    dep_paths.append(ex_lyr)
+            except Exception:
+                pass
+
+            latest_dep = max((os.path.getmtime(dp) for dp in dep_paths if os.path.isfile(dp)), default=0.0)
+            if mid_mtime >= latest_dep:
+                print(
+                    f"\n--- Fast Reuse: '{song_id}' unchanged since '{os.path.basename(cand_pkg_dir)}' ---",
+                    flush=True,
+                )
+                if os.path.abspath(cand_pkg_dir) != os.path.abspath(out_dir):
+                    shutil.copy2(cand_mid, midi_out)
+                    for fn_asset in os.listdir(cand_pkg_dir):
+                        if fn_asset.lower().endswith((".ogg", ".png")):
+                            src_a = os.path.join(cand_pkg_dir, fn_asset)
+                            dst_a = os.path.join(out_dir, fn_asset)
+                            try:
+                                if os.path.exists(dst_a):
+                                    os.remove(dst_a)
+                                os.link(src_a, dst_a)
+                            except Exception:
+                                shutil.copy2(src_a, dst_a)
+
+                global_bpm = 120.0
+                if os.path.isfile(grid_npz):
+                    try:
+                        import numpy as np
+
+                        global_bpm = float(np.load(grid_npz)["global_bpm"])
+                    except Exception:
+                        pass
+
+                rep_txt = open(os.path.join(cand_pkg_dir, "audit_report.txt"), "r", encoding="utf-8", errors="replace").read()
+                stage3_part = rep_txt.split("1. Loading beat grid")[0].strip()
+                stage4_part = ""
+                if "1. Loading beat grid" in rep_txt:
+                    rem_p = "1. Loading beat grid" + rep_txt.split("1. Loading beat grid", 1)[1]
+                    stage4_part = rem_p.split("Auditing ")[0].strip()
+
+                gem_counts = {}
+                in_gb = False
+                for raw_l in stage3_part.splitlines():
+                    ln = raw_l.strip()
+                    if ln.startswith("PART GUITAR"):
+                        in_gb = True
+                        continue
+                    elif ln.startswith(("PART ", "Transcribing ", "Loaded cached", "Wrote ")):
+                        in_gb = False
+                    if in_gb:
+                        for dk in ("Expert", "Hard", "Medium", "Easy"):
+                            if dk in ln:
+                                m_g = re.search(rf"{dk}.*?(\d+)\s+gems", ln)
+                                if m_g:
+                                    gem_counts[dk] = int(m_g.group(1))
+
+                import pytakt as pt
+
+                sc_cached = pt.readsmf(midi_out)
+                active_trks = {
+                    str(getattr(ev, "value", "")).strip()
+                    for ev in sc_cached.stream()
+                    if getattr(ev, "mtype", None) == pt.M_TRACKNAME
+                }
+                song_len_ms = int(round(float(sf.info(os.path.join(stem_dir, "drums.wav")).duration) * 1000.0))
+                prev_ini = os.path.join(cand_pkg_dir, "song.ini")
+                if os.path.isfile(prev_ini):
+                    m_sl = re.search(r"song_length\s*=\s*(\d+)", open(prev_ini, "r", encoding="utf-8", errors="replace").read())
+                    if m_sl:
+                        song_len_ms = max(song_len_ms, int(m_sl.group(1)))
+
+                write_song_ini(
+                    out_dir=out_dir,
+                    song_length_ms=song_len_ms,
+                    name=str(song_title),
+                    artist=str(song_artist),
+                    album=str(song_album),
+                    genre=str(song_genre),
+                    year=str(song_year),
+                    active_tracks=active_trks,
+                    timestamp=timestamp_str,
+                    tag=final_tag,
+                    bpm=global_bpm,
+                    gem_counts=gem_counts,
+                    album_track=song_track_num,
+                    playlist="7-Bit Rocker Benchmark" if bench_idx else "",
+                    playlist_track=str(int(bench_idx)) if bench_idx else None,
+                )
+
+                if is_audit:
+                    utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+                    res = subprocess.run(
+                        [PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        env=utf8_env,
+                    )
+                    print(res.stdout)
+                    record_audit_benchmark(
+                        song_id=song_id,
+                        genre_key=genre_key,
+                        global_bpm=global_bpm,
+                        timestamp_str=timestamp_str,
+                        final_tag=final_tag,
+                        out_dir=out_dir,
+                        stage3_stdout=stage3_part,
+                        audit_stdout=res.stdout,
+                        gem_counts=gem_counts,
+                        stage4_stdout=stage4_part,
+                        bench_prefix=bench_prefix,
+                        playtest_mode=playtest_mode,
+                    )
+                return
     if force_stage2 or not os.path.exists(grid_npz):
         print(f"\n--- Stage 2: Extracting Beat Grid for '{song_id}' ---", flush=True)
         subprocess.run(
@@ -1090,7 +1468,16 @@ def run_pipeline_for_song(
             f"\n--- Stage 3: Compiling Chart for '{song_id}' (Genre={genre_key}, Instruments={inst_arg}, Intensity={intensity}, AIMode={ai_mode}) ---",
             flush=True,
         )
-        res3 = subprocess.run(cmd_stage3, capture_output=True, text=True, check=True)
+        utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        res3 = subprocess.run(
+            cmd_stage3,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=utf8_env,
+            check=True,
+        )
         stage3_stdout_str = res3.stdout
         print(stage3_stdout_str)
 
@@ -1180,12 +1567,28 @@ def run_pipeline_for_song(
     if use_whisper or ("--whisper" in sys.argv):
         cmd_stage4.append("--whisper")
 
-    res4 = subprocess.run(cmd_stage4, capture_output=True, text=True, check=True)
+    utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    res4 = subprocess.run(
+        cmd_stage4,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=utf8_env,
+        check=True,
+    )
     print(res4.stdout)
 
     if is_audit:
         print(f"\n--- Auditing '{song_id}' ---", flush=True)
-        res = subprocess.run([PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out], capture_output=True, text=True)
+        res = subprocess.run(
+            [PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=utf8_env,
+        )
         print(res.stdout)
 
         record_audit_benchmark(
@@ -1200,6 +1603,7 @@ def run_pipeline_for_song(
             gem_counts=gem_counts,
             stage4_stdout=res4.stdout,
             bench_prefix=bench_prefix,
+            playtest_mode=playtest_mode,
         )
 
 
@@ -1320,11 +1724,16 @@ def _parse_scorecard_text(text: str, fallback_song_id: str = "") -> dict:
     return info
 
 
-def regenerate_scoreboard_md():
-    """Regenerate `benchmarks/SCOREBOARD.md` from all per-song scorecards in `benchmarks/scorecards/`."""
-    os.makedirs(SCORECARDS_DIR, exist_ok=True)
+def _build_scoreboard_markdown_from_dir(
+    scorecards_dir: str,
+    title_line: str,
+    intro_line: str,
+    out_md_path: str,
+) -> None:
+    """Build a summary + full-scorecard Markdown document from all `.txt` scorecards in `scorecards_dir`."""
+    os.makedirs(scorecards_dir, exist_ok=True)
     scorecard_files = sorted(
-        f for f in os.listdir(SCORECARDS_DIR) if f.lower().endswith(".txt")
+        f for f in os.listdir(scorecards_dir) if f.lower().endswith(".txt")
     )
     if not scorecard_files:
         return
@@ -1333,7 +1742,7 @@ def regenerate_scoreboard_md():
     sections = []
     for fname in scorecard_files:
         song_id = os.path.splitext(fname)[0]
-        full_p = os.path.join(SCORECARDS_DIR, fname)
+        full_p = os.path.join(scorecards_dir, fname)
         with open(full_p, "r", encoding="utf-8") as f:
             content = f.read().strip()
         parsed = _parse_scorecard_text(content, fallback_song_id=song_id)
@@ -1341,9 +1750,9 @@ def regenerate_scoreboard_md():
         sections.append((song_id, content))
 
     md_lines = [
-        "# 7-Bit Rocker (`v5.2`) -- Official Playability, Vocals & CARV Benchmark Scoreboard",
+        title_line,
         "",
-        "This file is automatically generated by `autocharter.py --audit` from the per-song scorecards in [`benchmarks/scorecards/`](scorecards/) and [`benchmarks/benchmark_history.csv`](benchmark_history.csv).",
+        intro_line,
         "",
         "## 1. Latest Audited Song Summary",
         "",
@@ -1398,9 +1807,124 @@ def regenerate_scoreboard_md():
             ]
         )
 
-    scoreboard_path = os.path.join(BENCHMARKS_DIR, "SCOREBOARD.md")
-    with open(scoreboard_path, "w", encoding="utf-8") as f:
+    with open(out_md_path, "w", encoding="utf-8") as f:
         f.write("\n".join(md_lines))
+
+
+def regenerate_scoreboard_md():
+    """Regenerate `benchmarks/SCOREBOARD.md` from all per-song scorecards in `benchmarks/scorecards/`."""
+    _build_scoreboard_markdown_from_dir(
+        scorecards_dir=SCORECARDS_DIR,
+        title_line="# 7-Bit Rocker (`v5.3`) -- Official Playability, Vocals & CARV Benchmark Scoreboard",
+        intro_line="This file is automatically generated by `autocharter.py --benchmark --audit` from the per-song scorecards in [`benchmarks/scorecards/`](scorecards/) and [`benchmarks/benchmark_history.csv`](benchmark_history.csv).",
+        out_md_path=os.path.join(BENCHMARKS_DIR, "SCOREBOARD.md"),
+    )
+
+
+def regenerate_playtest_md():
+    """Regenerate `benchmarks/PLAYTEST_SONGS.md` from all non-benchmark playtest scorecards in `benchmarks/playtest_scorecards/`."""
+    _build_scoreboard_markdown_from_dir(
+        scorecards_dir=PLAYTEST_SCORECARDS_DIR,
+        title_line="# AutoCharter -- Playtest Queue Scoreboard (`PLAYTEST_SONGS.md`)",
+        intro_line="This file is automatically generated by `autocharter.py --input-dir / --chart-queue --audit` from [`benchmarks/playtest_scorecards/`](playtest_scorecards/), leaving the 10-song official [`SCOREBOARD.md`](SCOREBOARD.md) untouched.",
+        out_md_path=PLAYTEST_SONGS_MD,
+    )
+
+
+def archive_benchmark_snapshot(
+    tag: str = "",
+    append_to_history_md: bool = True,
+    milestone_note: str = "",
+) -> str | None:
+    """
+    Archive a copy of `benchmarks/SCOREBOARD.md` and `benchmarks/scorecards/*.txt` into
+    `benchmarks/history/<YYYYMMDD_HHMMSS>_<tag>/`, and optionally append the summary table
+    to `benchmarks/SCOREBOARD_HISTORY.md`.
+    """
+    import datetime
+    import re
+    import shutil
+
+    scoreboard_path = os.path.join(BENCHMARKS_DIR, "SCOREBOARD.md")
+    sc_files = (
+        sorted(f for f in os.listdir(SCORECARDS_DIR) if f.lower().endswith(".txt"))
+        if os.path.isdir(SCORECARDS_DIR)
+        else []
+    )
+    if not os.path.isfile(scoreboard_path) and not sc_files:
+        return None
+
+    now = datetime.datetime.now()
+    ts_slug = now.strftime("%Y%m%d_%H%M%S")
+    ts_disp = now.strftime("%Y-%m-%d %H:%M:%S")
+    clean_tag = re.sub(r"[^a-zA-Z0-9._-]+", "_", (tag or "benchmark").strip()).strip("_") or "benchmark"
+    folder_name = f"{ts_slug}_{clean_tag}"
+    dest_dir = os.path.join(HISTORY_DIR, folder_name)
+    sc_dest = os.path.join(dest_dir, "scorecards")
+    os.makedirs(sc_dest, exist_ok=True)
+
+    sb_text = ""
+    if os.path.isfile(scoreboard_path):
+        sb_text = open(scoreboard_path, "r", encoding="utf-8").read()
+        with open(os.path.join(dest_dir, "SCOREBOARD.md"), "w", encoding="utf-8") as f:
+            f.write(sb_text)
+
+    for fn in sc_files:
+        shutil.copy2(os.path.join(SCORECARDS_DIR, fn), os.path.join(sc_dest, fn))
+
+    if append_to_history_md and sb_text:
+        tbl_lines = [ln for ln in sb_text.splitlines() if ln.strip().startswith("|")]
+        tbl_md = "\n".join(tbl_lines) if tbl_lines else "*(No summary table)*"
+        if os.path.isfile(SCOREBOARD_HISTORY_MD):
+            existing_hist = open(SCOREBOARD_HISTORY_MD, "r", encoding="utf-8").read()
+            next_num = sum(1 for ln in existing_hist.splitlines() if ln.startswith("## ")) + 1
+        else:
+            existing_hist = (
+                "# AutoCharter -- Chronological Benchmark Scoreboard History\n\n"
+                "This file preserves every historical benchmark scoreboard table recovered from Git history "
+                "plus every subsequent `--benchmark --audit` run. Full per-song Stage 3/4/5 CARV scorecards "
+                "for each run are archived under [`benchmarks/history/`](history/).\n\n"
+            )
+            next_num = 1
+
+        note_str = milestone_note or f"Automated `--benchmark --audit` run (`--tag {clean_tag}`)"
+        entry_lines = [
+            f"## {next_num}. `{ts_disp}` -- `{clean_tag}`",
+            "",
+            f"- **Milestone:** {note_str}",
+            f"- **Archived Snapshot:** [`benchmarks/history/{folder_name}/SCOREBOARD.md`](history/{folder_name}/SCOREBOARD.md) (`{len(sc_files)}` scorecards)",
+            "",
+            tbl_md,
+            "",
+            "---",
+            "",
+        ]
+        with open(SCOREBOARD_HISTORY_MD, "w", encoding="utf-8") as f:
+            f.write(existing_hist.rstrip() + "\n\n" + "\n".join(entry_lines))
+
+    return dest_dir
+
+
+def prune_stale_benchmark_scorecards(active_songs: list[dict], pre_tag: str = "pre_run_backup") -> None:
+    """
+    Before a full `--benchmark` run, archive any existing `SCOREBOARD.md` + `scorecards/*.txt`
+    into `benchmarks/history/` before removing scorecards that do not match the current `B01-..B10-` lineup.
+    """
+    if not os.path.isdir(SCORECARDS_DIR):
+        return
+    expected = set()
+    for s in active_songs:
+        bp = s.get("bench_prefix", "")
+        expected.add(f"{bp}{s['id']}.txt")
+    existing = [f for f in os.listdir(SCORECARDS_DIR) if f.lower().endswith(".txt")]
+    stale = [f for f in existing if f not in expected]
+    if stale:
+        archive_benchmark_snapshot(tag=pre_tag, append_to_history_md=False)
+        for sf_name in stale:
+            try:
+                os.remove(os.path.join(SCORECARDS_DIR, sf_name))
+            except Exception:
+                pass
 
 
 def record_audit_benchmark(
@@ -1415,9 +1939,11 @@ def record_audit_benchmark(
     gem_counts: dict,
     stage4_stdout: str = "",
     bench_prefix: str = "",
+    playtest_mode: bool = False,
 ):
-    """Save combined Stage 3 + Stage 4 scorecard, update `benchmarks/benchmark_history.csv`, and regenerate `SCOREBOARD.md`."""
-    os.makedirs(SCORECARDS_DIR, exist_ok=True)
+    """Save combined Stage 3 + Stage 4 scorecard, update CSV history, and regenerate `SCOREBOARD.md` (or `PLAYTEST_SONGS.md` in playtest mode)."""
+    target_sc_dir = PLAYTEST_SCORECARDS_DIR if playtest_mode else SCORECARDS_DIR
+    os.makedirs(target_sc_dir, exist_ok=True)
     parts = [stage3_stdout.strip()]
     if stage4_stdout and stage4_stdout.strip():
         parts.append(stage4_stdout.strip())
@@ -1426,15 +1952,15 @@ def record_audit_benchmark(
 
     display_song_id = (
         f"{bench_prefix}{song_id}"
-        if (bench_prefix and not str(song_id).startswith(bench_prefix))
+        if (bench_prefix and not playtest_mode and not str(song_id).startswith(bench_prefix))
         else song_id
     )
 
-    # Save to Output/<out_folder>/audit_report.txt and benchmarks/scorecards/<display_song_id>.txt
+    # Save to Output/<out_folder>/audit_report.txt and target scorecards directory
     with open(os.path.join(out_dir, "audit_report.txt"), "w", encoding="utf-8") as f:
         f.write(combined_report)
 
-    scorecard_path = os.path.join(SCORECARDS_DIR, f"{display_song_id}.txt")
+    scorecard_path = os.path.join(target_sc_dir, f"{display_song_id}.txt")
     with open(scorecard_path, "w", encoding="utf-8") as f:
         f.write(combined_report)
 
@@ -1443,6 +1969,28 @@ def record_audit_benchmark(
     gtr_h = gem_counts.get("Hard", parsed["gtr_hard"])
     gtr_m = gem_counts.get("Medium", parsed["gtr_med"])
     gtr_b = gem_counts.get("Easy", parsed["gtr_easy"])
+
+    if playtest_mode:
+        pt_csv_path = os.path.join(BENCHMARKS_DIR, "playtest_history.csv")
+        csv_header = (
+            "timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,"
+            "bass_exp,drums_exp,keys_exp,vox_notes,harm1_notes,harm2_notes,lyric_tier,"
+            "transition_familiarity,density_spike_ratio,status\n"
+        )
+        if not os.path.exists(pt_csv_path):
+            with open(pt_csv_path, "w", encoding="utf-8") as bf:
+                bf.write(csv_header)
+        safe_tier = str(parsed.get("lyric_tier", "Instrumental (Gated)")).replace(",", ";")
+        with open(pt_csv_path, "a", encoding="utf-8") as bf:
+            bf.write(
+                f"{timestamp_str},{final_tag},{song_id},{genre_key},{parsed['ai_mode']},{global_bpm:.1f},"
+                f"{gtr_e},{gtr_h},{gtr_m},{gtr_b},"
+                f"{parsed['bass_exp']},{parsed['drums_exp']},{parsed['keys_exp']},"
+                f"{parsed['vox_notes']},{parsed['harm1_notes']},{parsed['harm2_notes']},{safe_tier},"
+                f"{parsed['transition_familiarity']:.4f},{parsed['density_spike_ratio']:.2f},{parsed['status']}\n"
+            )
+        regenerate_playtest_md()
+        return
 
     # Maintain legacy Output/benchmark_history.csv for backward compatibility
     legacy_hist_path = os.path.join(OUTPUT_ROOT, "benchmark_history.csv")
@@ -1729,6 +2277,26 @@ def parse_args():
         help="Discover and chart songs exclusively from 'C:\\AutoCharter\\Benchmark Songs'",
     )
     parser.add_argument(
+        "--input-dir",
+        default="",
+        help="Discover and chart non-benchmark playtest songs from a custom directory (writes Output/<Song Name> and PLAYTEST_SONGS.md)",
+    )
+    parser.add_argument(
+        "--chart-queue",
+        action="store_true",
+        help=f"Convenience flag for --input-dir '{DEFAULT_CHART_QUEUE_DIR}' (non-benchmark playtest mode)",
+    )
+    parser.add_argument(
+        "--keep-versions",
+        action="store_true",
+        help="Append [timestamp_tag] to Output folder names even in --input-dir / --chart-queue playtest mode",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Force full Stage 3 + Stage 4/5 recompilation even when an up-to-date Output/<song> package exists",
+    )
+    parser.add_argument(
         "--vocals-only",
         action="store_true",
         help="Reuse existing instrumental tracks from the latest Output folder and only re-run Stage 4/5 vocals + packaging",
@@ -1754,11 +2322,44 @@ def main():
     force_keys = resolved["force_keys"]
     no_vocals = resolved["no_vocals"]
 
-    source_dir = BENCHMARK_SONGS_DIR if args.benchmark else TEST_SONGS_DIR
-    strict_dir = bool(args.benchmark)
+    custom_input_dir = args.input_dir.strip() if args.input_dir else ""
+    if args.chart_queue and not custom_input_dir:
+        custom_input_dir = DEFAULT_CHART_QUEUE_DIR
 
-    if args.batch_all or (args.benchmark and not (args.album or args.song)):
-        songs = discover_songs(test_songs_dir=source_dir, only_in_test_dir=strict_dir)
+    is_playtest = bool(custom_input_dir) and (not args.benchmark)
+    if args.benchmark:
+        source_dir = BENCHMARK_SONGS_DIR
+        strict_dir = True
+        bench_mode = True
+    elif is_playtest:
+        source_dir = custom_input_dir
+        strict_dir = True
+        bench_mode = False
+    else:
+        source_dir = TEST_SONGS_DIR
+        strict_dir = False
+        bench_mode = False
+
+    run_all_in_source = bool(
+        args.batch_all
+        or (args.benchmark and not (args.album or args.song))
+        or (is_playtest and not (args.album or args.song))
+    )
+
+    if run_all_in_source:
+        songs = discover_songs(
+            test_songs_dir=source_dir,
+            only_in_test_dir=strict_dir,
+            benchmark_mode=bench_mode,
+        )
+        if not songs:
+            print(f"No songs discovered in '{source_dir}'.", flush=True)
+            return
+        if args.benchmark:
+            prune_stale_benchmark_scorecards(
+                songs, pre_tag=f"pre_{args.tag or 'benchmark'}"
+            )
+        batch_preseparate_stems(songs, stem_mode=args.stem_mode, reseparate=args.reseparate)
         for s in songs:
             stem_dir, _ = ensure_stems_and_mix(s, stem_mode=args.stem_mode, reseparate=args.reseparate)
             stem_info = inspect_stem_activity(stem_dir)
@@ -1780,12 +2381,28 @@ def main():
                 vocals_only=args.vocals_only,
                 use_whisper=args.whisper,
                 lyrics_path=args.lyrics,
+                playtest_mode=is_playtest,
             )
+        if args.benchmark and args.audit:
+            regenerate_scoreboard_md()
+            arch_p = archive_benchmark_snapshot(
+                tag=args.tag or "benchmark",
+                append_to_history_md=True,
+            )
+            if arch_p:
+                print(
+                    f"\n[BenchmarkArchive] Archived SCOREBOARD.md & scorecards -> '{arch_p}' and appended to SCOREBOARD_HISTORY.md",
+                    flush=True,
+                )
         return
 
     query_str = args.album or args.song
     if query_str:
-        songs = discover_songs(test_songs_dir=source_dir, only_in_test_dir=strict_dir)
+        songs = discover_songs(
+            test_songs_dir=source_dir,
+            only_in_test_dir=strict_dir,
+            benchmark_mode=bench_mode,
+        )
         matched_list = match_songs_query(songs, query_str, album_mode=bool(args.album))
         if not matched_list:
             raise ValueError(f"Song/Album '{query_str}' not found. Available: {[s['id'] for s in songs]}")
@@ -1794,6 +2411,7 @@ def main():
                 f"=== Queued {len(matched_list)} tracks for '{query_str}': {[s['id'] for s in matched_list]} ===",
                 flush=True,
             )
+        batch_preseparate_stems(matched_list, stem_mode=args.stem_mode, reseparate=args.reseparate)
         for s in matched_list:
             stem_dir, _ = ensure_stems_and_mix(s, stem_mode=args.stem_mode, reseparate=args.reseparate)
             stem_info = inspect_stem_activity(stem_dir)
@@ -1815,7 +2433,19 @@ def main():
                 vocals_only=args.vocals_only,
                 use_whisper=args.whisper,
                 lyrics_path=args.lyrics,
+                playtest_mode=is_playtest,
             )
+        if args.benchmark and args.audit:
+            regenerate_scoreboard_md()
+            arch_p = archive_benchmark_snapshot(
+                tag=args.tag or "benchmark_partial",
+                append_to_history_md=True,
+            )
+            if arch_p:
+                print(
+                    f"\n[BenchmarkArchive] Archived SCOREBOARD.md & scorecards -> '{arch_p}' and appended to SCOREBOARD_HISTORY.md",
+                    flush=True,
+                )
         return
 
     interactive_menu()
@@ -1824,7 +2454,10 @@ def main():
 if __name__ == "__main__":
     main()
 
-=== FILE: tempo_and_drums.py (1804 lines, 73725 bytes) ===
+
+========================================================================================
+FILE: tempo_and_drums.py
+========================================================================================
 import os
 import sys
 import argparse
@@ -2061,7 +2694,17 @@ def extract_beat_grid(
     )
     global_bpm = float(np.atleast_1d(tempo_est)[0])
     core_beats = np.asarray(beat_times, dtype=np.float64)
-    track_duration = float(len(y_track)) / float(sr)
+    track_duration = max(float(len(y_track)) / float(sr), float(len(y)) / float(sr))
+    if stem_dir and os.path.isdir(stem_dir):
+        try:
+            import soundfile as sf
+
+            for _s_fn in ("drums.wav", "guitar.wav", "vocals.wav", "other.wav", "bass.wav", "piano.wav"):
+                _sp = os.path.join(stem_dir, _s_fn)
+                if os.path.isfile(_sp):
+                    track_duration = max(track_duration, float(sf.info(_sp).duration))
+        except Exception:
+            pass
 
     # 1. Fix half-time tempo via snare backbeat phase verification (subdivide beat intervals with midpoints)
     if len(core_beats) >= 2 and verify_half_time_via_snare(y, sr, core_beats, global_bpm):
@@ -2216,8 +2859,9 @@ def extract_beat_grid(
             if len(tail_slice) >= 2
             else default_period
         )
-        if full_beat_times[-1] < track_duration:
-            rem_sec = track_duration - float(full_beat_times[-1])
+        target_end_sec = track_duration + 1.0
+        if full_beat_times[-1] < target_end_sec:
+            rem_sec = target_end_sec - float(full_beat_times[-1])
             n_tail = max(1, int(np.ceil(rem_sec / tail_period)))
             tail_beats = float(full_beat_times[-1]) + np.arange(1, n_tail + 1, dtype=np.float64) * tail_period
             full_beat_times = np.concatenate([full_beat_times, tail_beats])
@@ -2228,6 +2872,14 @@ def extract_beat_grid(
         if np.any((diffs < min_period_allowed) | (diffs > max_period_allowed)):
             clamped_diffs = np.clip(diffs, min_period_allowed, max_period_allowed)
             full_beat_times = np.concatenate([[0.0], np.cumsum(clamped_diffs)])
+
+    # Re-verify tail coverage after period clamping so `full_beat_times[-1] >= full_stem_duration_sec + 1.0s`
+    target_end_sec = track_duration + 1.0
+    if len(full_beat_times) >= 1 and float(full_beat_times[-1]) < target_end_sec:
+        rem_sec = target_end_sec - float(full_beat_times[-1])
+        n_tail = max(1, int(np.ceil(rem_sec / default_period)))
+        tail_beats = float(full_beat_times[-1]) + np.arange(1, n_tail + 1, dtype=np.float64) * default_period
+        full_beat_times = np.concatenate([full_beat_times, tail_beats])
 
     # Quantize beat timestamps to exact integer microseconds so SMF 24-bit integer tempo events integrate with 0 drift
     full_beat_times = np.round(full_beat_times * 1e6) / 1e6
@@ -3630,7 +4282,10 @@ def main():
 if __name__ == "__main__":
     main()
 
-=== FILE: guitar_and_bass.py (5225 lines, 231188 bytes) ===
+
+========================================================================================
+FILE: guitar_and_bass.py
+========================================================================================
 import os
 import sys
 import argparse
@@ -8857,7 +9512,10 @@ def main():
 if __name__ == "__main__":
     main()
 
-=== FILE: keys_and_synths.py (915 lines, 36269 bytes) ===
+
+========================================================================================
+FILE: keys_and_synths.py
+========================================================================================
 import os
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
@@ -8866,6 +9524,7 @@ import librosa
 import numpy as np
 import pytakt as pt
 from pytakt import EventList, NoteEvent, Pitch
+from scipy.ndimage import maximum_filter1d
 from scipy.signal import butter, find_peaks, sosfiltfilt
 
 from difficulty_reducer import reduce_keys_difficulties
@@ -8950,6 +9609,7 @@ def extract_playable_keys_cqt(
     time_to_tick_fn: Callable[[float], int],
     tick_to_bpm_fn: Callable[[int], float],
     y_guitar: Optional[np.ndarray] = None,
+    y_other: Optional[np.ndarray] = None,
     mix_rms: Optional[np.ndarray] = None,
     mix_floor: float = 0.0,
     delta: float = 0.16,
@@ -8957,19 +9617,25 @@ def extract_playable_keys_cqt(
 ) -> List[KeyEvent]:
     """
     Fast, zero-TensorFlow polyphonic keyboard extractor built on librosa CQT:
-      1. Computes 6-octave CQT from C2 (MIDI 36) to B7 (MIDI 107).
-      2. Applies Cross-Stem Guitar Bleed Subtraction (`C_keys - 0.65 * C_gtr`) when `y_guitar` is provided.
-      3. Detects polyphonic chord voicings via `scipy.signal.find_peaks` + Overtone Suppression (+12, +19, +24).
-      4. Applies the Clustered Skyline-Shell 1-Hand Filter (locking onto top melodic note `p_max` and keeping
-         notes within 12 semitones below `p_max`, while suppressing left-hand bass hijacking unless the right
-         hand rests for >= 2 beats).
+      1. Computes 6-octave CQT from C2 (MIDI 36) to B7 (MIDI 107), plus phase-free CQT magnitude
+         arbitrage of upper-register (`>= 260 Hz` Middle C4+, bins 24:) `y_other` when `piano.wav` drops out.
+      2. Applies Dominance-Aware Cross-Stem Guitar Subtraction (`0.50 * C_gtr` where `C_gtr > 1.25 * C_keys`,
+         else `0.22 * C_gtr` where keyboard/synth harmonic energy is co-active).
+      3. Uses a 4-second sliding local onset ceiling so a loud solo piano intro never deafens verse/chorus chords.
+      4. Detects polyphonic chord voicings via `scipy.signal.find_peaks` + Overtone Suppression (+12, +19, +24)
+         and Clustered Skyline-Shell 1-Hand Filtering.
       5. Measures per-note acoustic sustain duration until CQT energy decays below 25% of attack peak.
     """
-    if y_keys is None or y_keys.size == 0 or float(np.sqrt(np.mean(y_keys**2))) < 1e-4:
+    has_piano_sig = (y_keys is not None) and (y_keys.size > 0) and (float(np.sqrt(np.mean(y_keys**2))) >= 1e-4)
+    has_other_sig = (y_other is not None) and (y_other.size > 0) and (float(np.sqrt(np.mean(y_other**2))) >= 1e-4)
+    if not has_piano_sig and not has_other_sig:
         return []
 
+    if not has_piano_sig and y_other is not None:
+        y_keys = np.zeros_like(y_other, dtype=np.float32)
+
     hop_length = HOP_LENGTH
-    C_keys = np.abs(
+    C_piano = np.abs(
         librosa.cqt(
             y=y_keys,
             sr=sr,
@@ -8979,6 +9645,61 @@ def extract_playable_keys_cqt(
             bins_per_octave=12,
         )
     )
+    C_keys = C_piano.copy()
+
+    # Phase-free CQT magnitude arbitrage from upper-register (>= 260 Hz / Middle C4+, bins 24:) other.wav
+    if has_other_sig and y_other is not None:
+        if len(y_other) != len(y_keys):
+            yo_pad = np.zeros(len(y_keys), dtype=np.float32)
+            copy_no = min(len(y_keys), len(y_other))
+            yo_pad[:copy_no] = y_other[:copy_no]
+            y_other_use = yo_pad
+        else:
+            y_other_use = y_other
+        C_other = np.abs(
+            librosa.cqt(
+                y=y_other_use,
+                sr=sr,
+                hop_length=hop_length,
+                fmin=float(librosa.note_to_hz("C2")),
+                n_bins=72,
+                bins_per_octave=12,
+            )
+        )
+        # Strictly restrict other.wav arbitrage to Middle C4 (MIDI 60 = bin 24, >= 261.6 Hz) and above
+        C_other[:24, :] = 0.0
+        nf_o = min(C_piano.shape[1], C_other.shape[1])
+        if nf_o > 0:
+            win_1s = max(3, int(round(1.0 * sr / hop_length)))
+            kernel_1s = np.ones(win_1s, dtype=np.float64) / float(win_1s)
+            p_col = np.max(C_piano[12:, :nf_o], axis=0)
+            o_col = np.max(C_other[24:, :nf_o], axis=0)
+            p_env = np.convolve(p_col, kernel_1s, mode="same")
+            o_env = np.convolve(o_col, kernel_1s, mode="same")
+            p_act_floor = max(1e-3, 0.06 * float(np.max(p_env))) if p_env.size > 0 else 1e-3
+            o_act_floor = max(1e-3, 0.06 * float(np.max(o_env))) if o_env.size > 0 else 1e-3
+            act_p = p_env[p_env >= p_act_floor]
+            if act_p.size == 0:
+                act_p = p_env[p_env > 1e-4]
+            act_o = o_env[o_env >= o_act_floor]
+            if act_o.size == 0:
+                act_o = o_env[o_env > 1e-4]
+            if act_o.size > 0:
+                p_ref = float(np.percentile(act_p, 75)) if act_p.size > 0 else float(np.percentile(act_o, 75))
+                o_ref = float(np.percentile(act_o, 75))
+                gain_match = float(np.clip(p_ref / max(o_ref, 1e-4), 0.55, 1.15))
+                p_thresh = max(0.45 * p_ref, 1e-4)
+                p_ratio = np.clip(p_env / p_thresh, 0.0, 1.0)
+                alpha_raw = 0.75 - 0.60 * p_ratio  # 0.15 when piano active -> 0.75 when piano drops out
+                win_half = max(3, win_1s // 2)
+                alpha_frames = np.convolve(
+                    alpha_raw, np.ones(win_half, dtype=np.float64) / float(win_half), mode="same"
+                )
+                alpha_frames = np.clip(alpha_frames, 0.15, 0.75)
+                C_keys[:, :nf_o] = np.maximum(
+                    C_piano[:, :nf_o],
+                    (alpha_frames * gain_match)[None, :] * C_other[:, :nf_o],
+                )
 
     if y_guitar is not None and y_guitar.size > 0:
         if len(y_guitar) != len(y_keys):
@@ -9000,18 +9721,50 @@ def extract_playable_keys_cqt(
             )
         )
         nf = min(C_keys.shape[1], C_gtr.shape[1])
-        C_keys[:, :nf] = np.maximum(0.0, C_keys[:, :nf] - 0.65 * C_gtr[:, :nf])
+        # Dominance-aware guitar subtraction: 0.50x where guitar dominates (>1.25x), 0.22x where keys co-active
+        gtr_sub = np.where(C_gtr[:, :nf] > 1.25 * C_keys[:, :nf], 0.50, 0.22)
+        C_keys[:, :nf] = np.maximum(0.0, C_keys[:, :nf] - gtr_sub * C_gtr[:, :nf])
 
     if float(np.max(C_keys)) < 1e-5:
         return []
 
-    # Compute onset envelope primarily from C3-B7 (bins 12:) so wide C2 sub-bass CQT windows don't smear onsets early
+    # Compute onset envelope from C3-B7 (bins 12:) using a 4-second sliding local ceiling so a loud
+    # solo piano intro doesn't deafen verse/chorus keyboard onsets, floored so rest bars never blow up
     cqt_for_onset = C_keys[12:, :] if float(np.max(C_keys[12:, :])) > 1e-5 else C_keys
+    col_max = np.max(cqt_for_onset, axis=0)
+    col_act_floor = max(1e-3, 0.05 * float(np.max(col_max))) if col_max.size > 0 else 1e-3
+    active_cols = col_max[col_max >= col_act_floor]
+    if active_cols.size == 0:
+        active_cols = col_max[col_max > 1e-4]
+    if active_cols.size > 0:
+        ref_floor = max(
+            1e-4,
+            float(np.percentile(active_cols, 25)),
+            0.35 * float(np.percentile(active_cols, 85)),
+        )
+    else:
+        ref_floor = 1e-3
+    win_4s = max(5, int(round(4.0 * sr / hop_length)))
+    sliding_max = maximum_filter1d(col_max, size=win_4s, mode="nearest")
+    win_smooth = max(3, int(round(1.0 * sr / hop_length)))
+    sliding_smooth = np.convolve(
+        sliding_max, np.ones(win_smooth, dtype=np.float64) / float(win_smooth), mode="same"
+    )
+    local_ref = np.maximum(ref_floor, sliding_smooth)
+    cqt_norm = cqt_for_onset / local_ref[None, :]
+
     onset_env = librosa.onset.onset_strength(
-        S=librosa.amplitude_to_db(cqt_for_onset, ref=np.max),
+        S=librosa.amplitude_to_db(cqt_norm, ref=1.0, top_db=80.0),
         sr=sr,
         hop_length=hop_length,
     )
+    # Winsorize extreme 1-frame staccato flux outliers so librosa.onset.onset_detect's global max()
+    # scaling cannot crush legato verse/chorus keyboard chord changes across a 4-minute arrangement
+    if onset_env.size > 16:
+        p995_oenv = float(np.percentile(onset_env, 99.5))
+        if p995_oenv > 1e-5:
+            onset_env = np.minimum(onset_env, 2.25 * p995_oenv)
+
     onset_frames = librosa.onset.onset_detect(
         onset_envelope=onset_env,
         sr=sr,
@@ -9026,8 +9779,11 @@ def extract_playable_keys_cqt(
 
     times = librosa.frames_to_time(np.arange(C_keys.shape[1]), sr=sr, hop_length=hop_length)
     frame_energy = np.max(C_keys, axis=0)
-    active_fe = frame_energy[frame_energy > 1e-4]
-    spec_floor = float(np.percentile(active_fe, 15)) * 0.35 if active_fe.size > 0 else 1e-3
+    fe_act_floor = max(1e-3, 0.05 * float(np.max(frame_energy))) if frame_energy.size > 0 else 1e-3
+    active_fe = frame_energy[frame_energy >= fe_act_floor]
+    if active_fe.size == 0:
+        active_fe = frame_energy[frame_energy > 1e-4]
+    spec_floor = float(np.percentile(active_fe, 12)) * 0.28 if active_fe.size > 0 else 1e-3
 
     events: List[KeyEvent] = []
     prev_rh_skyline: Optional[int] = None
@@ -9697,29 +10453,27 @@ def transcribe_and_build_keys_track(
         )
         return trk, h_cnt, fs_cnt, stats, []
 
+    stem_parent = os.path.dirname(os.path.abspath(piano_wav))
+    if not other_wav or not os.path.exists(other_wav):
+        cand_other = os.path.join(stem_parent, "other.wav")
+        if os.path.isfile(cand_other):
+            other_wav = cand_other
+    if not guitar_wav or not os.path.exists(guitar_wav):
+        cand_guitar = os.path.join(stem_parent, "guitar.wav")
+        if os.path.isfile(cand_guitar):
+            guitar_wav = cand_guitar
+
     y_piano, sr = librosa.load(piano_wav, sr=SR, mono=True)
     y_keys = _bandpass_keys(y_piano, sr, 110.0, 4200.0)
 
-    # Blend synth/organ hooks from other.wav during quiet piano windows when other.wav is active
+    # Load upper-register (>= 260 Hz Middle C4+) other.wav for phase-free CQT magnitude arbitrage
+    y_other_bp: Optional[np.ndarray] = None
     if other_wav and os.path.exists(other_wav):
         try:
-            y_other, _ = librosa.load(other_wav, sr=sr, mono=True)
-            y_other_bp = _bandpass_keys(y_other, sr, 130.0, 4200.0)
-            n_min = min(len(y_keys), len(y_other_bp))
-            if n_min > 0:
-                rms_p = librosa.feature.rms(y=y_keys[:n_min], hop_length=HOP_LENGTH)[0]
-                rms_o = librosa.feature.rms(y=y_other_bp[:n_min], hop_length=HOP_LENGTH)[0]
-                p_med = float(np.median(rms_p[rms_p > 1e-4])) if np.any(rms_p > 1e-4) else 0.0
-                o_med = float(np.median(rms_o[rms_o > 1e-4])) if np.any(rms_o > 1e-4) else 0.0
-                if o_med > 1e-3:
-                    # Frame-level soft gate: blend other.wav where piano is quiet or other has prominent synth peaks
-                    frame_weights = np.where(rms_p < 0.55 * max(p_med, 1e-3), 0.55, 0.20).astype(np.float32)
-                    sample_weights = np.repeat(frame_weights, HOP_LENGTH)[:n_min]
-                    if len(sample_weights) < n_min:
-                        sample_weights = np.pad(sample_weights, (0, n_min - len(sample_weights)), mode="edge")
-                    y_keys[:n_min] = y_keys[:n_min] + sample_weights * y_other_bp[:n_min]
+            y_other_raw, _ = librosa.load(other_wav, sr=sr, mono=True)
+            y_other_bp = _bandpass_keys(y_other_raw, sr, 260.0, 4200.0)
         except Exception:
-            pass
+            y_other_bp = None
 
     y_gtr = None
     if y_guitar_cached is not None and y_guitar_cached.size > 0:
@@ -9758,6 +10512,7 @@ def transcribe_and_build_keys_track(
         time_to_tick_fn=time_to_tick_fn,
         tick_to_bpm_fn=tick_to_bpm_fn,
         y_guitar=y_gtr,
+        y_other=y_other_bp,
         mix_rms=mix_rms,
         mix_floor=mix_floor,
         delta=delta_val,
@@ -9774,7 +10529,10 @@ def transcribe_and_build_keys_track(
     )
     return trk, h_cnt, fs_cnt, stats, key_events
 
-=== FILE: difficulty_reducer.py (1082 lines, 43391 bytes) ===
+
+========================================================================================
+FILE: difficulty_reducer.py
+========================================================================================
 import numpy as np
 import pytakt as pt
 from pytakt import Pitch, NoteEvent
@@ -10858,7 +11616,10 @@ def reduce_drum_difficulties(
 
     return reduced_events, counts
 
-=== FILE: vocals_and_harmonies.py (3114 lines, 126756 bytes) ===
+
+========================================================================================
+FILE: vocals_and_harmonies.py
+========================================================================================
 """
 Stage 5: PART VOCALS, HARM1 & HARM2 Autocharting Engine for 7-Bit Rocker (v5.1)
 -------------------------------------------------------------------------------
@@ -12163,7 +12924,7 @@ def _align_line_words_with_ctc(
             next_start = float(flat_syls[m + 1][2])  # type: ignore
             s_limit = max(s_start + 0.050, next_start - 0.015)
         else:
-            s_limit = min(win_end_sec, max(s_start + 0.080, s_ctc_end + 1.50))
+            s_limit = min(eff_end_sec, max(s_start + 0.080, s_ctc_end + 4.50))
 
         s_end = max(min(s_limit, s_ctc_end), s_limit)
         if rms_env is not None and len(rms_env) > 0:
@@ -12327,17 +13088,23 @@ def parse_and_align_lyrics_file(
                         if float(rms_full[v_idx]) < 0.65 * float(rms_full[f_raw]):
                             next_t = max(next_raw_t, float(v_idx) * frame_sec)
             else:
-                next_t = t_start + 4.0
+                total_vox_sec = float(len(rms_full)) * frame_sec if len(rms_full) > 0 else (t_start + 12.0)
+                next_t = max(t_start + 4.0, min(total_vox_sec, t_start + 16.0))
 
             line_words = [w for w in (lead_txt or back_txt).split() if w.strip()]
             n_syls = sum(
                 max(1, len(formatter.clean_and_syllabify_word(w, is_phrase_start=False)))
                 for w in line_words
             )
+            is_last_lrc_line = idx_ln + 1 >= len(lrc_lines)
             if ctc_emissions is not None:
-                dyn_cap = max(9.8, 0.70 * float(max(1, n_syls)))
+                base_cap = 14.5 if is_last_lrc_line else 9.8
+                syl_mult = 1.20 if is_last_lrc_line else 0.70
+                dyn_cap = max(base_cap, syl_mult * float(max(1, n_syls)))
             else:
-                dyn_cap = max(5.2, 0.42 * float(max(1, n_syls)))
+                base_cap = 11.5 if is_last_lrc_line else 5.2
+                syl_mult = 0.85 if is_last_lrc_line else 0.42
+                dyn_cap = max(base_cap, syl_mult * float(max(1, n_syls)))
             max_line_end = min(t_start + dyn_cap, max(t_start + 0.35, next_t - 0.08))
 
             # Split long, syllable-dense LRC lines (>= 14 syllables and >= 4.5s) at deepest mid-line RMS valley
@@ -12747,9 +13514,12 @@ def _align_line_words_to_acoustic_window(
 
         pk_frames, pk_proms = _detect_sub_island_vowel_peaks(loc_on, loc_rm, wait_frames=6)
 
-        if K == 1 or L_isl < 4:
+        if K == 1:
             first_offset_f = pk_frames[0] if (pk_frames and pk_frames[0] <= 3) else 0
             w_starts = [isl_start_sec + float(first_offset_f) * frame_sec]
+        elif L_isl < 4:
+            isl_dur = max(0.06 * K, isl_end_sec - isl_start_sec)
+            w_starts = [isl_start_sec + float(cum_w[k]) * isl_dur for k in range(K)]
         else:
             # Combine detected vowel-onset peaks with a fine fallback grid so DP always has >= K states
             cand_map: Dict[int, float] = {}
@@ -13974,7 +14744,325 @@ def build_vocals_and_harmonies_tracks(
     }
     return tracks, summary
 
-=== FILE: package_song.py (1018 lines, 39365 bytes) ===
+========================================================================================
+FILE: fetch_lyrics.py
+========================================================================================
+"""
+LRCLIB Synced (.lrc) & Plain (.txt) Lyric Fetcher for AutoCharter Stage 5
+-------------------------------------------------------------------------
+Queries https://lrclib.net/api/search for synced LRC timestamps (Tier 1) or
+plain lyrics (Tier 2) and saves sidecar lyric files alongside the song audio
+in `Test Songs/` and inside `stems_demucs/htdemucs_6s/<song_id>/`.
+"""
+
+import os
+import re
+import json
+import argparse
+import time
+import urllib.parse
+import urllib.request
+from typing import Optional, Dict, Any
+
+from autocharter import (
+    ROOT_DIR,
+    TEST_SONGS_DIR,
+    BENCHMARK_SONGS_DIR,
+    DEMUCS_6S_DIR,
+    KNOWN_METADATA,
+    discover_songs,
+    match_songs_query,
+)
+from package_song import extract_audio_metadata
+from vocals_and_harmonies import discover_lyrics_file_or_tags
+
+LRCLIB_GET_URL = "https://lrclib.net/api/get"
+LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AutoCharter/5.1"
+
+INSTRUMENTAL_BENCHMARK_SKIP = (
+    "05 - fresh snow",
+    "01 - great fairy fountain",
+    "korokrocklegendofzelda",
+    "urbosasfury",
+    "goron strength",
+)
+
+
+def _strip_parenthetical_suffixes(title: str) -> str:
+    """Strip '(Single Edit)', '(Single Version)', '(From ...)', '[Cover]', etc. for fallback LRCLIB queries."""
+    if not title:
+        return ""
+    cleaned = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", title).strip()
+    cleaned = re.sub(r"^\d{1,3}\s*[-._)\s]+\s*", "", cleaned).strip()
+    return cleaned or title.strip()
+
+
+def _http_get_json(url: str, retries: int = 3) -> Any:
+    """Perform GET request with retry backoff for transient 503/429 responses."""
+    for attempt in range(retries):
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception as exc:
+            if attempt + 1 < retries:
+                time.sleep(1.0 * (attempt + 1))
+            else:
+                raise exc
+    return None
+
+
+def query_lrclib(artist: str, track: str, album: str = "") -> Optional[Dict[str, Any]]:
+    """Query LRCLIB `/api/get` and `/api/search` (with parenthetical-stripped fallback) and pick best match."""
+    track_variants = [track.strip()]
+    stripped_track = _strip_parenthetical_suffixes(track)
+    if stripped_track and stripped_track.lower() != track.strip().lower():
+        track_variants.append(stripped_track)
+
+    # 1. Try exact /api/get first across track variants
+    for t_var in track_variants:
+        get_params = {"artist_name": artist, "track_name": t_var}
+        if album and album.lower() != "unknown album":
+            get_params["album_name"] = album
+        try:
+            exact = _http_get_json(f"{LRCLIB_GET_URL}?{urllib.parse.urlencode(get_params)}", retries=2)
+            if isinstance(exact, dict) and (exact.get("syncedLyrics") or exact.get("plainLyrics")):
+                return exact
+        except Exception:
+            pass
+
+    # 2. Try /api/search across track variants
+    data = None
+    for t_var in track_variants:
+        params = {"artist_name": artist, "track_name": t_var}
+        url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode(params)}"
+        try:
+            res = _http_get_json(url, retries=3)
+            if isinstance(res, list) and res:
+                data = res
+                break
+        except Exception as exc:
+            print(f"  [LRCLIB] Search request failed for '{artist} - {t_var}': {exc}")
+
+        q_str = f"{artist} {t_var}".strip() if artist and artist.lower() != "unknown artist" else t_var
+        q_url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode({'q': q_str})}"
+        try:
+            res = _http_get_json(q_url, retries=3)
+            if isinstance(res, list) and res:
+                data = res
+                break
+        except Exception:
+            pass
+
+    if (not isinstance(data, list) or not data) and stripped_track:
+        q_url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode({'q': stripped_track})}"
+        try:
+            data = _http_get_json(q_url, retries=3)
+        except Exception:
+            return None
+
+    if not isinstance(data, list) or not data:
+        return None
+
+    album_low = (album or "").strip().lower()
+    artist_low = (artist or "").strip().lower()
+    best_synced = None
+    best_plain = None
+
+    for item in data:
+        item_album = str(item.get("albumName") or "").strip().lower()
+        item_artist = str(item.get("artistName") or "").strip().lower()
+        artist_match = (not artist_low) or (artist_low in item_artist) or (item_artist in artist_low)
+        has_synced = bool((item.get("syncedLyrics") or "").strip())
+        has_plain = bool((item.get("plainLyrics") or "").strip())
+        if has_synced and artist_match:
+            if best_synced is None or (album_low and album_low in item_album):
+                best_synced = item
+                if album_low and album_low in item_album:
+                    break
+        elif has_plain and artist_match and best_plain is None:
+            best_plain = item
+
+    if best_synced is None and best_plain is None:
+        for item in data:
+            if (item.get("syncedLyrics") or "").strip():
+                best_synced = item
+                break
+            if (item.get("plainLyrics") or "").strip() and best_plain is None:
+                best_plain = item
+
+    return best_synced or best_plain or data[0]
+
+
+def fetch_and_save_for_song(song_entry: dict, overwrite: bool = True) -> Dict[str, Any]:
+    """Fetch lyrics from LRCLIB for `song_entry` and write `.lrc` (or `.txt`) sidecars."""
+    song_id = song_entry["id"]
+    stem_dir = song_entry["stem_dir"]
+    audio_path = song_entry.get("audio_path")
+    id_low = song_id.lower()
+
+    if any(skip_tok in id_low for skip_tok in INSTRUMENTAL_BENCHMARK_SKIP):
+        # Remove any stale sidecar files on instrumental benchmark tracks so Stage 5 tests the 4-Stage Instrumental Gate live
+        for d in (
+            os.path.dirname(os.path.abspath(audio_path)) if audio_path else "",
+            stem_dir or "",
+        ):
+            if d and os.path.isdir(d):
+                for ext_rm in (".lrc", ".txt"):
+                    for b_rm in (song_id, "lyrics"):
+                        if b_rm == "lyrics" and d != stem_dir:
+                            continue
+                        p_rm = os.path.join(d, f"{b_rm}{ext_rm}")
+                        if os.path.isfile(p_rm):
+                            try:
+                                os.remove(p_rm)
+                            except Exception:
+                                pass
+        print(f"Skipping '{song_id}' (Instrumental track left without .lrc/.txt to test 4-Stage Instrumental Gate).", flush=True)
+        return {
+            "song_id": song_id,
+            "found": False,
+            "tier": "Instrumental (No Sidecar / 4-Stage Gate)",
+            "paths": [],
+        }
+
+    if song_entry.get("raw_stems_dir") and not audio_path:
+        existing_p, existing_tier = discover_lyrics_file_or_tags(
+            stem_dir=stem_dir,
+            song_title=song_id,
+            song_id=song_id,
+            album_dir=song_entry.get("raw_stems_dir"),
+        )
+        if existing_p:
+            print(f"Found existing sidecar for multi-stem song '{song_id}': {existing_tier} ({existing_p})", flush=True)
+            return {
+                "song_id": song_id,
+                "found": True,
+                "tier": existing_tier,
+                "paths": [existing_p],
+            }
+
+    extracted = extract_audio_metadata(
+        audio_path=audio_path,
+        fallback_id=song_id,
+        artist_hint=song_entry.get("artist_hint", ""),
+        album_hint=song_entry.get("album_hint", ""),
+    )
+    known = KNOWN_METADATA.get(song_id, {})
+
+    track_name = known.get("name") or extracted.get("name") or song_id
+    artist_name = known.get("artist") or extracted.get("artist") or ""
+    album_name = known.get("album") or extracted.get("album") or ""
+
+    print(f"Querying LRCLIB for '{artist_name}' - '{track_name}' (song_id='{song_id}')...", flush=True)
+    record = query_lrclib(artist=artist_name, track=track_name, album=album_name)
+    if not record:
+        print(f"  -> No LRCLIB match found for '{song_id}' (will use Tier 4 Acoustic Vowel Fallback).", flush=True)
+        return {"song_id": song_id, "found": False, "tier": "Tier 4 (Acoustic Fallback)", "paths": []}
+
+    synced = (record.get("syncedLyrics") or "").strip()
+    plain = (record.get("plainLyrics") or "").strip()
+    is_inst = bool(record.get("instrumental", False))
+
+    if synced:
+        ext = ".lrc"
+        content = synced + "\n"
+        tier_str = "Tier 1 (.lrc)"
+    elif plain:
+        ext = ".txt"
+        content = plain + "\n"
+        tier_str = "Tier 2 (.txt)"
+    elif is_inst:
+        ext = ".txt"
+        content = "[Instrumental]\n"
+        tier_str = "Instrumental (.txt)"
+    else:
+        print(f"  -> LRCLIB record had no lyrics for '{song_id}'.", flush=True)
+        return {"song_id": song_id, "found": False, "tier": "None", "paths": []}
+
+    saved_paths = []
+    # 1. Save in Test Songs (next to audio_path or in TEST_SONGS_DIR)
+    target_audio_dir = os.path.dirname(os.path.abspath(audio_path)) if audio_path else TEST_SONGS_DIR
+    if os.path.isdir(target_audio_dir):
+        cand_names = [f"{song_id}{ext}"]
+        if audio_path:
+            audio_stem = os.path.splitext(os.path.basename(audio_path))[0]
+            if f"{audio_stem}{ext}" not in cand_names:
+                cand_names.insert(0, f"{audio_stem}{ext}")
+        for cname in cand_names:
+            p_test = os.path.join(target_audio_dir, cname)
+            if overwrite or not os.path.exists(p_test):
+                with open(p_test, "w", encoding="utf-8") as f:
+                    f.write(content)
+                saved_paths.append(p_test)
+
+    # 2. Save in stems_demucs/htdemucs_6s/<song_id>/
+    if stem_dir:
+        os.makedirs(stem_dir, exist_ok=True)
+        for base_name in (f"{song_id}{ext}", f"lyrics{ext}"):
+            p_stem = os.path.join(stem_dir, base_name)
+            if overwrite or not os.path.exists(p_stem):
+                with open(p_stem, "w", encoding="utf-8") as f:
+                    f.write(content)
+                saved_paths.append(p_stem)
+
+    line_count = len([ln for ln in content.splitlines() if ln.strip()])
+    print(
+        f"  -> Saved {tier_str} ({line_count} lines) to: {', '.join(saved_paths)}",
+        flush=True,
+    )
+    return {
+        "song_id": song_id,
+        "found": True,
+        "tier": tier_str,
+        "lines": line_count,
+        "paths": saved_paths,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Fetch synced .lrc or plain .txt lyrics from LRCLIB")
+    parser.add_argument(
+        "--song",
+        default="",
+        help="Semicolon-separated song query (default: '01 - Agape;06 - Campus' unless --benchmark is set)",
+    )
+    parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Scan all songs in 'C:\\AutoCharter\\Benchmark Songs' and save .lrc/.txt sidecars",
+    )
+    args = parser.parse_args()
+
+    if args.benchmark:
+        songs = discover_songs(test_songs_dir=BENCHMARK_SONGS_DIR, only_in_test_dir=True)
+        matched = match_songs_query(songs, args.song) if args.song else songs
+    else:
+        songs = discover_songs()
+        query_use = args.song or "01 - Agape;06 - Campus"
+        matched = match_songs_query(songs, query_use)
+
+    if not matched:
+        raise ValueError(f"No songs matched '{args.song}'.")
+
+    results = []
+    for s in matched:
+        res = fetch_and_save_for_song(s)
+        results.append(res)
+
+    print("\n=== LYRIC SIDECAR SUMMARY ===", flush=True)
+    for r in results:
+        print(f"  - {r['song_id']:<68} : {r['tier']}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+
+
+========================================================================================
+FILE: package_song.py
+========================================================================================
 import os
 import re
 import sys
@@ -14278,6 +15366,27 @@ def build_drum_fills_events_and_beat(
     in `base_score`, add Drum Fill lanes (Pitches 120-124) if PART DRUMS is present, run Stage 5
     Vocals & Harmonies (`PART VOCALS`, `HARM1`, `HARM2`), and append EVENTS and BEAT tracks.
     """
+    beat_times = np.asarray(beat_times, dtype=np.float64)
+    beat_ticks = np.asarray(beat_ticks, dtype=np.int64)
+    full_stem_duration_sec = 0.0
+    if stem_dir and os.path.isdir(stem_dir):
+        for _s_fn in ("drums.wav", "guitar.wav", "vocals.wav", "other.wav", "bass.wav", "piano.wav"):
+            _sp = os.path.join(stem_dir, _s_fn)
+            if os.path.isfile(_sp):
+                try:
+                    full_stem_duration_sec = max(full_stem_duration_sec, float(sf.info(_sp).duration))
+                except Exception:
+                    pass
+
+    ext_period = 60.0 / max(float(global_bpm), 40.0)
+    if len(beat_times) >= 2 and full_stem_duration_sec > 0.0 and float(beat_times[-1]) < full_stem_duration_sec + 1.0:
+        rem_sec = (full_stem_duration_sec + 1.0) - float(beat_times[-1])
+        n_ext_beats = max(4, int(np.ceil(rem_sec / ext_period / 4.0)) * 4)
+        ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
+        ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
+        beat_times = np.concatenate([beat_times, ext_times])
+        beat_ticks = np.concatenate([beat_ticks, ext_ticks])
+
     end_tick = int(beat_ticks[-1])
     total_measures = end_tick // TICKS_PER_MEASURE
 
@@ -14521,6 +15630,28 @@ def build_drum_fills_events_and_beat(
         first_note_tick = min(first_note_tick, first_vox_tick)
         last_note_end_tick = max(last_note_end_tick, last_vox_end_tick)
 
+    last_playable_note_sec = (
+        float(np.interp(last_note_end_tick, beat_ticks, beat_times)) if len(beat_times) >= 2 else 0.0
+    )
+    target_end_sec = max(last_playable_note_sec + 1.0, full_stem_duration_sec)
+    if len(beat_times) >= 2 and float(beat_times[-1]) < target_end_sec:
+        rem_sec = target_end_sec - float(beat_times[-1])
+        n_ext_beats = max(4, int(np.ceil(rem_sec / ext_period / 4.0)) * 4)
+        ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
+        ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
+        beat_times = np.concatenate([beat_times, ext_times])
+        beat_ticks = np.concatenate([beat_ticks, ext_ticks])
+        end_tick = int(beat_ticks[-1])
+    if last_note_end_tick + TICKS_PER_MEASURE > end_tick:
+        extra_m = int(np.ceil((last_note_end_tick + TICKS_PER_MEASURE - end_tick) / float(TICKS_PER_MEASURE)))
+        n_ext_beats = max(4, extra_m * 4)
+        if len(beat_times) >= 2:
+            ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
+            ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
+            beat_times = np.concatenate([beat_times, ext_times])
+            beat_ticks = np.concatenate([beat_ticks, ext_ticks])
+        end_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else (last_note_end_tick + TICKS_PER_MEASURE)
+
     min_tick_250s = int(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))
     first_measure_tick = (first_note_tick // TICKS_PER_MEASURE) * TICKS_PER_MEASURE
     while first_measure_tick < min_tick_250s:
@@ -14636,6 +15767,7 @@ def build_drum_fills_events_and_beat(
         "practice_sections": prc_count,
         "beat_markers": beat_note_count,
         "end_tick": end_tick,
+        "min_song_length_ms": int(round(target_end_sec * 1000.0)),
         "events_tk": events_tk,
         "beat_tk": beat_tk,
         "total_tracks": beat_tk + 1,
@@ -14709,8 +15841,13 @@ def convert_stems_to_ogg(
                 if include_vocals and not os.path.exists(os.path.join(d, "vocals.ogg")):
                     continue
                 if os.path.getmtime(d_drums_ogg) >= drums_wav_mtime:
-                    existing_dir = d
-                    break
+                    try:
+                        ogg_dur = float(sf.info(d_drums_ogg).duration)
+                    except Exception:
+                        ogg_dur = -1.0
+                    if ogg_dur > 0.0 and abs(ogg_dur - float(info.duration)) <= 0.05:
+                        existing_dir = d
+                        break
 
     if existing_dir:
         print(f"Reusing existing .ogg stems from '{existing_dir}'...", flush=True)
@@ -14960,6 +16097,7 @@ def main():
         except Exception:
             pass
 
+    song_length_ms = max(int(song_length_ms), int(midi_summary.get("min_song_length_ms", 0)))
     ini_path, diff_k = write_song_ini(
         out_dir=args.out_dir,
         song_length_ms=song_length_ms,
@@ -14994,7 +16132,10 @@ def main():
 if __name__ == "__main__":
     main()
 
-=== FILE: auditor.py (786 lines, 33117 bytes) ===
+
+========================================================================================
+FILE: auditor.py
+========================================================================================
 import os
 import sys
 import numpy as np
@@ -15782,320 +16923,10 @@ if __name__ == "__main__":
     else:
         print("Usage: python auditor.py notes.mid")
 
-=== FILE: fetch_lyrics.py (311 lines, 11995 bytes) ===
-"""
-LRCLIB Synced (.lrc) & Plain (.txt) Lyric Fetcher for AutoCharter Stage 5
--------------------------------------------------------------------------
-Queries https://lrclib.net/api/search for synced LRC timestamps (Tier 1) or
-plain lyrics (Tier 2) and saves sidecar lyric files alongside the song audio
-in `Test Songs/` and inside `stems_demucs/htdemucs_6s/<song_id>/`.
-"""
 
-import os
-import re
-import json
-import argparse
-import time
-import urllib.parse
-import urllib.request
-from typing import Optional, Dict, Any
-
-from autocharter import (
-    ROOT_DIR,
-    TEST_SONGS_DIR,
-    BENCHMARK_SONGS_DIR,
-    DEMUCS_6S_DIR,
-    KNOWN_METADATA,
-    discover_songs,
-    match_songs_query,
-)
-from package_song import extract_audio_metadata
-from vocals_and_harmonies import discover_lyrics_file_or_tags
-
-LRCLIB_GET_URL = "https://lrclib.net/api/get"
-LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AutoCharter/5.1"
-
-INSTRUMENTAL_BENCHMARK_SKIP = (
-    "05 - fresh snow",
-    "01 - great fairy fountain",
-    "korokrocklegendofzelda",
-    "urbosasfury",
-    "goron strength",
-)
-
-
-def _strip_parenthetical_suffixes(title: str) -> str:
-    """Strip '(Single Edit)', '(Single Version)', '(From ...)', '[Cover]', etc. for fallback LRCLIB queries."""
-    if not title:
-        return ""
-    cleaned = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", title).strip()
-    cleaned = re.sub(r"^\d{1,3}\s*[-._)\s]+\s*", "", cleaned).strip()
-    return cleaned or title.strip()
-
-
-def _http_get_json(url: str, retries: int = 3) -> Any:
-    """Perform GET request with retry backoff for transient 503/429 responses."""
-    for attempt in range(retries):
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return json.loads(resp.read().decode("utf-8", errors="replace"))
-        except Exception as exc:
-            if attempt + 1 < retries:
-                time.sleep(1.0 * (attempt + 1))
-            else:
-                raise exc
-    return None
-
-
-def query_lrclib(artist: str, track: str, album: str = "") -> Optional[Dict[str, Any]]:
-    """Query LRCLIB `/api/get` and `/api/search` (with parenthetical-stripped fallback) and pick best match."""
-    track_variants = [track.strip()]
-    stripped_track = _strip_parenthetical_suffixes(track)
-    if stripped_track and stripped_track.lower() != track.strip().lower():
-        track_variants.append(stripped_track)
-
-    # 1. Try exact /api/get first across track variants
-    for t_var in track_variants:
-        get_params = {"artist_name": artist, "track_name": t_var}
-        if album and album.lower() != "unknown album":
-            get_params["album_name"] = album
-        try:
-            exact = _http_get_json(f"{LRCLIB_GET_URL}?{urllib.parse.urlencode(get_params)}", retries=2)
-            if isinstance(exact, dict) and (exact.get("syncedLyrics") or exact.get("plainLyrics")):
-                return exact
-        except Exception:
-            pass
-
-    # 2. Try /api/search across track variants
-    data = None
-    for t_var in track_variants:
-        params = {"artist_name": artist, "track_name": t_var}
-        url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode(params)}"
-        try:
-            res = _http_get_json(url, retries=3)
-            if isinstance(res, list) and res:
-                data = res
-                break
-        except Exception as exc:
-            print(f"  [LRCLIB] Search request failed for '{artist} - {t_var}': {exc}")
-
-        q_str = f"{artist} {t_var}".strip() if artist and artist.lower() != "unknown artist" else t_var
-        q_url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode({'q': q_str})}"
-        try:
-            res = _http_get_json(q_url, retries=3)
-            if isinstance(res, list) and res:
-                data = res
-                break
-        except Exception:
-            pass
-
-    if (not isinstance(data, list) or not data) and stripped_track:
-        q_url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode({'q': stripped_track})}"
-        try:
-            data = _http_get_json(q_url, retries=3)
-        except Exception:
-            return None
-
-    if not isinstance(data, list) or not data:
-        return None
-
-    album_low = (album or "").strip().lower()
-    artist_low = (artist or "").strip().lower()
-    best_synced = None
-    best_plain = None
-
-    for item in data:
-        item_album = str(item.get("albumName") or "").strip().lower()
-        item_artist = str(item.get("artistName") or "").strip().lower()
-        artist_match = (not artist_low) or (artist_low in item_artist) or (item_artist in artist_low)
-        has_synced = bool((item.get("syncedLyrics") or "").strip())
-        has_plain = bool((item.get("plainLyrics") or "").strip())
-        if has_synced and artist_match:
-            if best_synced is None or (album_low and album_low in item_album):
-                best_synced = item
-                if album_low and album_low in item_album:
-                    break
-        elif has_plain and artist_match and best_plain is None:
-            best_plain = item
-
-    if best_synced is None and best_plain is None:
-        for item in data:
-            if (item.get("syncedLyrics") or "").strip():
-                best_synced = item
-                break
-            if (item.get("plainLyrics") or "").strip() and best_plain is None:
-                best_plain = item
-
-    return best_synced or best_plain or data[0]
-
-
-def fetch_and_save_for_song(song_entry: dict, overwrite: bool = True) -> Dict[str, Any]:
-    """Fetch lyrics from LRCLIB for `song_entry` and write `.lrc` (or `.txt`) sidecars."""
-    song_id = song_entry["id"]
-    stem_dir = song_entry["stem_dir"]
-    audio_path = song_entry.get("audio_path")
-    id_low = song_id.lower()
-
-    if any(skip_tok in id_low for skip_tok in INSTRUMENTAL_BENCHMARK_SKIP):
-        # Remove any stale sidecar files on instrumental benchmark tracks so Stage 5 tests the 4-Stage Instrumental Gate live
-        for d in (
-            os.path.dirname(os.path.abspath(audio_path)) if audio_path else "",
-            stem_dir or "",
-        ):
-            if d and os.path.isdir(d):
-                for ext_rm in (".lrc", ".txt"):
-                    for b_rm in (song_id, "lyrics"):
-                        if b_rm == "lyrics" and d != stem_dir:
-                            continue
-                        p_rm = os.path.join(d, f"{b_rm}{ext_rm}")
-                        if os.path.isfile(p_rm):
-                            try:
-                                os.remove(p_rm)
-                            except Exception:
-                                pass
-        print(f"Skipping '{song_id}' (Instrumental track left without .lrc/.txt to test 4-Stage Instrumental Gate).", flush=True)
-        return {
-            "song_id": song_id,
-            "found": False,
-            "tier": "Instrumental (No Sidecar / 4-Stage Gate)",
-            "paths": [],
-        }
-
-    if song_entry.get("raw_stems_dir") and not audio_path:
-        existing_p, existing_tier = discover_lyrics_file_or_tags(
-            stem_dir=stem_dir,
-            song_title=song_id,
-            song_id=song_id,
-            album_dir=song_entry.get("raw_stems_dir"),
-        )
-        if existing_p:
-            print(f"Found existing sidecar for multi-stem song '{song_id}': {existing_tier} ({existing_p})", flush=True)
-            return {
-                "song_id": song_id,
-                "found": True,
-                "tier": existing_tier,
-                "paths": [existing_p],
-            }
-
-    extracted = extract_audio_metadata(
-        audio_path=audio_path,
-        fallback_id=song_id,
-        artist_hint=song_entry.get("artist_hint", ""),
-        album_hint=song_entry.get("album_hint", ""),
-    )
-    known = KNOWN_METADATA.get(song_id, {})
-
-    track_name = known.get("name") or extracted.get("name") or song_id
-    artist_name = known.get("artist") or extracted.get("artist") or ""
-    album_name = known.get("album") or extracted.get("album") or ""
-
-    print(f"Querying LRCLIB for '{artist_name}' - '{track_name}' (song_id='{song_id}')...", flush=True)
-    record = query_lrclib(artist=artist_name, track=track_name, album=album_name)
-    if not record:
-        print(f"  -> No LRCLIB match found for '{song_id}' (will use Tier 4 Acoustic Vowel Fallback).", flush=True)
-        return {"song_id": song_id, "found": False, "tier": "Tier 4 (Acoustic Fallback)", "paths": []}
-
-    synced = (record.get("syncedLyrics") or "").strip()
-    plain = (record.get("plainLyrics") or "").strip()
-    is_inst = bool(record.get("instrumental", False))
-
-    if synced:
-        ext = ".lrc"
-        content = synced + "\n"
-        tier_str = "Tier 1 (.lrc)"
-    elif plain:
-        ext = ".txt"
-        content = plain + "\n"
-        tier_str = "Tier 2 (.txt)"
-    elif is_inst:
-        ext = ".txt"
-        content = "[Instrumental]\n"
-        tier_str = "Instrumental (.txt)"
-    else:
-        print(f"  -> LRCLIB record had no lyrics for '{song_id}'.", flush=True)
-        return {"song_id": song_id, "found": False, "tier": "None", "paths": []}
-
-    saved_paths = []
-    # 1. Save in Test Songs (next to audio_path or in TEST_SONGS_DIR)
-    target_audio_dir = os.path.dirname(os.path.abspath(audio_path)) if audio_path else TEST_SONGS_DIR
-    if os.path.isdir(target_audio_dir):
-        cand_names = [f"{song_id}{ext}"]
-        if audio_path:
-            audio_stem = os.path.splitext(os.path.basename(audio_path))[0]
-            if f"{audio_stem}{ext}" not in cand_names:
-                cand_names.insert(0, f"{audio_stem}{ext}")
-        for cname in cand_names:
-            p_test = os.path.join(target_audio_dir, cname)
-            if overwrite or not os.path.exists(p_test):
-                with open(p_test, "w", encoding="utf-8") as f:
-                    f.write(content)
-                saved_paths.append(p_test)
-
-    # 2. Save in stems_demucs/htdemucs_6s/<song_id>/
-    if stem_dir:
-        os.makedirs(stem_dir, exist_ok=True)
-        for base_name in (f"{song_id}{ext}", f"lyrics{ext}"):
-            p_stem = os.path.join(stem_dir, base_name)
-            if overwrite or not os.path.exists(p_stem):
-                with open(p_stem, "w", encoding="utf-8") as f:
-                    f.write(content)
-                saved_paths.append(p_stem)
-
-    line_count = len([ln for ln in content.splitlines() if ln.strip()])
-    print(
-        f"  -> Saved {tier_str} ({line_count} lines) to: {', '.join(saved_paths)}",
-        flush=True,
-    )
-    return {
-        "song_id": song_id,
-        "found": True,
-        "tier": tier_str,
-        "lines": line_count,
-        "paths": saved_paths,
-    }
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Fetch synced .lrc or plain .txt lyrics from LRCLIB")
-    parser.add_argument(
-        "--song",
-        default="",
-        help="Semicolon-separated song query (default: '01 - Agape;06 - Campus' unless --benchmark is set)",
-    )
-    parser.add_argument(
-        "--benchmark",
-        action="store_true",
-        help="Scan all songs in 'C:\\AutoCharter\\Benchmark Songs' and save .lrc/.txt sidecars",
-    )
-    args = parser.parse_args()
-
-    if args.benchmark:
-        songs = discover_songs(test_songs_dir=BENCHMARK_SONGS_DIR, only_in_test_dir=True)
-        matched = match_songs_query(songs, args.song) if args.song else songs
-    else:
-        songs = discover_songs()
-        query_use = args.song or "01 - Agape;06 - Campus"
-        matched = match_songs_query(songs, query_use)
-
-    if not matched:
-        raise ValueError(f"No songs matched '{args.song}'.")
-
-    results = []
-    for s in matched:
-        res = fetch_and_save_for_song(s)
-        results.append(res)
-
-    print("\n=== LYRIC SIDECAR SUMMARY ===", flush=True)
-    for r in results:
-        print(f"  - {r['song_id']:<68} : {r['tier']}", flush=True)
-
-
-if __name__ == "__main__":
-    main()
-
-=== FILE: tests/test_autocharter.py (2247 lines, 102692 bytes) ===
+========================================================================================
+FILE: tests/test_autocharter.py
+========================================================================================
 import os
 import numpy as np
 try:
@@ -18331,25 +19162,318 @@ def test_v5_3_1_universal_lead_in_pad_and_lrc_shift(tmp_path):
     assert len(bundle.lead_words) == 2
     assert abs(bundle.lead_words[0].start_sec - (1.00 + pad1)) <= 0.15
 
-=== FILE: benchmarks/SCOREBOARD.md (1092 lines, 89497 bytes) ===
-# 7-Bit Rocker (`v5.2`) -- Official Playability, Vocals & CARV Benchmark Scoreboard
 
-This file is automatically generated by `autocharter.py --audit` from the per-song scorecards in [`benchmarks/scorecards/`](scorecards/) and [`benchmarks/benchmark_history.csv`](benchmark_history.csv).
+def test_v5_3_2_keys_cqt_arbitrage_and_full_tail_pad(tmp_path):
+    """
+    Verify v5.3.2 fixes:
+    1) Read-only CQT-domain upper-register `other.wav` (>= 260 Hz) arbitrage + 4s sliding local
+       onset ceiling in `extract_playable_keys_cqt` still detects -12 dB post-0:16 chords after a
+       loud 0:03-0:16 piano intro even with overlapping `C_gtr`, without hallucinating notes in rests.
+    2) `ensure_universal_lead_in_pad` / `_ensure_padded_mix_wav` produces `<stem_dir>/mix_padded.wav`
+       matching `drums.wav` to the exact final sample (`min(len(y_stem), len(y_mix)) == len(y_stem)`)
+       and `extract_beat_grid` extends `beat_times[-1] >= full_stem_duration_sec + 1.0`.
+    """
+    import soundfile as sf
+    from autocharter import ensure_stems_and_mix, ensure_universal_lead_in_pad
+    from keys_and_synths import extract_playable_keys_cqt, make_tempo_interpolators
+
+    # --- Part A: Loud 0:03-0:16 intro followed by -12 dB post-0:16 chords + C_gtr overlap ---
+    sr = 22050
+    dur_sec = 36.0
+    n_samples = int(sr * dur_sec)
+    t_arr = np.arange(n_samples, dtype=np.float64) / float(sr)
+    beat_times = np.arange(0.0, dur_sec + 1.5, 0.5, dtype=np.float64)  # 120 BPM
+    beat_ticks = np.arange(len(beat_times), dtype=np.int64) * 480
+
+    y_piano = np.zeros(n_samples, dtype=np.float32)
+    y_other = np.zeros(n_samples, dtype=np.float32)
+    y_guitar = np.zeros(n_samples, dtype=np.float32)
+
+    def _add_chord_hit(buf: np.ndarray, t0: float, hold: float, freqs: list[float], amp: float):
+        i0 = int(round(t0 * sr))
+        i1 = min(n_samples, int(round((t0 + hold) * sr)))
+        if i1 <= i0 + 16:
+            return
+        local_t = np.arange(i1 - i0, dtype=np.float64) / float(sr)
+        env = np.minimum(1.0, local_t / 0.008) * np.exp(-2.2 * local_t)
+        sig = np.zeros_like(local_t)
+        for f_hz in freqs:
+            sig += np.sin(2.0 * np.pi * f_hz * local_t) + 0.35 * np.sin(4.0 * np.pi * f_hz * local_t)
+        sig /= max(1, len(freqs))
+        buf[i0:i1] += (amp * env * sig).astype(np.float32)
+
+    # Loud solo piano intro (3.0s - 15.5s, 0 dB = 0.50 amp)
+    intro_chords = [
+        [261.63, 329.63, 392.00],  # C4 major
+        [293.66, 369.99, 440.00],  # D4 major
+        [329.63, 392.00, 493.88],  # E4 minor
+        [349.23, 440.00, 523.25],  # F4 major
+    ]
+    for idx_hit, h_sec in enumerate(np.arange(3.0, 15.6, 1.0)):
+        _add_chord_hit(y_piano, float(h_sec), 0.75, intro_chords[idx_hit % 4], amp=0.50)
+
+    # Post-0:16 band arrangement (17.0s - 30.5s): -12 dB (0.25x = 0.125 amp) upper-register
+    # keyboard chords (>= 260 Hz) routed into `other.wav` + residual -18 dB in `piano.wav`,
+    # with overlapping mid-register rhythm guitar in `guitar.wav`.
+    verse_keys_chords = [
+        [523.25, 659.25, 783.99],  # C5 major
+        [587.33, 739.99, 880.00],  # D5 major
+        [440.00, 523.25, 659.25],  # A4 minor
+        [392.00, 493.88, 587.33],  # G4 major
+    ]
+    gtr_chords = [
+        [130.81, 196.00, 261.63],  # C3 power chord
+        [146.83, 220.00, 293.66],  # D3 power chord
+    ]
+    for idx_hit, h_sec in enumerate(np.arange(17.0, 30.6, 1.0)):
+        kc = verse_keys_chords[idx_hit % 4]
+        _add_chord_hit(y_other, float(h_sec), 0.70, kc, amp=0.125)
+        _add_chord_hit(y_piano, float(h_sec), 0.70, kc, amp=0.055)
+        _add_chord_hit(y_guitar, float(h_sec), 0.45, gtr_chords[idx_hit % 2], amp=0.14)
+
+    # 31.5s - 36.0s is pure rest (silence)
+    time_to_tick_fn, tick_to_bpm_fn = make_tempo_interpolators(beat_times, beat_ticks, global_bpm=120.0)
+    events = extract_playable_keys_cqt(
+        y_piano,
+        sr,
+        time_to_tick_fn,
+        tick_to_bpm_fn,
+        y_guitar=y_guitar,
+        y_other=y_other,
+    )
+    event_secs = [float(np.interp(ev.tick_start, beat_ticks, beat_times)) for ev in events]
+    intro_events = [s for s in event_secs if 2.8 <= s <= 16.2]
+    post16_events = [s for s in event_secs if 16.8 <= s <= 31.2]
+    rest_events = [s for s in event_secs if s >= 32.5]
+
+    assert len(intro_events) >= 8, f"Expected intro piano events, got {len(intro_events)}"
+    assert len(post16_events) >= 8, (
+        f"Expected -12 dB post-0:16 keyboard chords to be recovered via CQT arbitrage + local ceiling, got {len(post16_events)}"
+    )
+    assert len(rest_events) == 0, f"Expected 0 hallucinated notes in trailing rest, got {rest_events}"
+
+    # --- Part B: Full tail duration preservation after `ensure_universal_lead_in_pad` ---
+    orig_dur = 10.0
+    n_orig = int(sr * orig_dur)
+    t_orig = np.arange(n_orig, dtype=np.float32) / float(sr)
+    # Audio active from 0.20s right up to 9.95s (including distinct tail marker in last 1.0s)
+    y_stem_sig = np.zeros(n_orig, dtype=np.float32)
+    act = (t_orig >= 0.20) & (t_orig <= 9.95)
+    y_stem_sig[act] = (0.30 * np.sin(2.0 * np.pi * 220.0 * t_orig[act])).astype(np.float32)
+
+    stem_dir = tmp_path / "stems_tail"
+    stem_dir.mkdir()
+    for s_name in ("drums.wav", "bass.wav", "guitar.wav", "piano.wav", "vocals.wav", "other.wav"):
+        sf.write(str(stem_dir / s_name), np.column_stack([y_stem_sig, y_stem_sig]), sr, subtype="PCM_16")
+
+    # Simulate an unpadded / slightly shorter source mix path (or non-WAV path where direct sf.write fails)
+    short_mix_wav = tmp_path / "unpadded_short_mix.mp3"  # intentionally non-existing/non-WAV path
+    pad_sec = ensure_universal_lead_in_pad(str(stem_dir), str(short_mix_wav), target_start_sec=2.70)
+    assert abs(pad_sec - 2.50) <= 0.04
+
+    mix_padded_path = stem_dir / "mix_padded.wav"
+    assert mix_padded_path.is_file(), "Expected `<stem_dir>/mix_padded.wav` to be generated"
+
+    y_drums_pad, _ = sf.read(str(stem_dir / "drums.wav"), always_2d=True, dtype="float32")
+    y_mix_pad, _ = sf.read(str(mix_padded_path), always_2d=True, dtype="float32")
+    assert len(y_mix_pad) == len(y_drums_pad), "Padded mix and padded stems must match to the exact final sample"
+    assert abs((len(y_mix_pad) / float(sr)) - (orig_dur + pad_sec)) <= 0.02
+
+    # `min(len(y_stem), len(y_mix))` must preserve 100% of the tail (including the last `pad_sec` seconds!)
+    min_len = min(len(y_drums_pad), len(y_mix_pad))
+    tail_rms = float(np.sqrt(np.mean(y_mix_pad[min_len - int(0.8 * sr) : min_len - int(0.1 * sr)] ** 2)))
+    assert tail_rms > 0.10, f"Expected full tail signal preserved in final second of mix_padded.wav, got rms={tail_rms}"
+
+    # Verify `ensure_stems_and_mix` routes `mix_wav` to `mix_padded.wav` and `extract_beat_grid` covers `full_dur + 1.0s`
+    _, resolved_mix_wav = ensure_stems_and_mix(
+        {"id": "stems_tail", "stem_dir": str(stem_dir), "audio_path": ""},
+        stem_mode="6s",
+        reseparate=False,
+    )
+    assert os.path.abspath(resolved_mix_wav) == os.path.abspath(str(mix_padded_path))
+
+    grid_out = str(tmp_path / "tail_grid.npz")
+    bt_out, _, _ = extract_beat_grid(
+        np.mean(y_drums_pad, axis=1),
+        sr,
+        grid_out=grid_out,
+        stem_dir=str(stem_dir),
+        mix_wav=resolved_mix_wav,
+    )
+    full_padded_dur = float(len(y_drums_pad)) / float(sr)
+    assert float(bt_out[-1]) >= full_padded_dur + 1.0 - 1e-3, (
+        f"Expected beat_times[-1] ({bt_out[-1]:.3f}s) >= full_padded_dur + 1.0s ({full_padded_dur + 1.0:.3f}s)"
+    )
+
+
+def test_v5_3_2_history_archive_and_playtest_input_dir(tmp_path, monkeypatch):
+    """
+    Verify v5.3.2 workflow upgrades:
+    1) Non-benchmark `--input-dir` / `--chart-queue` discovery (`only_in_test_dir=True, benchmark_mode=False`)
+       discovers root & album-subfolder songs strictly inside the target folder WITHOUT `B01-` prefixes.
+    2) `record_audit_benchmark(..., playtest_mode=True)` writes to `playtest_scorecards/` and
+       `PLAYTEST_SONGS.md` without modifying `SCOREBOARD.md`.
+    3) `archive_benchmark_snapshot` saves `SCOREBOARD.md` + `scorecards/*.txt` into `benchmarks/history/`
+       and appends a chronological summary table to `SCOREBOARD_HISTORY.md`.
+    """
+    import autocharter as ac
+
+    # 1. Non-benchmark playtest discovery vs benchmark discovery
+    playtest_dir = tmp_path / "Songs to Chart"
+    playtest_dir.mkdir()
+    (playtest_dir / "01 - Permanent.mp3").write_bytes(b"fake_mp3_1")
+    album_sub = playtest_dir / "The Oh Hellos" / "Dear Wormwood"
+    album_sub.mkdir(parents=True)
+    (album_sub / "11 - Dear Wormwood.mp3").write_bytes(b"fake_mp3_2")
+
+    fake_demucs = tmp_path / "stems_demucs_6s"
+    unrelated_stem = fake_demucs / "99 - Unrelated Cached Stem"
+    unrelated_stem.mkdir(parents=True)
+    (unrelated_stem / "drums.wav").write_bytes(b"fake_wav")
+
+    pt_songs = ac.discover_songs(
+        test_songs_dir=str(playtest_dir),
+        demucs_6s_dir=str(fake_demucs),
+        only_in_test_dir=True,
+        benchmark_mode=False,
+    )
+    assert [s["id"] for s in pt_songs] == ["01 - Permanent", "11 - Dear Wormwood"]
+    for s in pt_songs:
+        assert "bench_idx" not in s
+        assert "bench_prefix" not in s
+        assert s.get("album_dir")
+
+    bench_songs = ac.discover_songs(
+        test_songs_dir=str(playtest_dir),
+        demucs_6s_dir=str(fake_demucs),
+        only_in_test_dir=True,
+        benchmark_mode=True,
+    )
+    assert [s["bench_prefix"] for s in bench_songs] == ["B01- ", "B02- "]
+
+    # 2. Isolated playtest scorecards vs official SCOREBOARD.md + history archiving
+    fake_bench_root = tmp_path / "benchmarks"
+    fake_sc_dir = fake_bench_root / "scorecards"
+    fake_pt_sc_dir = fake_bench_root / "playtest_scorecards"
+    fake_hist_dir = fake_bench_root / "history"
+    fake_hist_md = fake_bench_root / "SCOREBOARD_HISTORY.md"
+    fake_pt_md = fake_bench_root / "PLAYTEST_SONGS.md"
+    fake_out_root = tmp_path / "Output"
+    fake_sc_dir.mkdir(parents=True)
+    fake_out_root.mkdir(parents=True)
+
+    monkeypatch.setattr(ac, "BENCHMARKS_DIR", str(fake_bench_root))
+    monkeypatch.setattr(ac, "SCORECARDS_DIR", str(fake_sc_dir))
+    monkeypatch.setattr(ac, "PLAYTEST_SCORECARDS_DIR", str(fake_pt_sc_dir))
+    monkeypatch.setattr(ac, "PLAYTEST_SONGS_MD", str(fake_pt_md))
+    monkeypatch.setattr(ac, "HISTORY_DIR", str(fake_hist_dir))
+    monkeypatch.setattr(ac, "SCOREBOARD_HISTORY_MD", str(fake_hist_md))
+    monkeypatch.setattr(ac, "OUTPUT_ROOT", str(fake_out_root))
+
+    official_sb = fake_bench_root / "SCOREBOARD.md"
+    official_sb.write_text(
+        "# Official Scoreboard\n\n| Song | Status |\n| :--- | :---: |\n| **B01- 01 - Agape** | **PASS** |\n",
+        encoding="utf-8",
+    )
+    (fake_sc_dir / "B01- 01 - Agape.txt").write_text("Global BPM: 112.0\nAudit passed.\n", encoding="utf-8")
+
+    pt_out_dir = fake_out_root / "01 - Permanent"
+    pt_out_dir.mkdir()
+    ac.record_audit_benchmark(
+        song_id="01 - Permanent",
+        genre_key="indie_rock",
+        global_bpm=124.0,
+        timestamp_str="2026-10-27 21:00",
+        final_tag="v5.3.2",
+        out_dir=str(pt_out_dir),
+        stage3_stdout="Loaded beat anchors | Global BPM: 124.00 | Genre Preset: indie_rock | AI Mode: False",
+        audit_stdout="PART GUITAR | Expert | 200 | 250 |\ntransition_familiarity: 0.9900\nAudit passed.",
+        gem_counts={"Expert": 250, "Hard": 200, "Medium": 150, "Easy": 100},
+        stage4_stdout="Source=Tier 1 (.lrc)",
+        bench_prefix="",
+        playtest_mode=True,
+    )
+
+    assert (fake_pt_sc_dir / "01 - Permanent.txt").is_file()
+    assert fake_pt_md.is_file()
+    assert "**01 - Permanent**" in fake_pt_md.read_text(encoding="utf-8")
+    # Official SCOREBOARD.md and official scorecards/ must remain completely untouched
+    assert "01 - Permanent" not in official_sb.read_text(encoding="utf-8")
+    assert not (fake_sc_dir / "01 - Permanent.txt").exists()
+
+    # 3. Archive benchmark snapshot & append to SCOREBOARD_HISTORY.md
+    snap_dir = ac.archive_benchmark_snapshot(tag="v5.3.2_unit_test", append_to_history_md=True)
+    assert snap_dir is not None and os.path.isdir(snap_dir)
+    assert os.path.isfile(os.path.join(snap_dir, "SCOREBOARD.md"))
+    assert os.path.isfile(os.path.join(snap_dir, "scorecards", "B01- 01 - Agape.txt"))
+    assert fake_hist_md.is_file()
+    assert "v5.3.2_unit_test" in fake_hist_md.read_text(encoding="utf-8")
+
+    # 4. CLI flags parse cleanly
+    monkeypatch.setattr(
+        "sys.argv",
+        ["autocharter.py", "--chart-queue", "--audit", "--tag", "v5.3.2"],
+    )
+    parsed_args = ac.parse_args()
+    assert parsed_args.chart_queue is True
+    assert parsed_args.audit is True
+    assert parsed_args.tag == "v5.3.2"
+
+    # 5. Regression guard: `_align_line_words_to_acoustic_window` with L_isl < 4 frames and K >= 2 words
+    from vocals_and_harmonies import LyricFormatter, _align_line_words_to_acoustic_window
+
+    tiny_onset = np.ones(10, dtype=np.float32) * 0.5
+    tiny_rms = np.ones(10, dtype=np.float32) * 0.1
+    short_words = _align_line_words_to_acoustic_window(
+        line_text="water bridges",
+        win_start_sec=0.01,
+        win_end_sec=0.03,  # < 4 frames (~2 frames at 11.6ms/frame) with K > 1 syllables
+        onset_env=tiny_onset,
+        frame_sec=512.0 / 44100.0,
+        phrase_id=1,
+        formatter=LyricFormatter(),
+        rms_env=tiny_rms,
+    )
+    assert len(short_words) >= 2
+    assert short_words[1].start_sec > short_words[0].start_sec
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+========================================================================================
+FILE: benchmarks/SCOREBOARD.md
+========================================================================================
+# 7-Bit Rocker (`v5.3`) -- Official Playability, Vocals & CARV Benchmark Scoreboard
+
+This file is automatically generated by `autocharter.py --benchmark --audit` from the per-song scorecards in [`benchmarks/scorecards/`](scorecards/) and [`benchmarks/benchmark_history.csv`](benchmark_history.csv).
 
 ## 1. Latest Audited Song Summary
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
-| **B01- 01 - Agape** | `folk_banjo` | `False` | `150.1` | `673 / 567 / 450 / 266` | `797` | `1006` | *(skipped)* | `317` (`35p` / `7od` / `9+` / `18#`) | `317 / 81` | `Tier 1 (.lrc: 01 - Agape.lrc)` | `93.66%` | `2.33x` | **PASS** |
-| **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `keys_indie` | `False` | `130.0` | `247 / 206 / 150 / 83` | `129` | *(skipped)* | `263` | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `96.52%` | `2.50x` | **PASS** |
-| **B03- 01 - Move on Up (Single Edit)** | `indie_rock` | `False` | `138.4` | `461 / 388 / 311 / 155` | `417` | `1829` | `242` | `188` (`20p` / `6od` / `14+` / `0#`) | `188 / 34` | `Tier 1 (.lrc: 01 - Move on Up (Single Edit)` | `94.99%` | `3.00x` | **PASS** |
-| **B04- 03 - The World Has Turned And Left Me Here** | `classic_rock` | `False` | `198.2` | `842 / 717 / 585 / 325` | `1280` | `1788` | *(skipped)* | `290` (`38p` / `6od` / `7+` / `0#`) | `290 / 21` | `Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc)` | `91.49%` | `2.67x` | **PASS** |
-| **B05- 05 - Fresh Snow** | `indie_rock` | `False` | `108.0` | `1115 / 887 / 723 / 263` | `809` | `1036` | *(skipped)* | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `95.92%` | `2.33x` | **PASS** |
-| **B06- 05 - More Than Words** | `classic_rock` | `False` | `91.0` | `773 / 646 / 477 / 229` | *(skipped)* | *(skipped)* | *(skipped)* | `280` (`35p` / `5od` / `18+` / `5#`) | `280 / 101` | `Tier 1 (.lrc: 05 - More Than Words.lrc)` | `91.58%` | `3.00x` | **PASS** |
-| **B07- 05 - Stolen (Single Version)** | `classic_rock` | `False` | `101.5` | `569 / 490 / 327 / 146` | `510` | `1037` | *(skipped)* | `199` (`28p` / `7od` / `6+` / `3#`) | `199 / 65` | `Tier 1 (.lrc: 05 - Stolen (Single Version)` | `93.90%` | `2.33x` | **PASS** |
-| **B08- 06 - Campus** | `indie_rock` | `False` | `163.0` | `559 / 439 / 347 / 155` | `601` | `1052` | *(skipped)* | `289` (`30p` / `5od` / `14+` / `0#`) | `289 / 17` | `Tier 1 (.lrc: 06 - Campus.lrc)` | `95.30%` | `3.67x` | **PASS** |
-| **B09- 08 - All Alright** | `keys_indie` | `False` | `106.5` | `567 / 443 / 346 / 174` | `477` | `1227` | `96` | `488` (`52p` / `7od` / `28+` / `0#`) | `488 / 99` | `Tier 1 (.lrc: 08 - All Alright.lrc)` | `93.60%` | `3.00x` | **PASS** |
-| **B10- Get Back 4 Pizza (TMNT)** | `classic_rock` | `True` | `176.0` | `613 / 510 / 411 / 248` | `868` | `1141` | `57` | `500` (`140p` / `7od` / `15+` / `1#`) | `500 / 137` | `Tier 4 (Acoustic Fallback)` | `91.82%` | `7.00x` | **PASS** |
+| **B01- 01 - Agape** | `folk_banjo` | `False` | `150.1` | `673 / 567 / 450 / 266` | `797` | `1006` | *(skipped)* | `317` (`35p` / `7od` / `9+` / `18#`) | `317 / 80` | `Tier 1 (.lrc: 01 - Agape.lrc)` | `93.66%` | `2.33x` | **PASS** |
+| **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `keys_indie` | `False` | `130.0` | `247 / 206 / 150 / 83` | `129` | *(skipped)* | `235` | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `97.28%` | `2.50x` | **PASS** |
+| **B03- 01 - Move on Up (Single Edit)** | `indie_rock` | `False` | `138.4` | `461 / 388 / 311 / 155` | `417` | `1829` | `296` | `188` (`20p` / `6od` / `14+` / `0#`) | `188 / 34` | `Tier 1 (.lrc: 01 - Move on Up (Single Edit)` | `95.04%` | `4.00x` | **PASS** |
+| **B04- 05 - Fresh Snow** | `indie_rock` | `False` | `108.0` | `1115 / 887 / 723 / 263` | `809` | `1036` | *(skipped)* | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `95.92%` | `2.33x` | **PASS** |
+| **B05- 05 - More Than Words** | `classic_rock` | `False` | `91.0` | `773 / 646 / 477 / 229` | *(skipped)* | *(skipped)* | *(skipped)* | `281` (`35p` / `5od` / `19+` / `6#`) | `281 / 101` | `Tier 1 (.lrc: 05 - More Than Words.lrc)` | `91.58%` | `3.00x` | **PASS** |
+| **B06- 05 - Stolen (Single Version)** | `classic_rock` | `False` | `101.5` | `569 / 490 / 327 / 146` | `510` | `1037` | *(skipped)* | `199` (`28p` / `7od` / `6+` / `3#`) | `199 / 68` | `Tier 1 (.lrc: 05 - Stolen (Single Version)` | `93.90%` | `2.33x` | **PASS** |
+| **B07- 06 - Campus** | `indie_rock` | `False` | `163.0` | `559 / 439 / 347 / 155` | `601` | `1052` | *(skipped)* | `289` (`30p` / `5od` / `14+` / `0#`) | `289 / 17` | `Tier 1 (.lrc: 06 - Campus.lrc)` | `95.30%` | `3.67x` | **PASS** |
+| **B08- 07 - Still Breathing** | `classic_rock` | `False` | `150.2` | `1003 / 799 / 646 / 234` | `869` | `1617` | *(skipped)* | `468` (`56p` / `7od` / `39+` / `1#`) | `468 / 62` | `Tier 1 (.lrc: 07 - Still Breathing.lrc)` | `93.90%` | `2.50x` | **PASS** |
+| **B09- 08 - All Alright** | `keys_indie` | `False` | `106.5` | `567 / 443 / 346 / 174` | `477` | `1227` | `286` | `488` (`52p` / `7od` / `28+` / `0#`) | `488 / 98` | `Tier 1 (.lrc: 08 - All Alright.lrc)` | `93.60%` | `4.00x` | **PASS** |
+| **B10- Get Back 4 Pizza (TMNT)** | `classic_rock` | `True` | `176.0` | `614 / 508 / 409 / 248` | `868` | `1141` | `155` | `500` (`140p` / `7od` / `15+` / `1#`) | `500 / 138` | `Tier 4 (Acoustic Fallback)` | `91.43%` | `7.00x` | **PASS** |
 
 ---
 
@@ -18391,32 +19515,32 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 299 gems (299 onsets, 2 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\agape_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\agape_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 32 fills (160 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=317 notes (35 phrases, 7 OD, HARM1=317, HARM2=81, Source=Tier 1 (.lrc: 01 - Agape.lrc))
+   - Stage 5 Vocals/Harmonies : PART VOCALS=317 notes (35 phrases, 7 OD, HARM1=317, HARM2=80, Source=Tier 1 (.lrc: 01 - Agape.lrc))
    - EVENTS Track (tk=7)      : 391 text events (8 practice sections)
-   - BEAT Track (tk=8)        : 645 beat markers (Pitch 12/13)
+   - BEAT Track (tk=8)        : 649 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1140_v5.3_ctc]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\song.ini' (song_length = 257567 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2020_v5.3.2]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\album.png'
+4. Generated 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\song.ini' (song_length = 257567 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing] ===
   - album.png       :    603,941 bytes (589.79 KB)
   - bass.ogg        :  3,985,215 bytes (3.80 MB)
   - drums.ogg       :  5,204,720 bytes (4.96 MB)
   - guitar.ogg      :  6,022,915 bytes (5.74 MB)
-  - notes.mid       :     74,737 bytes (72.99 KB)
-  - song.ini        :        588 bytes (0.57 KB)
+  - notes.mid       :     74,749 bytes (73.00 KB)
+  - song.ini        :        600 bytes (0.59 KB)
   - song.ogg        :  4,582,535 bytes (4.37 MB)
   - vocals.ogg      :  4,967,385 bytes (4.74 MB)
 
-Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -18424,7 +19548,7 @@ Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_uni
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=137.30 BPM, max=168.11 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 4.86s (tick 6240) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 309600, last BEAT=tick 309120 (645 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 311520, last BEAT=tick 311040 (649 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
@@ -18447,7 +19571,7 @@ Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_1658_v5.3.1_uni
    --------------------------------------------------------------------------------------------
    PART VOCALS   |    317 |           35 |       7 |           9 |           18 |      0 | PASS  
    HARM1         |    317 |           35 |       7 |           9 |           18 |      0 | PASS  
-   HARM2         |     81 |           35 |       0 |           3 |            0 |      0 | PASS  
+   HARM2         |     80 |           35 |       0 |           3 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -18467,7 +19591,7 @@ transition_familiarity: 0.9366
 ```text
 [PreAnalysis] gtr(rms=0.0019, crest=2.90, duty=1.00, pluck=0.04) | bass(rms=0.0012, crest=2.19) | piano(rms=0.0130) | other(rms=0.1111) -> preset='keys_indie' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-31%)
 Loading beat grid from 'C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz'...
-Loaded 198 beat anchors | Global BPM: 130.00 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
+Loaded 200 beat anchors | Global BPM: 130.00 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
 Auto-skipped silent drum stem (acoustic/drumless track): PART DRUMS (drums_rms=0.0012, onsets=0)
 Building Track 0 dynamic conductor score for '01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]' (Tracks: PART GUITAR, PART BASS, PART KEYS)...
 
@@ -18492,39 +19616,39 @@ PART BASS (tk=2, ch=2):
   - Markers        : Overdrive (116): 4
 Transcribing PART KEYS (tk=3, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
 PART KEYS (tk=3, ch=3):
-  - Expert (96-100): 263 gems (153 onsets: 65 single, 88 chords [66 dyads, 22 triads]) | Sustains: 27 (44 gems, 6 broken) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 225 gems (129 onsets, 76 chords [20 triads], 24 sustains, 0 HOPOs)
-  - Medium (72-76) : 166 gems (103 onsets, 63 chords, 14 sustains)
-  - Easy   (60-64) : 66 gems (66 onsets, 0 chords, 35 sustains)
+  - Expert (96-100): 235 gems (129 onsets: 49 single, 80 chords [54 dyads, 26 triads]) | Sustains: 16 (27 gems, 3 broken) | HOPOs (101): 1 | Force Strums (102): 0
+  - Hard   (84-88) : 196 gems (108 onsets, 67 chords [21 triads], 15 sustains, 0 HOPOs)
+  - Medium (72-76) : 143 gems (86 onsets, 57 chords, 14 sustains)
+  - Easy   (60-64) : 58 gems (58 onsets, 0 chords, 24 sustains)
   - Markers        : Overdrive (116): 3
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1659_v5.3.1_universal]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_2041_v5.3.2]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1659_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_2041_v5.3.2]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1659_v5.3.1_universal]\notes.mid'
+   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_2041_v5.3.2]\notes.mid'
    - Active Instruments       : PART BASS, PART GUITAR, PART KEYS
    - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
    - Stage 5 Vocals/Harmonies : Skipped (Global RMS (0.00121) below vocal silence floor (0.003))
    - EVENTS Track (tk=4)      : 13 text events (8 practice sections)
-   - BEAT Track (tk=5)        : 197 beat markers (Pitch 12/13)
+   - BEAT Track (tk=5)        : 199 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1659_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1659_v5.3.1_universal]\song.ini' (song_length = 90733 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1659_v5.3.1_universal]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_2041_v5.3.2]\album.png'
+4. Generated 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_2041_v5.3.2]\song.ini' (song_length = 90733 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1659_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_2041_v5.3.2] ===
   - album.png       :    355,932 bytes (347.59 KB)
   - bass.ogg        :  1,361,157 bytes (1.30 MB)
   - drums.ogg       :  1,518,156 bytes (1.45 MB)
   - guitar.ogg      :  1,583,914 bytes (1.51 MB)
   - keys.ogg        :  1,637,401 bytes (1.56 MB)
-  - notes.mid       :     14,996 bytes (14.64 KB)
-  - song.ini        :        699 bytes (0.68 KB)
+  - notes.mid       :     14,483 bytes (14.14 KB)
+  - song.ini        :        679 bytes (0.66 KB)
   - song.ogg        :  2,232,260 bytes (2.13 MB)
   - vocals.ogg      :  1,450,854 bytes (1.38 MB)
 
-Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_1659_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_2104_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -18532,7 +19656,7 @@ Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend 
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=119.12 BPM, max=143.57 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 2.64s (tick 2520) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 94560, last BEAT=tick 94080 (197 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 95520, last BEAT=tick 95040 (199 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
@@ -18545,22 +19669,22 @@ Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend 
    PART BASS     | Hard   |    108 |    108 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Medium |     86 |     86 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Easy   |     62 |     62 |      0 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Expert |    153 |    263 |     88 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |    129 |    225 |     76 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |    103 |    166 |     63 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Easy   |     66 |     66 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    129 |    235 |     80 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    108 |    196 |     67 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |     86 |    143 |     57 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     58 |     58 |      0 |          0 |           0 |            0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  96.52% (0.965)        | 2.00x (6.0 / 3.0 NPS)             
    PART BASS     | 0.000 ms / 0.000 ms               |  97.66% (0.977)        | 2.50x (5.0 / 2.0 NPS)             
-   PART KEYS     | 0.000 ms / 0.000 ms               |  95.39% (0.954)        | 2.50x (5.0 / 2.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  97.66% (0.977)        | 2.50x (5.0 / 2.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.52% (0.965)        | 2.50x (6.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.28% (0.973)        | 2.50x (6.0 / 2.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9652
+transition_familiarity: 0.9728
 ```
 
 ### B03- 01 - Move on Up (Single Edit)
@@ -18568,12 +19692,12 @@ transition_familiarity: 0.9652
 ```text
 [PreAnalysis] gtr(rms=0.0812, crest=3.15, duty=0.28, pluck=1.01) | bass(rms=0.0600, crest=4.79) | piano(rms=0.0098) | other(rms=0.0560) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.08, bass_gtr_gap=-2%)
 Loading beat grid from 'C:\AutoCharter\01 - Move on Up (Single Edit)_beat_grid.npz'...
-Loaded 392 beat anchors | Global BPM: 138.37 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
+Loaded 395 beat anchors | Global BPM: 138.37 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
 Building Track 0 dynamic conductor score for '01 - Move on Up (Single Edit)' (Tracks: PART GUITAR, PART BASS, PART DRUMS, PART KEYS)...
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (01 - Move on Up (Single Edit) | indie_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
-  [AutoProfile] PART GUITAR: crest=2.97, active_bars=94%, calibrated_delta=0.161 -> 359 onsets (2.30 active NPS)
+  [AutoProfile] PART GUITAR: crest=2.97, active_bars=93%, calibrated_delta=0.161 -> 359 onsets (2.30 active NPS)
   [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 3 measures
 PART GUITAR (tk=1, ch=1):
   - Expert (96-100): 461 gems (397 onsets: 333 single, 64 chords, 33 collapsed) | Sustains: 141 (183 gems) | HOPOs (101): 67 | Force Strums (102): 0
@@ -18582,7 +19706,7 @@ PART GUITAR (tk=1, ch=1):
   - Easy   (60-62) : 155 gems (155 onsets, 0 chords, 54 sustains)
   - Markers        : Overdrive (116): 7
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=4.93, active_bars=93%, calibrated_delta=0.033 -> 421 onsets (2.72 active NPS)
+  [AutoProfile] PART BASS: crest=4.93, active_bars=92%, calibrated_delta=0.033 -> 421 onsets (2.72 active NPS)
   [BassPulse] PART BASS: +9 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
 PART BASS (tk=2, ch=2):
   - Expert (96-100): 417 gems (417 onsets: 417 single, 0 chords) | Sustains: 86 (86 gems) | HOPOs (101): 32 | Force Strums (102): 0
@@ -18599,39 +19723,39 @@ PART DRUMS (tk=3, ch=10):
   - Markers        : Overdrive (116): 7
 Transcribing PART KEYS (tk=4, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
 PART KEYS (tk=4, ch=3):
-  - Expert (96-100): 242 gems (125 onsets: 42 single, 83 chords [49 dyads, 34 triads]) | Sustains: 1 (1 gems, 0 broken) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 205 gems (105 onsets, 72 chords [28 triads], 1 sustains, 0 HOPOs)
-  - Medium (72-76) : 144 gems (84 onsets, 60 chords, 1 sustains)
-  - Easy   (60-64) : 60 gems (60 onsets, 0 chords, 1 sustains)
+  - Expert (96-100): 296 gems (163 onsets: 70 single, 93 chords [53 dyads, 40 triads]) | Sustains: 2 (2 gems, 1 broken) | HOPOs (101): 2 | Force Strums (102): 0
+  - Hard   (84-88) : 247 gems (137 onsets, 77 chords [33 triads], 2 sustains, 0 HOPOs)
+  - Medium (72-76) : 174 gems (110 onsets, 64 chords, 2 sustains)
+  - Easy   (60-64) : 79 gems (79 onsets, 0 chords, 0 sustains)
   - Markers        : Overdrive (116): 4
 
-Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700_v5.3.1_universal]\notes.mid'.
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_2042_v5.3.2]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\01 - Move on Up (Single Edit)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\01 - Move on Up (Single Edit)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_2042_v5.3.2]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700_v5.3.1_universal]\notes.mid'
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_2042_v5.3.2]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
    - Drum Fill Lanes (120-124): 18 fills (90 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=188 notes (20 phrases, 6 OD, HARM1=188, HARM2=34, Source=Tier 1 (.lrc: 01 - Move on Up (Single Edit).lrc))
    - EVENTS Track (tk=8)      : 227 text events (8 practice sections)
-   - BEAT Track (tk=9)        : 391 beat markers (Pitch 12/13)
+   - BEAT Track (tk=9)        : 394 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700_v5.3.1_universal]\song.ini' (song_length = 168375 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700_v5.3.1_universal]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_2042_v5.3.2]\album.png'
+4. Generated 'C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_2042_v5.3.2]\song.ini' (song_length = 168375 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_2042_v5.3.2] ===
   - album.png       :    351,245 bytes (343.01 KB)
   - bass.ogg        :  2,863,810 bytes (2.73 MB)
   - drums.ogg       :  3,992,986 bytes (3.81 MB)
   - guitar.ogg      :  3,291,012 bytes (3.14 MB)
   - keys.ogg        :  3,287,768 bytes (3.14 MB)
-  - notes.mid       :     62,836 bytes (61.36 KB)
-  - song.ini        :        621 bytes (0.61 KB)
+  - notes.mid       :     63,802 bytes (62.31 KB)
+  - song.ini        :        601 bytes (0.59 KB)
   - song.ogg        :  3,544,395 bytes (3.38 MB)
   - vocals.ogg      :  2,853,478 bytes (2.72 MB)
 
-Auditing C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_2105_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -18639,7 +19763,7 @@ Auditing C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=122.03 BPM, max=154.10 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 2.70s (tick 2640) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 187680, last BEAT=tick 187200 (391 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 189120, last BEAT=tick 188640 (394 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
@@ -18656,10 +19780,10 @@ Auditing C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700
    PART DRUMS    | Hard   |    698 |   1128 |    430 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    443 |    725 |    282 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Easy   |    273 |    273 |      0 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Expert |    125 |    242 |     83 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |    105 |    205 |     72 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |     84 |    144 |     60 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Easy   |     60 |     60 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    163 |    296 |     93 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    137 |    247 |     77 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    110 |    174 |     64 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     79 |     79 |      0 |          0 |           0 |            0 | PASS  
 
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
@@ -18674,122 +19798,15 @@ Auditing C:\AutoCharter\Output\B03- 01 - Move on Up (Single Edit) [20261027_1700
    PART GUITAR   | 0.000 ms / 0.000 ms               |  94.44% (0.944)        | 2.00x (6.0 / 3.0 NPS)             
    PART BASS     | 0.000 ms / 0.000 ms               |  93.75% (0.938)        | 1.67x (5.0 / 3.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  91.38% (0.914)        | 1.50x (9.0 / 6.0 NPS)             
-   PART KEYS     | 0.000 ms / 0.000 ms               |  96.77% (0.968)        | 3.00x (3.0 / 1.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  96.91% (0.969)        | 4.00x (4.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  94.99% (0.950)        | 3.00x (9.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.04% (0.950)        | 4.00x (9.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9499
+transition_familiarity: 0.9504
 ```
 
-### B04- 03 - The World Has Turned And Left Me Here
-
-```text
-[PreAnalysis] gtr(rms=0.1268, crest=2.56, duty=0.28, pluck=1.36) | bass(rms=0.0803, crest=3.39) | piano(rms=0.0001) | other(rms=0.0051) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.01, bass_gtr_gap=-2%)
-Loading beat grid from 'C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz'...
-Loaded 866 beat anchors | Global BPM: 198.17 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
-Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00014)
-Building Track 0 dynamic conductor score for '03 - The World Has Turned And Left Me Here' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
-
-=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (03 - The World Has Turned And Left Me Here | classic_rock) ===
-Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
-  [AutoProfile] PART GUITAR: crest=2.02, active_bars=98%, calibrated_delta=0.047 -> 584 onsets (2.30 active NPS)
-PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 842 gems (671 onsets: 500 single, 171 chords, 8 collapsed) | Sustains: 157 (217 gems) | HOPOs (101): 70 | Force Strums (102): 0
-  - Hard   (84-88) : 717 gems (564 onsets, 153 chords, 140 sustains, 27 HOPOs)
-  - Medium (72-76) : 585 gems (451 onsets, 134 chords, 109 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 325 gems (325 onsets, 0 chords, 44 sustains)
-  - Markers        : Overdrive (116): 7
-Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=2.49, active_bars=95%, calibrated_delta=0.102 -> 259 onsets (1.05 active NPS)
-  [BassPulse] PART BASS: +981 pocket re-plucks, +0 plateau/climax pulses, 146 harmonic overtone (+7/+12) steps
-  [BassCrossover] PART BASS: routed 40 secondary guitar notes across 10 bass-dropout measures (clean handoff to real bass)
-PART BASS (tk=2, ch=2):
-  - Expert (96-100): 1280 gems (1280 onsets: 1280 single, 0 chords) | Sustains: 22 (22 gems) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 983 gems (983 onsets, 22 sustains, 0 HOPOs)
-  - Medium (72-76) : 786 gems (786 onsets, 15 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 413 gems (413 onsets, 4 sustains)
-  - Markers        : Overdrive (116): 7
-Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz' (tk=3, ch=10)...
-PART DRUMS (tk=3, ch=10):
-  - Expert (96-100): 1788 gems (Kick(96)=609 [-0 fatigue], Snare(97)=622 [-1 ghost], HiHat_Y(98)=352, Ride_B(99)=117, Crash_G(100)=57, Pro Toms=31 [Tom_Y(110)=13, Tom_B(111)=11, Tom_G(112)=7])
-  - Hard   (84-88) : 1469 gems (873 onsets, 320 kicks)
-  - Medium (72-76) : 1044 gems (727 onsets, 39 kicks)
-  - Easy   (60-62) : 614 gems (614 onsets, 17 kicks, 0 chords)
-  - Markers        : Overdrive (116): 7
-
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1702_v5.3.1_universal]\notes.mid'.
-
-1. Loading beat grid ('C:\AutoCharter\03 - The World Has Turned And Left Me Here_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1702_v5.3.1_universal]\notes.mid')...
-2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1702_v5.3.1_universal]\notes.mid'
-   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
-   - Drum Fill Lanes (120-124): 47 fills (235 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=290 notes (38 phrases, 6 OD, HARM1=290, HARM2=21, Source=Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc))
-   - EVENTS Track (tk=7)      : 372 text events (8 practice sections)
-   - BEAT Track (tk=8)        : 865 beat markers (Pitch 12/13)
-3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1702_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1702_v5.3.1_universal]\song.ini' (song_length = 261750 ms, diff_keys = -1)...
-
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1702_v5.3.1_universal] ===
-  - album.png       :    229,975 bytes (224.58 KB)
-  - bass.ogg        :  4,543,853 bytes (4.33 MB)
-  - drums.ogg       :  6,196,546 bytes (5.91 MB)
-  - guitar.ogg      :  5,375,706 bytes (5.13 MB)
-  - notes.mid       :    100,817 bytes (98.45 KB)
-  - song.ini        :        621 bytes (0.61 KB)
-  - song.ogg        :  4,506,414 bytes (4.30 MB)
-  - vocals.ogg      :  4,806,787 bytes (4.58 MB)
-
-Auditing C:\AutoCharter\Output\B04- 03 - The World Has Turned And Left Me Here [20261027_1702_v5.3.1_universal]\notes.mid...
-
-==================================================================================================
-  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
-==================================================================================================
-1. Track 0 Tempo Map & Global Sync Invariants:
-   - Tempo Range [40.0, 300.0] BPM : min=184.85 BPM, max=217.74 BPM [PASS]
-   - First Playable Gem (>= 2.50s) : 2.67s (tick 3960) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 415200, last BEAT=tick 414720 (865 beats, 0 post-[end] events) [PASS]
-
-2. Per-Instrument & Per-Difficulty CARV Invariants:
-   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
-   --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    671 |    842 |    171 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    564 |    717 |    153 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    451 |    585 |    134 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Easy   |    325 |    325 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |   1280 |   1280 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    983 |    983 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    786 |    786 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    413 |    413 |      0 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Expert |    925 |   1788 |    606 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Hard   |    873 |   1469 |    596 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Medium |    727 |   1044 |    317 |          0 |           0 |            0 | PASS  
-   PART DRUMS    | Easy   |    614 |    614 |      0 |          0 |           0 |            0 | PASS  
-
-2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
-   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
-   --------------------------------------------------------------------------------------------
-   PART VOCALS   |    290 |           38 |       6 |           7 |            0 |      0 | PASS  
-   HARM1         |    290 |           36 |       6 |           7 |            0 |      0 | PASS  
-   HARM2         |     21 |           36 |       0 |           1 |            0 |      0 | PASS  
-
-3. ChartGenEval Playability Metrics (Expert):
-   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
-   --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  97.91% (0.979)        | 2.67x (8.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  85.07% (0.851)        | 1.40x (7.0 / 5.0 NPS)             
-   PART DRUMS    | 0.000 ms / 0.000 ms               |  99.03% (0.990)        | 1.75x (7.0 / 4.0 NPS)             
-   --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  91.49% (0.915)        | 2.67x (8.0 / 4.0 NPS)             
-==================================================================================================
-Audit passed.
-transition_familiarity: 0.9149
-```
-
-### B05- 05 - Fresh Snow
+### B04- 05 - Fresh Snow
 
 ```text
 [PreAnalysis] gtr(rms=0.1177, crest=3.60, duty=0.31, pluck=1.19) | bass(rms=0.0969, crest=3.43) | piano(rms=0.0075) | other(rms=0.0024) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-29%)
@@ -18826,32 +19843,32 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 235 gems (235 onsets, 32 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1705_v5.3.1_universal]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B04- 05 - Fresh Snow [20261027_2106_v5.3.2_still_breathing]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\05 - Fresh Snow_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1705_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\05 - Fresh Snow_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B04- 05 - Fresh Snow [20261027_2106_v5.3.2_still_breathing]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1705_v5.3.1_universal]\notes.mid'
+   Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\B04- 05 - Fresh Snow [20261027_2106_v5.3.2_still_breathing]\notes.mid'
    - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR
    - Drum Fill Lanes (120-124): 30 fills (150 NoteEvents)
    - Stage 5 Vocals/Harmonies : Skipped (Global RMS (0.00060) below vocal silence floor (0.003))
    - EVENTS Track (tk=4)      : 13 text events (8 practice sections)
-   - BEAT Track (tk=5)        : 585 beat markers (Pitch 12/13)
+   - BEAT Track (tk=5)        : 589 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Reusing existing .ogg stems from 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1146_v5.3_ctc]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1705_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1705_v5.3.1_universal]\song.ini' (song_length = 324754 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_2026_v5.3.2]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B04- 05 - Fresh Snow [20261027_2106_v5.3.2_still_breathing]\album.png'
+4. Generated 'C:\AutoCharter\Output\B04- 05 - Fresh Snow [20261027_2106_v5.3.2_still_breathing]\song.ini' (song_length = 324754 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1705_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B04- 05 - Fresh Snow [20261027_2106_v5.3.2_still_breathing] ===
   - album.png       :    676,889 bytes (661.02 KB)
   - bass.ogg        :  5,349,478 bytes (5.10 MB)
   - drums.ogg       :  6,653,221 bytes (6.35 MB)
   - guitar.ogg      :  6,675,126 bytes (6.37 MB)
-  - notes.mid       :     58,592 bytes (57.22 KB)
-  - song.ini        :        603 bytes (0.59 KB)
+  - notes.mid       :     58,620 bytes (57.25 KB)
+  - song.ini        :        615 bytes (0.60 KB)
   - song.ogg        :  5,427,387 bytes (5.18 MB)
   - vocals.ogg      :  5,095,925 bytes (4.86 MB)
 
-Auditing C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1705_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B04- 05 - Fresh Snow [20261027_2106_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -18859,7 +19876,7 @@ Auditing C:\AutoCharter\Output\B05- 05 - Fresh Snow [20261027_1705_v5.3.1_univer
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=104.97 BPM, max=120.53 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 11.67s (tick 10080) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 280800, last BEAT=tick 280320 (585 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 282720, last BEAT=tick 282240 (589 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
@@ -18890,12 +19907,12 @@ Audit passed.
 transition_familiarity: 0.9592
 ```
 
-### B06- 05 - More Than Words
+### B05- 05 - More Than Words
 
 ```text
 [PreAnalysis] gtr(rms=0.0502, crest=5.51, duty=0.27, pluck=0.36) | bass(rms=0.0017, crest=2.98) | piano(rms=0.0003) | other(rms=0.0007) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.08, bass_gtr_gap=-97%)
 Loading beat grid from 'C:\AutoCharter\05 - More Than Words_beat_grid.npz'...
-Loaded 515 beat anchors | Global BPM: 90.99 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Loaded 516 beat anchors | Global BPM: 90.99 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
 Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00033)
 Auto-skipped percussive guitar-slap bleed in drums.wav: PART DRUMS (drums_rms=0.0101 = 20.1% of guitar_rms=0.0502, hat_ratio=0.074, env_corr=0.36, onset_coin=78%)
 Auto-skipped acoustic thumb-bass bleed (reclaimed 0.35x into PART GUITAR): PART BASS (bass_rms=0.0017 = 3.4% of guitar_rms=0.0502, env_corr=0.00, onset_coin=77%)
@@ -18911,32 +19928,32 @@ PART GUITAR (tk=1, ch=1):
   - Easy   (60-62) : 229 gems (229 onsets, 0 chords, 133 sustains)
   - Markers        : Overdrive (116): 7
 
-Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1708_v5.3.1_universal]\notes.mid'.
+Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261027_2111_v5.3.2_still_breathing]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1708_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B05- 05 - More Than Words [20261027_2111_v5.3.2_still_breathing]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1708_v5.3.1_universal]\notes.mid'
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261027_2111_v5.3.2_still_breathing]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=280 notes (35 phrases, 5 OD, HARM1=280, HARM2=101, Source=Tier 1 (.lrc: 05 - More Than Words.lrc))
+   - Stage 5 Vocals/Harmonies : PART VOCALS=281 notes (35 phrases, 5 OD, HARM1=281, HARM2=101, Source=Tier 1 (.lrc: 05 - More Than Words.lrc))
    - EVENTS Track (tk=5)      : 345 text events (8 practice sections)
-   - BEAT Track (tk=6)        : 514 beat markers (Pitch 12/13)
+   - BEAT Track (tk=6)        : 515 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1708_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1708_v5.3.1_universal]\song.ini' (song_length = 336458 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_2028_v5.3.2]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261027_2111_v5.3.2_still_breathing]\album.png'
+4. Generated 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261027_2111_v5.3.2_still_breathing]\song.ini' (song_length = 336458 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1708_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B05- 05 - More Than Words [20261027_2111_v5.3.2_still_breathing] ===
   - album.png       :    482,581 bytes (471.27 KB)
   - bass.ogg        :  4,658,171 bytes (4.44 MB)
   - drums.ogg       :  5,711,436 bytes (5.45 MB)
   - guitar.ogg      :  6,101,689 bytes (5.82 MB)
-  - notes.mid       :     39,418 bytes (38.49 KB)
-  - song.ini        :        611 bytes (0.60 KB)
+  - notes.mid       :     39,458 bytes (38.53 KB)
+  - song.ini        :        623 bytes (0.61 KB)
   - song.ogg        :  4,393,373 bytes (4.19 MB)
   - vocals.ogg      :  6,142,637 bytes (5.86 MB)
 
-Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1708_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B05- 05 - More Than Words [20261027_2111_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -18944,7 +19961,7 @@ Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1708_v5.3.1_u
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=80.65 BPM, max=99.83 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 2.79s (tick 1800) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 246720, last BEAT=tick 246240 (514 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 247200, last BEAT=tick 246720 (515 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
@@ -18957,9 +19974,9 @@ Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261027_1708_v5.3.1_u
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
-   PART VOCALS   |    280 |           35 |       5 |          18 |            5 |      0 | PASS  
-   HARM1         |    280 |           35 |       5 |          18 |            5 |      0 | PASS  
-   HARM2         |    101 |           35 |       0 |           1 |            0 |      0 | PASS  
+   PART VOCALS   |    281 |           35 |       5 |          19 |            6 |      0 | PASS  
+   HARM1         |    281 |           35 |       5 |          19 |            6 |      0 | PASS  
+   HARM2         |    101 |           35 |       0 |           2 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -18972,12 +19989,12 @@ Audit passed.
 transition_familiarity: 0.9158
 ```
 
-### B07- 05 - Stolen (Single Version)
+### B06- 05 - Stolen (Single Version)
 
 ```text
 [PreAnalysis] gtr(rms=0.0842, crest=3.26, duty=0.26, pluck=1.64) | bass(rms=0.1129, crest=3.74) | piano(rms=0.0028) | other(rms=0.0119) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.11, bass_gtr_gap=-1%)
 Loading beat grid from 'C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz'...
-Loaded 342 beat anchors | Global BPM: 101.53 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Loaded 344 beat anchors | Global BPM: 101.53 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
 Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0028 = 3.3% of guitar_rms=0.0842, active_bars=7%, env_corr=0.00, onset_coin=83%)
 Building Track 0 dynamic conductor score for '05 - Stolen (Single Version)' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
 
@@ -19007,32 +20024,32 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 297 gems (297 onsets, 9 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1711_v5.3.1_universal]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261027_2112_v5.3.2_still_breathing]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1711_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261027_2112_v5.3.2_still_breathing]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1711_v5.3.1_universal]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261027_2112_v5.3.2_still_breathing]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 16 fills (80 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=199 notes (28 phrases, 7 OD, HARM1=199, HARM2=65, Source=Tier 1 (.lrc: 05 - Stolen (Single Version).lrc))
+   - Stage 5 Vocals/Harmonies : PART VOCALS=199 notes (28 phrases, 7 OD, HARM1=199, HARM2=68, Source=Tier 1 (.lrc: 05 - Stolen (Single Version).lrc))
    - EVENTS Track (tk=7)      : 262 text events (8 practice sections)
-   - BEAT Track (tk=8)        : 341 beat markers (Pitch 12/13)
+   - BEAT Track (tk=8)        : 343 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1711_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1711_v5.3.1_universal]\song.ini' (song_length = 201381 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_2029_v5.3.2]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261027_2112_v5.3.2_still_breathing]\album.png'
+4. Generated 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261027_2112_v5.3.2_still_breathing]\song.ini' (song_length = 201381 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1711_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261027_2112_v5.3.2_still_breathing] ===
   - album.png       :    340,336 bytes (332.36 KB)
   - bass.ogg        :  3,193,370 bytes (3.05 MB)
   - drums.ogg       :  4,648,308 bytes (4.43 MB)
   - guitar.ogg      :  4,093,200 bytes (3.90 MB)
-  - notes.mid       :     53,261 bytes (52.01 KB)
-  - song.ini        :        632 bytes (0.62 KB)
+  - notes.mid       :     53,347 bytes (52.10 KB)
+  - song.ini        :        644 bytes (0.63 KB)
   - song.ogg        :  3,593,801 bytes (3.43 MB)
   - vocals.ogg      :  3,804,723 bytes (3.63 MB)
 
-Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1711_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261027_2112_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -19040,7 +20057,7 @@ Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1711_
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=95.36 BPM, max=110.79 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 2.67s (tick 2040) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 163680, last BEAT=tick 163200 (341 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 164640, last BEAT=tick 164160 (343 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
@@ -19063,7 +20080,7 @@ Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_1711_
    --------------------------------------------------------------------------------------------
    PART VOCALS   |    199 |           28 |       7 |           6 |            3 |      0 | PASS  
    HARM1         |    199 |           28 |       7 |           6 |            3 |      0 | PASS  
-   HARM2         |     65 |           28 |       0 |           1 |            0 |      0 | PASS  
+   HARM2         |     68 |           28 |       0 |           1 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -19078,12 +20095,12 @@ Audit passed.
 transition_familiarity: 0.9390
 ```
 
-### B08- 06 - Campus
+### B07- 06 - Campus
 
 ```text
 [PreAnalysis] gtr(rms=0.0792, crest=4.11, duty=0.41, pluck=1.03) | bass(rms=0.1658, crest=3.67) | piano(rms=0.0050) | other(rms=0.0306) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.31, bass_gtr_gap=35%)
 Loading beat grid from 'C:\AutoCharter\campus_beat_grid.npz'...
-Loaded 490 beat anchors | Global BPM: 163.00 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
+Loaded 492 beat anchors | Global BPM: 163.00 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
 Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0050 = 6.3% of guitar_rms=0.0792, active_bars=12%, env_corr=0.00, onset_coin=16%)
 Building Track 0 dynamic conductor score for '06 - Campus' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
 
@@ -19115,32 +20132,32 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 315 gems (315 onsets, 32 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B08- 06 - Campus [20261027_1713_v5.3.1_universal]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B07- 06 - Campus [20261027_2113_v5.3.2_still_breathing]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\campus_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B08- 06 - Campus [20261027_1713_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\campus_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B07- 06 - Campus [20261027_2113_v5.3.2_still_breathing]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B08- 06 - Campus [20261027_1713_v5.3.1_universal]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B07- 06 - Campus [20261027_2113_v5.3.2_still_breathing]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 25 fills (125 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=289 notes (30 phrases, 5 OD, HARM1=289, HARM2=17, Source=Tier 1 (.lrc: 06 - Campus.lrc))
    - EVENTS Track (tk=7)      : 348 text events (8 practice sections)
-   - BEAT Track (tk=8)        : 489 beat markers (Pitch 12/13)
+   - BEAT Track (tk=8)        : 491 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B08- 06 - Campus [20261027_1713_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B08- 06 - Campus [20261027_1713_v5.3.1_universal]\song.ini' (song_length = 179084 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B08- 06 - Campus [20261027_2030_v5.3.2]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B07- 06 - Campus [20261027_2113_v5.3.2_still_breathing]\album.png'
+4. Generated 'C:\AutoCharter\Output\B07- 06 - Campus [20261027_2113_v5.3.2_still_breathing]\song.ini' (song_length = 179084 ms, diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B08- 06 - Campus [20261027_1713_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B07- 06 - Campus [20261027_2113_v5.3.2_still_breathing] ===
   - album.png       :    312,605 bytes (305.28 KB)
   - bass.ogg        :  2,659,894 bytes (2.54 MB)
   - drums.ogg       :  3,304,828 bytes (3.15 MB)
   - guitar.ogg      :  3,181,398 bytes (3.03 MB)
-  - notes.mid       :     63,146 bytes (61.67 KB)
-  - song.ini        :        602 bytes (0.59 KB)
+  - notes.mid       :     63,176 bytes (61.70 KB)
+  - song.ini        :        614 bytes (0.60 KB)
   - song.ogg        :  2,848,858 bytes (2.72 MB)
   - vocals.ogg      :  3,070,307 bytes (2.93 MB)
 
-Auditing C:\AutoCharter\Output\B08- 06 - Campus [20261027_1713_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B07- 06 - Campus [20261027_2113_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -19148,7 +20165,7 @@ Auditing C:\AutoCharter\Output\B08- 06 - Campus [20261027_1713_v5.3.1_universal]
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=158.54 BPM, max=182.48 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 2.71s (tick 3960) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 234720, last BEAT=tick 234240 (489 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 235680, last BEAT=tick 235200 (491 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
@@ -19186,12 +20203,121 @@ Audit passed.
 transition_familiarity: 0.9530
 ```
 
+### B08- 07 - Still Breathing
+
+```text
+[PreAnalysis] gtr(rms=0.0883, crest=3.74, duty=0.39, pluck=1.50) | bass(rms=0.1052, crest=4.11) | piano(rms=0.0018) | other(rms=0.0228) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.27, bass_gtr_gap=-36%)
+Loading beat grid from 'C:\AutoCharter\07 - Still Breathing_beat_grid.npz'...
+Loaded 575 beat anchors | Global BPM: 150.20 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0018 = 2.0% of guitar_rms=0.0883, active_bars=7%, env_corr=0.00, onset_coin=53%)
+Building Track 0 dynamic conductor score for '07 - Still Breathing' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (07 - Still Breathing | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.99, active_bars=98%, calibrated_delta=0.098 -> 512 onsets (2.30 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 12 measures
+  [MacroCrescendo] PART GUITAR: Build=Bars 64-72 (1:41.7-1:56.1) | Plateau=Bars 73-73 (1:56.1-1:57.7) | Climax=Bars 74-102 (1:57.7-2:43.8) -> +234 subdivided strums, 117 power chords
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 1003 gems (811 onsets: 619 single, 192 chords, 33 collapsed) | Sustains: 132 (172 gems) | HOPOs (101): 109 | Force Strums (102): 0
+  - Hard   (84-88) : 799 gems (610 onsets, 189 chords, 124 sustains, 43 HOPOs)
+  - Medium (72-76) : 646 gems (472 onsets, 174 chords, 54 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 234 gems (234 onsets, 0 chords, 55 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.22, active_bars=57%, calibrated_delta=0.077 -> 135 onsets (1.04 active NPS)
+  [BassPulse] PART BASS: +224 pocket re-plucks, +225 plateau/climax pulses, 46 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 287 secondary guitar notes across 59 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 869 gems (869 onsets: 869 single, 0 chords) | Sustains: 94 (94 gems) | HOPOs (101): 70 | Force Strums (102): 0
+  - Hard   (84-88) : 627 gems (627 onsets, 81 sustains, 21 HOPOs)
+  - Medium (72-76) : 502 gems (502 onsets, 26 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 269 gems (269 onsets, 31 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\07 - Still Breathing_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1617 gems (Kick(96)=608 [-7 fatigue], Snare(97)=619 [-5 ghost], HiHat_Y(98)=211, Ride_B(99)=128, Crash_G(100)=6, Pro Toms=45 [Tom_Y(110)=17, Tom_B(111)=14, Tom_G(112)=14])
+  - Hard   (84-88) : 1155 gems (708 onsets, 295 kicks)
+  - Medium (72-76) : 584 gems (442 onsets, 10 kicks)
+  - Easy   (60-62) : 413 gems (413 onsets, 4 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\07 - Still Breathing_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 28 fills (140 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=468 notes (56 phrases, 7 OD, HARM1=468, HARM2=62, Source=Tier 1 (.lrc: 07 - Still Breathing.lrc))
+   - EVENTS Track (tk=7)      : 554 text events (8 practice sections)
+   - BEAT Track (tk=8)        : 574 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\album.png'
+4. Generated 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\song.ini' (song_length = 227110 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing] ===
+  - album.png       :    269,602 bytes (263.28 KB)
+  - bass.ogg        :  3,629,454 bytes (3.46 MB)
+  - drums.ogg       :  5,308,977 bytes (5.06 MB)
+  - guitar.ogg      :  4,687,312 bytes (4.47 MB)
+  - notes.mid       :     92,681 bytes (90.51 KB)
+  - song.ini        :        625 bytes (0.61 KB)
+  - song.ogg        :  4,118,593 bytes (3.93 MB)
+  - vocals.ogg      :  4,427,448 bytes (4.22 MB)
+
+Auditing C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=147.91 BPM, max=165.33 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.74s (tick 3360) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 275520, last BEAT=tick 275040 (574 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    811 |   1003 |    192 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    610 |    799 |    189 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    472 |    646 |    174 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    234 |    234 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    869 |    869 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    627 |    627 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    502 |    502 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    269 |    269 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    947 |   1617 |    545 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    708 |   1155 |    447 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    442 |    584 |    142 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    413 |    413 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    468 |           56 |       7 |          39 |            1 |      0 | PASS  
+   HARM1         |    468 |           56 |       7 |          39 |            1 |      0 | PASS  
+   HARM2         |     62 |           56 |       0 |           5 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.79% (0.968)        | 2.50x (10.0 / 4.0 NPS)            
+   PART BASS     | 0.000 ms / 0.000 ms               |  91.01% (0.910)        | 2.25x (9.0 / 4.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  96.51% (0.965)        | 1.80x (9.0 / 5.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.90% (0.939)        | 2.50x (10.0 / 4.0 NPS)            
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9390
+```
+
 ### B09- 08 - All Alright
 
 ```text
 [PreAnalysis] gtr(rms=0.0407, crest=3.46, duty=0.32, pluck=1.91) | bass(rms=0.2084, crest=2.89) | piano(rms=0.0161) | other(rms=0.0586) -> preset='keys_indie' | ai_mode=False (vocal_duck_ratio=0.10, bass_gtr_gap=-6%)
 Loading beat grid from 'C:\AutoCharter\08 - All Alright_beat_grid.npz'...
-Loaded 438 beat anchors | Global BPM: 106.47 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
+Loaded 439 beat anchors | Global BPM: 106.47 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
 Building Track 0 dynamic conductor score for '08 - All Alright' (Tracks: PART GUITAR, PART BASS, PART DRUMS, PART KEYS)...
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (08 - All Alright | keys_indie) ===
@@ -19223,39 +20349,39 @@ PART DRUMS (tk=3, ch=10):
   - Markers        : Overdrive (116): 7
 Transcribing PART KEYS (tk=4, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
 PART KEYS (tk=4, ch=3):
-  - Expert (96-100): 96 gems (49 onsets: 16 single, 33 chords [19 dyads, 14 triads]) | Sustains: 4 (5 gems, 0 broken) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 93 gems (48 onsets, 32 chords [13 triads], 4 sustains, 0 HOPOs)
-  - Medium (72-76) : 63 gems (38 onsets, 25 chords, 5 sustains)
-  - Easy   (60-64) : 27 gems (27 onsets, 0 chords, 4 sustains)
-  - Markers        : Overdrive (116): 2
+  - Expert (96-100): 286 gems (146 onsets: 48 single, 98 chords [56 dyads, 42 triads]) | Sustains: 13 (20 gems, 0 broken) | HOPOs (101): 1 | Force Strums (102): 0
+  - Hard   (84-88) : 242 gems (123 onsets, 82 chords [37 triads], 10 sustains, 0 HOPOs)
+  - Medium (72-76) : 165 gems (98 onsets, 67 chords, 9 sustains)
+  - Easy   (60-64) : 71 gems (71 onsets, 0 chords, 12 sustains)
+  - Markers        : Overdrive (116): 4
 
-Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_universal]\notes.mid'.
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_2043_v5.3.2]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\08 - All Alright_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\08 - All Alright_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B09- 08 - All Alright [20261027_2043_v5.3.2]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_universal]\notes.mid'
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_2043_v5.3.2]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
    - Drum Fill Lanes (120-124): 22 fills (110 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=488 notes (52 phrases, 7 OD, HARM1=488, HARM2=99, Source=Tier 1 (.lrc: 08 - All Alright.lrc))
+   - Stage 5 Vocals/Harmonies : PART VOCALS=488 notes (52 phrases, 7 OD, HARM1=488, HARM2=98, Source=Tier 1 (.lrc: 08 - All Alright.lrc))
    - EVENTS Track (tk=8)      : 577 text events (8 practice sections)
-   - BEAT Track (tk=9)        : 437 beat markers (Pitch 12/13)
+   - BEAT Track (tk=9)        : 438 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_universal]\album.png'
-4. Generated 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_universal]\song.ini' (song_length = 240030 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_universal]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_2043_v5.3.2]\album.png'
+4. Generated 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_2043_v5.3.2]\song.ini' (song_length = 240030 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B09- 08 - All Alright [20261027_2043_v5.3.2] ===
   - album.png       :    198,718 bytes (194.06 KB)
   - bass.ogg        :  4,244,563 bytes (4.05 MB)
   - drums.ogg       :  4,805,824 bytes (4.58 MB)
   - guitar.ogg      :  4,688,861 bytes (4.47 MB)
   - keys.ogg        :  4,566,399 bytes (4.35 MB)
-  - notes.mid       :     72,873 bytes (71.17 KB)
-  - song.ini        :        608 bytes (0.59 KB)
+  - notes.mid       :     75,899 bytes (74.12 KB)
+  - song.ini        :        588 bytes (0.57 KB)
   - song.ogg        :  5,009,364 bytes (4.78 MB)
   - vocals.ogg      :  5,101,909 bytes (4.87 MB)
 
-Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261027_2118_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -19263,7 +20389,7 @@ Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_unive
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=95.37 BPM, max=119.25 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 2.66s (tick 2400) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 209760, last BEAT=tick 209280 (437 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 210240, last BEAT=tick 209760 (438 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
@@ -19280,17 +20406,17 @@ Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_unive
    PART DRUMS    | Hard   |    497 |    708 |    211 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    351 |    491 |    140 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Easy   |    194 |    194 |      0 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Expert |     49 |     96 |     33 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |     48 |     93 |     32 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |     38 |     63 |     25 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Easy   |     27 |     27 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    146 |    286 |     98 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    123 |    242 |     82 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |     98 |    165 |     67 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     71 |     71 |      0 |          0 |           0 |            0 | PASS  
 
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
    PART VOCALS   |    488 |           52 |       7 |          28 |            0 |      0 | PASS  
    HARM1         |    488 |           52 |       7 |          28 |            0 |      0 | PASS  
-   HARM2         |     99 |           52 |       0 |           7 |            0 |      0 | PASS  
+   HARM2         |     98 |           52 |       0 |           7 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
@@ -19298,9 +20424,9 @@ Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261027_1714_v5.3.1_unive
    PART GUITAR   | 0.000 ms / 0.000 ms               |  94.01% (0.940)        | 3.00x (6.0 / 2.0 NPS)             
    PART BASS     | 0.000 ms / 0.000 ms               |  88.87% (0.889)        | 2.00x (4.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  97.77% (0.978)        | 2.00x (8.0 / 4.0 NPS)             
-   PART KEYS     | 0.000 ms / 0.000 ms               |  97.92% (0.979)        | 2.00x (2.0 / 1.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  97.93% (0.979)        | 4.00x (4.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.60% (0.936)        | 3.00x (8.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.60% (0.936)        | 4.00x (8.0 / 2.0 NPS)             
 ==================================================================================================
 Audit passed.
 transition_familiarity: 0.9360
@@ -19311,18 +20437,18 @@ transition_familiarity: 0.9360
 ```text
 [PreAnalysis] gtr(rms=0.0370, crest=3.11, duty=0.26, pluck=2.07) | bass(rms=0.0712, crest=3.47) | piano(rms=0.0038) | other(rms=0.0030) -> preset='classic_rock' | ai_mode=True (vocal_duck_ratio=0.78, bass_gtr_gap=-3%)
 Loading beat grid from 'C:\AutoCharter\Get Back 4 Pizza (TMNT)_beat_grid.npz'...
-Loaded 580 beat anchors | Global BPM: 176.01 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: True
+Loaded 583 beat anchors | Global BPM: 176.01 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: True
 Building Track 0 dynamic conductor score for 'Get Back 4 Pizza (TMNT)' (Tracks: PART GUITAR, PART BASS, PART DRUMS, PART KEYS)...
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (Get Back 4 Pizza (TMNT) | classic_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem + AI Anti-Ducking & Rhythm Pocket, Medium=quarter, Intensity=standard)...
-  [AutoProfile] PART GUITAR: crest=2.74, active_bars=97%, calibrated_delta=0.047 -> 432 onsets (2.30 active NPS)
-  [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 6 measures
-  [AIMode] PART GUITAR: synthesized 122 Rhythm Pocket root-chug notes across 52 vocal-ducked measures
+  [AutoProfile] PART GUITAR: crest=2.74, active_bars=97%, calibrated_delta=0.046 -> 435 onsets (2.30 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 7 measures
+  [AIMode] PART GUITAR: synthesized 121 Rhythm Pocket root-chug notes across 52 vocal-ducked measures
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 613 gems (562 onsets: 511 single, 51 chords, 26 collapsed) | Sustains: 58 (72 gems) | HOPOs (101): 56 | Force Strums (102): 0
-  - Hard   (84-88) : 510 gems (466 onsets, 44 chords, 51 sustains, 26 HOPOs)
-  - Medium (72-76) : 411 gems (373 onsets, 38 chords, 32 sustains, 1 isolated Orange)
+  - Expert (96-100): 614 gems (564 onsets: 514 single, 50 chords, 26 collapsed) | Sustains: 57 (71 gems) | HOPOs (101): 58 | Force Strums (102): 0
+  - Hard   (84-88) : 508 gems (466 onsets, 42 chords, 50 sustains, 27 HOPOs)
+  - Medium (72-76) : 409 gems (373 onsets, 36 chords, 34 sustains, 1 isolated Orange)
   - Easy   (60-62) : 248 gems (248 onsets, 0 chords, 15 sustains)
   - Markers        : Overdrive (116): 7
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
@@ -19344,37 +20470,37 @@ PART DRUMS (tk=3, ch=10):
   - Markers        : Overdrive (116): 7
 Transcribing PART KEYS (tk=4, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
 PART KEYS (tk=4, ch=3):
-  - Expert (96-100): 57 gems (35 onsets: 20 single, 15 chords [8 dyads, 7 triads]) | Sustains: 2 (3 gems, 0 broken) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 56 gems (34 onsets, 15 chords [7 triads], 2 sustains, 0 HOPOs)
-  - Medium (72-76) : 38 gems (27 onsets, 11 chords, 2 sustains)
-  - Easy   (60-64) : 19 gems (19 onsets, 0 chords, 1 sustains)
-  - Markers        : Overdrive (116): 1
+  - Expert (96-100): 155 gems (85 onsets: 34 single, 51 chords [32 dyads, 19 triads]) | Sustains: 3 (6 gems, 0 broken) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 130 gems (71 onsets, 42 chords [17 triads], 3 sustains, 0 HOPOs)
+  - Medium (72-76) : 90 gems (57 onsets, 33 chords, 2 sustains)
+  - Easy   (60-64) : 41 gems (41 onsets, 0 chords, 4 sustains)
+  - Markers        : Overdrive (116): 2
 
-Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1717_v5.3.1_universal]\notes.mid'.
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_2043_v5.3.2]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\Get Back 4 Pizza (TMNT)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1717_v5.3.1_universal]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\Get Back 4 Pizza (TMNT)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_2043_v5.3.2]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1717_v5.3.1_universal]\notes.mid'
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_2043_v5.3.2]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
-   - Drum Fill Lanes (120-124): 27 fills (135 NoteEvents)
-   - Stage 5 Vocals/Harmonies : PART VOCALS=500 notes (140 phrases, 7 OD, HARM1=500, HARM2=137, Source=Tier 4 (Acoustic Fallback))
+   - Drum Fill Lanes (120-124): 28 fills (140 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=500 notes (140 phrases, 7 OD, HARM1=500, HARM2=138, Source=Tier 4 (Acoustic Fallback))
    - EVENTS Track (tk=8)      : 778 text events (8 practice sections)
-   - BEAT Track (tk=9)        : 579 beat markers (Pitch 12/13)
+   - BEAT Track (tk=9)        : 586 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-4. Generated 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1717_v5.3.1_universal]\song.ini' (song_length = 196848 ms, diff_keys = 3)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1717_v5.3.1_universal]'...
+4. Generated 'C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_2043_v5.3.2]\song.ini' (song_length = 197959 ms, diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1717_v5.3.1_universal] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_2043_v5.3.2] ===
   - bass.ogg        :  2,813,845 bytes (2.68 MB)
   - drums.ogg       :  4,285,816 bytes (4.09 MB)
   - guitar.ogg      :  4,091,309 bytes (3.90 MB)
   - keys.ogg        :  3,738,593 bytes (3.57 MB)
-  - notes.mid       :     89,939 bytes (87.83 KB)
-  - song.ini        :        607 bytes (0.59 KB)
+  - notes.mid       :     91,584 bytes (89.44 KB)
+  - song.ini        :        587 bytes (0.57 KB)
   - song.ogg        :  3,687,893 bytes (3.52 MB)
   - vocals.ogg      :  3,646,099 bytes (3.48 MB)
 
-Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1717_v5.3.1_universal]\notes.mid...
+Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_2119_v5.3.2_still_breathing]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -19382,14 +20508,14 @@ Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1717_v5.3.
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=172.07 BPM, max=195.24 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 2.77s (tick 4320) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 277920, last BEAT=tick 277440 (579 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 281280, last BEAT=tick 280800 (586 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    562 |    613 |     51 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    466 |    510 |     44 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    373 |    411 |     38 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    564 |    614 |     50 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    466 |    508 |     42 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    373 |    409 |     36 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    248 |    248 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Expert |    868 |    868 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Hard   |    646 |    646 |      0 |          0 |           0 |            0 | PASS  
@@ -19399,29 +20525,28 @@ Auditing C:\AutoCharter\Output\B10- Get Back 4 Pizza (TMNT) [20261027_1717_v5.3.
    PART DRUMS    | Hard   |    604 |    998 |    394 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    501 |    632 |    131 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Easy   |    402 |    402 |      0 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Expert |     35 |     57 |     15 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |     34 |     56 |     15 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |     27 |     38 |     11 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Easy   |     19 |     19 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |     85 |    155 |     51 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |     71 |    130 |     42 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |     57 |     90 |     33 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     41 |     41 |      0 |          0 |           0 |            0 | PASS  
 
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
    --------------------------------------------------------------------------------------------
    PART VOCALS   |    500 |          140 |       7 |          15 |            1 |      0 | PASS  
    HARM1         |    500 |          126 |       7 |          15 |            1 |      0 | PASS  
-   HARM2         |    137 |          126 |       0 |           2 |            0 |      0 | PASS  
+   HARM2         |    138 |          126 |       0 |           2 |            0 |      0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  94.83% (0.948)        | 2.33x (7.0 / 3.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  94.85% (0.948)        | 2.33x (7.0 / 3.0 NPS)             
    PART BASS     | 0.000 ms / 0.000 ms               |  80.62% (0.806)        | 1.40x (7.0 / 5.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  99.05% (0.990)        | 2.33x (7.0 / 3.0 NPS)             
-   PART KEYS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 7.00x (7.0 / 1.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  98.81% (0.988)        | 7.00x (7.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  91.82% (0.918)        | 7.00x (7.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  91.43% (0.914)        | 7.00x (7.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9182
+transition_familiarity: 0.9143
 ```
-

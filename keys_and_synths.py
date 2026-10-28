@@ -6,6 +6,7 @@ import librosa
 import numpy as np
 import pytakt as pt
 from pytakt import EventList, NoteEvent, Pitch
+from scipy.ndimage import maximum_filter1d
 from scipy.signal import butter, find_peaks, sosfiltfilt
 
 from difficulty_reducer import reduce_keys_difficulties
@@ -90,6 +91,7 @@ def extract_playable_keys_cqt(
     time_to_tick_fn: Callable[[float], int],
     tick_to_bpm_fn: Callable[[int], float],
     y_guitar: Optional[np.ndarray] = None,
+    y_other: Optional[np.ndarray] = None,
     mix_rms: Optional[np.ndarray] = None,
     mix_floor: float = 0.0,
     delta: float = 0.16,
@@ -97,19 +99,25 @@ def extract_playable_keys_cqt(
 ) -> List[KeyEvent]:
     """
     Fast, zero-TensorFlow polyphonic keyboard extractor built on librosa CQT:
-      1. Computes 6-octave CQT from C2 (MIDI 36) to B7 (MIDI 107).
-      2. Applies Cross-Stem Guitar Bleed Subtraction (`C_keys - 0.65 * C_gtr`) when `y_guitar` is provided.
-      3. Detects polyphonic chord voicings via `scipy.signal.find_peaks` + Overtone Suppression (+12, +19, +24).
-      4. Applies the Clustered Skyline-Shell 1-Hand Filter (locking onto top melodic note `p_max` and keeping
-         notes within 12 semitones below `p_max`, while suppressing left-hand bass hijacking unless the right
-         hand rests for >= 2 beats).
+      1. Computes 6-octave CQT from C2 (MIDI 36) to B7 (MIDI 107), plus phase-free CQT magnitude
+         arbitrage of upper-register (`>= 260 Hz` Middle C4+, bins 24:) `y_other` when `piano.wav` drops out.
+      2. Applies Dominance-Aware Cross-Stem Guitar Subtraction (`0.50 * C_gtr` where `C_gtr > 1.25 * C_keys`,
+         else `0.22 * C_gtr` where keyboard/synth harmonic energy is co-active).
+      3. Uses a 4-second sliding local onset ceiling so a loud solo piano intro never deafens verse/chorus chords.
+      4. Detects polyphonic chord voicings via `scipy.signal.find_peaks` + Overtone Suppression (+12, +19, +24)
+         and Clustered Skyline-Shell 1-Hand Filtering.
       5. Measures per-note acoustic sustain duration until CQT energy decays below 25% of attack peak.
     """
-    if y_keys is None or y_keys.size == 0 or float(np.sqrt(np.mean(y_keys**2))) < 1e-4:
+    has_piano_sig = (y_keys is not None) and (y_keys.size > 0) and (float(np.sqrt(np.mean(y_keys**2))) >= 1e-4)
+    has_other_sig = (y_other is not None) and (y_other.size > 0) and (float(np.sqrt(np.mean(y_other**2))) >= 1e-4)
+    if not has_piano_sig and not has_other_sig:
         return []
 
+    if not has_piano_sig and y_other is not None:
+        y_keys = np.zeros_like(y_other, dtype=np.float32)
+
     hop_length = HOP_LENGTH
-    C_keys = np.abs(
+    C_piano = np.abs(
         librosa.cqt(
             y=y_keys,
             sr=sr,
@@ -119,6 +127,61 @@ def extract_playable_keys_cqt(
             bins_per_octave=12,
         )
     )
+    C_keys = C_piano.copy()
+
+    # Phase-free CQT magnitude arbitrage from upper-register (>= 260 Hz / Middle C4+, bins 24:) other.wav
+    if has_other_sig and y_other is not None:
+        if len(y_other) != len(y_keys):
+            yo_pad = np.zeros(len(y_keys), dtype=np.float32)
+            copy_no = min(len(y_keys), len(y_other))
+            yo_pad[:copy_no] = y_other[:copy_no]
+            y_other_use = yo_pad
+        else:
+            y_other_use = y_other
+        C_other = np.abs(
+            librosa.cqt(
+                y=y_other_use,
+                sr=sr,
+                hop_length=hop_length,
+                fmin=float(librosa.note_to_hz("C2")),
+                n_bins=72,
+                bins_per_octave=12,
+            )
+        )
+        # Strictly restrict other.wav arbitrage to Middle C4 (MIDI 60 = bin 24, >= 261.6 Hz) and above
+        C_other[:24, :] = 0.0
+        nf_o = min(C_piano.shape[1], C_other.shape[1])
+        if nf_o > 0:
+            win_1s = max(3, int(round(1.0 * sr / hop_length)))
+            kernel_1s = np.ones(win_1s, dtype=np.float64) / float(win_1s)
+            p_col = np.max(C_piano[12:, :nf_o], axis=0)
+            o_col = np.max(C_other[24:, :nf_o], axis=0)
+            p_env = np.convolve(p_col, kernel_1s, mode="same")
+            o_env = np.convolve(o_col, kernel_1s, mode="same")
+            p_act_floor = max(1e-3, 0.06 * float(np.max(p_env))) if p_env.size > 0 else 1e-3
+            o_act_floor = max(1e-3, 0.06 * float(np.max(o_env))) if o_env.size > 0 else 1e-3
+            act_p = p_env[p_env >= p_act_floor]
+            if act_p.size == 0:
+                act_p = p_env[p_env > 1e-4]
+            act_o = o_env[o_env >= o_act_floor]
+            if act_o.size == 0:
+                act_o = o_env[o_env > 1e-4]
+            if act_o.size > 0:
+                p_ref = float(np.percentile(act_p, 75)) if act_p.size > 0 else float(np.percentile(act_o, 75))
+                o_ref = float(np.percentile(act_o, 75))
+                gain_match = float(np.clip(p_ref / max(o_ref, 1e-4), 0.55, 1.15))
+                p_thresh = max(0.45 * p_ref, 1e-4)
+                p_ratio = np.clip(p_env / p_thresh, 0.0, 1.0)
+                alpha_raw = 0.75 - 0.60 * p_ratio  # 0.15 when piano active -> 0.75 when piano drops out
+                win_half = max(3, win_1s // 2)
+                alpha_frames = np.convolve(
+                    alpha_raw, np.ones(win_half, dtype=np.float64) / float(win_half), mode="same"
+                )
+                alpha_frames = np.clip(alpha_frames, 0.15, 0.75)
+                C_keys[:, :nf_o] = np.maximum(
+                    C_piano[:, :nf_o],
+                    (alpha_frames * gain_match)[None, :] * C_other[:, :nf_o],
+                )
 
     if y_guitar is not None and y_guitar.size > 0:
         if len(y_guitar) != len(y_keys):
@@ -140,18 +203,50 @@ def extract_playable_keys_cqt(
             )
         )
         nf = min(C_keys.shape[1], C_gtr.shape[1])
-        C_keys[:, :nf] = np.maximum(0.0, C_keys[:, :nf] - 0.65 * C_gtr[:, :nf])
+        # Dominance-aware guitar subtraction: 0.50x where guitar dominates (>1.25x), 0.22x where keys co-active
+        gtr_sub = np.where(C_gtr[:, :nf] > 1.25 * C_keys[:, :nf], 0.50, 0.22)
+        C_keys[:, :nf] = np.maximum(0.0, C_keys[:, :nf] - gtr_sub * C_gtr[:, :nf])
 
     if float(np.max(C_keys)) < 1e-5:
         return []
 
-    # Compute onset envelope primarily from C3-B7 (bins 12:) so wide C2 sub-bass CQT windows don't smear onsets early
+    # Compute onset envelope from C3-B7 (bins 12:) using a 4-second sliding local ceiling so a loud
+    # solo piano intro doesn't deafen verse/chorus keyboard onsets, floored so rest bars never blow up
     cqt_for_onset = C_keys[12:, :] if float(np.max(C_keys[12:, :])) > 1e-5 else C_keys
+    col_max = np.max(cqt_for_onset, axis=0)
+    col_act_floor = max(1e-3, 0.05 * float(np.max(col_max))) if col_max.size > 0 else 1e-3
+    active_cols = col_max[col_max >= col_act_floor]
+    if active_cols.size == 0:
+        active_cols = col_max[col_max > 1e-4]
+    if active_cols.size > 0:
+        ref_floor = max(
+            1e-4,
+            float(np.percentile(active_cols, 25)),
+            0.35 * float(np.percentile(active_cols, 85)),
+        )
+    else:
+        ref_floor = 1e-3
+    win_4s = max(5, int(round(4.0 * sr / hop_length)))
+    sliding_max = maximum_filter1d(col_max, size=win_4s, mode="nearest")
+    win_smooth = max(3, int(round(1.0 * sr / hop_length)))
+    sliding_smooth = np.convolve(
+        sliding_max, np.ones(win_smooth, dtype=np.float64) / float(win_smooth), mode="same"
+    )
+    local_ref = np.maximum(ref_floor, sliding_smooth)
+    cqt_norm = cqt_for_onset / local_ref[None, :]
+
     onset_env = librosa.onset.onset_strength(
-        S=librosa.amplitude_to_db(cqt_for_onset, ref=np.max),
+        S=librosa.amplitude_to_db(cqt_norm, ref=1.0, top_db=80.0),
         sr=sr,
         hop_length=hop_length,
     )
+    # Winsorize extreme 1-frame staccato flux outliers so librosa.onset.onset_detect's global max()
+    # scaling cannot crush legato verse/chorus keyboard chord changes across a 4-minute arrangement
+    if onset_env.size > 16:
+        p995_oenv = float(np.percentile(onset_env, 99.5))
+        if p995_oenv > 1e-5:
+            onset_env = np.minimum(onset_env, 2.25 * p995_oenv)
+
     onset_frames = librosa.onset.onset_detect(
         onset_envelope=onset_env,
         sr=sr,
@@ -166,8 +261,11 @@ def extract_playable_keys_cqt(
 
     times = librosa.frames_to_time(np.arange(C_keys.shape[1]), sr=sr, hop_length=hop_length)
     frame_energy = np.max(C_keys, axis=0)
-    active_fe = frame_energy[frame_energy > 1e-4]
-    spec_floor = float(np.percentile(active_fe, 15)) * 0.35 if active_fe.size > 0 else 1e-3
+    fe_act_floor = max(1e-3, 0.05 * float(np.max(frame_energy))) if frame_energy.size > 0 else 1e-3
+    active_fe = frame_energy[frame_energy >= fe_act_floor]
+    if active_fe.size == 0:
+        active_fe = frame_energy[frame_energy > 1e-4]
+    spec_floor = float(np.percentile(active_fe, 12)) * 0.28 if active_fe.size > 0 else 1e-3
 
     events: List[KeyEvent] = []
     prev_rh_skyline: Optional[int] = None
@@ -837,29 +935,27 @@ def transcribe_and_build_keys_track(
         )
         return trk, h_cnt, fs_cnt, stats, []
 
+    stem_parent = os.path.dirname(os.path.abspath(piano_wav))
+    if not other_wav or not os.path.exists(other_wav):
+        cand_other = os.path.join(stem_parent, "other.wav")
+        if os.path.isfile(cand_other):
+            other_wav = cand_other
+    if not guitar_wav or not os.path.exists(guitar_wav):
+        cand_guitar = os.path.join(stem_parent, "guitar.wav")
+        if os.path.isfile(cand_guitar):
+            guitar_wav = cand_guitar
+
     y_piano, sr = librosa.load(piano_wav, sr=SR, mono=True)
     y_keys = _bandpass_keys(y_piano, sr, 110.0, 4200.0)
 
-    # Blend synth/organ hooks from other.wav during quiet piano windows when other.wav is active
+    # Load upper-register (>= 260 Hz Middle C4+) other.wav for phase-free CQT magnitude arbitrage
+    y_other_bp: Optional[np.ndarray] = None
     if other_wav and os.path.exists(other_wav):
         try:
-            y_other, _ = librosa.load(other_wav, sr=sr, mono=True)
-            y_other_bp = _bandpass_keys(y_other, sr, 130.0, 4200.0)
-            n_min = min(len(y_keys), len(y_other_bp))
-            if n_min > 0:
-                rms_p = librosa.feature.rms(y=y_keys[:n_min], hop_length=HOP_LENGTH)[0]
-                rms_o = librosa.feature.rms(y=y_other_bp[:n_min], hop_length=HOP_LENGTH)[0]
-                p_med = float(np.median(rms_p[rms_p > 1e-4])) if np.any(rms_p > 1e-4) else 0.0
-                o_med = float(np.median(rms_o[rms_o > 1e-4])) if np.any(rms_o > 1e-4) else 0.0
-                if o_med > 1e-3:
-                    # Frame-level soft gate: blend other.wav where piano is quiet or other has prominent synth peaks
-                    frame_weights = np.where(rms_p < 0.55 * max(p_med, 1e-3), 0.55, 0.20).astype(np.float32)
-                    sample_weights = np.repeat(frame_weights, HOP_LENGTH)[:n_min]
-                    if len(sample_weights) < n_min:
-                        sample_weights = np.pad(sample_weights, (0, n_min - len(sample_weights)), mode="edge")
-                    y_keys[:n_min] = y_keys[:n_min] + sample_weights * y_other_bp[:n_min]
+            y_other_raw, _ = librosa.load(other_wav, sr=sr, mono=True)
+            y_other_bp = _bandpass_keys(y_other_raw, sr, 260.0, 4200.0)
         except Exception:
-            pass
+            y_other_bp = None
 
     y_gtr = None
     if y_guitar_cached is not None and y_guitar_cached.size > 0:
@@ -898,6 +994,7 @@ def transcribe_and_build_keys_track(
         time_to_tick_fn=time_to_tick_fn,
         tick_to_bpm_fn=tick_to_bpm_fn,
         y_guitar=y_gtr,
+        y_other=y_other_bp,
         mix_rms=mix_rms,
         mix_floor=mix_floor,
         delta=delta_val,

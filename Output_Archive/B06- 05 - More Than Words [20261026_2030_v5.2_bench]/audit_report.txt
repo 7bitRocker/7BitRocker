@@ -1,0 +1,99 @@
+[PreAnalysis] gtr(rms=0.0504, crest=5.50, duty=0.27, pluck=0.36) | bass(rms=0.0017, crest=2.98) | piano(rms=0.0003) | other(rms=0.0007) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.06, bass_gtr_gap=-98%)
+Loading beat grid from 'C:\AutoCharter\05 - More Than Words_beat_grid.npz'...
+Loaded 257 beat anchors | Global BPM: 45.44 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00033)
+Building Track 0 dynamic conductor score for '05 - More Than Words' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (05 - More Than Words | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=4.91, active_bars=95%, calibrated_delta=0.075 -> 644 onsets (2.02 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 648 gems (604 onsets: 560 single, 44 chords, 30 collapsed) | Sustains: 30 (42 gems) | HOPOs (101): 162 | Force Strums (102): 0
+  - Hard   (84-88) : 382 gems (339 onsets, 43 chords, 23 sustains, 45 HOPOs)
+  - Medium (72-76) : 289 gems (264 onsets, 25 chords, 13 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 122 gems (122 onsets, 0 chords, 8 sustains)
+  - Markers        : Overdrive (116): 5
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=3.24, active_bars=95%, calibrated_delta=0.036 -> 870 onsets (2.73 active NPS)
+  [BassPulse] PART BASS: +0 pocket re-plucks, +0 plateau/climax pulses, 1 harmonic overtone (+7/+12) steps
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 674 gems (674 onsets: 674 single, 0 chords) | Sustains: 23 (23 gems) | HOPOs (101): 245 | Force Strums (102): 0
+  - Hard   (84-88) : 335 gems (335 onsets, 8 sustains, 54 HOPOs)
+  - Medium (72-76) : 268 gems (268 onsets, 2 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 124 gems (124 onsets, 1 sustains)
+  - Markers        : Overdrive (116): 5
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\05 - More Than Words_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 496 gems (Kick(96)=176 [-0 fatigue], Snare(97)=173 [-0 ghost], HiHat_Y(98)=145, Ride_B(99)=0, Crash_G(100)=0, Pro Toms=2 [Tom_Y(110)=2, Tom_B(111)=0, Tom_G(112)=0])
+  - Hard   (84-88) : 376 gems (200 onsets, 59 kicks)
+  - Medium (72-76) : 313 gems (192 onsets, 8 kicks)
+  - Easy   (60-62) : 173 gems (173 onsets, 2 kicks, 0 chords)
+  - Markers        : Overdrive (116): 5
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench]\notes.mid'
+   - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 10 fills (50 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=284 notes (26 phrases, 7 OD, HARM1=0, HARM2=0, Source=Tier 1 (.lrc: 05 - More Than Words.lrc))
+   - EVENTS Track (tk=5)      : 325 text events (8 practice sections)
+   - BEAT Track (tk=6)        : 256 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench]\album.png'
+4. Generated 'C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench]\song.ini' (song_length = 334158 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench] ===
+  - album.png       :    482,581 bytes (471.27 KB)
+  - bass.ogg        :  4,656,123 bytes (4.44 MB)
+  - drums.ogg       :  5,714,997 bytes (5.45 MB)
+  - guitar.ogg      :  6,102,321 bytes (5.82 MB)
+  - notes.mid       :     43,570 bytes (42.55 KB)
+  - song.ini        :        597 bytes (0.58 KB)
+  - song.ogg        :  4,392,227 bytes (4.19 MB)
+  - vocals.ogg      :  6,145,642 bytes (5.86 MB)
+
+Auditing C:\AutoCharter\Output\B06- 05 - More Than Words [20261026_2030_v5.2_bench]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=43.70 BPM, max=49.87 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.80s (tick 1080) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 122880, last BEAT=tick 122400 (256 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    604 |    648 |     44 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    339 |    382 |     43 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    264 |    289 |     25 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    122 |    122 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    674 |    674 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    335 |    335 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    268 |    268 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    124 |    124 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    203 |    496 |    177 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    200 |    376 |    176 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    192 |    313 |    121 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    173 |    173 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    284 |           26 |       7 |          24 |            7 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  84.08% (0.841)        | 2.00x (4.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  89.60% (0.896)        | 2.00x (4.0 / 2.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  99.50% (0.995)        | 2.00x (2.0 / 1.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  86.84% (0.868)        | 2.00x (4.0 / 2.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.8684

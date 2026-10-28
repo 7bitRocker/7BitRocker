@@ -1,0 +1,116 @@
+[PreAnalysis] gtr(rms=0.0745, crest=4.70, duty=0.31, pluck=0.84) | bass(rms=0.0591, crest=4.37) | piano(rms=0.0426) | other(rms=0.0475) -> preset='keys_indie' | ai_mode=False (vocal_duck_ratio=0.25, bass_gtr_gap=-43%)
+Loading beat grid from 'C:\AutoCharter\04 - Glory (Remastered)_beat_grid.npz'...
+Loaded 608 beat anchors | Global BPM: 98.11 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
+Building Track 0 dynamic conductor score for '04 - Glory (Remastered)' (Tracks: PART GUITAR, PART BASS, PART DRUMS, PART KEYS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (04 - Glory (Remastered) | keys_indie) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=3.85, active_bars=89%, calibrated_delta=0.139 -> 671 onsets (2.02 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 33 measures
+  [MacroCrescendo] PART GUITAR: Build=Bars 129-131 (5:18.6-5:25.9) | Plateau=Bars 132-132 (5:25.9-5:28.4) | Climax=Bars 133-148 (5:28.4-6:08.8) -> +131 subdivided strums, 66 power chords
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 1088 gems (895 onsets: 702 single, 193 chords, 31 collapsed) | Sustains: 401 (495 gems) | HOPOs (101): 76 | Force Strums (102): 0
+  - Hard   (84-88) : 916 gems (729 onsets, 187 chords, 351 sustains, 27 HOPOs)
+  - Medium (72-76) : 732 gems (566 onsets, 166 chords, 259 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 282 gems (282 onsets, 0 chords, 147 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.55, active_bars=49%, calibrated_delta=0.294 -> 193 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +0 pocket re-plucks, +44 plateau/climax pulses, 3 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 394 secondary guitar notes across 75 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 631 gems (631 onsets: 631 single, 0 chords) | Sustains: 208 (208 gems) | HOPOs (101): 31 | Force Strums (102): 0
+  - Hard   (84-88) : 521 gems (521 onsets, 180 sustains, 13 HOPOs)
+  - Medium (72-76) : 417 gems (417 onsets, 132 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 262 gems (262 onsets, 93 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\04 - Glory (Remastered)_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1931 gems (Kick(96)=486 [-0 fatigue], Snare(97)=619 [-64 ghost], HiHat_Y(98)=444, Ride_B(99)=294, Crash_G(100)=71, Pro Toms=17 [Tom_Y(110)=6, Tom_B(111)=5, Tom_G(112)=6])
+  - Hard   (84-88) : 1187 gems (864 onsets, 104 kicks)
+  - Medium (72-76) : 803 gems (598 onsets, 47 kicks)
+  - Easy   (60-62) : 330 gems (330 onsets, 18 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+Transcribing PART KEYS (tk=4, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
+PART KEYS (tk=4, ch=3):
+  - Expert (96-100): 348 gems (245 onsets: 159 single, 86 chords [69 dyads, 17 triads]) | Sustains: 77 (88 gems, 0 broken) | HOPOs (101): 7 | Force Strums (102): 0
+  - Hard   (84-88) : 287 gems (206 onsets, 68 chords [13 triads], 65 sustains, 0 HOPOs)
+  - Medium (72-76) : 214 gems (165 onsets, 49 chords, 11 sustains)
+  - Easy   (60-64) : 110 gems (110 onsets, 0 chords, 30 sustains)
+  - Markers        : Overdrive (116): 5
+
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\04 - Glory (Remastered)\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\04 - Glory (Remastered)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\04 - Glory (Remastered)\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\04 - Glory (Remastered)\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
+   - Drum Fill Lanes (120-124): 33 fills (165 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=231 notes (25 phrases, 7 OD, HARM1=231, HARM2=21, Source=Tier 2 (.txt: 04 - Glory (Remastered).txt))
+   - EVENTS Track (tk=8)      : 275 text events (8 practice sections)
+   - BEAT Track (tk=9)        : 607 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\04 - Glory (Remastered)\album.png'
+4. Generated 'C:\AutoCharter\Output\04 - Glory (Remastered)\song.ini' (song_length = 374633 ms, diff_keys = 3)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\04 - Glory (Remastered) ===
+  - album.png       :    392,413 bytes (383.22 KB)
+  - bass.ogg        :  6,034,160 bytes (5.75 MB)
+  - drums.ogg       :  7,878,019 bytes (7.51 MB)
+  - guitar.ogg      :  8,551,696 bytes (8.16 MB)
+  - keys.ogg        :  7,365,711 bytes (7.02 MB)
+  - notes.mid       :     87,276 bytes (85.23 KB)
+  - song.ini        :        535 bytes (0.52 KB)
+  - song.ogg        :  6,788,898 bytes (6.47 MB)
+  - vocals.ogg      :  6,740,002 bytes (6.43 MB)
+
+Auditing C:\AutoCharter\Output\04 - Glory (Remastered)\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=86.34 BPM, max=109.88 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.65s (tick 2280) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 291360, last BEAT=tick 290880 (607 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    895 |   1088 |    193 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    729 |    916 |    187 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    566 |    732 |    166 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    282 |    282 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    631 |    631 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    521 |    521 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    417 |    417 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    262 |    262 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |   1221 |   1931 |    537 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    864 |   1187 |    323 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    598 |    803 |    205 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    330 |    330 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    245 |    348 |     86 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    206 |    287 |     68 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    165 |    214 |     49 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |    110 |    110 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    231 |           25 |       7 |          19 |            0 |      0 | PASS  
+   HARM1         |    231 |           25 |       7 |          19 |            0 |      0 | PASS  
+   HARM2         |     21 |           25 |       0 |           2 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  90.83% (0.908)        | 1.67x (5.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  95.40% (0.954)        | 2.00x (4.0 / 2.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  96.07% (0.961)        | 1.75x (7.0 / 4.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  98.77% (0.988)        | 2.00x (4.0 / 2.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.00% (0.950)        | 2.00x (7.0 / 2.5 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9500

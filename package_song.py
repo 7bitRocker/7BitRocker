@@ -301,6 +301,27 @@ def build_drum_fills_events_and_beat(
     in `base_score`, add Drum Fill lanes (Pitches 120-124) if PART DRUMS is present, run Stage 5
     Vocals & Harmonies (`PART VOCALS`, `HARM1`, `HARM2`), and append EVENTS and BEAT tracks.
     """
+    beat_times = np.asarray(beat_times, dtype=np.float64)
+    beat_ticks = np.asarray(beat_ticks, dtype=np.int64)
+    full_stem_duration_sec = 0.0
+    if stem_dir and os.path.isdir(stem_dir):
+        for _s_fn in ("drums.wav", "guitar.wav", "vocals.wav", "other.wav", "bass.wav", "piano.wav"):
+            _sp = os.path.join(stem_dir, _s_fn)
+            if os.path.isfile(_sp):
+                try:
+                    full_stem_duration_sec = max(full_stem_duration_sec, float(sf.info(_sp).duration))
+                except Exception:
+                    pass
+
+    ext_period = 60.0 / max(float(global_bpm), 40.0)
+    if len(beat_times) >= 2 and full_stem_duration_sec > 0.0 and float(beat_times[-1]) < full_stem_duration_sec + 1.0:
+        rem_sec = (full_stem_duration_sec + 1.0) - float(beat_times[-1])
+        n_ext_beats = max(4, int(np.ceil(rem_sec / ext_period / 4.0)) * 4)
+        ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
+        ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
+        beat_times = np.concatenate([beat_times, ext_times])
+        beat_ticks = np.concatenate([beat_ticks, ext_ticks])
+
     end_tick = int(beat_ticks[-1])
     total_measures = end_tick // TICKS_PER_MEASURE
 
@@ -544,6 +565,28 @@ def build_drum_fills_events_and_beat(
         first_note_tick = min(first_note_tick, first_vox_tick)
         last_note_end_tick = max(last_note_end_tick, last_vox_end_tick)
 
+    last_playable_note_sec = (
+        float(np.interp(last_note_end_tick, beat_ticks, beat_times)) if len(beat_times) >= 2 else 0.0
+    )
+    target_end_sec = max(last_playable_note_sec + 1.0, full_stem_duration_sec)
+    if len(beat_times) >= 2 and float(beat_times[-1]) < target_end_sec:
+        rem_sec = target_end_sec - float(beat_times[-1])
+        n_ext_beats = max(4, int(np.ceil(rem_sec / ext_period / 4.0)) * 4)
+        ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
+        ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
+        beat_times = np.concatenate([beat_times, ext_times])
+        beat_ticks = np.concatenate([beat_ticks, ext_ticks])
+        end_tick = int(beat_ticks[-1])
+    if last_note_end_tick + TICKS_PER_MEASURE > end_tick:
+        extra_m = int(np.ceil((last_note_end_tick + TICKS_PER_MEASURE - end_tick) / float(TICKS_PER_MEASURE)))
+        n_ext_beats = max(4, extra_m * 4)
+        if len(beat_times) >= 2:
+            ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
+            ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
+            beat_times = np.concatenate([beat_times, ext_times])
+            beat_ticks = np.concatenate([beat_ticks, ext_ticks])
+        end_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else (last_note_end_tick + TICKS_PER_MEASURE)
+
     min_tick_250s = int(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))
     first_measure_tick = (first_note_tick // TICKS_PER_MEASURE) * TICKS_PER_MEASURE
     while first_measure_tick < min_tick_250s:
@@ -659,6 +702,7 @@ def build_drum_fills_events_and_beat(
         "practice_sections": prc_count,
         "beat_markers": beat_note_count,
         "end_tick": end_tick,
+        "min_song_length_ms": int(round(target_end_sec * 1000.0)),
         "events_tk": events_tk,
         "beat_tk": beat_tk,
         "total_tracks": beat_tk + 1,
@@ -732,8 +776,13 @@ def convert_stems_to_ogg(
                 if include_vocals and not os.path.exists(os.path.join(d, "vocals.ogg")):
                     continue
                 if os.path.getmtime(d_drums_ogg) >= drums_wav_mtime:
-                    existing_dir = d
-                    break
+                    try:
+                        ogg_dur = float(sf.info(d_drums_ogg).duration)
+                    except Exception:
+                        ogg_dur = -1.0
+                    if ogg_dur > 0.0 and abs(ogg_dur - float(info.duration)) <= 0.05:
+                        existing_dir = d
+                        break
 
     if existing_dir:
         print(f"Reusing existing .ogg stems from '{existing_dir}'...", flush=True)
@@ -983,6 +1032,7 @@ def main():
         except Exception:
             pass
 
+    song_length_ms = max(int(song_length_ms), int(midi_summary.get("min_song_length_ms", 0)))
     ini_path, diff_k = write_song_ini(
         out_dir=args.out_dir,
         song_length_ms=song_length_ms,

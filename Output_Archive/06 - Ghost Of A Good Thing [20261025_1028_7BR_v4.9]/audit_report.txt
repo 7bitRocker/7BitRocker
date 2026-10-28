@@ -1,0 +1,59 @@
+[PreAnalysis] gtr(rms=0.0965, crest=5.21, duty=0.30, pluck=0.45) | bass(rms=0.0001, crest=1.00) | piano(rms=0.0240) | other(rms=0.0028) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.08, bass_gtr_gap=-95%)
+Loading beat grid from 'C:\AutoCharter\06 - Ghost Of A Good Thing_beat_grid.npz'...
+Loaded 615 beat anchors | Global BPM: 164.10 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
+Auto-skipped empty stems: PART BASS (bass.wav silent: RMS=0.00007)
+Auto-skipped silent drum stem (acoustic/drumless track): PART DRUMS (drums_rms=0.0022, onsets=70)
+Building Track 0 dynamic conductor score for '06 - Ghost Of A Good Thing' (Tracks: PART GUITAR, PART KEYS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (06 - Ghost Of A Good Thing | indie_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Gap-Gated Piano Hook Blend, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=5.04, active_bars=84%, calibrated_delta=0.205 -> 379 onsets (2.02 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 477 gems (404 onsets: 331 single, 73 chords, 5 collapsed) | Sustains: 122 (159 gems) | HOPOs (101): 23 | Force Strums (102): 0
+  - Hard   (84-88) : 400 gems (339 onsets, 61 chords, 105 sustains, 5 HOPOs)
+  - Medium (72-76) : 318 gems (271 onsets, 47 chords, 85 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 195 gems (195 onsets, 0 chords, 36 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART KEYS (tk=2, ch=3 | C3-C6, Chapter 15 rules, Intensity=standard)...
+  [AutoProfile] PART KEYS: crest=2.38, active_bars=30%, calibrated_delta=0.037 -> 138 onsets (2.04 active NPS)
+PART KEYS (tk=2, ch=3):
+  - Expert (96-100): 166 gems (138 onsets: 113 single, 25 chords [22 dyads, 3 triads]) | Sustains: 92 (101 gems) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 138 gems (116 onsets, 21 chords [1 triads], 82 sustains, 0 HOPOs)
+  - Medium (72-76) : 113 gems (93 onsets, 20 chords, 31 sustains)
+  - Easy   (60-64) : 67 gems (67 onsets, 0 chords, 36 sustains)
+  - Markers        : Overdrive (116): 5
+
+Wrote 3-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261025_1028_7BR_v4.9]\notes.mid'.
+
+Auditing C:\AutoCharter\Output\06 - Ghost Of A Good Thing [20261025_1028_7BR_v4.9]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=145.61 BPM, max=179.77 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.82s (tick 3840) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 294720, last BEAT=tick 294240 (614 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    404 |    477 |     73 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    339 |    400 |     61 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    271 |    318 |     47 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    195 |    195 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    138 |    166 |     25 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    116 |    138 |     21 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |     93 |    113 |     20 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     67 |     67 |      0 |          0 |           0 |            0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  98.01% (0.980)        | 2.50x (5.0 / 2.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  95.62% (0.956)        | 2.00x (4.0 / 2.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.82% (0.968)        | 2.50x (5.0 / 2.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9682

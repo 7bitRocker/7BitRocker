@@ -1,0 +1,101 @@
+[PreAnalysis] gtr(rms=0.0847, crest=3.30, duty=0.26, pluck=1.65) | bass(rms=0.1135, crest=3.74) | piano(rms=0.0028) | other(rms=0.0119) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.11, bass_gtr_gap=-1%)
+Loading beat grid from 'C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz'...
+Loaded 339 beat anchors | Global BPM: 101.53 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0028 = 3.3% of guitar_rms=0.0847, active_bars=7%, env_corr=0.00, onset_coin=83%)
+Building Track 0 dynamic conductor score for '05 - Stolen (Single Version)' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (05 - Stolen (Single Version) | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.77, active_bars=96%, calibrated_delta=0.094 -> 441 onsets (2.30 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 531 gems (429 onsets: 327 single, 102 chords, 27 collapsed) | Sustains: 103 (131 gems) | HOPOs (101): 27 | Force Strums (102): 0
+  - Hard   (84-88) : 455 gems (360 onsets, 95 chords, 96 sustains, 10 HOPOs)
+  - Medium (72-76) : 335 gems (270 onsets, 65 chords, 35 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 141 gems (141 onsets, 0 chords, 42 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.76, active_bars=96%, calibrated_delta=0.025 -> 486 onsets (2.54 active NPS)
+  [BassPulse] PART BASS: +47 pocket re-plucks, +0 plateau/climax pulses, 23 harmonic overtone (+7/+12) steps
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 511 gems (511 onsets: 511 single, 0 chords) | Sustains: 74 (74 gems) | HOPOs (101): 55 | Force Strums (102): 0
+  - Hard   (84-88) : 374 gems (374 onsets, 63 sustains, 24 HOPOs)
+  - Medium (72-76) : 299 gems (299 onsets, 17 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 160 gems (160 onsets, 18 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1041 gems (Kick(96)=311 [-0 fatigue], Snare(97)=375 [-0 ghost], HiHat_Y(98)=237, Ride_B(99)=66, Crash_G(100)=41, Pro Toms=11 [Tom_Y(110)=4, Tom_B(111)=3, Tom_G(112)=4])
+  - Hard   (84-88) : 816 gems (465 onsets, 100 kicks)
+  - Medium (72-76) : 613 gems (378 onsets, 7 kicks)
+  - Easy   (60-62) : 285 gems (285 onsets, 1 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2033_v5.2_bench]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\05 - Stolen (Single Version)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_0740_v5.2_bench]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_0740_v5.2_bench]\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 13 fills (65 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=187 notes (29 phrases, 7 OD, HARM1=187, HARM2=65, Source=Tier 1 (.lrc: 05 - Stolen (Single Version).lrc))
+   - EVENTS Track (tk=7)      : 250 text events (8 practice sections)
+   - BEAT Track (tk=8)        : 338 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261026_2122_v5.2_bench]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_0740_v5.2_bench]\album.png'
+4. Generated 'C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_0740_v5.2_bench]\song.ini' (song_length = 199131 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_0740_v5.2_bench] ===
+  - album.png       :    340,336 bytes (332.36 KB)
+  - bass.ogg        :  3,192,687 bytes (3.04 MB)
+  - drums.ogg       :  4,653,062 bytes (4.44 MB)
+  - guitar.ogg      :  4,093,978 bytes (3.90 MB)
+  - notes.mid       :     53,628 bytes (52.37 KB)
+  - song.ini        :        620 bytes (0.61 KB)
+  - song.ogg        :  3,594,468 bytes (3.43 MB)
+  - vocals.ogg      :  3,808,030 bytes (3.63 MB)
+
+Auditing C:\AutoCharter\Output\B07- 05 - Stolen (Single Version) [20261027_0740_v5.2_bench]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=100.78 BPM, max=110.81 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.53s (tick 2160) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 162240, last BEAT=tick 161760 (338 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    429 |    531 |    102 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    360 |    455 |     95 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    270 |    335 |     65 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    141 |    141 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    511 |    511 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    374 |    374 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    299 |    299 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    160 |    160 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    478 |   1041 |    357 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    465 |    816 |    351 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    378 |    613 |    235 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    285 |    285 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    187 |           29 |       7 |           8 |            9 |      0 | PASS  
+   HARM1         |    187 |           29 |       7 |           8 |            9 |      0 | PASS  
+   HARM2         |     65 |           29 |       0 |           3 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  91.36% (0.914)        | 1.67x (5.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  92.75% (0.927)        | 1.67x (5.0 / 3.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  99.58% (0.996)        | 3.00x (6.0 / 2.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  92.05% (0.921)        | 3.00x (6.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9205

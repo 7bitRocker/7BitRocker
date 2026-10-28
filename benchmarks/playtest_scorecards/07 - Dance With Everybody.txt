@@ -1,0 +1,116 @@
+[PreAnalysis] gtr(rms=0.0745, crest=3.65, duty=0.21, pluck=0.74) | bass(rms=0.1458, crest=4.04) | piano(rms=0.0167) | other(rms=0.0382) -> preset='indie_rock' | ai_mode=True (vocal_duck_ratio=0.63, bass_gtr_gap=7%)
+Loading beat grid from 'C:\AutoCharter\07 - Dance With Everybody_beat_grid.npz'...
+Loaded 452 beat anchors | Global BPM: 126.05 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: True
+Building Track 0 dynamic conductor score for '07 - Dance With Everybody' (Tracks: PART GUITAR, PART BASS, PART DRUMS, PART KEYS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (07 - Dance With Everybody | indie_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem + AI Anti-Ducking & Rhythm Pocket, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=3.57, active_bars=82%, calibrated_delta=0.099 -> 517 onsets (2.95 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 28 measures
+  [AIMode] PART GUITAR: synthesized 25 Rhythm Pocket root-chug notes across 11 vocal-ducked measures
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 620 gems (568 onsets: 516 single, 52 chords, 12 collapsed) | Sustains: 145 (164 gems) | HOPOs (101): 68 | Force Strums (102): 0
+  - Hard   (84-88) : 482 gems (437 onsets, 45 chords, 117 sustains, 25 HOPOs)
+  - Medium (72-76) : 385 gems (350 onsets, 35 chords, 36 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 202 gems (202 onsets, 0 chords, 58 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.93, active_bars=92%, calibrated_delta=0.025 -> 464 onsets (2.36 active NPS)
+  [BassPulse] PART BASS: +46 pocket re-plucks, +0 plateau/climax pulses, 5 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 17 secondary guitar notes across 4 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 476 gems (476 onsets: 476 single, 0 chords) | Sustains: 166 (166 gems) | HOPOs (101): 22 | Force Strums (102): 0
+  - Hard   (84-88) : 392 gems (392 onsets, 137 sustains, 7 HOPOs)
+  - Medium (72-76) : 314 gems (314 onsets, 43 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 203 gems (203 onsets, 93 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\07 - Dance With Everybody_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1139 gems (Kick(96)=245 [-1 fatigue], Snare(97)=362 [-16 ghost], HiHat_Y(98)=356, Ride_B(99)=163, Crash_G(100)=12, Pro Toms=1 [Tom_Y(110)=0, Tom_B(111)=0, Tom_G(112)=1])
+  - Hard   (84-88) : 943 gems (610 onsets, 93 kicks)
+  - Medium (72-76) : 708 gems (477 onsets, 31 kicks)
+  - Easy   (60-62) : 329 gems (329 onsets, 6 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+Transcribing PART KEYS (tk=4, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
+PART KEYS (tk=4, ch=3):
+  - Expert (96-100): 291 gems (152 onsets: 56 single, 96 chords [53 dyads, 43 triads]) | Sustains: 3 (3 gems, 0 broken) | HOPOs (101): 1 | Force Strums (102): 0
+  - Hard   (84-88) : 249 gems (128 onsets, 85 chords [36 triads], 3 sustains, 0 HOPOs)
+  - Medium (72-76) : 171 gems (102 onsets, 69 chords, 4 sustains)
+  - Easy   (60-64) : 73 gems (73 onsets, 0 chords, 5 sustains)
+  - Markers        : Overdrive (116): 4
+
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\07 - Dance With Everybody\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\07 - Dance With Everybody_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\07 - Dance With Everybody\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\07 - Dance With Everybody\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
+   - Drum Fill Lanes (120-124): 22 fills (110 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=436 notes (46 phrases, 4 OD, HARM1=436, HARM2=12, Source=Tier 1 (.lrc: 07 - Dance With Everybody.lrc))
+   - EVENTS Track (tk=8)      : 527 text events (8 practice sections)
+   - BEAT Track (tk=9)        : 451 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\07 - Dance With Everybody\album.png'
+4. Generated 'C:\AutoCharter\Output\07 - Dance With Everybody\song.ini' (song_length = 213304 ms, diff_keys = 3)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\07 - Dance With Everybody ===
+  - album.png       :    168,468 bytes (164.52 KB)
+  - bass.ogg        :  3,174,464 bytes (3.03 MB)
+  - drums.ogg       :  4,696,863 bytes (4.48 MB)
+  - guitar.ogg      :  4,841,002 bytes (4.62 MB)
+  - keys.ogg        :  4,151,250 bytes (3.96 MB)
+  - notes.mid       :     76,594 bytes (74.80 KB)
+  - song.ini        :        565 bytes (0.55 KB)
+  - song.ogg        :  4,365,481 bytes (4.16 MB)
+  - vocals.ogg      :  3,921,642 bytes (3.74 MB)
+
+Auditing C:\AutoCharter\Output\07 - Dance With Everybody\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=110.92 BPM, max=141.18 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.71s (tick 2760) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 216480, last BEAT=tick 216000 (451 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    568 |    620 |     52 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    437 |    482 |     45 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    350 |    385 |     35 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    202 |    202 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    476 |    476 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    392 |    392 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    314 |    314 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    203 |    203 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    686 |   1139 |    350 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    610 |    943 |    333 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    477 |    708 |    231 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    329 |    329 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    152 |    291 |     96 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    128 |    249 |     85 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    102 |    171 |     69 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     73 |     73 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    436 |           46 |       4 |          14 |            2 |      0 | PASS  
+   HARM1         |    436 |           46 |       4 |          14 |            2 |      0 | PASS  
+   HARM2         |     12 |           46 |       0 |           0 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  95.06% (0.951)        | 2.00x (6.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  95.58% (0.956)        | 2.50x (5.0 / 2.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  98.25% (0.982)        | 1.75x (7.0 / 4.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  96.69% (0.967)        | 2.00x (4.0 / 2.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.78% (0.958)        | 2.50x (7.0 / 2.5 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9578

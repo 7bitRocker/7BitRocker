@@ -168,3 +168,27 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-27 17:13,v5.3.1_universal,06 - Campus,indie_rock,False,163.0,559,439,347,155,601,1052,0,289,289,17,Tier 1 (.lrc: 06 - Campus.lrc),0.9530,3.67,PASS
 2026-10-27 17:14,v5.3.1_universal,08 - All Alright,keys_indie,False,106.5,567,443,346,174,477,1227,96,488,488,99,Tier 1 (.lrc: 08 - All Alright.lrc),0.9360,3.00,PASS
 2026-10-27 17:17,v5.3.1_universal,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,613,510,411,248,868,1141,57,500,500,137,Tier 4 (Acoustic Fallback),0.9182,7.00,PASS
+2026-10-27 20:20,v5.3.2,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1006,0,317,317,80,Tier 1 (.lrc: 01 - Agape.lrc),0.9366,2.33,PASS
+2026-10-27 20:21,v5.3.2,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,247,206,150,83,129,0,234,0,0,0,Instrumental (Gated),0.9755,2.50,PASS
+2026-10-27 20:22,v5.3.2,01 - Move on Up (Single Edit),indie_rock,False,138.4,461,388,311,155,417,1829,255,188,188,34,Tier 1 (.lrc: 01 - Move on Up (Single Edit),0.9512,3.00,PASS
+2026-10-27 20:23,v5.3.2,03 - The World Has Turned And Left Me Here,classic_rock,False,198.2,842,717,585,325,1280,1788,0,290,290,21,Tier 1 (.lrc: 03 - The World Has Turned And Left Me Here.lrc),0.9149,2.67,PASS
+2026-10-27 20:26,v5.3.2,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1036,0,0,0,0,Instrumental (Gated),0.9592,2.33,PASS
+2026-10-27 20:28,v5.3.2,05 - More Than Words,classic_rock,False,91.0,773,646,477,229,0,0,0,281,281,101,Tier 1 (.lrc: 05 - More Than Words.lrc),0.9158,3.00,PASS
+2026-10-27 20:29,v5.3.2,05 - Stolen (Single Version),classic_rock,False,101.5,569,490,327,146,510,1037,0,199,199,68,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9390,2.33,PASS
+2026-10-27 20:30,v5.3.2,06 - Campus,indie_rock,False,163.0,559,439,347,155,601,1052,0,289,289,17,Tier 1 (.lrc: 06 - Campus.lrc),0.9530,3.67,PASS
+2026-10-27 20:31,v5.3.2,08 - All Alright,keys_indie,False,106.5,567,443,346,174,477,1227,110,488,488,98,Tier 1 (.lrc: 08 - All Alright.lrc),0.9429,3.00,PASS
+2026-10-27 20:32,v5.3.2,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,614,508,409,248,868,1141,238,500,500,138,Tier 4 (Acoustic Fallback),0.9100,7.00,PASS
+2026-10-27 20:41,v5.3.2,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,247,206,150,83,129,0,235,0,0,0,Instrumental (Gated),0.9728,2.50,PASS
+2026-10-27 20:42,v5.3.2,01 - Move on Up (Single Edit),indie_rock,False,138.4,461,388,311,155,417,1829,296,188,188,34,Tier 1 (.lrc: 01 - Move on Up (Single Edit),0.9504,4.00,PASS
+2026-10-27 20:43,v5.3.2,08 - All Alright,keys_indie,False,106.5,567,443,346,174,477,1227,286,488,488,98,Tier 1 (.lrc: 08 - All Alright.lrc),0.9360,4.00,PASS
+2026-10-27 20:43,v5.3.2,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,614,508,409,248,868,1141,155,500,500,138,Tier 4 (Acoustic Fallback),0.9143,7.00,PASS
+2026-10-27 21:01,v5.3.2_still_breathing,01 - Agape,folk_banjo,False,150.1,673,567,450,266,797,1006,0,317,317,80,Tier 1 (.lrc: 01 - Agape.lrc),0.9366,2.33,PASS
+2026-10-27 21:04,v5.3.2_still_breathing,01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover],keys_indie,False,130.0,247,206,150,83,129,0,235,0,0,0,Instrumental (Gated),0.9728,2.50,PASS
+2026-10-27 21:05,v5.3.2_still_breathing,01 - Move on Up (Single Edit),indie_rock,False,138.4,461,388,311,155,417,1829,296,188,188,34,Tier 1 (.lrc: 01 - Move on Up (Single Edit),0.9504,4.00,PASS
+2026-10-27 21:06,v5.3.2_still_breathing,05 - Fresh Snow,indie_rock,False,108.0,1115,887,723,263,809,1036,0,0,0,0,Instrumental (Gated),0.9592,2.33,PASS
+2026-10-27 21:11,v5.3.2_still_breathing,05 - More Than Words,classic_rock,False,91.0,773,646,477,229,0,0,0,281,281,101,Tier 1 (.lrc: 05 - More Than Words.lrc),0.9158,3.00,PASS
+2026-10-27 21:12,v5.3.2_still_breathing,05 - Stolen (Single Version),classic_rock,False,101.5,569,490,327,146,510,1037,0,199,199,68,Tier 1 (.lrc: 05 - Stolen (Single Version),0.9390,2.33,PASS
+2026-10-27 21:13,v5.3.2_still_breathing,06 - Campus,indie_rock,False,163.0,559,439,347,155,601,1052,0,289,289,17,Tier 1 (.lrc: 06 - Campus.lrc),0.9530,3.67,PASS
+2026-10-27 21:16,v5.3.2_still_breathing,07 - Still Breathing,classic_rock,False,150.2,1003,799,646,234,869,1617,0,468,468,62,Tier 1 (.lrc: 07 - Still Breathing.lrc),0.9390,2.50,PASS
+2026-10-27 21:18,v5.3.2_still_breathing,08 - All Alright,keys_indie,False,106.5,567,443,346,174,477,1227,286,488,488,98,Tier 1 (.lrc: 08 - All Alright.lrc),0.9360,4.00,PASS
+2026-10-27 21:19,v5.3.2_still_breathing,Get Back 4 Pizza (TMNT),classic_rock,True,176.0,614,508,409,248,868,1141,155,500,500,138,Tier 4 (Acoustic Fallback),0.9143,7.00,PASS

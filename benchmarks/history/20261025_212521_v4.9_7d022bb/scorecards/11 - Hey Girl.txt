@@ -1,0 +1,71 @@
+[PreAnalysis] gtr(rms=0.1238, crest=2.60, duty=0.31, pluck=3.66) | bass(rms=0.1239, crest=3.56) | piano(rms=0.0001) | other(rms=0.0001) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-7%)
+Loading beat grid from 'C:\AutoCharter\11 - Hey Girl_beat_grid.npz'...
+Loaded 410 beat anchors | Global BPM: 116.04 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00013)
+Building Track 0 dynamic conductor score for '11 - Hey Girl' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (11 - Hey Girl | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.20, active_bars=97%, calibrated_delta=0.039 -> 477 onsets (2.30 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 636 gems (500 onsets: 364 single, 136 chords, 46 collapsed) | Sustains: 160 (224 gems) | HOPOs (101): 59 | Force Strums (102): 0
+  - Hard   (84-88) : 548 gems (420 onsets, 128 chords, 138 sustains, 23 HOPOs)
+  - Medium (72-76) : 419 gems (320 onsets, 99 chords, 48 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 178 gems (178 onsets, 0 chords, 62 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.79, active_bars=92%, calibrated_delta=0.029 -> 534 onsets (2.72 active NPS)
+  [BassPulse] PART BASS: +40 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 568 gems (568 onsets: 568 single, 0 chords) | Sustains: 109 (109 gems) | HOPOs (101): 35 | Force Strums (102): 0
+  - Hard   (84-88) : 469 gems (469 onsets, 94 sustains, 21 HOPOs)
+  - Medium (72-76) : 335 gems (335 onsets, 13 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 177 gems (177 onsets, 39 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\11 - Hey Girl_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1089 gems (Kick=250 [-0 fatigue], Snare=490, Hi-Hat=246, Crash=44, Pro Toms=59 [Y=20, B=19, G=20])
+  - Hard   (84-88) : 810 gems (528 onsets, 128 kicks)
+  - Medium (72-76) : 482 gems (348 onsets, 19 kicks)
+  - Easy   (60-62) : 186 gems (186 onsets, 12 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\11 - Hey Girl [20261025_1044_7BR_v4.9]\notes.mid'.
+
+Auditing C:\AutoCharter\Output\11 - Hey Girl [20261025_1044_7BR_v4.9]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=103.07 BPM, max=126.63 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.90s (tick 2400) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 196320, last BEAT=tick 195840 (409 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    500 |    636 |    136 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    420 |    548 |    128 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    320 |    419 |     99 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    178 |    178 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    568 |    568 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    469 |    469 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    335 |    335 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    177 |    177 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    671 |   1089 |    343 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    528 |    810 |    282 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    348 |    482 |    134 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    186 |    186 |      0 |          0 |           0 |            0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  90.58% (0.906)        | 2.00x (6.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  93.12% (0.931)        | 1.33x (4.0 / 3.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  98.96% (0.990)        | 1.75x (7.0 / 4.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  91.85% (0.919)        | 2.00x (7.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9185

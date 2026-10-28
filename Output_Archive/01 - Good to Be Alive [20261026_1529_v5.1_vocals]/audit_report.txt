@@ -1,0 +1,103 @@
+[PreAnalysis] gtr(rms=0.1170, crest=4.14, duty=0.34, pluck=0.98) | bass(rms=0.1550, crest=4.98) | piano(rms=0.0005) | other(rms=0.0508) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.17, bass_gtr_gap=2%)
+Loading beat grid from 'C:\AutoCharter\01 - Good to Be Alive_beat_grid.npz'...
+Upgrading Stage 2 PART DRUMS cache to v5.0 (reusing cached beat_times from 'C:\AutoCharter\01 - Good to Be Alive_beat_grid.npz')...
+Loaded 454 beat anchors | Global BPM: 154.17 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00050)
+Building Track 0 dynamic conductor score for '01 - Good to Be Alive' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (01 - Good to Be Alive | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.94, active_bars=84%, calibrated_delta=0.041 -> 339 onsets (2.30 active NPS)
+  [LeadRouter] PART GUITAR: symbolically spliced 10 melodic hook notes (150-3200 Hz) across 15 measures
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 493 gems (402 onsets: 311 single, 91 chords, 14 collapsed) | Sustains: 160 (213 gems) | HOPOs (101): 37 | Force Strums (102): 0
+  - Hard   (84-88) : 420 gems (338 onsets, 82 chords, 142 sustains, 11 HOPOs)
+  - Medium (72-76) : 329 gems (270 onsets, 59 chords, 83 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 177 gems (177 onsets, 0 chords, 77 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=3.22, active_bars=85%, calibrated_delta=0.025 -> 388 onsets (2.61 active NPS)
+  [BassPulse] PART BASS: +19 pocket re-plucks, +0 plateau/climax pulses, 5 harmonic overtone (+7/+12) steps
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 407 gems (407 onsets: 407 single, 0 chords) | Sustains: 143 (143 gems) | HOPOs (101): 19 | Force Strums (102): 0
+  - Hard   (84-88) : 342 gems (342 onsets, 128 sustains, 13 HOPOs)
+  - Medium (72-76) : 274 gems (274 onsets, 77 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 174 gems (174 onsets, 63 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\01 - Good to Be Alive_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 704 gems (Kick(96)=229 [-0 fatigue], Snare(97)=236 [-6 ghost], HiHat_Y(98)=138, Ride_B(99)=58, Crash_G(100)=38, Pro Toms=5 [Tom_Y(110)=2, Tom_B(111)=1, Tom_G(112)=2])
+  - Hard   (84-88) : 550 gems (330 onsets, 96 kicks)
+  - Medium (72-76) : 424 gems (287 onsets, 17 kicks)
+  - Easy   (60-62) : 223 gems (223 onsets, 2 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\01 - Good to Be Alive [20261026_1529_v5.1_vocals]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\01 - Good to Be Alive_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\01 - Good to Be Alive [20261026_1529_v5.1_vocals]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\01 - Good to Be Alive [20261026_1529_v5.1_vocals]\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 22 fills (110 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=247 notes (34 phrases, 5 OD, HARM1=247, HARM2=37, Source=Tier 1 (.lrc: 01 - Good to Be Alive.lrc))
+   - EVENTS Track (tk=7)      : 301 text events (8 practice sections)
+   - BEAT Track (tk=8)        : 453 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\01 - Good to Be Alive [20261024_1220_7BR_v4.3]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\01 - Good to Be Alive [20261026_1529_v5.1_vocals]\album.png'
+4. Generated 'C:\AutoCharter\Output\01 - Good to Be Alive [20261026_1529_v5.1_vocals]\song.ini' (song_length = 175360 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\01 - Good to Be Alive [20261026_1529_v5.1_vocals] ===
+  - album.png       :    231,425 bytes (226.00 KB)
+  - bass.ogg        :  3,188,096 bytes (3.04 MB)
+  - drums.ogg       :  3,767,394 bytes (3.59 MB)
+  - guitar.ogg      :  3,574,265 bytes (3.41 MB)
+  - notes.mid       :     51,112 bytes (49.91 KB)
+  - song.ini        :        524 bytes (0.51 KB)
+  - song.ogg        :  3,311,267 bytes (3.16 MB)
+  - vocals.ogg      :  4,118,147 bytes (3.93 MB)
+
+Auditing C:\AutoCharter\Output\01 - Good to Be Alive [20261026_1529_v5.1_vocals]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=140.21 BPM, max=172.67 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 3.16s (tick 3960) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 217440, last BEAT=tick 216960 (453 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    402 |    493 |     91 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    338 |    420 |     82 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    270 |    329 |     59 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    177 |    177 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    407 |    407 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    342 |    342 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    274 |    274 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    174 |    174 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    364 |    704 |    233 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    330 |    550 |    220 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    287 |    424 |    137 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    223 |    223 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    247 |           34 |       5 |          27 |            0 |      0 | PASS  
+   HARM1         |    247 |           34 |       5 |          27 |            0 |      0 | PASS  
+   HARM2         |     37 |           34 |       0 |           4 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  95.76% (0.958)        | 3.00x (6.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  94.33% (0.943)        | 1.67x (5.0 / 3.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  97.52% (0.975)        | 2.33x (7.0 / 3.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.05% (0.950)        | 3.00x (7.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9505

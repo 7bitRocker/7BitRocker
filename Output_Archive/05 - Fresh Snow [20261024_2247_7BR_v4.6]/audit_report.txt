@@ -1,0 +1,83 @@
+[PreAnalysis] gtr(rms=0.1177, crest=3.60, duty=0.31, pluck=1.19) | bass(rms=0.0969, crest=3.43) | piano(rms=0.0075) | other(rms=0.0024) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-29%)
+Loading beat grid from 'C:\AutoCharter\05 - Fresh Snow_beat_grid.npz'...
+Loaded 586 beat anchors | Global BPM: 107.97 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
+Building Track 0 dynamic conductor score for '05 - Fresh Snow' (Tracks: PART GUITAR, PART BASS, PART DRUMS, PART KEYS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (05 - Fresh Snow | indie_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Gap-Gated Piano Hook Blend, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=3.27, active_bars=93%, calibrated_delta=0.185 -> 611 onsets (2.02 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 725 gems (613 onsets: 501 single, 112 chords, 15 collapsed) | Sustains: 196 (248 gems) | HOPOs (101): 21 | Force Strums (102): 0
+  - Hard   (84-88) : 611 gems (511 onsets, 100 chords, 172 sustains, 7 HOPOs)
+  - Medium (72-76) : 478 gems (409 onsets, 69 chords, 29 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 208 gems (208 onsets, 0 chords, 82 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.27, active_bars=63%, calibrated_delta=0.082 -> 214 onsets (1.05 active NPS)
+  [BassCrossover] PART BASS: routed 239 secondary guitar notes across 47 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 408 gems (408 onsets: 408 single, 0 chords) | Sustains: 219 (219 gems) | HOPOs (101): 9 | Force Strums (102): 0
+  - Hard   (84-88) : 343 gems (343 onsets, 193 sustains, 6 HOPOs)
+  - Medium (72-76) : 274 gems (274 onsets, 86 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 188 gems (188 onsets, 101 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\05 - Fresh Snow_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 972 gems (Kick=444 [-2 fatigue], Snare=369, Hi-Hat=122, Crash=12, Pro Toms=25 [Y=8, B=9, G=8])
+  - Hard   (84-88) : 717 gems (475 onsets, 282 kicks)
+  - Medium (72-76) : 454 gems (373 onsets, 92 kicks)
+  - Easy   (60-62) : 238 gems (238 onsets, 40 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+Transcribing PART KEYS (tk=4, ch=3 | C3-C6, Chapter 15 rules, Intensity=standard)...
+  [AutoProfile] PART KEYS: crest=2.59, active_bars=25%, calibrated_delta=0.167 -> 166 onsets (2.04 active NPS)
+PART KEYS (tk=4, ch=3):
+  - Expert (96-100): 224 gems (163 onsets: 106 single, 57 chords [53 dyads, 4 triads]) | Sustains: 93 (121 gems) | HOPOs (101): 3 | Force Strums (102): 0
+  - Hard   (84-88) : 189 gems (137 onsets, 49 chords [3 triads], 81 sustains, 0 HOPOs)
+  - Medium (72-76) : 148 gems (110 onsets, 38 chords, 51 sustains)
+  - Easy   (60-64) : 79 gems (79 onsets, 0 chords, 51 sustains)
+  - Markers        : Overdrive (116): 7
+
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\05 - Fresh Snow [20261024_2247_7BR_v4.6]\notes.mid'.
+
+Auditing C:\AutoCharter\Output\05 - Fresh Snow [20261024_2247_7BR_v4.6]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=104.97 BPM, max=120.53 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 11.67s (tick 10080) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 280800, last BEAT=tick 280320 (585 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    613 |    725 |    112 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    511 |    611 |    100 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    409 |    478 |     69 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    208 |    208 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    408 |    408 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    343 |    343 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    274 |    274 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    188 |    188 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    622 |    972 |    282 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    475 |    717 |    242 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    373 |    454 |     81 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    238 |    238 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    163 |    224 |     57 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    137 |    189 |     49 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    110 |    148 |     38 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     79 |     79 |      0 |          0 |           0 |            0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  94.77% (0.948)        | 1.33x (4.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  97.30% (0.973)        | 2.00x (4.0 / 2.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  97.75% (0.977)        | 2.00x (6.0 / 3.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  97.53% (0.975)        | 4.00x (4.0 / 1.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.53% (0.965)        | 4.00x (6.0 / 2.5 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9653

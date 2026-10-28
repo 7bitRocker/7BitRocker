@@ -1,0 +1,77 @@
+[PreAnalysis] gtr(rms=0.1017, crest=4.50, duty=0.30, pluck=0.36) | bass(rms=0.0001, crest=3.02) | piano(rms=0.0001) | other(rms=0.0014) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.40, bass_gtr_gap=-94%)
+Loading beat grid from 'C:\AutoCharter\11 - Water and Bridges (Re-Record)_beat_grid.npz'...
+Loaded 529 beat anchors | Global BPM: 154.00 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00014)
+Auto-skipped percussive guitar-slap bleed in drums.wav: PART DRUMS (drums_rms=0.0002 = 0.2% of guitar_rms=0.1017, hat_ratio=0.094, env_corr=0.19, onset_coin=100%)
+Auto-skipped acoustic thumb-bass bleed (reclaimed 0.35x into PART GUITAR): PART BASS (bass_rms=0.0001 = 0.1% of guitar_rms=0.1017, env_corr=0.44, onset_coin=88%)
+Building Track 0 dynamic conductor score for '11 - Water and Bridges (Re-Record)' (Tracks: PART GUITAR)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (11 - Water and Bridges (Re-Record) | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem + Reclaimed Acoustic Thumb-Bass, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=4.47, active_bars=89%, calibrated_delta=0.232 -> 365 onsets (2.02 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 475 gems (394 onsets: 313 single, 81 chords, 4 collapsed) | Sustains: 286 (360 gems) | HOPOs (101): 32 | Force Strums (102): 0
+  - Hard   (84-88) : 402 gems (331 onsets, 71 chords, 242 sustains, 16 HOPOs)
+  - Medium (72-76) : 317 gems (265 onsets, 52 chords, 108 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 191 gems (191 onsets, 0 chords, 153 sustains)
+  - Markers        : Overdrive (116): 7
+
+Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\11 - Water and Bridges (Re-Record)\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\11 - Water and Bridges (Re-Record)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\11 - Water and Bridges (Re-Record)\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\11 - Water and Bridges (Re-Record)\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=350 notes (32 phrases, 7 OD, HARM1=350, HARM2=101, Source=Tier 1 (.lrc: 11 - Water and Bridges (Re-Record).lrc))
+   - EVENTS Track (tk=5)      : 414 text events (8 practice sections)
+   - BEAT Track (tk=6)        : 532 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\11 - Water and Bridges (Re-Record)\album.png'
+4. Generated 'C:\AutoCharter\Output\11 - Water and Bridges (Re-Record)\song.ini' (song_length = 206264 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\11 - Water and Bridges (Re-Record) ===
+  - album.png       :     79,519 bytes (77.66 KB)
+  - bass.ogg        :  3,243,750 bytes (3.09 MB)
+  - drums.ogg       :  3,628,418 bytes (3.46 MB)
+  - guitar.ogg      :  4,927,653 bytes (4.70 MB)
+  - notes.mid       :     38,002 bytes (37.11 KB)
+  - song.ini        :        584 bytes (0.57 KB)
+  - song.ogg        :  3,450,712 bytes (3.29 MB)
+  - vocals.ogg      :  3,633,842 bytes (3.47 MB)
+
+Auditing C:\AutoCharter\Output\11 - Water and Bridges (Re-Record)\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=137.83 BPM, max=170.79 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.72s (tick 3000) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 255360, last BEAT=tick 254880 (532 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    394 |    475 |     81 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    331 |    402 |     71 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    265 |    317 |     52 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    191 |    191 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    350 |           32 |       7 |          13 |           32 |      0 | PASS  
+   HARM1         |    350 |           32 |       7 |          13 |           32 |      0 | PASS  
+   HARM2         |    101 |           32 |       0 |           3 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  97.71% (0.977)        | 3.00x (6.0 / 2.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.71% (0.977)        | 3.00x (6.0 / 2.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9771

@@ -1,0 +1,103 @@
+[PreAnalysis] gtr(rms=0.1073, crest=3.72, duty=0.27, pluck=2.17) | bass(rms=0.1290, crest=4.30) | piano(rms=0.0030) | other(rms=0.0003) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.31, bass_gtr_gap=-30%)
+Loading beat grid from 'C:\AutoCharter\13 - Several Ways To Die Trying_beat_grid.npz'...
+Upgrading Stage 2 PART DRUMS cache to v5.0 (reusing cached beat_times from 'C:\AutoCharter\13 - Several Ways To Die Trying_beat_grid.npz')...
+Loaded 1000 beat anchors | Global BPM: 163.10 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0030 = 2.8% of guitar_rms=0.1073, active_bars=3%, env_corr=0.00, onset_coin=11%)
+Building Track 0 dynamic conductor score for '13 - Several Ways To Die Trying' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (13 - Several Ways To Die Trying | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.94, active_bars=93%, calibrated_delta=0.050 -> 786 onsets (2.30 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 1028 gems (866 onsets: 704 single, 162 chords, 11 collapsed) | Sustains: 156 (194 gems) | HOPOs (101): 76 | Force Strums (102): 0
+  - Hard   (84-88) : 871 gems (727 onsets, 144 chords, 134 sustains, 28 HOPOs)
+  - Medium (72-76) : 699 gems (582 onsets, 117 chords, 96 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 414 gems (414 onsets, 0 chords, 35 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.60, active_bars=65%, calibrated_delta=0.088 -> 248 onsets (1.05 active NPS)
+  [BassPulse] PART BASS: +689 pocket re-plucks, +0 plateau/climax pulses, 103 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 293 secondary guitar notes across 78 bass-dropout measures (clean handoff to real bass)
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 1230 gems (1230 onsets: 1230 single, 0 chords) | Sustains: 61 (61 gems) | HOPOs (101): 17 | Force Strums (102): 0
+  - Hard   (84-88) : 1004 gems (1004 onsets, 55 sustains, 12 HOPOs)
+  - Medium (72-76) : 803 gems (803 onsets, 31 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 448 gems (448 onsets, 7 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\13 - Several Ways To Die Trying_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1061 gems (Kick(96)=405 [-0 fatigue], Snare(97)=398 [-14 ghost], HiHat_Y(98)=40, Ride_B(99)=155, Crash_G(100)=30, Pro Toms=33 [Tom_Y(110)=11, Tom_B(111)=11, Tom_G(112)=11])
+  - Hard   (84-88) : 844 gems (569 onsets, 280 kicks)
+  - Medium (72-76) : 640 gems (525 onsets, 105 kicks)
+  - Easy   (60-62) : 401 gems (401 onsets, 35 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261026_1554_v5.1_vocals]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\13 - Several Ways To Die Trying_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261026_1554_v5.1_vocals]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261026_1554_v5.1_vocals]\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 59 fills (295 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=311 notes (31 phrases, 7 OD, HARM1=311, HARM2=2, Source=Tier 1 (.lrc: 13 - Several Ways To Die Trying.lrc))
+   - EVENTS Track (tk=7)      : 358 text events (8 practice sections)
+   - BEAT Track (tk=8)        : 999 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261025_1053_7BR_v4.9]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261026_1554_v5.1_vocals]\album.png'
+4. Generated 'C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261026_1554_v5.1_vocals]\song.ini' (song_length = 367961 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261026_1554_v5.1_vocals] ===
+  - album.png       :    605,368 bytes (591.18 KB)
+  - bass.ogg        :  5,752,042 bytes (5.49 MB)
+  - drums.ogg       :  7,660,675 bytes (7.31 MB)
+  - guitar.ogg      :  7,319,317 bytes (6.98 MB)
+  - notes.mid       :     94,841 bytes (92.62 KB)
+  - song.ini        :        586 bytes (0.57 KB)
+  - song.ogg        :  6,257,588 bytes (5.97 MB)
+  - vocals.ogg      :  6,877,483 bytes (6.56 MB)
+
+Auditing C:\AutoCharter\Output\13 - Several Ways To Die Trying [20261026_1554_v5.1_vocals]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=156.19 BPM, max=178.54 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.77s (tick 3600) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 479520, last BEAT=tick 479040 (999 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    866 |   1028 |    162 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    727 |    871 |    144 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    582 |    699 |    117 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    414 |    414 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |   1230 |   1230 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |   1004 |   1004 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    803 |    803 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    448 |    448 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    697 |   1061 |    302 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    569 |    844 |    275 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    525 |    640 |    115 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    401 |    401 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    311 |           31 |       7 |          28 |            0 |      0 | PASS  
+   HARM1         |    311 |           31 |       7 |          28 |            0 |      0 | PASS  
+   HARM2         |      2 |           31 |       0 |           0 |            2 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  97.80% (0.978)        | 2.33x (7.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  88.61% (0.886)        | 1.50x (6.0 / 4.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  99.14% (0.991)        | 2.67x (8.0 / 3.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.21% (0.932)        | 2.67x (8.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9321

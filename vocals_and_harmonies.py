@@ -1302,7 +1302,7 @@ def _align_line_words_with_ctc(
             next_start = float(flat_syls[m + 1][2])  # type: ignore
             s_limit = max(s_start + 0.050, next_start - 0.015)
         else:
-            s_limit = min(win_end_sec, max(s_start + 0.080, s_ctc_end + 1.50))
+            s_limit = min(eff_end_sec, max(s_start + 0.080, s_ctc_end + 4.50))
 
         s_end = max(min(s_limit, s_ctc_end), s_limit)
         if rms_env is not None and len(rms_env) > 0:
@@ -1466,17 +1466,23 @@ def parse_and_align_lyrics_file(
                         if float(rms_full[v_idx]) < 0.65 * float(rms_full[f_raw]):
                             next_t = max(next_raw_t, float(v_idx) * frame_sec)
             else:
-                next_t = t_start + 4.0
+                total_vox_sec = float(len(rms_full)) * frame_sec if len(rms_full) > 0 else (t_start + 12.0)
+                next_t = max(t_start + 4.0, min(total_vox_sec, t_start + 16.0))
 
             line_words = [w for w in (lead_txt or back_txt).split() if w.strip()]
             n_syls = sum(
                 max(1, len(formatter.clean_and_syllabify_word(w, is_phrase_start=False)))
                 for w in line_words
             )
+            is_last_lrc_line = idx_ln + 1 >= len(lrc_lines)
             if ctc_emissions is not None:
-                dyn_cap = max(9.8, 0.70 * float(max(1, n_syls)))
+                base_cap = 14.5 if is_last_lrc_line else 9.8
+                syl_mult = 1.20 if is_last_lrc_line else 0.70
+                dyn_cap = max(base_cap, syl_mult * float(max(1, n_syls)))
             else:
-                dyn_cap = max(5.2, 0.42 * float(max(1, n_syls)))
+                base_cap = 11.5 if is_last_lrc_line else 5.2
+                syl_mult = 0.85 if is_last_lrc_line else 0.42
+                dyn_cap = max(base_cap, syl_mult * float(max(1, n_syls)))
             max_line_end = min(t_start + dyn_cap, max(t_start + 0.35, next_t - 0.08))
 
             # Split long, syllable-dense LRC lines (>= 14 syllables and >= 4.5s) at deepest mid-line RMS valley
@@ -1886,9 +1892,12 @@ def _align_line_words_to_acoustic_window(
 
         pk_frames, pk_proms = _detect_sub_island_vowel_peaks(loc_on, loc_rm, wait_frames=6)
 
-        if K == 1 or L_isl < 4:
+        if K == 1:
             first_offset_f = pk_frames[0] if (pk_frames and pk_frames[0] <= 3) else 0
             w_starts = [isl_start_sec + float(first_offset_f) * frame_sec]
+        elif L_isl < 4:
+            isl_dur = max(0.06 * K, isl_end_sec - isl_start_sec)
+            w_starts = [isl_start_sec + float(cum_w[k]) * isl_dur for k in range(K)]
         else:
             # Combine detected vowel-onset peaks with a fine fallback grid so DP always has >= K states
             cand_map: Dict[int, float] = {}

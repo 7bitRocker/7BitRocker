@@ -1,0 +1,37 @@
+Auditing C:\AutoCharter\Output\Bear's Den - Agape [20261022_2002_10.22.26_v2]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=137.30 BPM, max=168.11 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 4.86s (tick 6240) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 309600, last BEAT=tick 309120 (645 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    623 |    629 |      6 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    486 |    492 |      6 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    413 |    419 |      6 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    263 |    263 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |     79 |     79 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |     62 |     62 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     53 |     53 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     42 |     42 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    564 |   1031 |    395 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    500 |    886 |    386 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    412 |    735 |    323 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    251 |    251 |      0 |          0 |           0 |            0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  92.77% (0.928)        | 1.67x (5.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 3.00x (3.0 / 1.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  99.11% (0.991)        | 2.00x (6.0 / 3.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.38% (0.964)        | 3.00x (6.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9638

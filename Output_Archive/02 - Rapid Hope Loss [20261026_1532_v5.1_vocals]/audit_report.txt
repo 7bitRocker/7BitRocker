@@ -1,0 +1,100 @@
+[PreAnalysis] gtr(rms=0.1317, crest=2.61, duty=0.28, pluck=2.16) | bass(rms=0.1702, crest=3.98) | piano(rms=0.0003) | other(rms=0.0024) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.21, bass_gtr_gap=-1%)
+Loading beat grid from 'C:\AutoCharter\02 - Rapid Hope Loss_beat_grid.npz'...
+Upgrading Stage 2 PART DRUMS cache to v5.0 (reusing cached beat_times from 'C:\AutoCharter\02 - Rapid Hope Loss_beat_grid.npz')...
+Loaded 626 beat anchors | Global BPM: 170.07 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
+Auto-skipped empty stems: PART KEYS (piano.wav silent: RMS=0.00029)
+Building Track 0 dynamic conductor score for '02 - Rapid Hope Loss' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (02 - Rapid Hope Loss | classic_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.05, active_bars=98%, calibrated_delta=0.032 -> 497 onsets (2.30 active NPS)
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 679 gems (530 onsets: 381 single, 149 chords, 17 collapsed) | Sustains: 127 (181 gems) | HOPOs (101): 27 | Force Strums (102): 0
+  - Hard   (84-88) : 573 gems (445 onsets, 128 chords, 116 sustains, 4 HOPOs)
+  - Medium (72-76) : 458 gems (356 onsets, 102 chords, 95 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 256 gems (256 onsets, 0 chords, 28 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=3.25, active_bars=98%, calibrated_delta=0.030 -> 587 onsets (2.72 active NPS)
+  [BassPulse] PART BASS: +74 pocket re-plucks, +0 plateau/climax pulses, 110 harmonic overtone (+7/+12) steps
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 661 gems (661 onsets: 661 single, 0 chords) | Sustains: 13 (13 gems) | HOPOs (101): 2 | Force Strums (102): 0
+  - Hard   (84-88) : 555 gems (555 onsets, 13 sustains, 0 HOPOs)
+  - Medium (72-76) : 444 gems (444 onsets, 14 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 300 gems (300 onsets, 1 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\02 - Rapid Hope Loss_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1142 gems (Kick(96)=366 [-0 fatigue], Snare(97)=403 [-40 ghost], HiHat_Y(98)=99, Ride_B(99)=189, Crash_G(100)=35, Pro Toms=50 [Tom_Y(110)=17, Tom_B(111)=16, Tom_G(112)=17])
+  - Hard   (84-88) : 959 gems (606 onsets, 209 kicks)
+  - Medium (72-76) : 737 gems (520 onsets, 74 kicks)
+  - Easy   (60-62) : 415 gems (415 onsets, 28 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\02 - Rapid Hope Loss [20261026_1532_v5.1_vocals]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\02 - Rapid Hope Loss_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\02 - Rapid Hope Loss [20261026_1532_v5.1_vocals]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\02 - Rapid Hope Loss [20261026_1532_v5.1_vocals]\notes.mid'
+   - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 29 fills (145 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=130 notes (16 phrases, 5 OD, HARM1=0, HARM2=0, Source=Tier 2 (.txt: 02 - Rapid Hope Loss.txt))
+   - EVENTS Track (tk=5)      : 155 text events (8 practice sections)
+   - BEAT Track (tk=6)        : 625 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\02 - Rapid Hope Loss [20261025_1018_7BR_v4.9]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\02 - Rapid Hope Loss [20261026_1532_v5.1_vocals]\album.png'
+4. Generated 'C:\AutoCharter\Output\02 - Rapid Hope Loss [20261026_1532_v5.1_vocals]\song.ini' (song_length = 220369 ms, diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\02 - Rapid Hope Loss [20261026_1532_v5.1_vocals] ===
+  - album.png       :    605,368 bytes (591.18 KB)
+  - bass.ogg        :  3,939,595 bytes (3.76 MB)
+  - drums.ogg       :  5,146,993 bytes (4.91 MB)
+  - guitar.ogg      :  4,521,422 bytes (4.31 MB)
+  - notes.mid       :     60,885 bytes (59.46 KB)
+  - song.ini        :        574 bytes (0.56 KB)
+  - song.ogg        :  3,899,667 bytes (3.72 MB)
+  - vocals.ogg      :  4,085,618 bytes (3.90 MB)
+
+Auditing C:\AutoCharter\Output\02 - Rapid Hope Loss [20261026_1532_v5.1_vocals]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=161.80 BPM, max=186.53 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.65s (tick 3720) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 300000, last BEAT=tick 299520 (625 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    530 |    679 |    149 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    445 |    573 |    128 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    356 |    458 |    102 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    256 |    256 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    661 |    661 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    555 |    555 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    444 |    444 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    300 |    300 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    638 |   1142 |    356 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    606 |    959 |    353 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    520 |    737 |    217 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    415 |    415 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    130 |           16 |       5 |          20 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.79% (0.968)        | 3.50x (7.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  96.52% (0.965)        | 1.67x (5.0 / 3.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  97.80% (0.978)        | 2.67x (8.0 / 3.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.65% (0.967)        | 3.50x (8.0 / 3.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9665
