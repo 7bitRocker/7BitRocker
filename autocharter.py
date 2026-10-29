@@ -12,7 +12,7 @@ from guitar_and_bass import (
 from package_song import find_ffmpeg_executable, extract_audio_metadata
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-PIPELINE_VERSION = "v5.4.1"
+PIPELINE_VERSION = "v5.4.2"
 TEST_SONGS_DIR = os.path.join(ROOT_DIR, "Test Songs")
 BENCHMARK_SONGS_DIR = os.path.join(ROOT_DIR, "Benchmark Songs")
 DEFAULT_CHART_QUEUE_DIR = r"C:\Users\aebur\Music\Songs to Chart"
@@ -1247,6 +1247,8 @@ def run_pipeline_for_song(
             mid_mtime = os.path.getmtime(cand_mid)
             compiler_modules = (
                 "tempo_and_drums.py",
+                "guitar_charter.py",
+                "bass_charter.py",
                 "guitar_and_bass.py",
                 "keys_and_synths.py",
                 "difficulty_reducer.py",

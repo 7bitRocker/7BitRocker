@@ -1,5 +1,5 @@
 [PreAnalysis] gtr(rms=0.0883, crest=3.74, duty=0.39, pluck=1.50) | bass(rms=0.1052, crest=4.11) | piano(rms=0.0018) | other(rms=0.0228) -> preset='classic_rock' | ai_mode=False (vocal_duck_ratio=0.27, bass_gtr_gap=-36%)
-Loading beat grid from 'C:\AutoCharter\07 - Still Breathing_beat_grid.npz'...
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\07 - Still Breathing_beat_grid.npz'...
 Loaded 575 beat anchors | Global BPM: 150.20 | Genre Preset: classic_rock (Classic / Alt Rock) | AI Mode: False
 Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0018 = 2.0% of guitar_rms=0.0883, active_bars=7%, env_corr=0.00, onset_coin=53%)
 Building Track 0 dynamic conductor score for '07 - Still Breathing' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
@@ -7,25 +7,28 @@ Building Track 0 dynamic conductor score for '07 - Still Breathing' (Tracks: PAR
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (07 - Still Breathing | classic_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
   [AutoProfile] PART GUITAR: crest=2.99, active_bars=98%, calibrated_delta=0.098 -> 512 onsets (2.30 active NPS)
+  [GuitarHygiene] PART GUITAR (Pure CQT): calibrated_onsets=615, post_hygiene_onsets=615, freq_clamped=0, harmonic_ghosts_pruned=3 (sim=3, decay=0), vocal_bleed_pruned=0
   [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 12 measures
-  [MacroCrescendo] PART GUITAR: Build=Bars 64-72 (1:41.7-1:56.1) | Plateau=Bars 73-73 (1:56.1-1:57.7) | Climax=Bars 74-102 (1:57.7-2:43.8) -> +234 subdivided strums, 117 power chords
+  [MacroCrescendo] PART GUITAR: Build=Bars 64-72 (1:41.7-1:56.1) | Plateau=Bars 73-73 (1:56.1-1:57.7) | Climax=Bars 74-102 (1:57.7-2:43.8) -> +233 subdivided strums, 117 power chords
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=1, pickup_collapsed=3, pm_and_pickup_collapsed=4, total_collapsed=28
+  [TripletClamp] PART GUITAR: clamped_160_ticks=7
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 1003 gems (811 onsets: 619 single, 192 chords, 33 collapsed) | Sustains: 132 (172 gems) | HOPOs (101): 109 | Force Strums (102): 0
-  - Hard   (84-88) : 799 gems (610 onsets, 189 chords, 124 sustains, 43 HOPOs)
-  - Medium (72-76) : 646 gems (472 onsets, 174 chords, 54 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 234 gems (234 onsets, 0 chords, 55 sustains)
+  - Expert (96-100): 1001 gems (812 onsets: 623 single, 189 chords, 28 collapsed) | Sustains: 130 (167 gems) | HOPOs (101): 111 | Force Strums (102): 0
+  - Hard   (84-88) : 797 gems (611 onsets, 186 chords, 121 sustains, 44 HOPOs, 0 Force Strums)
+  - Medium (72-76) : 641 gems (472 onsets, 169 chords, 24 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 234 gems (234 onsets, 0 chords, 54 sustains)
   - Markers        : Overdrive (116): 7
-Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=2.22, active_bars=57%, calibrated_delta=0.077 -> 135 onsets (1.04 active NPS)
-  [BassPulse] PART BASS: +224 pocket re-plucks, +225 plateau/climax pulses, 46 harmonic overtone (+7/+12) steps
-  [BassCrossover] PART BASS: routed 287 secondary guitar notes across 59 bass-dropout measures (clean handoff to real bass)
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.52, active_bars=56%, calibrated_delta=0.065 -> 181 onsets (1.42 active NPS)
+  [BassDeBleed] PART BASS: suppressed 0 kick-bleed and 1 guitar-low-bleed transients
+  [BassPulse] PART BASS: +11 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 869 gems (869 onsets: 869 single, 0 chords) | Sustains: 94 (94 gems) | HOPOs (101): 70 | Force Strums (102): 0
-  - Hard   (84-88) : 627 gems (627 onsets, 81 sustains, 21 HOPOs)
-  - Medium (72-76) : 502 gems (502 onsets, 26 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 269 gems (269 onsets, 31 sustains)
+  - Expert (96-100): 195 gems (195 onsets: 195 single, 0 chords) | Sustains: 143 (143 gems) | HOPOs (101): 1 | Force Strums (102): 0
+  - Hard   (84-88) : 164 gems (164 onsets, 121 sustains, 1 HOPOs)
+  - Medium (72-76) : 131 gems (131 onsets, 68 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 94 gems (94 onsets, 73 sustains)
   - Markers        : Overdrive (116): 7
-Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\07 - Still Breathing_beat_grid.npz' (tk=3, ch=10)...
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\07 - Still Breathing_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 1617 gems (Kick(96)=608 [-7 fatigue], Snare(97)=619 [-5 ghost], HiHat_Y(98)=211, Ride_B(99)=128, Crash_G(100)=6, Pro Toms=45 [Tom_Y(110)=17, Tom_B(111)=14, Tom_G(112)=14])
   - Hard   (84-88) : 1155 gems (708 onsets, 295 kicks)
@@ -33,32 +36,32 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 413 gems (413 onsets, 4 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261029_1600_v5.4.2]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\07 - Still Breathing_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\07 - Still Breathing_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B08- 07 - Still Breathing [20261029_1600_v5.4.2]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261029_1600_v5.4.2]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 28 fills (140 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=468 notes (56 phrases, 7 OD, HARM1=468, HARM2=62, Source=Tier 1 (.lrc: 07 - Still Breathing.lrc))
    - EVENTS Track (tk=7)      : 554 text events (8 practice sections)
    - BEAT Track (tk=8)        : 574 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
-Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\album.png'
-4. Generated 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\song.ini' (song_length = 227110 ms, diff_keys = -1)...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261029_1600_v5.4.2]\album.png'
+4. Generated 'C:\AutoCharter\Output\B08- 07 - Still Breathing [20261029_1600_v5.4.2]\song.ini' (song_length = 227110 ms, diff_guitar = 3 [CSC=5.34], diff_bass = 0 [CSC=1.52], diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B08- 07 - Still Breathing [20261029_1600_v5.4.2] ===
   - album.png       :    269,602 bytes (263.28 KB)
   - bass.ogg        :  3,629,454 bytes (3.46 MB)
   - drums.ogg       :  5,308,977 bytes (5.06 MB)
   - guitar.ogg      :  4,687,312 bytes (4.47 MB)
-  - notes.mid       :     92,681 bytes (90.51 KB)
-  - song.ini        :        625 bytes (0.61 KB)
+  - notes.mid       :     81,469 bytes (79.56 KB)
+  - song.ini        :        593 bytes (0.58 KB)
   - song.ogg        :  4,118,593 bytes (3.93 MB)
   - vocals.ogg      :  4,427,448 bytes (4.22 MB)
 
-Auditing C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_still_breathing]\notes.mid...
+Auditing C:\AutoCharter\Output\B08- 07 - Still Breathing [20261029_1600_v5.4.2]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -71,14 +74,14 @@ Auditing C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_s
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    811 |   1003 |    192 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    610 |    799 |    189 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    472 |    646 |    174 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    812 |   1001 |    189 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    611 |    797 |    186 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    472 |    641 |    169 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    234 |    234 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    869 |    869 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    627 |    627 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    502 |    502 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    269 |    269 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    195 |    195 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    164 |    164 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    131 |    131 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     94 |     94 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    947 |   1617 |    545 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    708 |   1155 |    447 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    442 |    584 |    142 |          0 |           0 |            0 | PASS  
@@ -94,11 +97,11 @@ Auditing C:\AutoCharter\Output\B08- 07 - Still Breathing [20261027_2116_v5.3.2_s
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.79% (0.968)        | 2.50x (10.0 / 4.0 NPS)            
-   PART BASS     | 0.000 ms / 0.000 ms               |  91.01% (0.910)        | 2.25x (9.0 / 4.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.55% (0.965)        | 2.50x (10.0 / 4.0 NPS)            
+   PART BASS     | 0.000 ms / 0.000 ms               |  96.91% (0.969)        | 1.50x (3.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  96.51% (0.965)        | 1.80x (9.0 / 5.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.90% (0.939)        | 2.50x (10.0 / 4.0 NPS)            
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.73% (0.967)        | 2.50x (10.0 / 4.0 NPS)            
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9390
+transition_familiarity: 0.9673

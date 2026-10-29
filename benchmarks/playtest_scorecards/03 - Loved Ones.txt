@@ -1,29 +1,32 @@
 [PreAnalysis] gtr(rms=0.0635, crest=3.49, duty=0.31, pluck=0.83) | bass(rms=0.0269, crest=2.78) | piano(rms=0.0711) | other(rms=0.0393) -> preset='keys_indie' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-38%)
-Loading beat grid from 'C:\AutoCharter\03 - Loved Ones_beat_grid.npz'...
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\03 - Loved Ones_beat_grid.npz'...
 Loaded 748 beat anchors | Global BPM: 120.09 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
 Building Track 0 dynamic conductor score for '03 - Loved Ones' (Tracks: PART GUITAR, PART BASS, PART DRUMS, PART KEYS)...
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (03 - Loved Ones | keys_indie) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
   [AutoProfile] PART GUITAR: crest=2.44, active_bars=43%, calibrated_delta=0.102 -> 368 onsets (2.31 active NPS)
+  [GuitarHygiene] PART GUITAR (Pure CQT): calibrated_onsets=509, post_hygiene_onsets=509, freq_clamped=0, harmonic_ghosts_pruned=0 (sim=0, decay=0), vocal_bleed_pruned=0
   [LeadRouter] PART GUITAR: symbolically spliced 2 melodic hook notes (150-3200 Hz) across 113 measures
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=8, pickup_collapsed=3, pm_and_pickup_collapsed=11, total_collapsed=24
+  [TripletClamp] PART GUITAR: clamped_160_ticks=38
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 548 gems (508 onsets: 468 single, 40 chords, 22 collapsed) | Sustains: 154 (181 gems) | HOPOs (101): 98 | Force Strums (102): 0
-  - Hard   (84-88) : 436 gems (399 onsets, 37 chords, 144 sustains, 35 HOPOs)
-  - Medium (72-76) : 350 gems (319 onsets, 31 chords, 95 sustains, 1 isolated Orange)
+  - Expert (96-100): 545 gems (509 onsets: 473 single, 36 chords, 24 collapsed) | Sustains: 143 (166 gems) | HOPOs (101): 96 | Force Strums (102): 4
+  - Hard   (84-88) : 435 gems (402 onsets, 33 chords, 134 sustains, 35 HOPOs, 2 Force Strums)
+  - Medium (72-76) : 348 gems (322 onsets, 26 chords, 70 sustains, 1 isolated Orange)
   - Easy   (60-62) : 214 gems (214 onsets, 0 chords, 94 sustains)
   - Markers        : Overdrive (116): 7
-Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=2.50, active_bars=44%, calibrated_delta=0.118 -> 169 onsets (1.05 active NPS)
-  [BassPulse] PART BASS: +53 pocket re-plucks, +0 plateau/climax pulses, 12 harmonic overtone (+7/+12) steps
-  [BassCrossover] PART BASS: routed 72 secondary guitar notes across 22 bass-dropout measures (clean handoff to real bass)
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.84, active_bars=33%, calibrated_delta=0.060 -> 184 onsets (1.51 active NPS)
+  [BassDeBleed] PART BASS: suppressed 15 kick-bleed and 28 guitar-low-bleed transients
+  [BassPulse] PART BASS: +20 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 293 gems (293 onsets: 293 single, 0 chords) | Sustains: 48 (48 gems) | HOPOs (101): 12 | Force Strums (102): 0
-  - Hard   (84-88) : 246 gems (246 onsets, 38 sustains, 5 HOPOs)
-  - Medium (72-76) : 197 gems (197 onsets, 27 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 138 gems (138 onsets, 28 sustains)
-  - Markers        : Overdrive (116): 7
-Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\03 - Loved Ones_beat_grid.npz' (tk=3, ch=10)...
+  - Expert (96-100): 170 gems (170 onsets: 170 single, 0 chords) | Sustains: 52 (52 gems) | HOPOs (101): 4 | Force Strums (102): 0
+  - Hard   (84-88) : 143 gems (143 onsets, 45 sustains, 3 HOPOs)
+  - Medium (72-76) : 114 gems (114 onsets, 24 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 82 gems (82 onsets, 27 sustains)
+  - Markers        : Overdrive (116): 6
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\03 - Loved Ones_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 931 gems (Kick(96)=276 [-0 fatigue], Snare(97)=350 [-0 ghost], HiHat_Y(98)=78, Ride_B(99)=113, Crash_G(100)=35, Pro Toms=79 [Tom_Y(110)=27, Tom_B(111)=27, Tom_G(112)=25])
   - Hard   (84-88) : 794 gems (528 onsets, 173 kicks)
@@ -32,34 +35,35 @@ PART DRUMS (tk=3, ch=10):
   - Markers        : Overdrive (116): 7
 Transcribing PART KEYS (tk=4, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
 PART KEYS (tk=4, ch=3):
-  - Expert (96-100): 405 gems (206 onsets: 62 single, 144 chords [89 dyads, 55 triads]) | Sustains: 67 (124 gems, 3 broken) | HOPOs (101): 1 | Force Strums (102): 0
-  - Hard   (84-88) : 332 gems (173 onsets, 118 chords [41 triads], 61 sustains, 0 HOPOs)
-  - Medium (72-76) : 235 gems (138 onsets, 97 chords, 56 sustains)
-  - Easy   (60-64) : 99 gems (99 onsets, 0 chords, 62 sustains)
-  - Markers        : Overdrive (116): 4
+  - Expert (96-100): 400 gems (208 onsets: 69 single, 139 chords [86 dyads, 53 triads]) | Sustains: 52 (105 gems, 3 broken) | HOPOs (101): 1 | Force Strums (102): 0
+  - Hard   (84-88) : 336 gems (175 onsets, 118 chords [43 triads], 47 sustains, 0 HOPOs)
+  - Medium (72-76) : 236 gems (140 onsets, 96 chords, 54 sustains)
+  - Easy   (60-64) : 101 gems (101 onsets, 0 chords, 50 sustains)
+  - Markers        : Overdrive (116): 5
 
 Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\03 - Loved Ones\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\03 - Loved Ones_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\03 - Loved Ones\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\03 - Loved Ones_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\03 - Loved Ones\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
    Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\03 - Loved Ones\notes.mid'
    - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR, PART KEYS
    - Drum Fill Lanes (120-124): 38 fills (190 NoteEvents)
    - Stage 5 Vocals/Harmonies : Skipped (Explicit [Instrumental] tag in 03 - Loved Ones.txt)
    - EVENTS Track (tk=5)      : 13 text events (8 practice sections)
-   - BEAT Track (tk=6)        : 747 beat markers (Pitch 12/13)
+   - BEAT Track (tk=6)        : 751 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\03 - Loved Ones\album.png'
-4. Generated 'C:\AutoCharter\Output\03 - Loved Ones\song.ini' (song_length = 371205 ms, diff_keys = 3)...
+4. Generated 'C:\AutoCharter\Output\03 - Loved Ones\song.ini' (song_length = 372195 ms, diff_guitar = 2 [CSC=4.21], diff_bass = 0 [CSC=1.79], diff_keys = 3)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\03 - Loved Ones ===
   - album.png       :    276,632 bytes (270.15 KB)
+  - audit_report.txt :      9,297 bytes (9.08 KB)
   - bass.ogg        :  6,211,867 bytes (5.92 MB)
   - drums.ogg       :  7,506,572 bytes (7.16 MB)
   - guitar.ogg      :  7,055,213 bytes (6.73 MB)
   - keys.ogg        :  7,199,595 bytes (6.87 MB)
-  - notes.mid       :     51,742 bytes (50.53 KB)
+  - notes.mid       :     49,433 bytes (48.27 KB)
   - song.ini        :        527 bytes (0.51 KB)
   - song.ogg        :  6,835,242 bytes (6.52 MB)
   - vocals.ogg      :  6,155,142 bytes (5.87 MB)
@@ -72,37 +76,37 @@ Auditing C:\AutoCharter\Output\03 - Loved Ones\notes.mid...
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=114.93 BPM, max=134.50 BPM [PASS]
    - First Playable Gem (>= 2.50s) : 2.74s (tick 2640) [PASS]
-   - BEAT / [end] Alignment        : [end]=tick 358560, last BEAT=tick 358080 (747 beats, 0 post-[end] events) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 360480, last BEAT=tick 360000 (751 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    508 |    548 |     40 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    399 |    436 |     37 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    319 |    350 |     31 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    509 |    545 |     36 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    402 |    435 |     33 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    322 |    348 |     26 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    214 |    214 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    293 |    293 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    246 |    246 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    197 |    197 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    138 |    138 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    170 |    170 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    143 |    143 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    114 |    114 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     82 |     82 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    562 |    931 |    298 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    528 |    794 |    266 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    355 |    495 |    140 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Easy   |    264 |    264 |      0 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Expert |    206 |    405 |    144 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |    173 |    332 |    118 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |    138 |    235 |     97 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Easy   |     99 |     99 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    208 |    400 |    139 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    175 |    336 |    118 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    140 |    236 |     96 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |    101 |    101 |      0 |          0 |           0 |            0 | PASS  
 
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.45% (0.964)        | 3.50x (7.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  96.92% (0.969)        | 3.00x (6.0 / 2.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.65% (0.967)        | 3.50x (7.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  99.41% (0.994)        | 4.00x (4.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 1.75x (7.0 / 4.0 NPS)             
-   PART KEYS     | 0.000 ms / 0.000 ms               |  98.54% (0.985)        | 4.00x (4.0 / 1.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  97.10% (0.971)        | 4.00x (4.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.30% (0.973)        | 4.00x (7.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.72% (0.977)        | 4.00x (7.0 / 1.5 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9730
+transition_familiarity: 0.9772

@@ -1,29 +1,32 @@
 [PreAnalysis] gtr(rms=0.0372, crest=3.29, duty=0.22, pluck=0.13) | bass(rms=0.0054, crest=3.94) | piano(rms=0.0886) | other(rms=0.0042) -> preset='keys_indie' | ai_mode=False (vocal_duck_ratio=0.15, bass_gtr_gap=-77%)
-Loading beat grid from 'C:\AutoCharter\03 - Submarines_beat_grid.npz'...
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\03 - Submarines_beat_grid.npz'...
 Loaded 529 beat anchors | Global BPM: 190.01 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
 Building Track 0 dynamic conductor score for '03 - Submarines' (Tracks: PART GUITAR, PART BASS, PART DRUMS, PART KEYS)...
 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (03 - Submarines | keys_indie) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
   [AutoProfile] PART GUITAR: crest=2.69, active_bars=61%, calibrated_delta=0.077 -> 229 onsets (2.30 active NPS)
+  [GuitarHygiene] PART GUITAR (Pure CQT): calibrated_onsets=267, post_hygiene_onsets=267, freq_clamped=0, harmonic_ghosts_pruned=0 (sim=0, decay=0), vocal_bleed_pruned=0
   [LeadRouter] PART GUITAR: symbolically spliced 132 melodic hook notes (150-3200 Hz) across 81 measures
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=8, pickup_collapsed=2, pm_and_pickup_collapsed=10, total_collapsed=14
+  [TripletClamp] PART GUITAR: clamped_160_ticks=14
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 434 gems (400 onsets: 366 single, 34 chords, 11 collapsed) | Sustains: 91 (98 gems) | HOPOs (101): 23 | Force Strums (102): 0
-  - Hard   (84-88) : 360 gems (336 onsets, 24 chords, 79 sustains, 7 HOPOs)
-  - Medium (72-76) : 290 gems (269 onsets, 21 chords, 46 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 193 gems (193 onsets, 0 chords, 38 sustains)
+  - Expert (96-100): 431 gems (399 onsets: 367 single, 32 chords, 14 collapsed) | Sustains: 89 (96 gems) | HOPOs (101): 24 | Force Strums (102): 0
+  - Hard   (84-88) : 362 gems (335 onsets, 27 chords, 78 sustains, 8 HOPOs, 0 Force Strums)
+  - Medium (72-76) : 286 gems (268 onsets, 18 chords, 59 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 193 gems (193 onsets, 0 chords, 59 sustains)
   - Markers        : Overdrive (116): 7
-Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=3.05, active_bars=15%, calibrated_delta=0.159 -> 114 onsets (2.75 active NPS)
-  [BassPulse] PART BASS: +39 pocket re-plucks, +0 plateau/climax pulses, 3 harmonic overtone (+7/+12) steps
-  [BassCrossover] PART BASS: routed 75 secondary guitar notes across 23 bass-dropout measures (clean handoff to real bass)
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=3.45, active_bars=12%, calibrated_delta=0.174 -> 31 onsets (1.64 active NPS)
+  [BassDeBleed] PART BASS: suppressed 1 kick-bleed and 16 guitar-low-bleed transients
+  [BassPulse] PART BASS: +20 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 228 gems (228 onsets: 228 single, 0 chords) | Sustains: 37 (37 gems) | HOPOs (101): 3 | Force Strums (102): 0
-  - Hard   (84-88) : 192 gems (192 onsets, 32 sustains, 2 HOPOs)
-  - Medium (72-76) : 154 gems (154 onsets, 25 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 111 gems (111 onsets, 16 sustains)
-  - Markers        : Overdrive (116): 7
-Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\03 - Submarines_beat_grid.npz' (tk=3, ch=10)...
+  - Expert (96-100): 39 gems (39 onsets: 39 single, 0 chords) | Sustains: 3 (3 gems) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 36 gems (36 onsets, 3 sustains, 0 HOPOs)
+  - Medium (72-76) : 29 gems (29 onsets, 3 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 21 gems (21 onsets, 2 sustains)
+  - Markers        : Overdrive (116): 2
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\03 - Submarines_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 495 gems (Kick(96)=149 [-0 fatigue], Snare(97)=163 [-0 ghost], HiHat_Y(98)=51, Ride_B(99)=79, Crash_G(100)=49, Pro Toms=4 [Tom_Y(110)=1, Tom_B(111)=2, Tom_G(112)=1])
   - Hard   (84-88) : 406 gems (248 onsets, 80 kicks)
@@ -32,15 +35,15 @@ PART DRUMS (tk=3, ch=10):
   - Markers        : Overdrive (116): 7
 Transcribing PART KEYS (tk=4, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
 PART KEYS (tk=4, ch=3):
-  - Expert (96-100): 658 gems (305 onsets: 83 single, 222 chords [91 dyads, 131 triads]) | Sustains: 36 (65 gems, 0 broken) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 553 gems (256 onsets, 183 chords [114 triads], 31 sustains, 0 HOPOs)
-  - Medium (72-76) : 343 gems (205 onsets, 138 chords, 28 sustains)
-  - Easy   (60-64) : 148 gems (148 onsets, 0 chords, 31 sustains)
+  - Expert (96-100): 661 gems (306 onsets: 83 single, 223 chords [91 dyads, 132 triads]) | Sustains: 26 (57 gems, 0 broken) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 555 gems (257 onsets, 185 chords [113 triads], 20 sustains, 0 HOPOs)
+  - Medium (72-76) : 349 gems (206 onsets, 143 chords, 30 sustains)
+  - Easy   (60-64) : 148 gems (148 onsets, 0 chords, 30 sustains)
   - Markers        : Overdrive (116): 7
 
 Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\03 - Submarines\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\03 - Submarines_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\03 - Submarines\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\03 - Submarines_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\03 - Submarines\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
    Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\03 - Submarines\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
@@ -51,15 +54,16 @@ Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\03 - Submarin
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\03 - Submarines\album.png'
-4. Generated 'C:\AutoCharter\Output\03 - Submarines\song.ini' (song_length = 165566 ms, diff_keys = 3)...
+4. Generated 'C:\AutoCharter\Output\03 - Submarines\song.ini' (song_length = 165566 ms, diff_guitar = 1 [CSC=2.96], diff_bass = 1 [CSC=2.37], diff_keys = 3)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\03 - Submarines ===
   - album.png       :    143,508 bytes (140.14 KB)
+  - audit_report.txt :      9,915 bytes (9.68 KB)
   - bass.ogg        :  2,509,224 bytes (2.39 MB)
   - drums.ogg       :  3,010,217 bytes (2.87 MB)
   - guitar.ogg      :  2,935,397 bytes (2.80 MB)
   - keys.ogg        :  3,225,670 bytes (3.08 MB)
-  - notes.mid       :     51,341 bytes (50.14 KB)
+  - notes.mid       :     47,727 bytes (46.61 KB)
   - song.ini        :        515 bytes (0.50 KB)
   - song.ogg        :  2,634,350 bytes (2.51 MB)
   - vocals.ogg      :  2,931,476 bytes (2.80 MB)
@@ -77,21 +81,21 @@ Auditing C:\AutoCharter\Output\03 - Submarines\notes.mid...
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    400 |    434 |     34 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    336 |    360 |     24 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    269 |    290 |     21 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    399 |    431 |     32 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    335 |    362 |     27 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    268 |    286 |     18 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    193 |    193 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    228 |    228 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    192 |    192 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    154 |    154 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    111 |    111 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |     39 |     39 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |     36 |     36 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     29 |     29 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     21 |     21 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    280 |    495 |    159 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    248 |    406 |    158 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    229 |    313 |     84 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Easy   |    190 |    190 |      0 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Expert |    305 |    658 |    222 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |    256 |    553 |    183 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |    205 |    343 |    138 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    306 |    661 |    223 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    257 |    555 |    185 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |    206 |    349 |    143 |          0 |           0 |            0 | PASS  
    PART KEYS     | Easy   |    148 |    148 |      0 |          0 |           0 |            0 | PASS  
 
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
@@ -104,12 +108,12 @@ Auditing C:\AutoCharter\Output\03 - Submarines\notes.mid...
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.24% (0.962)        | 2.33x (7.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  96.92% (0.969)        | 3.00x (6.0 / 2.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  95.98% (0.960)        | 2.33x (7.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 2.50x (5.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  99.28% (0.993)        | 3.00x (6.0 / 2.0 NPS)             
-   PART KEYS     | 0.000 ms / 0.000 ms               |  98.68% (0.987)        | 2.00x (4.0 / 2.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  98.69% (0.987)        | 2.00x (4.0 / 2.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.28% (0.973)        | 3.00x (7.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  98.22% (0.982)        | 3.00x (7.0 / 2.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9728
+transition_familiarity: 0.9822

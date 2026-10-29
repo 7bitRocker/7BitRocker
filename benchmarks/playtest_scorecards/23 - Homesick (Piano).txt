@@ -1,5 +1,5 @@
 [PreAnalysis] gtr(rms=0.0075, crest=1.34, duty=1.00, pluck=0.11) | bass(rms=0.0088, crest=2.66) | piano(rms=0.0460) | other(rms=0.0238) -> preset='keys_indie' | ai_mode=False (vocal_duck_ratio=0.29, bass_gtr_gap=-81%)
-Loading beat grid from 'C:\AutoCharter\23 - Homesick (Piano)_beat_grid.npz'...
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\23 - Homesick (Piano)_beat_grid.npz'...
 Loaded 656 beat anchors | Global BPM: 178.81 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
 Auto-skipped silent drum stem (acoustic/drumless track): PART DRUMS (drums_rms=0.0001, onsets=0)
 Building Track 0 dynamic conductor score for '23 - Homesick (Piano)' (Tracks: PART GUITAR, PART BASS, PART KEYS)...
@@ -7,34 +7,36 @@ Building Track 0 dynamic conductor score for '23 - Homesick (Piano)' (Tracks: PA
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (23 - Homesick (Piano) | keys_indie) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
   [AutoProfile] PART GUITAR: crest=2.16, active_bars=17%, calibrated_delta=0.050 -> 126 onsets (2.29 active NPS)
-  [LeadRouter] PART GUITAR: symbolically spliced 115 melodic hook notes (150-3200 Hz) across 130 measures
+  [GuitarHygiene] PART GUITAR (Pure CQT): calibrated_onsets=134, post_hygiene_onsets=134, freq_clamped=0, harmonic_ghosts_pruned=0 (sim=0, decay=0), vocal_bleed_pruned=0
+  [LeadRouter] PART GUITAR: symbolically spliced 112 melodic hook notes (150-3200 Hz) across 130 measures
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=17, pickup_collapsed=0, pm_and_pickup_collapsed=17, total_collapsed=19
+  [TripletClamp] PART GUITAR: clamped_160_ticks=30
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 249 gems (241 onsets: 233 single, 8 chords, 20 collapsed) | Sustains: 106 (107 gems) | HOPOs (101): 8 | Force Strums (102): 0
-  - Hard   (84-88) : 209 gems (202 onsets, 7 chords, 98 sustains, 1 HOPOs)
+  - Expert (96-100): 248 gems (242 onsets: 236 single, 6 chords, 19 collapsed) | Sustains: 106 (107 gems) | HOPOs (101): 8 | Force Strums (102): 0
+  - Hard   (84-88) : 209 gems (203 onsets, 6 chords, 97 sustains, 1 HOPOs, 0 Force Strums)
   - Medium (72-76) : 166 gems (162 onsets, 4 chords, 78 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 117 gems (117 onsets, 0 chords, 57 sustains)
+  - Easy   (60-62) : 117 gems (117 onsets, 0 chords, 67 sustains)
   - Markers        : Overdrive (116): 7
-Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=2.56, active_bars=21%, calibrated_delta=0.126 -> 58 onsets (1.06 active NPS)
-  [BassPulse] PART BASS: +27 pocket re-plucks, +0 plateau/climax pulses, 2 harmonic overtone (+7/+12) steps
-  [BassCrossover] PART BASS: routed 20 secondary guitar notes across 10 bass-dropout measures (clean handoff to real bass)
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=3.22, active_bars=6%, calibrated_delta=0.086 -> 20 onsets (1.65 active NPS)
+  [BassPulse] PART BASS: +2 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 105 gems (105 onsets: 105 single, 0 chords) | Sustains: 16 (16 gems) | HOPOs (101): 1 | Force Strums (102): 0
-  - Hard   (84-88) : 88 gems (88 onsets, 14 sustains, 0 HOPOs)
-  - Medium (72-76) : 70 gems (70 onsets, 11 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 50 gems (50 onsets, 7 sustains)
-  - Markers        : Overdrive (116): 5
+  - Expert (96-100): 24 gems (24 onsets: 24 single, 0 chords) | Sustains: 9 (9 gems) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 23 gems (23 onsets, 9 sustains, 0 HOPOs)
+  - Medium (72-76) : 18 gems (18 onsets, 6 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 13 gems (13 onsets, 6 sustains)
+  - Markers        : Overdrive (116): 2
 Transcribing PART KEYS (tk=3, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
 PART KEYS (tk=3, ch=3):
-  - Expert (96-100): 256 gems (146 onsets: 64 single, 82 chords [54 dyads, 28 triads]) | Sustains: 88 (138 gems, 0 broken) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 215 gems (123 onsets, 70 chords [22 triads], 75 sustains, 0 HOPOs)
-  - Medium (72-76) : 155 gems (98 onsets, 57 chords, 62 sustains)
+  - Expert (96-100): 259 gems (147 onsets: 63 single, 84 chords [56 dyads, 28 triads]) | Sustains: 81 (134 gems, 0 broken) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 220 gems (123 onsets, 73 chords [24 triads], 67 sustains, 0 HOPOs)
+  - Medium (72-76) : 154 gems (98 onsets, 56 chords, 61 sustains)
   - Easy   (60-64) : 71 gems (71 onsets, 0 chords, 45 sustains)
   - Markers        : Overdrive (116): 3
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\23 - Homesick (Piano)\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\23 - Homesick (Piano)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\23 - Homesick (Piano)\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\23 - Homesick (Piano)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\23 - Homesick (Piano)\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
    Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\23 - Homesick (Piano)\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART GUITAR, PART KEYS, PART VOCALS
@@ -45,15 +47,16 @@ Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\23 - Homesick
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\23 - Homesick (Piano)\album.png'
-4. Generated 'C:\AutoCharter\Output\23 - Homesick (Piano)\song.ini' (song_length = 219593 ms, diff_keys = 3)...
+4. Generated 'C:\AutoCharter\Output\23 - Homesick (Piano)\song.ini' (song_length = 219593 ms, diff_guitar = 1 [CSC=2.67], diff_bass = 0 [CSC=1.63], diff_keys = 3)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\23 - Homesick (Piano) ===
   - album.png       :    392,413 bytes (383.22 KB)
+  - audit_report.txt :      8,966 bytes (8.76 KB)
   - bass.ogg        :  3,271,168 bytes (3.12 MB)
   - drums.ogg       :  3,506,259 bytes (3.34 MB)
   - guitar.ogg      :  3,329,333 bytes (3.18 MB)
   - keys.ogg        :  4,274,041 bytes (4.08 MB)
-  - notes.mid       :     31,112 bytes (30.38 KB)
+  - notes.mid       :     29,621 bytes (28.93 KB)
   - song.ini        :        536 bytes (0.52 KB)
   - song.ogg        :  3,142,140 bytes (3.00 MB)
   - vocals.ogg      :  3,441,366 bytes (3.28 MB)
@@ -71,17 +74,17 @@ Auditing C:\AutoCharter\Output\23 - Homesick (Piano)\notes.mid...
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    241 |    249 |      8 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    202 |    209 |      7 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    242 |    248 |      6 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    203 |    209 |      6 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    162 |    166 |      4 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    117 |    117 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    105 |    105 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |     88 |     88 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |     70 |     70 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     50 |     50 |      0 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Expert |    146 |    256 |     82 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Hard   |    123 |    215 |     70 |          0 |           0 |            0 | PASS  
-   PART KEYS     | Medium |     98 |    155 |     57 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |     24 |     24 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |     23 |     23 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     18 |     18 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     13 |     13 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    147 |    259 |     84 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    123 |    220 |     73 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |     98 |    154 |     56 |          0 |           0 |            0 | PASS  
    PART KEYS     | Easy   |     71 |     71 |      0 |          0 |           0 |            0 | PASS  
 
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
@@ -94,11 +97,11 @@ Auditing C:\AutoCharter\Output\23 - Homesick (Piano)\notes.mid...
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  98.75% (0.988)        | 7.00x (7.0 / 1.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  96.15% (0.962)        | 6.00x (6.0 / 1.0 NPS)             
-   PART KEYS     | 0.000 ms / 0.000 ms               |  98.62% (0.986)        | 3.00x (3.0 / 1.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  98.76% (0.988)        | 7.00x (7.0 / 1.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 2.00x (4.0 / 2.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  98.63% (0.986)        | 3.00x (3.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.84% (0.978)        | 7.00x (7.0 / 1.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  99.13% (0.991)        | 7.00x (7.0 / 1.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9784
+transition_familiarity: 0.9913

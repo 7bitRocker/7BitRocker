@@ -1,0 +1,119 @@
+[PreAnalysis] gtr(rms=0.0407, crest=3.46, duty=0.32, pluck=1.91) | bass(rms=0.2084, crest=2.89) | piano(rms=0.0161) | other(rms=0.0586) -> preset='keys_indie' | ai_mode=False (vocal_duck_ratio=0.10, bass_gtr_gap=-6%)
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\08 - All Alright_beat_grid.npz'...
+Loaded 439 beat anchors | Global BPM: 106.47 | Genre Preset: keys_indie (Keys / Synth-Driven Indie) | AI Mode: False
+Building Track 0 dynamic conductor score for '08 - All Alright' (Tracks: PART GUITAR, PART BASS, PART DRUMS, PART KEYS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (08 - All Alright | keys_indie) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Pure Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=2.30, active_bars=81%, calibrated_delta=0.091 -> 447 onsets (2.30 active NPS)
+  [GuitarHygiene] PART GUITAR: raw_bp_notes=1878, post_hygiene_notes=1286, freq_clamped=43, harmonic_ghosts_pruned=14 (sim=8, decay=6), vocal_bleed_pruned=25, short_pruned=510 | swing_ternary_sections=1/14
+  [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 9 measures
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=14, pickup_collapsed=25, pm_and_pickup_collapsed=39, total_collapsed=43
+  [TripletClamp] PART GUITAR: clamped_160_ticks=72
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 495 gems (364 onsets: 239 single, 125 chords, 43 collapsed) | Sustains: 102 (156 gems) | HOPOs (101): 6 | Force Strums (102): 9
+  - Hard   (84-88) : 405 gems (298 onsets, 107 chords, 96 sustains, 3 HOPOs, 7 Force Strums)
+  - Medium (72-76) : 324 gems (238 onsets, 86 chords, 41 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 155 gems (155 onsets, 0 chords, 58 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.03, active_bars=83%, calibrated_delta=0.031 -> 398 onsets (2.00 active NPS)
+  [BassPulse] PART BASS: +63 pocket re-plucks, +0 plateau/climax pulses, 28 harmonic overtone (+7/+12) steps
+  [BassCrossover] PART BASS: routed 41 secondary guitar notes across 13 bass-dropout measures (clean handoff to real bass)
+  [SynthBassRecovery] PART BASS: recovered 1 low synth-bass notes (35-196 Hz) across 1 empty-bass measures
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 525 gems (525 onsets: 525 single, 0 chords) | Sustains: 89 (89 gems) | HOPOs (101): 15 | Force Strums (102): 1
+  - Hard   (84-88) : 419 gems (419 onsets, 92 sustains, 6 HOPOs)
+  - Medium (72-76) : 335 gems (335 onsets, 21 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 193 gems (193 onsets, 62 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\08 - All Alright_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1227 gems (Kick(96)=377 [-0 fatigue], Snare(97)=464 [-5 ghost], HiHat_Y(98)=153, Ride_B(99)=158, Crash_G(100)=55, Pro Toms=20 [Tom_Y(110)=7, Tom_B(111)=7, Tom_G(112)=6])
+  - Hard   (84-88) : 708 gems (497 onsets, 108 kicks)
+  - Medium (72-76) : 491 gems (351 onsets, 43 kicks)
+  - Easy   (60-62) : 194 gems (194 onsets, 17 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+Transcribing PART KEYS (tk=4, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
+PART KEYS (tk=4, ch=3):
+  - Expert (96-100): 283 gems (145 onsets: 48 single, 97 chords [56 dyads, 41 triads]) | Sustains: 12 (19 gems, 0 broken) | HOPOs (101): 1 | Force Strums (102): 0
+  - Hard   (84-88) : 239 gems (122 onsets, 81 chords [36 triads], 10 sustains, 0 HOPOs)
+  - Medium (72-76) : 167 gems (98 onsets, 69 chords, 9 sustains)
+  - Easy   (60-64) : 71 gems (71 onsets, 0 chords, 12 sustains)
+  - Markers        : Overdrive (116): 4
+
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261028_2126_v5.4]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\08 - All Alright_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B09- 08 - All Alright [20261028_2126_v5.4]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261028_2126_v5.4]\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
+   - Drum Fill Lanes (120-124): 22 fills (110 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=488 notes (52 phrases, 7 OD, HARM1=488, HARM2=98, Source=Tier 1 (.lrc: 08 - All Alright.lrc))
+   - EVENTS Track (tk=8)      : 577 text events (8 practice sections)
+   - BEAT Track (tk=9)        : 438 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_2118_v5.3.2_still_breathing]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B09- 08 - All Alright [20261028_2126_v5.4]\album.png'
+4. Generated 'C:\AutoCharter\Output\B09- 08 - All Alright [20261028_2126_v5.4]\song.ini' (song_length = 240030 ms, diff_guitar = 2 [CSC=3.23], diff_bass = 1 [CSC=2.75], diff_keys = 3)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B09- 08 - All Alright [20261028_2126_v5.4] ===
+  - album.png       :    198,718 bytes (194.06 KB)
+  - bass.ogg        :  4,244,563 bytes (4.05 MB)
+  - drums.ogg       :  4,805,824 bytes (4.58 MB)
+  - guitar.ogg      :  4,688,861 bytes (4.47 MB)
+  - keys.ogg        :  4,566,399 bytes (4.35 MB)
+  - notes.mid       :     74,861 bytes (73.11 KB)
+  - song.ini        :        584 bytes (0.57 KB)
+  - song.ogg        :  5,009,364 bytes (4.78 MB)
+  - vocals.ogg      :  5,101,909 bytes (4.87 MB)
+
+Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261028_2126_v5.4]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=95.37 BPM, max=119.25 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.66s (tick 2400) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 210240, last BEAT=tick 209760 (438 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    364 |    495 |    125 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    298 |    405 |    107 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    238 |    324 |     86 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    155 |    155 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    525 |    525 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    419 |    419 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    335 |    335 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    193 |    193 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    718 |   1227 |    428 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    497 |    708 |    211 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    351 |    491 |    140 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    194 |    194 |      0 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Expert |    145 |    283 |     97 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Hard   |    122 |    239 |     81 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Medium |     98 |    167 |     69 |          0 |           0 |            0 | PASS  
+   PART KEYS     | Easy   |     71 |     71 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    488 |           52 |       7 |          28 |            0 |      0 | PASS  
+   HARM1         |    488 |           52 |       7 |          28 |            0 |      0 | PASS  
+   HARM2         |     98 |           52 |       0 |           7 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  97.52% (0.975)        | 3.00x (6.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  94.27% (0.943)        | 2.50x (5.0 / 2.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  97.77% (0.978)        | 2.00x (8.0 / 4.0 NPS)             
+   PART KEYS     | 0.000 ms / 0.000 ms               |  97.92% (0.979)        | 4.00x (4.0 / 1.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.57% (0.966)        | 4.00x (8.0 / 2.0 NPS)             
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9657

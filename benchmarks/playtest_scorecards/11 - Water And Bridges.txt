@@ -1,5 +1,5 @@
 [PreAnalysis] gtr(rms=0.1047, crest=2.91, duty=0.25, pluck=1.32) | bass(rms=0.1386, crest=3.81) | piano(rms=0.0182) | other(rms=0.0160) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.36, bass_gtr_gap=-4%)
-Loading beat grid from 'C:\AutoCharter\11 - Water And Bridges_beat_grid.npz'...
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\11 - Water And Bridges_beat_grid.npz'...
 Loaded 550 beat anchors | Global BPM: 150.00 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
 Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0182 = 17.4% of guitar_rms=0.1047, active_bars=13%, env_corr=0.00, onset_coin=19%)
 Building Track 0 dynamic conductor score for '11 - Water And Bridges' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
@@ -7,23 +7,26 @@ Building Track 0 dynamic conductor score for '11 - Water And Bridges' (Tracks: P
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (11 - Water And Bridges | indie_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
   [AutoProfile] PART GUITAR: crest=2.48, active_bars=96%, calibrated_delta=0.054 -> 480 onsets (2.29 active NPS)
+  [GuitarHygiene] PART GUITAR (Pure CQT): calibrated_onsets=537, post_hygiene_onsets=537, freq_clamped=0, harmonic_ghosts_pruned=0 (sim=0, decay=0), vocal_bleed_pruned=0
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=1, pickup_collapsed=4, pm_and_pickup_collapsed=5, total_collapsed=12
+  [TripletClamp] PART GUITAR: clamped_160_ticks=24
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 627 gems (508 onsets: 389 single, 119 chords, 12 collapsed) | Sustains: 304 (401 gems) | HOPOs (101): 40 | Force Strums (102): 0
-  - Hard   (84-88) : 532 gems (427 onsets, 105 chords, 264 sustains, 12 HOPOs)
-  - Medium (72-76) : 431 gems (342 onsets, 89 chords, 85 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 215 gems (215 onsets, 0 chords, 137 sustains)
+  - Expert (96-100): 626 gems (511 onsets: 396 single, 115 chords, 12 collapsed) | Sustains: 282 (368 gems) | HOPOs (101): 46 | Force Strums (102): 0
+  - Hard   (84-88) : 529 gems (429 onsets, 100 chords, 260 sustains, 15 HOPOs, 0 Force Strums)
+  - Medium (72-76) : 426 gems (343 onsets, 83 chords, 77 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 215 gems (215 onsets, 0 chords, 136 sustains)
   - Markers        : Overdrive (116): 7
-Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=2.91, active_bars=92%, calibrated_delta=0.025 -> 542 onsets (2.69 active NPS)
-  [BassPulse] PART BASS: +43 pocket re-plucks, +0 plateau/climax pulses, 3 harmonic overtone (+7/+12) steps
-  [BassCrossover] PART BASS: routed 29 secondary guitar notes across 5 bass-dropout measures (clean handoff to real bass)
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=3.24, active_bars=91%, calibrated_delta=0.060 -> 329 onsets (1.64 active NPS)
+  [BassDeBleed] PART BASS: suppressed 1 kick-bleed and 0 guitar-low-bleed transients
+  [BassPulse] PART BASS: +3 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 609 gems (609 onsets: 609 single, 0 chords) | Sustains: 387 (387 gems) | HOPOs (101): 26 | Force Strums (102): 0
-  - Hard   (84-88) : 512 gems (512 onsets, 332 sustains, 9 HOPOs)
-  - Medium (72-76) : 410 gems (410 onsets, 96 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 253 gems (253 onsets, 173 sustains)
+  - Expert (96-100): 353 gems (353 onsets: 353 single, 0 chords) | Sustains: 313 (313 gems) | HOPOs (101): 2 | Force Strums (102): 0
+  - Hard   (84-88) : 297 gems (297 onsets, 266 sustains, 1 HOPOs)
+  - Medium (72-76) : 238 gems (238 onsets, 134 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 171 gems (171 onsets, 161 sustains)
   - Markers        : Overdrive (116): 7
-Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\11 - Water And Bridges_beat_grid.npz' (tk=3, ch=10)...
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\11 - Water And Bridges_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 1060 gems (Kick(96)=340 [-0 fatigue], Snare(97)=301 [-4 ghost], HiHat_Y(98)=260, Ride_B(99)=91, Crash_G(100)=37, Pro Toms=31 [Tom_Y(110)=12, Tom_B(111)=12, Tom_G(112)=7])
   - Hard   (84-88) : 826 gems (541 onsets, 161 kicks)
@@ -33,7 +36,7 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\11 - Water And Bridges\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\11 - Water And Bridges_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\11 - Water And Bridges\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\11 - Water And Bridges_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\11 - Water And Bridges\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
    Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\11 - Water And Bridges\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
@@ -44,14 +47,15 @@ Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\11 - Water An
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\11 - Water And Bridges\album.png'
-4. Generated 'C:\AutoCharter\Output\11 - Water And Bridges\song.ini' (song_length = 218962 ms, diff_keys = -1)...
+4. Generated 'C:\AutoCharter\Output\11 - Water And Bridges\song.ini' (song_length = 218962 ms, diff_guitar = 2 [CSC=3.27], diff_bass = 0 [CSC=1.41], diff_keys = -1)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\11 - Water And Bridges ===
   - album.png       :    502,242 bytes (490.47 KB)
+  - audit_report.txt :      8,828 bytes (8.62 KB)
   - bass.ogg        :  3,656,457 bytes (3.49 MB)
   - drums.ogg       :  5,106,665 bytes (4.87 MB)
   - guitar.ogg      :  5,000,458 bytes (4.77 MB)
-  - notes.mid       :     71,784 bytes (70.10 KB)
+  - notes.mid       :     67,068 bytes (65.50 KB)
   - song.ini        :        586 bytes (0.57 KB)
   - song.ogg        :  3,988,970 bytes (3.80 MB)
   - vocals.ogg      :  4,192,234 bytes (4.00 MB)
@@ -69,14 +73,14 @@ Auditing C:\AutoCharter\Output\11 - Water And Bridges\notes.mid...
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    508 |    627 |    119 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    427 |    532 |    105 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    342 |    431 |     89 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    511 |    626 |    115 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    429 |    529 |    100 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    343 |    426 |     83 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    215 |    215 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    609 |    609 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    512 |    512 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    410 |    410 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    253 |    253 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    353 |    353 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    297 |    297 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    238 |    238 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    171 |    171 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    649 |   1060 |    302 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    541 |    826 |    285 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    418 |    555 |    137 |          0 |           0 |            0 | PASS  
@@ -92,11 +96,11 @@ Auditing C:\AutoCharter\Output\11 - Water And Bridges\notes.mid...
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  95.27% (0.953)        | 2.67x (8.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  96.05% (0.961)        | 2.00x (6.0 / 3.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  95.29% (0.953)        | 2.67x (8.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 2.00x (4.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  98.46% (0.985)        | 3.00x (9.0 / 3.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.66% (0.957)        | 3.00x (9.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.65% (0.976)        | 3.00x (9.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9566
+transition_familiarity: 0.9765

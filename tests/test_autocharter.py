@@ -820,14 +820,15 @@ def test_trill_detection_and_adjacent_lane_hopo_mapping():
 
 
 def test_dual_band_bass_pluck_and_crescendo_subdivision():
-    """Verify v4.8 Dual-Band Bass Pluck Detection, Pocket Sustain Re-Plucking,
-    Macro-Crescendo Plateau/Climax Bass Subdivision, and Harmonic Overtone (+7/+12) Lane Variation."""
+    """Verify v5.4.2 Sub-180 Hz Dual-Band Bass Pluck Detection, Authentic >= 960-Tick Pocket Sustain
+    Re-Plucking (>= 1.35x valley, >= 240-tick clearance), Zero Synthetic Macro-Crescendo / Kick Bass
+    Pulses, and 4-Measure Pocket-Locked Bass Lane Mapping."""
     sr = 22050
-    hop_length = 256
+    hop_length = 512
     dur_s = 32.0
     t_samples = np.arange(int(dur_s * sr), dtype=np.float32) / float(sr)
 
-    # Synthesize a bass signal with fundamental E1 (41.2 Hz, MIDI 28) + pick transients at 600 Hz every 0.5s
+    # Synthesize a bass signal with fundamental E1 (41.2 Hz, MIDI 28) + pick transients at 620 Hz every 0.5s
     y_sub_sig = 0.45 * np.sin(2.0 * np.pi * 41.2034 * t_samples)
     pluck_env = np.zeros_like(t_samples)
     for beat_idx in range(1, 60):
@@ -839,11 +840,12 @@ def test_dual_band_bass_pluck_and_crescendo_subdivision():
 
     dual_info = compute_dual_band_bass_envelopes(y_bass, sr=sr)
     assert len(dual_info["onset_blended"]) == len(dual_info["rms_sub"])
+    assert dual_info["sub_stem_active"] is True
     assert float(np.max(dual_info["pluck_valley_ratio"])) >= 1.18
 
     # 1. Verify should_merge_bass_same_pitch_sustain:
     #    - Never merges dt >= 480 (quarter-note or wider re-plucks remain distinct notes)
-    #    - Never merges dt == 240 when a distinct 250-1200 Hz pluck transient (>= 1.18x valley) is present
+    #    - Never merges dt == 240 when a distinct pluck transient (>= 1.18x valley) is present
     prev_note = {"tick": 1920, "pitches": [33], "attack_rms": 1.0, "strength": 1.0, "pluck_ratio": 1.0}
     cur_quarter = {"tick": 2400, "pitches": [33], "attack_rms": 1.0, "strength": 1.0, "pluck_ratio": 1.0}
     cur_8th_plucked = {"tick": 2160, "pitches": [33], "attack_rms": 1.0, "strength": 1.0, "pluck_ratio": 1.28}
@@ -853,24 +855,22 @@ def test_dual_band_bass_pluck_and_crescendo_subdivision():
     assert should_merge_bass_same_pitch_sustain(prev_note, cur_8th_plucked) is False
     assert should_merge_bass_same_pitch_sustain(prev_note, cur_8th_passive) is True
 
-    # 2. Verify Pocket Sustain Re-Plucking, Plateau/Climax Bass Subdivision, and Harmonic Overtone Step
+    # 2. Verify Authentic Pocket Sustain Re-Plucking & Zero Synthetic Macro-Crescendo / Kick Pulses
     beat_times = np.arange(0, 65, dtype=np.float64) * 0.5  # 120 BPM (480 ticks = 0.5s, 16 bars)
     beat_ticks = np.arange(0, 65, dtype=np.int64) * 480
     n_frames = len(dual_info["rms_sub"])
     rms_sub_high = np.full(n_frames, 0.35, dtype=np.float64)
     pluck_valley_arr = np.full(n_frames, 1.05, dtype=np.float64)
-    # Inject pluck spikes (>= 1.18x valley) on quarter-note beats inside Bar 2 (tick 3840..5760)
+    # Inject genuine >= 1.35x re-articulation spikes on quarter-note beats inside Bar 2 (tick 3840..5760)
     for b_tick in (4320, 4800, 5280):
         b_sec = (b_tick / 480.0) * 0.5
         f_idx = int(round(b_sec * sr / hop_length))
         pluck_valley_arr[max(0, f_idx - 1):min(n_frames, f_idx + 2)] = 1.45
 
-    # Construct CQT magnitude matrix (midi_min=28..62, 35 bins) with strong fundamental (MIDI 33 = bin 5)
-    # and strong Fifth (+7 semitones = bin 12) + Octave (+12 semitones = bin 17) overtones
     cqt_mag = np.full((35, n_frames), 0.05, dtype=np.float64)
     cqt_mag[5, :] = 1.00   # Fundamental A1 (MIDI 33)
-    cqt_mag[12, :] = 0.55  # Fifth E2 (MIDI 40, >= 0.40 * fundamental)
-    cqt_mag[17, :] = 0.65  # Octave A2 (MIDI 45, >= 0.40 * fundamental)
+    cqt_mag[12, :] = 0.55  # Fifth E2 (MIDI 40)
+    cqt_mag[17, :] = 0.65  # Octave A2 (MIDI 45)
 
     arc_info = {
         "has_macro_arc": True,
@@ -882,18 +882,18 @@ def test_dual_band_bass_pluck_and_crescendo_subdivision():
     }
 
     # Input bass events:
-    # - Bar 2 (tick 3840): 1920-tick sustain across pluck spikes + kick_ticks -> should pocket re-pluck
-    # - Bar 6 (tick 11520, plateau): 3840-tick zombie sustain across Bars 6-7 -> should subdivide into quarter pulses
-    # - Bar 8 (tick 15360, climax): 3840-tick zombie sustain across Bars 8-9 -> should subdivide into crisp quarter/8th chugs
+    # - Bar 2 (tick 3840): 1920-tick sustain across >= 1.35x pluck spikes -> should pocket re-pluck
+    # - Bar 6 (tick 11520, plateau) & Bar 8 (tick 15360, climax): flat sustain with NO pluck spikes ->
+    #   v5.4.2 MUST NOT synthesize fake guitar+drum macro-crescendo chugs or overtone steps!
     raw_bass_events = [
         {"tick": 3840, "tick_raw": 3840.0, "pitches": [33], "raw_dur": 1920, "attack_rms": 0.85, "sub_rms": 0.35},
         {"tick": 11520, "tick_raw": 11520.0, "pitches": [33], "raw_dur": 3840, "attack_rms": 0.90, "sub_rms": 0.35},
-        {"tick": 15360, "tick_raw": 15360.0, "pitches": [33], "raw_dur": 3840, "attack_rms": 0.95, "sub_rms": 0.35},
+        {"tick": 15360, "tick_raw": 15360.0, "pitches": [36], "raw_dur": 3840, "attack_rms": 0.95, "sub_rms": 0.35},
     ]
     sub_bass, b_stats = apply_bass_pocket_and_crescendo_subdivision(
         raw_bass_events,
         arc_info=arc_info,
-        kick_ticks=[4320, 4800, 5280],
+        kick_ticks=[4320, 4800, 5280, 12000, 12480, 15840, 16320],
         rms_sub=rms_sub_high,
         pluck_valley_ratio=pluck_valley_arr,
         cqt_mag=cqt_mag,
@@ -903,33 +903,35 @@ def test_dual_band_bass_pluck_and_crescendo_subdivision():
         beat_ticks=beat_ticks,
         ticks_per_beat=480,
     )
-    assert b_stats["pocket_replucks"] >= 2
-    assert b_stats["crescendo_pulses"] >= 14
-    assert b_stats["overtone_steps"] >= 2
+    assert b_stats["pocket_replucks"] == 3
+    assert b_stats["crescendo_pulses"] == 0
+    assert b_stats["overtone_steps"] == 0
 
-    # Plateau bars 6-7 (tick 11520..15360) must have quarter-note pulses (8 pulses across 2 bars)
+    # Bar 2 re-plucks remain locked to the fundamental pitch (MIDI 33) with >= 240-tick spacing
+    bar2_bass = [e for e in sub_bass if 3840 <= int(e["tick"]) < 5760]
+    assert len(bar2_bass) == 4
+    assert all(int(e["pitches"][0]) == 33 for e in bar2_bass)
+
+    # Plateau & climax sustained whole notes without bass re-articulation stay un-subdivided
     plateau_bass = [e for e in sub_bass if 11520 <= int(e["tick"]) < 15360]
-    assert len(plateau_bass) == 8
-
-    # Climax chugs in Bars 8-9 (tick 15360..19200) must have crisp release durations (<= 120 ticks)
     climax_bass = [e for e in sub_bass if 15360 <= int(e["tick"]) < 19200]
-    assert len(climax_bass) >= 8
-    assert all(int(e["raw_dur"]) <= 120 for e in climax_bass)
+    assert len(plateau_bass) == 1 and len(climax_bass) == 1
 
-    # Overtone-stepped notes on accented beats (tick % 960 == 0) must step up by +7 or +12 semitones
-    overtone_evs = [e for e in sub_bass if e.get("is_overtone_step", False)]
-    assert len(overtone_evs) >= 2
-    assert all(int(e["pitches"][0]) in (33 + 7, 33 + 12) for e in overtone_evs)
-
-    # Verify build_5lane_track maps the held pedal + overtone step onto alternating fret lanes
+    # Verify build_5lane_track keeps identical Bar-2 pitches locked on ONE fret lane,
+    # and switches fret lanes only when the bass pitch changes in Bar 8 (33 -> 36)
     bass_track, _, _, _ = build_5lane_track(
         sub_bass, beat_ticks=beat_ticks, global_bpm=120.0, tk=2, ch=2, medium_mode="quarter"
     )
-    climax_gems = [
+    bar2_gems = [
+        e for e in bass_track
+        if isinstance(e, NoteEvent) and 96 <= int(e.n) <= 100 and 3840 <= int(e.t) < 5760
+    ]
+    bar8_gems = [
         e for e in bass_track
         if isinstance(e, NoteEvent) and 96 <= int(e.n) <= 100 and 15360 <= int(e.t) < 19200
     ]
-    assert len({int(e.n) for e in climax_gems}) >= 2, "Expected overtone step to alternate fret lanes on climax pedal"
+    assert len({int(e.n) for e in bar2_gems}) == 1, "Identical bass pitches in 4-bar phrase must lock to one lane"
+    assert int(bar8_gems[0].n) != int(bar2_gems[0].n), "Pitch change 33 -> 36 must move to a higher fret lane"
 
 
 def test_album_subfolder_vs_multistem_discovery_and_metadata(tmp_path):
@@ -2536,10 +2538,9 @@ def test_v5_4_green_tier_bass_upgrades():
     beat_times = np.arange(0, 65, dtype=np.float64) * 0.5  # 120 BPM (480 ticks = 0.5s)
     beat_ticks = np.arange(0, 65, dtype=np.int64) * 480
 
-    # --- 1. Smooth Bass Target NPS Calibration (crest_factor ~ 2.0 -> target_nps >= 1.85) ---
+    # --- 1. Smooth Bass Target NPS Calibration (v5.4.2 authentic pocket range 1.15..1.65 NPS, <= 0.85 * guitar_target_nps) ---
     n_env_frames = int(round(20.0 * sr / HOP_LENGTH))
     rng = np.random.default_rng(54)
-    # Construct warm compressed studio bass onset envelope with crest_factor == p95 / mean ~ 2.0
     onset_env_warm = np.full(n_env_frames, 0.50, dtype=np.float64)
     for pulse_f in range(20, n_env_frames - 10, 16):
         onset_env_warm[pulse_f] = 1.15
@@ -2556,19 +2557,21 @@ def test_v5_4_green_tier_bass_upgrades():
         intensity="standard",
         wait=3,
         rms=rms_warm,
+        sub_rms_180=rms_warm,
+        guitar_target_nps=2.30,
     )
     assert 1.80 <= bass_prof["crest_factor"] <= 2.35, f"Unexpected synthetic crest: {bass_prof['crest_factor']}"
-    assert bass_prof["target_nps"] >= 1.85, (
-        f"Expected smooth bass target_nps >= 1.85 at crest={bass_prof['crest_factor']:.2f}, got {bass_prof['target_nps']}"
+    assert 1.15 <= bass_prof["target_nps"] <= 1.65, (
+        f"Expected v5.4.2 pocket bass target_nps in [1.15, 1.65] at crest={bass_prof['crest_factor']:.2f}, got {bass_prof['target_nps']}"
     )
-    assert bass_prof["min_nps"] == pytest.approx(1.55)
-    assert bass_prof["max_nps"] == pytest.approx(2.95)
+    assert bass_prof["target_nps"] <= 0.85 * 2.30 + 1e-6
+    assert bass_prof["min_nps"] == pytest.approx(1.00)
 
-    # --- 2a. Legato Bass Pitch-Shift Detection across >= 8 CQT frames (>= 480 ticks) ---
+    # --- 2a. Legato Bass Pitch-Shift Detection (>= 2 semitones, >= 180 ms / >= 8 frames, >= 240-tick clearance) ---
     n_cqt_f = int(round(12.0 * sr / HOP_LENGTH))
     cqt_leg = np.full((47, n_cqt_f), 0.02, dtype=np.float64)  # midi_min=28 (E1), 35 fund + 12 harmonic bins
     rms_leg = np.full(n_cqt_f, 0.30, dtype=np.float64)
-    # Start note at t = 4.0s (tick 3840) on A1 (MIDI 33 = bin 5), then legato shift at 4.5s (B1 = bin 7) and 5.0s (C2 = bin 8)
+    # Start note at t = 4.0s (tick 3840) on A1 (MIDI 33 = bin 5), then >= 2-semitone legato shifts at 4.5s (B1 = bin 7) and 5.0s (D2 = bin 10)
     f_4s = int(round(4.0 * sr / HOP_LENGTH))
     f_45s = int(round(4.5 * sr / HOP_LENGTH))
     f_50s = int(round(5.0 * sr / HOP_LENGTH))
@@ -2577,8 +2580,8 @@ def test_v5_4_green_tier_bass_upgrades():
     cqt_leg[5 + 12, f_4s:f_45s] = 0.65
     cqt_leg[7, f_45s:f_50s] = 0.95
     cqt_leg[7 + 12, f_45s:f_50s] = 0.60
-    cqt_leg[8, f_50s:f_55s] = 0.92
-    cqt_leg[8 + 12, f_50s:f_55s] = 0.58
+    cqt_leg[10, f_50s:f_55s] = 0.92
+    cqt_leg[10 + 12, f_50s:f_55s] = 0.58
 
     leg_shifts = detect_legato_bass_pitch_shifts(
         cqt_mag=cqt_leg,
@@ -2594,9 +2597,10 @@ def test_v5_4_green_tier_bass_upgrades():
         sr=sr,
         beat_times=beat_times,
         beat_ticks=beat_ticks,
+        next_onset_tick=5760,
     )
     leg_pitches = [ev["pitches"][0] for ev in leg_shifts]
-    assert 35 in leg_pitches and 36 in leg_pitches, f"Expected legato shifts to MIDI 35 and 36, got {leg_pitches}"
+    assert 35 in leg_pitches and 38 in leg_pitches, f"Expected legato shifts to MIDI 35 and 38, got {leg_pitches}"
     assert all(int(ev["tick"]) % 120 == 0 for ev in leg_shifts)
 
     # --- 2b. CQT Pitch Re-Sampling on Pocket Sustain Re-Plucks ---
@@ -2717,17 +2721,18 @@ def test_v5_4_green_tier_bass_upgrades():
     assert not any(int(e["tick"]) == ghost_tick and not e.get("is_guitar_crossover") for e in routed_bass)
     assert all(len(e["pitches"]) == 1 for e in routed_bass)
 
-    # --- 4b. Low Synth-Bass Recovery & PART KEYS < MIDI 55 De-Duplication ---
+    # --- 4b. Low Synth-Bass Recovery (< 150 Hz Only When bass.wav Is Absent) & PART KEYS < MIDI 55 De-Duplication ---
     dur_synth_s = 12.0
     t_arr = np.arange(int(dur_synth_s * sr), dtype=np.float32) / float(sr)
-    # Bar 2 (4.0s..6.0s, ticks 3840..5760): piano stem plays low E2 synth-bass (MIDI 40, 82.41 Hz)
-    # on quarter-note pulses PLUS a right-hand E-major triad (MIDI 64, 68, 71 >= MIDI 55) at 4.0s & 5.0s
     y_synth_piano = np.zeros_like(t_arr)
+    y_pure_sub_other = np.zeros_like(t_arr)
     for beat_s in (4.0, 4.5, 5.0, 5.5):
         m_b = (t_arr >= beat_s) & (t_arr < beat_s + 0.42)
         env_b = np.exp(-(t_arr[m_b] - beat_s) / 0.30)
         f_e2 = float(librosa.midi_to_hz(40))
-        y_synth_piano[m_b] += (0.28 * env_b * np.sin(2.0 * np.pi * f_e2 * t_arr[m_b])).astype(np.float32)
+        sub_wave = (0.34 * env_b * np.sin(2.0 * np.pi * f_e2 * t_arr[m_b])).astype(np.float32)
+        y_synth_piano[m_b] += sub_wave
+        y_pure_sub_other[m_b] += sub_wave
         y_synth_piano[m_b] += (0.14 * env_b * np.sin(2.0 * np.pi * (2.0 * f_e2) * t_arr[m_b])).astype(np.float32)
     for chord_s in (4.0, 5.0):
         m_c = (t_arr >= chord_s) & (t_arr < chord_s + 0.45)
@@ -2735,15 +2740,26 @@ def test_v5_4_green_tier_bass_upgrades():
         for rh_midi in (64, 68, 71):
             y_synth_piano[m_c] += (0.16 * env_c * np.sin(2.0 * np.pi * float(librosa.midi_to_hz(rh_midi)) * t_arr[m_c])).astype(np.float32)
 
-    # Real bass only enters in Bar 4 (tick 7680 / 8.0s), leaving Bar 2 (ticks 3840..5760) empty
+    # v5.4.2: When bass.wav is already active (len(bass_events) > 0), mid-song rests MUST stay silent (0 synth recovery)
     synth_bass_seed = [
         {"tick": 4 * 1920, "tick_raw": float(4 * 1920), "pitches": [40], "raw_dur": 480, "attack_rms": 1.0}
     ]
-    rec_bass, s_cnt, s_bars = recover_low_synth_bass_notes(
+    _, s_cnt_active, _ = recover_low_synth_bass_notes(
         bass_events=synth_bass_seed,
         beat_times=beat_times[:25],
         beat_ticks=beat_ticks[:25],
-        y_piano=y_synth_piano,
+        y_other=y_pure_sub_other,
+        sr=sr,
+        ticks_per_beat=480,
+    )
+    assert s_cnt_active == 0
+
+    # When bass.wav is absent (bass_events=[]) and other.wav has true < 150 Hz sub-bass (>= 2.0x upper-mid), recover cleanly
+    rec_bass, s_cnt, s_bars = recover_low_synth_bass_notes(
+        bass_events=[],
+        beat_times=beat_times[:25],
+        beat_ticks=beat_ticks[:25],
+        y_other=y_pure_sub_other,
         sr=sr,
         ticks_per_beat=480,
     )
@@ -2783,6 +2799,8 @@ def test_v5_4_1_pure_dsp_cqt_hygiene_and_zero_neural_invariants():
          and lacking guitar pick-attack transient (< section median flux).
       6. Polyphony Cap (default 2-note dyad cap on PART GUITAR) & 30 ms chord coalescing.
     """
+    import guitar_charter as gc
+    import bass_charter as bc
     import guitar_and_bass as gb
     from guitar_and_bass import (
         clamp_guitar_frequency_window,
@@ -2793,19 +2811,20 @@ def test_v5_4_1_pure_dsp_cqt_hygiene_and_zero_neural_invariants():
         run_guitar_cqt_hygiene,
     )
 
-    # 1. Zero Neural Networks & Removed Regression Symbols Assertion
-    gb_src = open(gb.__file__, "r", encoding="utf-8").read()
-    for forbidden_token in (
-        "basic_pitch",
-        "onnxruntime",
-        "predict_basic_pitch_guitar_notes",
-        "infer_presong_guitar_sections",
-        "arbitrate_section_guitar_role",
-        "compute_section_swing_ratio",
-        "compute_monotonic_scale_wrap_lanes",
-    ):
-        assert not hasattr(gb, forbidden_token), f"Forbidden symbol still on guitar_and_bass: {forbidden_token}"
-        assert forbidden_token not in gb_src, f"Forbidden reference still in guitar_and_bass.py: {forbidden_token}"
+    # 1. Zero Neural Networks & Removed Regression Symbols Assertion across all 3 Stage-3 modules
+    for mod_obj in (gc, bc, gb):
+        mod_src = open(mod_obj.__file__, "r", encoding="utf-8").read()
+        for forbidden_token in (
+            "basic_pitch",
+            "onnxruntime",
+            "predict_basic_pitch_guitar_notes",
+            "infer_presong_guitar_sections",
+            "arbitrate_section_guitar_role",
+            "compute_section_swing_ratio",
+            "compute_monotonic_scale_wrap_lanes",
+        ):
+            assert not hasattr(mod_obj, forbidden_token), f"Forbidden symbol still on {mod_obj.__name__}: {forbidden_token}"
+            assert forbidden_token not in mod_src, f"Forbidden reference still in {mod_obj.__name__}: {forbidden_token}"
 
     # 2. Frequency Window Clamping (MIDI 36..88)
     raw_freq_notes = [
@@ -3106,6 +3125,193 @@ def test_v5_4_1_triplet_clamp_restored_sustains_csc_tiers_and_carv_audit(tmp_pat
     assert rep_bad["all_ok"] is False
     assert rep_bad["total_illegal_go_triads"] >= 1
     assert rep_bad["total_invalid_nonsustain"] >= 1
+
+
+def test_v5_4_2_modular_split_and_bass_pocket_hygiene():
+    """
+    Verify v5.4.2 Modular Split (`guitar_charter.py` + `bass_charter.py` + `guitar_and_bass.py`)
+    & Authentic PART BASS Overhaul:
+      1. Acyclic 3-module DAG (`guitar_charter` imports neither `bass_charter` nor `guitar_and_bass`;
+         `bass_charter` never imports `guitar_and_bass`; `guitar_and_bass` re-exports all public symbols;
+         `autocharter.PIPELINE_VERSION == "v5.4.2"`).
+      2. Sub-180 Hz Dual-Band Rest Gate (`250-1200 Hz` midrange bleed without `< 180 Hz` sub-bass produces
+         0 onset triggers) & Bass `auto_calibrate_onsets` pocket target (`1.15..1.65` NPS, `<= 0.85 * guitar`).
+      3. Kick & Guitar Low-End De-Bleed (`suppress_bass_kick_and_guitar_bleed` rejects `+/- 35 ms` short
+         kick thumps and `> 1.8x` guitar low-end bleed while keeping sustained `< 180 Hz` bass notes).
+      4. Tamed Legato Shifts (`1`-semitone shimmer & `< 180 ms` blips rejected) & Multi-Note `<= 120`-Tick
+         Flurry Collapse (`collapse_bass_16th_flurries` collapses 2-note and `>= 3`-note 16th bursts unless
+         every note has `>= 0.55 * median_active_sub_rms` and independent `< 180 Hz` re-attack).
+      5. `recover_low_synth_bass_notes` (`0` notes from `piano.wav` when `keys_active=True`, `0` notes
+         during mid-song rests when `bass.wav` is already active).
+      6. `build_bass_5lane_track` 4-measure pocket-locked lane stability (`0` lane changes on identical
+         pitches, lane change on every pitch change, `0` chords, `0` MIDI `102`/`90` force strums).
+    """
+    import ast
+    import autocharter as ac
+    import guitar_charter as gc
+    import bass_charter as bc
+    import guitar_and_bass as gb
+
+    # 1. Acyclic 3-Module Import DAG & Backward-Compatible Re-Exports
+    assert ac.PIPELINE_VERSION == "v5.4.2"
+
+    def _imported_top_modules(mod_path: str) -> set[str]:
+        tree = ast.parse(open(mod_path, "r", encoding="utf-8").read(), filename=mod_path)
+        mods: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    mods.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mods.add(node.module.split(".")[0])
+        return mods
+
+    gc_imports = _imported_top_modules(gc.__file__)
+    bc_imports = _imported_top_modules(bc.__file__)
+    assert "bass_charter" not in gc_imports and "guitar_and_bass" not in gc_imports
+    assert "guitar_and_bass" not in bc_imports
+    for sym in (
+        "extract_guitar_cqt_notes",
+        "build_guitar_5lane_track",
+        "extract_bass_f0_notes",
+        "build_bass_5lane_track",
+        "suppress_bass_kick_and_guitar_bleed",
+        "collapse_bass_16th_flurries",
+        "extract_cqt_notes",
+        "build_5lane_track",
+    ):
+        assert hasattr(gb, sym), f"Missing backward-compatible symbol on guitar_and_bass: {sym}"
+
+    sr = 22050
+    dur_s = 12.0
+    t_arr = np.arange(int(dur_s * sr), dtype=np.float32) / float(sr)
+    beat_times = np.arange(0, 25, dtype=np.float64) * 0.5  # 120 BPM
+    beat_ticks = np.arange(0, 25, dtype=np.int64) * 480
+
+    # 2. Sub-180 Hz Rest Gate: Bar 1-2 has real 55 Hz A1 bass; Bar 3-4 has ONLY 600 Hz midrange bleed
+    y_rest_test = np.zeros_like(t_arr)
+    m_active = (t_arr >= 3.0) & (t_arr < 6.0)
+    y_rest_test[m_active] += (0.40 * np.sin(2.0 * np.pi * 55.0 * t_arr[m_active])).astype(np.float32)
+    for bleed_t in (7.0, 7.5, 8.0, 8.5, 9.0, 9.5):
+        mb = (t_arr >= bleed_t) & (t_arr < bleed_t + 0.08)
+        y_rest_test[mb] += (0.28 * np.sin(2.0 * np.pi * 620.0 * t_arr[mb])).astype(np.float32)
+
+    dual_rest = bc.compute_dual_band_bass_envelopes(y_rest_test, sr=sr)
+    f_rest_start = int(round(6.8 * sr / gc.HOP_LENGTH))
+    assert float(np.max(dual_rest["onset_blended"][f_rest_start:])) == 0.0, (
+        "Midrange 250-1200 Hz bleed during < 180 Hz bass rest must be completely zeroed"
+    )
+
+    # Also verify bleed-only silent stem (< 0.0020 p95 sub-180 RMS) is flagged inactive
+    y_tiny_bleed = (0.0005 * np.sin(2.0 * np.pi * 450.0 * t_arr)).astype(np.float32)
+    dual_silent = bc.compute_dual_band_bass_envelopes(y_tiny_bleed, sr=sr)
+    assert dual_silent["sub_stem_active"] is False
+    assert float(np.max(dual_silent["onset_blended"])) == 0.0
+
+    # 3. Kick & Guitar Low-End De-Bleed (`suppress_bass_kick_and_guitar_bleed`)
+    #    - At t = 4.0s: short 30 ms kick bleed in bass.wav (< 0.35 post-50ms decay) -> DROPPED
+    #    - At t = 5.0s: strong guitar 140 Hz chord (> 1.8x bass 35-180 Hz) -> DROPPED
+    #    - At t = 6.0s: genuine sustained 55 Hz bass note (400 ms sustain) -> KEPT
+    y_bass_db = np.zeros_like(t_arr)
+    y_gtr_db = np.zeros_like(t_arr)
+    mk = (t_arr >= 4.0) & (t_arr < 4.04)
+    y_bass_db[mk] += (0.30 * np.exp(-(t_arr[mk] - 4.0) / 0.015) * np.sin(2.0 * np.pi * 65.0 * t_arr[mk])).astype(np.float32)
+    mg = (t_arr >= 5.0) & (t_arr < 5.30)
+    y_bass_db[mg] += (0.08 * np.sin(2.0 * np.pi * 110.0 * t_arr[mg])).astype(np.float32)
+    y_gtr_db[mg] += (0.35 * np.exp(-(t_arr[mg] - 5.0) / 0.12) * np.sin(2.0 * np.pi * 146.8 * t_arr[mg])).astype(np.float32)
+    m_real = (t_arr >= 6.0) & (t_arr < 6.45)
+    y_bass_db[m_real] += (0.36 * np.sin(2.0 * np.pi * 55.0 * t_arr[m_real])).astype(np.float32)
+
+    cand_f = np.array([int(round(ts * sr / gc.HOP_LENGTH)) for ts in (4.0, 5.0, 6.0)], dtype=np.int64)
+    kept_f, db_stats = bc.suppress_bass_kick_and_guitar_bleed(
+        onset_frames=cand_f,
+        y_bass_raw=y_bass_db,
+        sr=sr,
+        hop_length=gc.HOP_LENGTH,
+        y_guitar_raw=y_gtr_db,
+        kick_ticks=[3840],  # 4.0s at 120 BPM
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        median_active_sub_180_raw=0.20,
+    )
+    assert db_stats["kick_bleed_dropped"] == 1
+    assert db_stats["guitar_bleed_dropped"] == 1
+    assert list(kept_f) == [int(round(6.0 * sr / gc.HOP_LENGTH))]
+
+    # 4a. Tamed Legato Shift: 1-semitone shimmer & < 180 ms (< 8 frame) blips must be rejected
+    n_cqt_f = int(round(10.0 * sr / gc.HOP_LENGTH))
+    cqt_shimmer = np.full((47, n_cqt_f), 0.02, dtype=np.float64)
+    rms_shimmer = np.full(n_cqt_f, 0.30, dtype=np.float64)
+    f0 = int(round(4.0 * sr / gc.HOP_LENGTH))
+    f1 = int(round(4.5 * sr / gc.HOP_LENGTH))
+    f2 = int(round(4.60 * sr / gc.HOP_LENGTH))  # only 100 ms (< 180 ms)
+    f3 = int(round(5.2 * sr / gc.HOP_LENGTH))
+    cqt_shimmer[5, f0:f1] = 1.0                 # MIDI 33
+    cqt_shimmer[6, f1:f3] = 0.98                # +1 semitone shimmer (MIDI 34) -> REJECT
+    cqt_shimmer[9, f1:f2] = 1.20                # +4 semitones but only 100 ms -> REJECT
+    shimmer_out = bc.detect_legato_bass_pitch_shifts(
+        cqt_mag=cqt_shimmer,
+        rms_sub=rms_shimmer,
+        midi_min=28,
+        n_fund_bins=35,
+        f_start=f0,
+        f_end=f3,
+        cur_bin=5,
+        peak_rms=0.32,
+        q_tick_start=3840,
+        tick_rel_raw=5000.0,
+        sr=sr,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        next_onset_tick=5280,
+    )
+    assert shimmer_out == []
+
+    # 4b. Multi-Note <= 120-Tick Flurry Collapse (`collapse_bass_16th_flurries`)
+    #     - Weak 4-note 16th burst at 3840, 3960, 4080, 4200 -> collapses onto 240-tick 8ths (3840, 4080)
+    #     - Strong genuine funk 16th run at 5760, 5880, 6000 (sub_180 >= 0.55 * med & reartic >= 1.28) -> KEPT
+    flurry_in = [
+        {"tick": 3840, "pitches": [36], "raw_dur": 80, "sub_180_rms": 0.25, "attack_rms": 0.25, "sub_pluck_ratio": 1.40},
+        {"tick": 3960, "pitches": [36], "raw_dur": 80, "sub_180_rms": 0.08, "attack_rms": 0.08, "sub_pluck_ratio": 1.02},
+        {"tick": 4080, "pitches": [38], "raw_dur": 80, "sub_180_rms": 0.24, "attack_rms": 0.24, "sub_pluck_ratio": 1.35},
+        {"tick": 4200, "pitches": [38], "raw_dur": 80, "sub_180_rms": 0.07, "attack_rms": 0.07, "sub_pluck_ratio": 1.01},
+        {"tick": 5760, "pitches": [40], "raw_dur": 90, "sub_180_rms": 0.30, "attack_rms": 0.30, "sub_pluck_ratio": 1.45},
+        {"tick": 5880, "pitches": [43], "raw_dur": 90, "sub_180_rms": 0.29, "attack_rms": 0.29, "sub_pluck_ratio": 1.42},
+        {"tick": 6000, "pitches": [45], "raw_dur": 90, "sub_180_rms": 0.31, "attack_rms": 0.31, "sub_pluck_ratio": 1.48},
+    ]
+    collapsed_evs = bc.collapse_bass_16th_flurries(flurry_in, median_active_sub_rms=0.25)
+    col_ticks = [int(e["tick"]) for e in collapsed_evs]
+    assert len(flurry_in) - len(collapsed_evs) == 2
+    assert col_ticks == [3840, 4080, 5760, 5880, 6000]
+
+    # 5. Synth-Bass Recovery Guardrails: 0 notes from piano.wav when keys_active=True
+    y_sub_only = (0.32 * np.sin(2.0 * np.pi * 65.4 * t_arr)).astype(np.float32)
+    rec_keys_on, cnt_keys_on, _ = bc.recover_low_synth_bass_notes(
+        bass_events=[],
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        y_piano=y_sub_only,
+        sr=sr,
+        keys_active=True,
+        bass_stem_active=False,
+    )
+    assert cnt_keys_on == 0 and rec_keys_on == []
+
+    # 6. Pocket-Locked 4-Measure Bass Lane Stability
+    pocket_phrase = [
+        {"tick": 3840 + i * 480, "pitches": [p], "raw_dur": 360, "attack_rms": 0.9}
+        for i, p in enumerate([36, 36, 36, 36, 41, 41, 43, 36])
+    ]
+    b_trk, _, b_fs, b_st = bc.build_bass_5lane_track(pocket_phrase, beat_ticks=beat_ticks, global_bpm=120.0, tk=2, ch=2)
+    assert b_fs == 0 and b_st["chords"] == 0
+    exp_lanes = [
+        int(e.n) - 96
+        for e in sorted([ev for ev in b_trk if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100], key=lambda x: int(x.t))
+    ]
+    assert len(set(exp_lanes[:4])) == 1 and exp_lanes[7] == exp_lanes[0]
+    assert exp_lanes[4] == exp_lanes[5] and exp_lanes[4] > exp_lanes[0]
+    assert exp_lanes[6] > exp_lanes[5]
+
 
 
 

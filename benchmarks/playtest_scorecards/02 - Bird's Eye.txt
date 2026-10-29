@@ -1,5 +1,5 @@
 [PreAnalysis] gtr(rms=0.0580, crest=3.36, duty=0.32, pluck=0.77) | bass(rms=0.0633, crest=2.40) | piano(rms=0.0164) | other(rms=0.0347) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.34, bass_gtr_gap=-35%)
-Loading beat grid from 'C:\AutoCharter\02 - Bird's Eye_beat_grid.npz'...
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\02 - Bird's Eye_beat_grid.npz'...
 Loaded 613 beat anchors | Global BPM: 130.00 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
 Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0164 = 28.3% of guitar_rms=0.0580, active_bars=53%, env_corr=0.63, onset_coin=62%)
 Building Track 0 dynamic conductor score for '02 - Bird's Eye' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
@@ -7,23 +7,26 @@ Building Track 0 dynamic conductor score for '02 - Bird's Eye' (Tracks: PART GUI
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (02 - Bird's Eye | indie_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
   [AutoProfile] PART GUITAR: crest=3.28, active_bars=88%, calibrated_delta=0.196 -> 497 onsets (2.02 active NPS)
+  [GuitarHygiene] PART GUITAR (Pure CQT): calibrated_onsets=649, post_hygiene_onsets=649, freq_clamped=0, harmonic_ghosts_pruned=0 (sim=0, decay=0), vocal_bleed_pruned=0
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=0, pickup_collapsed=3, pm_and_pickup_collapsed=3, total_collapsed=7
+  [TripletClamp] PART GUITAR: clamped_160_ticks=3
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 651 gems (590 onsets: 529 single, 61 chords, 7 collapsed) | Sustains: 316 (372 gems) | HOPOs (101): 80 | Force Strums (102): 0
-  - Hard   (84-88) : 550 gems (496 onsets, 54 chords, 285 sustains, 32 HOPOs)
-  - Medium (72-76) : 446 gems (397 onsets, 49 chords, 89 sustains, 1 isolated Orange)
+  - Expert (96-100): 647 gems (590 onsets: 533 single, 57 chords, 7 collapsed) | Sustains: 307 (357 gems) | HOPOs (101): 81 | Force Strums (102): 1
+  - Hard   (84-88) : 547 gems (496 onsets, 51 chords, 277 sustains, 26 HOPOs, 1 Force Strums)
+  - Medium (72-76) : 442 gems (397 onsets, 45 chords, 77 sustains, 1 isolated Orange)
   - Easy   (60-62) : 254 gems (254 onsets, 0 chords, 154 sustains)
   - Markers        : Overdrive (116): 7
-Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=1.88, active_bars=59%, calibrated_delta=0.035 -> 174 onsets (1.06 active NPS)
-  [BassPulse] PART BASS: +390 pocket re-plucks, +0 plateau/climax pulses, 21 harmonic overtone (+7/+12) steps
-  [BassCrossover] PART BASS: routed 171 secondary guitar notes across 47 bass-dropout measures (clean handoff to real bass)
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.21, active_bars=58%, calibrated_delta=0.027 -> 212 onsets (1.30 active NPS)
+  [BassDeBleed] PART BASS: suppressed 0 kick-bleed and 8 guitar-low-bleed transients
+  [BassPulse] PART BASS: +2 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 730 gems (730 onsets: 730 single, 0 chords) | Sustains: 109 (109 gems) | HOPOs (101): 30 | Force Strums (102): 0
-  - Hard   (84-88) : 558 gems (558 onsets, 94 sustains, 14 HOPOs)
-  - Medium (72-76) : 446 gems (446 onsets, 48 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 265 gems (265 onsets, 59 sustains)
+  - Expert (96-100): 197 gems (197 onsets: 197 single, 0 chords) | Sustains: 124 (124 gems) | HOPOs (101): 5 | Force Strums (102): 0
+  - Hard   (84-88) : 165 gems (165 onsets, 104 sustains, 3 HOPOs)
+  - Medium (72-76) : 132 gems (132 onsets, 69 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 95 gems (95 onsets, 71 sustains)
   - Markers        : Overdrive (116): 7
-Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\02 - Bird's Eye_beat_grid.npz' (tk=3, ch=10)...
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\02 - Bird's Eye_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 1173 gems (Kick(96)=319 [-0 fatigue], Snare(97)=288 [-0 ghost], HiHat_Y(98)=525, Ride_B(99)=12, Crash_G(100)=15, Pro Toms=14 [Tom_Y(110)=3, Tom_B(111)=7, Tom_G(112)=4])
   - Hard   (84-88) : 788 gems (501 onsets, 80 kicks)
@@ -33,7 +36,7 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\02 - Bird's Eye\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\02 - Bird's Eye_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\02 - Bird's Eye\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\02 - Bird's Eye_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\02 - Bird's Eye\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
    Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\02 - Bird's Eye\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
@@ -44,14 +47,15 @@ Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\02 - Bird's E
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\02 - Bird's Eye\album.png'
-4. Generated 'C:\AutoCharter\Output\02 - Bird's Eye\song.ini' (song_length = 282053 ms, diff_keys = -1)...
+4. Generated 'C:\AutoCharter\Output\02 - Bird's Eye\song.ini' (song_length = 282053 ms, diff_guitar = 1 [CSC=2.87], diff_bass = 0 [CSC=1.52], diff_keys = -1)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\02 - Bird's Eye ===
   - album.png       :    242,025 bytes (236.35 KB)
+  - audit_report.txt :      8,733 bytes (8.53 KB)
   - bass.ogg        :  4,556,594 bytes (4.35 MB)
   - drums.ogg       :  5,285,543 bytes (5.04 MB)
   - guitar.ogg      :  6,094,036 bytes (5.81 MB)
-  - notes.mid       :     70,801 bytes (69.14 KB)
+  - notes.mid       :     61,563 bytes (60.12 KB)
   - song.ini        :        513 bytes (0.50 KB)
   - song.ogg        :  4,741,758 bytes (4.52 MB)
   - vocals.ogg      :  4,989,988 bytes (4.76 MB)
@@ -69,14 +73,14 @@ Auditing C:\AutoCharter\Output\02 - Bird's Eye\notes.mid...
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | Expert |    590 |    651 |     61 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    496 |    550 |     54 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    397 |    446 |     49 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Expert |    590 |    647 |     57 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    496 |    547 |     51 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    397 |    442 |     45 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    254 |    254 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    730 |    730 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    558 |    558 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    446 |    446 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    265 |    265 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    197 |    197 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    165 |    165 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    132 |    132 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     95 |     95 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    722 |   1173 |    300 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    501 |    788 |    287 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    371 |    588 |    217 |          0 |           0 |            0 | PASS  
@@ -92,11 +96,11 @@ Auditing C:\AutoCharter\Output\02 - Bird's Eye\notes.mid...
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  97.11% (0.971)        | 3.00x (6.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  96.30% (0.963)        | 1.67x (5.0 / 3.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  98.13% (0.981)        | 3.00x (6.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  97.45% (0.974)        | 3.00x (3.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  92.79% (0.928)        | 1.80x (9.0 / 5.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.71% (0.967)        | 3.00x (9.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.79% (0.978)        | 3.00x (9.0 / 2.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9671
+transition_familiarity: 0.9779

@@ -1,5 +1,5 @@
 [PreAnalysis] gtr(rms=0.0481, crest=3.79, duty=0.24, pluck=0.58) | bass(rms=0.0526, crest=2.22) | piano(rms=0.0091) | other(rms=0.0312) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.00, bass_gtr_gap=-43%)
-Loading beat grid from 'C:\AutoCharter\02 - Waking Up_beat_grid.npz'...
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\02 - Waking Up_beat_grid.npz'...
 Loaded 690 beat anchors | Global BPM: 137.87 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
 Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0091 = 18.9% of guitar_rms=0.0481, active_bars=12%, env_corr=0.46, onset_coin=42%)
 Building Track 0 dynamic conductor score for '02 - Waking Up' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
@@ -7,23 +7,26 @@ Building Track 0 dynamic conductor score for '02 - Waking Up' (Tracks: PART GUIT
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (02 - Waking Up | indie_rock) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
   [AutoProfile] PART GUITAR: crest=2.64, active_bars=73%, calibrated_delta=0.046 -> 495 onsets (2.30 active NPS)
+  [GuitarHygiene] PART GUITAR (Pure CQT): calibrated_onsets=590, post_hygiene_onsets=590, freq_clamped=0, harmonic_ghosts_pruned=0 (sim=0, decay=0), vocal_bleed_pruned=0
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=2, pickup_collapsed=0, pm_and_pickup_collapsed=2, total_collapsed=18
+  [TripletClamp] PART GUITAR: clamped_160_ticks=102
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 566 gems (540 onsets: 514 single, 26 chords, 16 collapsed) | Sustains: 167 (186 gems) | HOPOs (101): 64 | Force Strums (102): 0
-  - Hard   (84-88) : 428 gems (410 onsets, 18 chords, 136 sustains, 27 HOPOs)
-  - Medium (72-76) : 344 gems (328 onsets, 16 chords, 70 sustains, 1 isolated Orange)
+  - Expert (96-100): 566 gems (540 onsets: 514 single, 26 chords, 18 collapsed) | Sustains: 132 (148 gems) | HOPOs (101): 69 | Force Strums (102): 4
+  - Hard   (84-88) : 431 gems (412 onsets, 19 chords, 106 sustains, 28 HOPOs, 4 Force Strums)
+  - Medium (72-76) : 346 gems (330 onsets, 16 chords, 49 sustains, 1 isolated Orange)
   - Easy   (60-62) : 207 gems (207 onsets, 0 chords, 69 sustains)
   - Markers        : Overdrive (116): 7
-Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=1.98, active_bars=48%, calibrated_delta=0.049 -> 147 onsets (1.05 active NPS)
-  [BassPulse] PART BASS: +175 pocket re-plucks, +0 plateau/climax pulses, 24 harmonic overtone (+7/+12) steps
-  [BassCrossover] PART BASS: routed 91 secondary guitar notes across 33 bass-dropout measures (clean handoff to real bass)
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.22, active_bars=42%, calibrated_delta=0.033 -> 163 onsets (1.31 active NPS)
+  [BassDeBleed] PART BASS: suppressed 0 kick-bleed and 10 guitar-low-bleed transients
+  [BassPulse] PART BASS: +2 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 407 gems (407 onsets: 407 single, 0 chords) | Sustains: 102 (102 gems) | HOPOs (101): 9 | Force Strums (102): 0
-  - Hard   (84-88) : 342 gems (342 onsets, 88 sustains, 4 HOPOs)
-  - Medium (72-76) : 274 gems (274 onsets, 39 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 185 gems (185 onsets, 45 sustains)
-  - Markers        : Overdrive (116): 7
-Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\02 - Waking Up_beat_grid.npz' (tk=3, ch=10)...
+  - Expert (96-100): 129 gems (129 onsets: 129 single, 0 chords) | Sustains: 79 (79 gems) | HOPOs (101): 3 | Force Strums (102): 0
+  - Hard   (84-88) : 108 gems (108 onsets, 68 sustains, 3 HOPOs)
+  - Medium (72-76) : 86 gems (86 onsets, 51 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 62 gems (62 onsets, 44 sustains)
+  - Markers        : Overdrive (116): 6
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\02 - Waking Up_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 489 gems (Kick(96)=103 [-0 fatigue], Snare(97)=126 [-1 ghost], HiHat_Y(98)=7, Ride_B(99)=93, Crash_G(100)=29, Pro Toms=131 [Tom_Y(110)=37, Tom_B(111)=44, Tom_G(112)=50])
   - Hard   (84-88) : 335 gems (282 onsets, 43 kicks)
@@ -33,7 +36,7 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\02 - Waking Up\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\02 - Waking Up_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\02 - Waking Up\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\02 - Waking Up_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\02 - Waking Up\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
    Saved 6-track Format-1 SMF to 'C:\AutoCharter\Output\02 - Waking Up\notes.mid'
    - Active Instruments       : PART BASS, PART DRUMS, PART GUITAR
@@ -44,14 +47,15 @@ Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\02 - Waking U
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\02 - Waking Up\album.png'
-4. Generated 'C:\AutoCharter\Output\02 - Waking Up\song.ini' (song_length = 293400 ms, diff_keys = -1)...
+4. Generated 'C:\AutoCharter\Output\02 - Waking Up\song.ini' (song_length = 293400 ms, diff_guitar = 2 [CSC=4.29], diff_bass = 0 [CSC=1.63], diff_keys = -1)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\02 - Waking Up ===
   - album.png       :    482,625 bytes (471.31 KB)
+  - audit_report.txt :      8,208 bytes (8.02 KB)
   - bass.ogg        :  4,527,272 bytes (4.32 MB)
   - drums.ogg       :  4,370,575 bytes (4.17 MB)
   - guitar.ogg      :  4,791,657 bytes (4.57 MB)
-  - notes.mid       :     37,761 bytes (36.88 KB)
+  - notes.mid       :     32,627 bytes (31.86 KB)
   - song.ini        :        569 bytes (0.56 KB)
   - song.ogg        :  4,317,723 bytes (4.12 MB)
   - vocals.ogg      :  3,738,368 bytes (3.57 MB)
@@ -70,13 +74,13 @@ Auditing C:\AutoCharter\Output\02 - Waking Up\notes.mid...
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
    PART GUITAR   | Expert |    540 |    566 |     26 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    410 |    428 |     18 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    328 |    344 |     16 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    412 |    431 |     19 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    330 |    346 |     16 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    207 |    207 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    407 |    407 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    342 |    342 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    274 |    274 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    185 |    185 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    129 |    129 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    108 |    108 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     86 |     86 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     62 |     62 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    406 |    489 |     79 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    282 |    335 |     53 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    163 |    189 |     26 |          0 |           0 |            0 | PASS  
@@ -85,11 +89,11 @@ Auditing C:\AutoCharter\Output\02 - Waking Up\notes.mid...
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.10% (0.961)        | 3.50x (7.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  91.87% (0.919)        | 2.50x (5.0 / 2.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  96.29% (0.963)        | 3.50x (7.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 4.00x (4.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  99.75% (0.998)        | 1.67x (10.0 / 6.0 NPS)            
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.99% (0.940)        | 3.50x (10.0 / 2.0 NPS)            
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  98.14% (0.981)        | 4.00x (10.0 / 2.0 NPS)            
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9399
+transition_familiarity: 0.9814

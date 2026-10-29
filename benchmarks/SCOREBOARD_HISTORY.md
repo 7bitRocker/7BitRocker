@@ -389,3 +389,103 @@ This file preserves every historical benchmark scoreboard table recovered from G
 | **B10- Get Back 4 Pizza (TMNT)** | `classic_rock` | `True` | `176.0` | `614 / 508 / 409 / 248` | `868` | `1141` | `155` | `500` (`140p` / `7od` / `15+` / `1#`) | `500 / 138` | `Tier 4 (Acoustic Fallback)` | `91.43%` | `7.00x` | **PASS** |
 
 ---
+
+## 19. `2026-10-28 21:05:14` -- `v5.4`
+
+- **Milestone:** Automated `--benchmark --audit` run (`--tag v5.4`)
+- **Archived Snapshot:** [`benchmarks/history/20261028_210514_v5.4/SCOREBOARD.md`](history/20261028_210514_v5.4/SCOREBOARD.md) (`10` scorecards)
+
+| Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
+| **B01- 01 - Agape** | `folk_banjo` | `False` | `150.1` | `673 / 567 / 450 / 266` | `756` | `1006` | *(skipped)* | `317` (`35p` / `7od` / `9+` / `18#`) | `317 / 80` | `Tier 1 (.lrc: 01 - Agape.lrc)` | `95.33%` | `2.33x` | **PASS** |
+| **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `keys_indie` | `False` | `130.0` | `247 / 206 / 150 / 83` | `129` | *(skipped)* | `235` | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `97.28%` | `2.50x` | **PASS** |
+| **B03- 01 - Move on Up (Single Edit)** | `indie_rock` | `False` | `138.4` | `461 / 388 / 311 / 155` | `417` | `1829` | `296` | `188` (`20p` / `6od` / `14+` / `0#`) | `188 / 34` | `Tier 1 (.lrc: 01 - Move on Up (Single Edit)` | `95.04%` | `4.00x` | **PASS** |
+| **B04- 05 - Fresh Snow** | `indie_rock` | `False` | `108.0` | `1115 / 887 / 723 / 263` | `809` | `1036` | *(skipped)* | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `95.92%` | `2.33x` | **PASS** |
+| **B05- 05 - More Than Words** | `classic_rock` | `False` | `91.0` | `773 / 646 / 477 / 229` | *(skipped)* | *(skipped)* | *(skipped)* | `281` (`35p` / `5od` / `19+` / `6#`) | `281 / 101` | `Tier 1 (.lrc: 05 - More Than Words.lrc)` | `91.58%` | `3.00x` | **PASS** |
+| **B06- 05 - Stolen (Single Version)** | `classic_rock` | `False` | `101.5` | `569 / 490 / 327 / 146` | `510` | `1037` | *(skipped)* | `199` (`28p` / `7od` / `6+` / `3#`) | `199 / 68` | `Tier 1 (.lrc: 05 - Stolen (Single Version)` | `93.90%` | `2.33x` | **PASS** |
+| **B07- 06 - Campus** | `indie_rock` | `False` | `163.0` | `520 / 428 / 351 / 149` | `649` | `1052` | *(skipped)* | `289` (`30p` / `5od` / `14+` / `0#`) | `289 / 17` | `Tier 1 (.lrc: 06 - Campus.lrc)` | `95.29%` | `3.67x` | **PASS** |
+| **B08- 07 - Still Breathing** | `classic_rock` | `False` | `150.2` | `1003 / 799 / 646 / 234` | `869` | `1617` | *(skipped)* | `468` (`56p` / `7od` / `39+` / `1#`) | `468 / 62` | `Tier 1 (.lrc: 07 - Still Breathing.lrc)` | `93.90%` | `2.50x` | **PASS** |
+| **B09- 08 - All Alright** | `keys_indie` | `False` | `106.5` | `567 / 443 / 346 / 174` | `477` | `1227` | `286` | `488` (`52p` / `7od` / `28+` / `0#`) | `488 / 98` | `Tier 1 (.lrc: 08 - All Alright.lrc)` | `93.60%` | `4.00x` | **PASS** |
+| **B10- Get Back 4 Pizza (TMNT)** | `classic_rock` | `True` | `176.0` | `614 / 508 / 409 / 248` | `868` | `1141` | `155` | `500` (`140p` / `7od` / `15+` / `1#`) | `500 / 138` | `Tier 4 (Acoustic Fallback)` | `91.43%` | `7.00x` | **PASS** |
+
+---
+
+## 20. `2026-10-28 21:09:56` -- `v5.4`
+
+- **Milestone:** Automated `--benchmark --audit` run (`--tag v5.4`)
+- **Archived Snapshot:** [`benchmarks/history/20261028_210956_v5.4/SCOREBOARD.md`](history/20261028_210956_v5.4/SCOREBOARD.md) (`10` scorecards)
+
+| Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
+| **B01- 01 - Agape** | `folk_banjo` | `False` | `150.1` | `673 / 567 / 450 / 266` | `756` | `1006` | *(skipped)* | `317` (`35p` / `7od` / `9+` / `18#`) | `317 / 80` | `Tier 1 (.lrc: 01 - Agape.lrc)` | `95.33%` | `2.33x` | **PASS** |
+| **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `keys_indie` | `False` | `130.0` | `247 / 206 / 150 / 83` | `129` | *(skipped)* | `235` | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `97.28%` | `2.50x` | **PASS** |
+| **B03- 01 - Move on Up (Single Edit)** | `indie_rock` | `False` | `138.4` | `461 / 388 / 311 / 155` | `417` | `1829` | `296` | `188` (`20p` / `6od` / `14+` / `0#`) | `188 / 34` | `Tier 1 (.lrc: 01 - Move on Up (Single Edit)` | `95.04%` | `4.00x` | **PASS** |
+| **B04- 05 - Fresh Snow** | `indie_rock` | `False` | `108.0` | `1115 / 887 / 723 / 263` | `809` | `1036` | *(skipped)* | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `95.92%` | `2.33x` | **PASS** |
+| **B05- 05 - More Than Words** | `classic_rock` | `False` | `91.0` | `773 / 646 / 477 / 229` | *(skipped)* | *(skipped)* | *(skipped)* | `281` (`35p` / `5od` / `19+` / `6#`) | `281 / 101` | `Tier 1 (.lrc: 05 - More Than Words.lrc)` | `91.58%` | `3.00x` | **PASS** |
+| **B06- 05 - Stolen (Single Version)** | `classic_rock` | `False` | `101.5` | `569 / 490 / 327 / 146` | `510` | `1037` | *(skipped)* | `199` (`28p` / `7od` / `6+` / `3#`) | `199 / 68` | `Tier 1 (.lrc: 05 - Stolen (Single Version)` | `93.90%` | `2.33x` | **PASS** |
+| **B07- 06 - Campus** | `indie_rock` | `False` | `163.0` | `756 / 520 / 414 / 163` | `649` | `1052` | *(skipped)* | `289` (`30p` / `5od` / `14+` / `0#`) | `289 / 17` | `Tier 1 (.lrc: 06 - Campus.lrc)` | `95.13%` | `3.33x` | **PASS** |
+| **B08- 07 - Still Breathing** | `classic_rock` | `False` | `150.2` | `1003 / 799 / 646 / 234` | `869` | `1617` | *(skipped)* | `468` (`56p` / `7od` / `39+` / `1#`) | `468 / 62` | `Tier 1 (.lrc: 07 - Still Breathing.lrc)` | `93.90%` | `2.50x` | **PASS** |
+| **B09- 08 - All Alright** | `keys_indie` | `False` | `106.5` | `567 / 443 / 346 / 174` | `477` | `1227` | `286` | `488` (`52p` / `7od` / `28+` / `0#`) | `488 / 98` | `Tier 1 (.lrc: 08 - All Alright.lrc)` | `93.60%` | `4.00x` | **PASS** |
+| **B10- Get Back 4 Pizza (TMNT)** | `classic_rock` | `True` | `176.0` | `614 / 508 / 409 / 248` | `868` | `1141` | `155` | `500` (`140p` / `7od` / `15+` / `1#`) | `500 / 138` | `Tier 4 (Acoustic Fallback)` | `91.43%` | `7.00x` | **PASS** |
+
+---
+
+## 21. `2026-10-28 21:32:42` -- `v5.4`
+
+- **Milestone:** Automated `--benchmark --audit` run (`--tag v5.4`)
+- **Archived Snapshot:** [`benchmarks/history/20261028_213242_v5.4/SCOREBOARD.md`](history/20261028_213242_v5.4/SCOREBOARD.md) (`10` scorecards)
+
+| Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
+| **B01- 01 - Agape** | `folk_banjo` | `False` | `150.1` | `655 / 548 / 442 / 262` | `750` | `1006` | *(skipped)* | `317` (`35p` / `7od` / `9+` / `18#`) | `317 / 80` | `Tier 1 (.lrc: 01 - Agape.lrc)` | `95.02%` | `2.33x` | **PASS** |
+| **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `keys_indie` | `False` | `130.0` | `190 / 161 / 124 / 71` | `218` | *(skipped)* | `232` | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `96.96%` | `3.00x` | **PASS** |
+| **B03- 01 - Move on Up (Single Edit)** | `indie_rock` | `False` | `138.4` | `604 / 471 / 373 / 158` | `428` | `1829` | `303` | `188` (`20p` / `6od` / `14+` / `0#`) | `188 / 34` | `Tier 1 (.lrc: 01 - Move on Up (Single Edit)` | `94.52%` | `3.00x` | **PASS** |
+| **B04- 05 - Fresh Snow** | `indie_rock` | `False` | `108.0` | `1291 / 922 / 749 / 260` | `955` | `1036` | *(skipped)* | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `94.51%` | `2.67x` | **PASS** |
+| **B05- 05 - More Than Words** | `classic_rock` | `False` | `91.0` | `1174 / 846 / 632 / 230` | *(skipped)* | *(skipped)* | *(skipped)* | `281` (`35p` / `5od` / `19+` / `6#`) | `281 / 101` | `Tier 1 (.lrc: 05 - More Than Words.lrc)` | `92.94%` | `2.50x` | **PASS** |
+| **B06- 05 - Stolen (Single Version)** | `classic_rock` | `False` | `101.5` | `644 / 509 / 342 / 146` | `519` | `1037` | *(skipped)* | `199` (`28p` / `7od` / `6+` / `3#`) | `199 / 68` | `Tier 1 (.lrc: 05 - Stolen (Single Version)` | `93.95%` | `2.33x` | **PASS** |
+| **B07- 06 - Campus** | `indie_rock` | `False` | `163.0` | `756 / 520 / 414 / 163` | `649` | `1052` | *(skipped)* | `289` (`30p` / `5od` / `14+` / `0#`) | `289 / 17` | `Tier 1 (.lrc: 06 - Campus.lrc)` | `95.13%` | `3.33x` | **PASS** |
+| **B08- 07 - Still Breathing** | `classic_rock` | `False` | `150.2` | `1079 / 873 / 696 / 238` | `876` | `1617` | *(skipped)* | `468` (`56p` / `7od` / `39+` / `1#`) | `468 / 62` | `Tier 1 (.lrc: 07 - Still Breathing.lrc)` | `93.85%` | `2.50x` | **FAIL** |
+| **B09- 08 - All Alright** | `keys_indie` | `False` | `106.5` | `495 / 405 / 324 / 155` | `525` | `1227` | `283` | `488` (`52p` / `7od` / `28+` / `0#`) | `488 / 98` | `Tier 1 (.lrc: 08 - All Alright.lrc)` | `96.57%` | `4.00x` | **PASS** |
+| **B10- Get Back 4 Pizza (TMNT)** | `classic_rock` | `True` | `176.0` | `950 / 736 / 584 / 250` | `727` | `1141` | `157` | `500` (`140p` / `7od` / `15+` / `1#`) | `500 / 138` | `Tier 4 (Acoustic Fallback)` | `96.32%` | `7.00x` | **PASS** |
+
+---
+
+## 22. `2026-10-29 13:15:44` -- `v5.4.1`
+
+- **Milestone:** Automated `--benchmark --audit` run (`--tag v5.4.1`)
+- **Archived Snapshot:** [`benchmarks/history/20261029_131544_v5.4.1/SCOREBOARD.md`](history/20261029_131544_v5.4.1/SCOREBOARD.md) (`10` scorecards)
+
+| Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
+| **B01- 01 - Agape** | `folk_banjo` | `False` | `150.1` | `673 / 567 / 450 / 266` | `756` | `1006` | *(skipped)* | `317` (`35p` / `7od` / `9+` / `18#`) | `317 / 80` | `Tier 1 (.lrc: 01 - Agape.lrc)` | `94.87%` | `2.33x` | **PASS** |
+| **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `keys_indie` | `False` | `130.0` | `245 / 206 / 147 / 83` | `218` | *(skipped)* | `232` | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `97.12%` | `2.50x` | **PASS** |
+| **B03- 01 - Move on Up (Single Edit)** | `indie_rock` | `False` | `138.4` | `458 / 382 / 303 / 155` | `428` | `1829` | `303` | `188` (`20p` / `6od` / `14+` / `0#`) | `188 / 34` | `Tier 1 (.lrc: 01 - Move on Up (Single Edit)` | `94.81%` | `2.67x` | **PASS** |
+| **B04- 05 - Fresh Snow** | `indie_rock` | `False` | `108.0` | `1114 / 886 / 721 / 263` | `953` | `1036` | *(skipped)* | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `96.08%` | `2.67x` | **PASS** |
+| **B05- 05 - More Than Words** | `classic_rock` | `False` | `91.0` | `773 / 644 / 475 / 229` | *(skipped)* | *(skipped)* | *(skipped)* | `281` (`35p` / `5od` / `19+` / `6#`) | `281 / 101` | `Tier 1 (.lrc: 05 - More Than Words.lrc)` | `91.61%` | `3.00x` | **PASS** |
+| **B06- 05 - Stolen (Single Version)** | `classic_rock` | `False` | `101.5` | `561 / 480 / 317 / 146` | `519` | `1037` | *(skipped)* | `199` (`28p` / `7od` / `6+` / `3#`) | `199 / 68` | `Tier 1 (.lrc: 05 - Stolen (Single Version)` | `91.82%` | `2.33x` | **PASS** |
+| **B07- 06 - Campus** | `indie_rock` | `False` | `163.0` | `557 / 437 / 344 / 155` | `649` | `1052` | *(skipped)* | `289` (`30p` / `5od` / `14+` / `0#`) | `289 / 17` | `Tier 1 (.lrc: 06 - Campus.lrc)` | `94.05%` | `3.67x` | **PASS** |
+| **B08- 07 - Still Breathing** | `classic_rock` | `False` | `150.2` | `1001 / 797 / 641 / 234` | `890` | `1617` | *(skipped)* | `468` (`56p` / `7od` / `39+` / `1#`) | `468 / 62` | `Tier 1 (.lrc: 07 - Still Breathing.lrc)` | `93.77%` | `2.50x` | **PASS** |
+| **B09- 08 - All Alright** | `keys_indie` | `False` | `106.5` | `563 / 438 / 348 / 174` | `526` | `1227` | `283` | `488` (`52p` / `7od` / `28+` / `0#`) | `488 / 98` | `Tier 1 (.lrc: 08 - All Alright.lrc)` | `94.92%` | `4.00x` | **PASS** |
+| **B10- Get Back 4 Pizza (TMNT)** | `classic_rock` | `True` | `176.0` | `600 / 496 / 398 / 242` | `727` | `1141` | `157` | `500` (`140p` / `7od` / `15+` / `1#`) | `500 / 138` | `Tier 4 (Acoustic Fallback)` | `96.27%` | `7.00x` | **PASS** |
+
+---
+
+## 23. `2026-10-29 16:03:30` -- `v5.4.2`
+
+- **Milestone:** Automated `--benchmark --audit` run (`--tag v5.4.2`)
+- **Archived Snapshot:** [`benchmarks/history/20261029_160330_v5.4.2/SCOREBOARD.md`](history/20261029_160330_v5.4.2/SCOREBOARD.md) (`10` scorecards)
+
+| Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
+| **B01- 01 - Agape** | `folk_banjo` | `False` | `150.1` | `673 / 567 / 450 / 266` | `259` | `1006` | *(skipped)* | `317` (`35p` / `7od` / `9+` / `18#`) | `317 / 80` | `Tier 1 (.lrc: 01 - Agape.lrc)` | `95.55%` | `3.00x` | **PASS** |
+| **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `keys_indie` | `False` | `130.0` | `245 / 206 / 147 / 83` | *(skipped)* | *(skipped)* | `235` | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `97.31%` | `2.50x` | **PASS** |
+| **B03- 01 - Move on Up (Single Edit)** | `indie_rock` | `False` | `138.4` | `458 / 382 / 303 / 155` | `223` | `1829` | `303` | `188` (`20p` / `6od` / `14+` / `0#`) | `188 / 34` | `Tier 1 (.lrc: 01 - Move on Up (Single Edit)` | `95.64%` | `2.67x` | **PASS** |
+| **B04- 05 - Fresh Snow** | `indie_rock` | `False` | `108.0` | `1114 / 886 / 721 / 263` | `304` | `1036` | *(skipped)* | *(skipped)* | `0 / 0` | `Instrumental (Gated)` | `95.44%` | `2.00x` | **PASS** |
+| **B05- 05 - More Than Words** | `classic_rock` | `False` | `91.0` | `773 / 644 / 475 / 229` | *(skipped)* | *(skipped)* | *(skipped)* | `281` (`35p` / `5od` / `19+` / `6#`) | `281 / 101` | `Tier 1 (.lrc: 05 - More Than Words.lrc)` | `91.61%` | `3.00x` | **PASS** |
+| **B06- 05 - Stolen (Single Version)** | `classic_rock` | `False` | `101.5` | `561 / 480 / 317 / 146` | `318` | `1037` | *(skipped)* | `199` (`28p` / `7od` / `6+` / `3#`) | `199 / 68` | `Tier 1 (.lrc: 05 - Stolen (Single Version)` | `94.30%` | `2.33x` | **PASS** |
+| **B07- 06 - Campus** | `indie_rock` | `False` | `163.0` | `557 / 437 / 344 / 155` | `320` | `1052` | *(skipped)* | `289` (`30p` / `5od` / `14+` / `0#`) | `289 / 17` | `Tier 1 (.lrc: 06 - Campus.lrc)` | `95.71%` | `3.67x` | **PASS** |
+| **B08- 07 - Still Breathing** | `classic_rock` | `False` | `150.2` | `1001 / 797 / 641 / 234` | `195` | `1617` | *(skipped)* | `468` (`56p` / `7od` / `39+` / `1#`) | `468 / 62` | `Tier 1 (.lrc: 07 - Still Breathing.lrc)` | `96.73%` | `2.50x` | **PASS** |
+| **B09- 08 - All Alright** | `keys_indie` | `False` | `106.5` | `563 / 438 / 348 / 174` | `250` | `1227` | `283` | `488` (`52p` / `7od` / `28+` / `0#`) | `488 / 98` | `Tier 1 (.lrc: 08 - All Alright.lrc)` | `95.08%` | `4.00x` | **PASS** |
+| **B10- Get Back 4 Pizza (TMNT)** | `classic_rock` | `True` | `176.0` | `600 / 496 / 398 / 242` | `328` | `1141` | `157` | `500` (`140p` / `7od` / `15+` / `1#`) | `500 / 138` | `Tier 4 (Acoustic Fallback)` | `97.72%` | `7.00x` | **PASS** |
+
+---

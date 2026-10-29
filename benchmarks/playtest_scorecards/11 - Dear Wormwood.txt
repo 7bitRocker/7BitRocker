@@ -1,5 +1,5 @@
 [PreAnalysis] gtr(rms=0.0661, crest=4.16, duty=0.28, pluck=0.76) | bass(rms=0.0619, crest=2.60) | piano(rms=0.0022) | other(rms=0.0264) -> preset='folk_banjo' | ai_mode=False (vocal_duck_ratio=0.11, bass_gtr_gap=-37%)
-Loading beat grid from 'C:\AutoCharter\11 - Dear Wormwood_beat_grid.npz'...
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\11 - Dear Wormwood_beat_grid.npz'...
 Loaded 424 beat anchors | Global BPM: 79.01 | Genre Preset: folk_banjo (Folk / Acoustic / Banjo (e.g., Agape)) | AI Mode: False
 Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0022 = 3.3% of guitar_rms=0.0661, active_bars=8%, env_corr=0.23, onset_coin=42%)
 Building Track 0 dynamic conductor score for '11 - Dear Wormwood' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
@@ -7,24 +7,27 @@ Building Track 0 dynamic conductor score for '11 - Dear Wormwood' (Tracks: PART 
 === FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (11 - Dear Wormwood | folk_banjo) ===
 Transcribing PART GUITAR (tk=1, ch=1 | Banjo-Lead Priority Mode, Medium=folk_balanced, Intensity=standard)...
   [AutoProfile] PART GUITAR: crest=3.92, active_bars=92%, calibrated_delta=0.161 -> 594 onsets (2.02 active NPS)
+  [GuitarHygiene] PART GUITAR (Pure CQT): calibrated_onsets=853, post_hygiene_onsets=853, freq_clamped=0, harmonic_ghosts_pruned=0 (sim=0, decay=0), vocal_bleed_pruned=0
   [LeadRouter] PART GUITAR: symbolically spliced 0 melodic hook notes (150-3200 Hz) across 12 measures
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=1, pickup_collapsed=3, pm_and_pickup_collapsed=4, total_collapsed=17
+  [TripletClamp] PART GUITAR: clamped_160_ticks=34
 PART GUITAR (tk=1, ch=1):
-  - Expert (96-100): 868 gems (848 onsets: 828 single, 20 chords, 17 collapsed) | Sustains: 231 (248 gems) | HOPOs (101): 273 | Force Strums (102): 0
-  - Hard   (84-88) : 541 gems (522 onsets, 19 chords, 159 sustains, 72 HOPOs)
-  - Medium (72-76) : 425 gems (413 onsets, 12 chords, 100 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 197 gems (197 onsets, 0 chords, 66 sustains)
+  - Expert (96-100): 868 gems (848 onsets: 828 single, 20 chords, 17 collapsed) | Sustains: 52 (56 gems) | HOPOs (101): 260 | Force Strums (102): 16
+  - Hard   (84-88) : 546 gems (528 onsets, 18 chords, 69 sustains, 69 HOPOs, 6 Force Strums)
+  - Medium (72-76) : 424 gems (413 onsets, 11 chords, 16 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 197 gems (197 onsets, 0 chords, 62 sustains)
   - Markers        : Overdrive (116): 7
-Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
-  [AutoProfile] PART BASS: crest=1.93, active_bars=54%, calibrated_delta=0.055 -> 181 onsets (1.05 active NPS)
-  [BassPulse] PART BASS: +82 pocket re-plucks, +0 plateau/climax pulses, 4 harmonic overtone (+7/+12) steps
-  [BassCrossover] PART BASS: routed 238 secondary guitar notes across 42 bass-dropout measures (clean handoff to real bass)
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=2.35, active_bars=53%, calibrated_delta=0.045 -> 228 onsets (1.34 active NPS)
+  [BassDeBleed] PART BASS: suppressed 0 kick-bleed and 7 guitar-low-bleed transients
+  [BassPulse] PART BASS: +1 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 493 gems (493 onsets: 493 single, 0 chords) | Sustains: 203 (203 gems) | HOPOs (101): 43 | Force Strums (102): 0
-  - Hard   (84-88) : 368 gems (368 onsets, 162 sustains, 14 HOPOs)
-  - Medium (72-76) : 294 gems (294 onsets, 94 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 182 gems (182 onsets, 75 sustains)
-  - Markers        : Overdrive (116): 7
-Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\11 - Dear Wormwood_beat_grid.npz' (tk=3, ch=10)...
+  - Expert (96-100): 185 gems (185 onsets: 185 single, 0 chords) | Sustains: 79 (79 gems) | HOPOs (101): 8 | Force Strums (102): 0
+  - Hard   (84-88) : 155 gems (155 onsets, 73 sustains, 4 HOPOs)
+  - Medium (72-76) : 124 gems (124 onsets, 31 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 77 gems (77 onsets, 45 sustains)
+  - Markers        : Overdrive (116): 5
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\11 - Dear Wormwood_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 636 gems (Kick(96)=163 [-0 fatigue], Snare(97)=177 [-2 ghost], HiHat_Y(98)=120, Ride_B(99)=109, Crash_G(100)=17, Pro Toms=50 [Tom_Y(110)=16, Tom_B(111)=17, Tom_G(112)=17])
   - Hard   (84-88) : 399 gems (313 onsets, 34 kicks)
@@ -34,7 +37,7 @@ PART DRUMS (tk=3, ch=10):
 
 Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\11 - Dear Wormwood\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\11 - Dear Wormwood_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\11 - Dear Wormwood\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\11 - Dear Wormwood_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\11 - Dear Wormwood\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
    Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\11 - Dear Wormwood\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
@@ -45,14 +48,15 @@ Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\11 - Dear Wor
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\11 - Dear Wormwood\album.png'
-4. Generated 'C:\AutoCharter\Output\11 - Dear Wormwood\song.ini' (song_length = 318783 ms, diff_keys = -1)...
+4. Generated 'C:\AutoCharter\Output\11 - Dear Wormwood\song.ini' (song_length = 318783 ms, diff_guitar = 2 [CSC=3.65], diff_bass = 0 [CSC=1.52], diff_keys = -1)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\11 - Dear Wormwood ===
   - album.png       :    502,823 bytes (491.04 KB)
+  - audit_report.txt :      8,868 bytes (8.66 KB)
   - bass.ogg        :  4,731,025 bytes (4.51 MB)
   - drums.ogg       :  6,219,957 bytes (5.93 MB)
   - guitar.ogg      :  6,661,710 bytes (6.35 MB)
-  - notes.mid       :     55,038 bytes (53.75 KB)
+  - notes.mid       :     49,854 bytes (48.69 KB)
   - song.ini        :        519 bytes (0.51 KB)
   - song.ogg        :  5,391,114 bytes (5.14 MB)
   - vocals.ogg      :  5,506,803 bytes (5.25 MB)
@@ -64,20 +68,20 @@ Auditing C:\AutoCharter\Output\11 - Dear Wormwood\notes.mid...
 ==================================================================================================
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=75.58 BPM, max=86.83 BPM [PASS]
-   - First Playable Gem (>= 2.50s) : 2.63s (tick 1680) [PASS]
+   - First Playable Gem (>= 2.50s) : 2.82s (tick 1800) [PASS]
    - BEAT / [end] Alignment        : [end]=tick 203040, last BEAT=tick 202560 (423 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
    Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
    --------------------------------------------------------------------------------------------
    PART GUITAR   | Expert |    848 |    868 |     20 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Hard   |    522 |    541 |     19 |          0 |           0 |            0 | PASS  
-   PART GUITAR   | Medium |    413 |    425 |     12 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    528 |    546 |     18 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    413 |    424 |     11 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    197 |    197 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    493 |    493 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    368 |    368 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    294 |    294 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    182 |    182 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    185 |    185 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    155 |    155 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    124 |    124 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     77 |     77 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    476 |    636 |    142 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    313 |    399 |     86 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    232 |    296 |     64 |          0 |           0 |            0 | PASS  
@@ -93,11 +97,11 @@ Auditing C:\AutoCharter\Output\11 - Dear Wormwood\notes.mid...
 3. ChartGenEval Playability Metrics (Expert):
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
-   PART GUITAR   | 0.000 ms / 0.000 ms               |  88.78% (0.888)        | 2.00x (6.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  94.92% (0.949)        | 2.00x (4.0 / 2.0 NPS)             
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  90.08% (0.901)        | 2.00x (6.0 / 3.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  96.74% (0.967)        | 3.00x (3.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  99.37% (0.994)        | 2.00x (6.0 / 3.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  91.85% (0.919)        | 2.00x (6.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.41% (0.934)        | 3.00x (6.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9185
+transition_familiarity: 0.9341

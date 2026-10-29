@@ -1,0 +1,106 @@
+[PreAnalysis] gtr(rms=0.0792, crest=4.11, duty=0.41, pluck=1.03) | bass(rms=0.1658, crest=3.67) | piano(rms=0.0050) | other(rms=0.0306) -> preset='indie_rock' | ai_mode=False (vocal_duck_ratio=0.31, bass_gtr_gap=35%)
+Loading beat grid from 'C:\AutoCharter\cache\beat_grids\campus_beat_grid.npz'...
+Loaded 492 beat anchors | Global BPM: 163.00 | Genre Preset: indie_rock (Indie Rock / Pop Rock (e.g., Campus)) | AI Mode: False
+Auto-skipped ghost piano stem (reclaimed into PART GUITAR): PART KEYS (piano_rms=0.0050 = 6.3% of guitar_rms=0.0792, active_bars=12%, env_corr=0.00, onset_coin=16%)
+Building Track 0 dynamic conductor score for '06 - Campus' (Tracks: PART GUITAR, PART BASS, PART DRUMS)...
+
+=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY (06 - Campus | indie_rock) ===
+Transcribing PART GUITAR (tk=1, ch=1 | Reclaimed Ghost-Piano + Guitar Stem, Medium=quarter, Intensity=standard)...
+  [AutoProfile] PART GUITAR: crest=3.62, active_bars=60%, calibrated_delta=0.154 -> 318 onsets (2.96 active NPS)
+  [GuitarHygiene] PART GUITAR: raw_bp_notes=1912, post_hygiene_notes=1718, freq_clamped=20, harmonic_ghosts_pruned=39 (sim=36, decay=3), vocal_bleed_pruned=12, short_pruned=120 | swing_ternary_sections=4/16
+  [LeadRouter] PART GUITAR: symbolically spliced 17 melodic hook notes (150-3200 Hz) across 16 measures
+  [MacroCrescendo] PART GUITAR: Build=Bars 76-82 (1:51.3-2:01.6) | Plateau=Bars 83-87 (2:01.6-2:08.9) | Climax=Bars 88-96 (2:08.9-2:22.2) -> +33 subdivided strums, 39 power chords
+  [GuitarCollapse] PART GUITAR: palm_mute_collapsed=14, pickup_collapsed=68, pm_and_pickup_collapsed=82, total_collapsed=85
+  [TripletClamp] PART GUITAR: clamped_160_ticks=47
+PART GUITAR (tk=1, ch=1):
+  - Expert (96-100): 756 gems (493 onsets: 315 single, 178 chords, 85 collapsed) | Sustains: 11 (16 gems) | HOPOs (101): 11 | Force Strums (102): 1
+  - Hard   (84-88) : 520 gems (371 onsets, 149 chords, 11 sustains, 0 HOPOs, 0 Force Strums)
+  - Medium (72-76) : 414 gems (291 onsets, 123 chords, 7 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 163 gems (163 onsets, 0 chords, 8 sustains)
+  - Markers        : Overdrive (116): 7
+Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-280Hz, -22ms Lag Comp, Intensity=standard)...
+  [AutoProfile] PART BASS: crest=3.24, active_bars=94%, calibrated_delta=0.083 -> 465 onsets (2.75 active NPS)
+  [BassPulse] PART BASS: +40 pocket re-plucks, +32 plateau/climax pulses, 13 harmonic overtone (+7/+12) steps
+PART BASS (tk=2, ch=2):
+  - Expert (96-100): 649 gems (649 onsets: 649 single, 0 chords) | Sustains: 12 (12 gems) | HOPOs (101): 86 | Force Strums (102): 4
+  - Hard   (84-88) : 541 gems (541 onsets, 12 sustains, 45 HOPOs)
+  - Medium (72-76) : 402 gems (402 onsets, 2 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 219 gems (219 onsets, 8 sustains)
+  - Markers        : Overdrive (116): 7
+Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\campus_beat_grid.npz' (tk=3, ch=10)...
+PART DRUMS (tk=3, ch=10):
+  - Expert (96-100): 1052 gems (Kick(96)=311 [-0 fatigue], Snare(97)=349 [-3 ghost], HiHat_Y(98)=116, Ride_B(99)=143, Crash_G(100)=68, Pro Toms=65 [Tom_Y(110)=22, Tom_B(111)=22, Tom_G(112)=21])
+  - Hard   (84-88) : 776 gems (522 onsets, 142 kicks)
+  - Medium (72-76) : 557 gems (421 onsets, 68 kicks)
+  - Easy   (60-62) : 315 gems (315 onsets, 32 kicks, 0 chords)
+  - Markers        : Overdrive (116): 7
+
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B07- 06 - Campus [20261028_2121_v5.4]\notes.mid'.
+
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\campus_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B07- 06 - Campus [20261028_2121_v5.4]\notes.mid')...
+2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B07- 06 - Campus [20261028_2121_v5.4]\notes.mid'
+   - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
+   - Drum Fill Lanes (120-124): 25 fills (125 NoteEvents)
+   - Stage 5 Vocals/Harmonies : PART VOCALS=289 notes (30 phrases, 5 OD, HARM1=289, HARM2=17, Source=Tier 1 (.lrc: 06 - Campus.lrc))
+   - EVENTS Track (tk=7)      : 348 text events (8 practice sections)
+   - BEAT Track (tk=8)        : 495 beat markers (Pitch 12/13)
+3. Converting separated stems to multi-track Ogg Vorbis files...
+Reusing existing .ogg stems from 'C:\AutoCharter\Output\B07- 06 - Campus [20261027_2113_v5.3.2_still_breathing]'...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B07- 06 - Campus [20261028_2121_v5.4]\album.png'
+4. Generated 'C:\AutoCharter\Output\B07- 06 - Campus [20261028_2121_v5.4]\song.ini' (song_length = 180073 ms, diff_guitar = 4 [CSC=6.28], diff_bass = 2 [CSC=4.36], diff_keys = -1)...
+
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B07- 06 - Campus [20261028_2121_v5.4] ===
+  - album.png       :    312,605 bytes (305.28 KB)
+  - bass.ogg        :  2,659,894 bytes (2.54 MB)
+  - drums.ogg       :  3,304,828 bytes (3.15 MB)
+  - guitar.ogg      :  3,181,398 bytes (3.03 MB)
+  - notes.mid       :     65,727 bytes (64.19 KB)
+  - song.ini        :        578 bytes (0.56 KB)
+  - song.ogg        :  2,848,858 bytes (2.72 MB)
+  - vocals.ogg      :  3,070,307 bytes (2.93 MB)
+
+Auditing C:\AutoCharter\Output\B07- 06 - Campus [20261028_2121_v5.4]\notes.mid...
+
+==================================================================================================
+  RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
+==================================================================================================
+1. Track 0 Tempo Map & Global Sync Invariants:
+   - Tempo Range [40.0, 300.0] BPM : min=158.54 BPM, max=182.48 BPM [PASS]
+   - First Playable Gem (>= 2.50s) : 2.71s (tick 3960) [PASS]
+   - BEAT / [end] Alignment        : [end]=tick 237600, last BEAT=tick 237120 (495 beats, 0 post-[end] events) [PASS]
+
+2. Per-Instrument & Per-Difficulty CARV Invariants:
+   Instrument    | Diff   | Onsets |   Gems | Chords | IllegalChd | NonSus>120t | Fill/OD Ovlp | Status
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | Expert |    493 |    756 |    178 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Hard   |    371 |    520 |    149 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Medium |    291 |    414 |    123 |          0 |           0 |            0 | PASS  
+   PART GUITAR   | Easy   |    163 |    163 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    649 |    649 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    541 |    541 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    402 |    402 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    219 |    219 |      0 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Expert |    677 |   1052 |    284 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Hard   |    522 |    776 |    254 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Medium |    421 |    557 |    136 |          0 |           0 |            0 | PASS  
+   PART DRUMS    | Easy   |    315 |    315 |      0 |          0 |           0 |            0 | PASS  
+
+2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
+   Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
+   --------------------------------------------------------------------------------------------
+   PART VOCALS   |    289 |           30 |       5 |          14 |            0 |      0 | PASS  
+   HARM1         |    289 |           30 |       5 |          14 |            0 |      0 | PASS  
+   HARM2         |     17 |           30 |       0 |           1 |            0 |      0 | PASS  
+
+3. ChartGenEval Playability Metrics (Expert):
+   Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
+   --------------------------------------------------------------------------------------------
+   PART GUITAR   | 0.000 ms / 0.000 ms               |  97.97% (0.980)        | 3.33x (10.0 / 3.0 NPS)            
+   PART BASS     | 0.000 ms / 0.000 ms               |  92.28% (0.923)        | 2.00x (8.0 / 4.0 NPS)             
+   PART DRUMS    | 0.000 ms / 0.000 ms               |  99.85% (0.999)        | 2.00x (8.0 / 4.0 NPS)             
+   --------------------------------------------------------------------------------------------
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.13% (0.951)        | 3.33x (10.0 / 4.0 NPS)            
+==================================================================================================
+Audit passed.
+transition_familiarity: 0.9513
