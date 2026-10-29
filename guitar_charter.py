@@ -67,12 +67,6 @@ def highpass_filter(y: np.ndarray, sr: int, cutoff_hz: float) -> np.ndarray:
     return sosfiltfilt(sos, y)
 
 
-def lowpass_filter(y: np.ndarray, sr: int, cutoff_hz: float) -> np.ndarray:
-    """Apply 4th-order zero-phase Butterworth lowpass filter."""
-    sos = butter(4, cutoff_hz, btype="lowpass", fs=sr, output="sos")
-    return sosfiltfilt(sos, y)
-
-
 def get_tempo_sustain_params(global_bpm: float) -> tuple[int, int]:
     """
     Compute tempo-scaled (min_sustain_ticks, sustain_gap_ticks) per RB3 Customs rules:
@@ -4167,101 +4161,6 @@ def extract_ai_guitar_pocket_anchors(
             kick_ticks=kick_ticks,
             _legacy_ai_bass_ref=True,
         )
-
-
-def detect_freeform_lanes(
-    resolved_events: list[dict],
-    global_bpm: float,
-    tk: int,
-    ch: int,
-    allow_strum_lane: bool = True,
-) -> tuple[list[NoteEvent], int, int]:
-    """
-    Detect rapid Trill (Pitch 127, v=50) and Strum (Pitch 126, v=50) runs:
-      - Trill marker (127): >= 4 alternating 2-lane single notes spaced at 120 or 240 ticks (at >= 125 BPM)
-      - Strum marker (126): >= 6 rapid same-lane/chord notes spaced at 120 ticks (when allow_strum_lane=True)
-    """
-    if global_bpm < 93.0 or len(resolved_events) < 4:
-        return [], 0, 0
-
-    marker_events = []
-    trill_count = 0
-    strum_lane_count = 0
-
-    max_trill_dt = GRID_8TH if global_bpm >= 125.0 else GRID_16TH
-
-    # 1. Detect alternating 2-note single-lane Trills (>= 4 notes)
-    i = 0
-    n = len(resolved_events)
-    while i < n:
-        if len(resolved_events[i]["lanes"]) != 1:
-            i += 1
-            continue
-        run = [resolved_events[i]]
-        j = i + 1
-        while j < n and len(resolved_events[j]["lanes"]) == 1:
-            dt = resolved_events[j]["tick"] - run[-1]["tick"]
-            if 0 < dt <= max_trill_dt and resolved_events[j]["lanes"] != run[-1]["lanes"]:
-                candidate_lanes = set(tuple(e["lanes"]) for e in run) | {
-                    tuple(resolved_events[j]["lanes"])
-                }
-                if len(candidate_lanes) <= 2:
-                    run.append(resolved_events[j])
-                    j += 1
-                    continue
-            break
-
-        if len(run) >= 4 and len(set(tuple(e["lanes"]) for e in run)) == 2:
-            t_start = run[0]["tick"]
-            dur = (run[-1]["tick"] - t_start) + TAP_GATE_TICKS
-            marker_events.append(
-                NoteEvent(
-                    t=t_start,
-                    n=PITCH_TRILL_LANE,
-                    L=dur,
-                    v=FREEFORM_LANE_VELOCITY,
-                    tk=tk,
-                    ch=ch,
-                )
-            )
-            trill_count += 1
-            i = j
-        else:
-            i += 1
-
-    # 2. Detect rapid same-lane / same-chord Strum Lanes (>= 6 consecutive 16th notes)
-    if allow_strum_lane:
-        k = 0
-        while k < n:
-            s_run = [resolved_events[k]]
-            m = k + 1
-            while m < n:
-                dt = resolved_events[m]["tick"] - s_run[-1]["tick"]
-                if dt == GRID_16TH and resolved_events[m]["lanes"] == s_run[0]["lanes"]:
-                    s_run.append(resolved_events[m])
-                    m += 1
-                else:
-                    break
-            if len(s_run) >= 6:
-                t_start = s_run[0]["tick"]
-                t_end = s_run[-1]["tick"] - TAP_GATE_TICKS
-                dur = max(TAP_GATE_TICKS, t_end - t_start)
-                marker_events.append(
-                    NoteEvent(
-                        t=t_start,
-                        n=PITCH_STRUM_LANE,
-                        L=dur,
-                        v=FREEFORM_LANE_VELOCITY,
-                        tk=tk,
-                        ch=ch,
-                    )
-                )
-                strum_lane_count += 1
-                k = m
-            else:
-                k += 1
-
-    return marker_events, trill_count, strum_lane_count
 
 
 def build_guitar_5lane_track(

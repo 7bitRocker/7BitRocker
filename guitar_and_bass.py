@@ -13,12 +13,9 @@ with strictly acyclic imports.
 """
 
 import os
-import sys
 import argparse
 import numpy as np
 import librosa
-from scipy.signal import butter, sosfiltfilt
-import pytakt as pt
 from pytakt import Pitch, NoteEvent, EventList
 
 from tempo_and_drums import (
@@ -28,16 +25,8 @@ from tempo_and_drums import (
     DEFAULT_TITLE,
     build_dynamic_conductor,
     detect_multiband_drums,
-    load_full_mix_audibility_gate,
-    is_onset_audible,
-    generate_overdrive_phrases,
     load_cached_drums_from_npz,
     save_drums_to_grid_npz,
-)
-from difficulty_reducer import (
-    reduce_5lane_difficulties,
-    reduce_keys_difficulties,
-    compute_cat_sustain_duration,
 )
 from guitar_charter import (
     DEFAULT_OUTPUT_MID,
@@ -66,7 +55,6 @@ from guitar_charter import (
     PITCH_TRILL_LANE,
     bandpass_filter,
     highpass_filter,
-    lowpass_filter,
     get_tempo_sustain_params,
     harmonic_sieve,
     measure_rms_attack_and_release,
@@ -94,7 +82,6 @@ from guitar_charter import (
     apply_macro_crescendo_subdivision,
     extract_guitar_cqt_notes,
     extract_ai_guitar_pocket_anchors,
-    detect_freeform_lanes,
     build_guitar_5lane_track,
 )
 from bass_charter import (
@@ -181,7 +168,10 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
         except Exception:
             stem_mode_val = "6s"
 
-    stem_sig = {"stem_mode": stem_mode_val}
+    stem_sig = {
+        "stem_mode": stem_mode_val,
+        "module_mtime": round(float(os.path.getmtime(os.path.abspath(__file__))), 3),
+    }
     has_any_real_wav = False
     if stem_dir and os.path.isdir(stem_dir):
         for s_name in stem_names:

@@ -15,7 +15,6 @@ Features:
 
 import os
 import re
-import argparse
 from dataclasses import dataclass
 from typing import List, Tuple, Optional, Dict
 
@@ -28,8 +27,7 @@ except Exception:
     HAS_TORCHAUDIO = False
 import librosa
 from scipy.signal import butter, sosfiltfilt, medfilt
-import pytakt as pt
-from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_LYRIC, M_TEXT
+from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_LYRIC
 
 try:
     import pyphen

@@ -4,7 +4,6 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import librosa
 import numpy as np
-import pytakt as pt
 from pytakt import EventList, NoteEvent, Pitch
 from scipy.ndimage import maximum_filter1d
 from scipy.signal import butter, find_peaks, sosfiltfilt

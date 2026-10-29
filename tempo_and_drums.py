@@ -1,10 +1,8 @@
 import os
-import sys
 import argparse
 import numpy as np
 import librosa
 from scipy.signal import butter, sosfiltfilt
-import pytakt as pt
 from pytakt import Pitch, NoteEvent, EventList, tempo, timesig, title, trackname
 
 from difficulty_reducer import reduce_drum_difficulties

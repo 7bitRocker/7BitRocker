@@ -16,10 +16,8 @@ import urllib.request
 from typing import Optional, Dict, Any
 
 from autocharter import (
-    ROOT_DIR,
     TEST_SONGS_DIR,
     BENCHMARK_SONGS_DIR,
-    DEMUCS_6S_DIR,
     KNOWN_METADATA,
     discover_songs,
     match_songs_query,

@@ -1,5 +1,4 @@
 import numpy as np
-import pytakt as pt
 from pytakt import Pitch, NoteEvent
 
 # ==========================================

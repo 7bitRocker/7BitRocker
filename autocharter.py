@@ -1257,7 +1257,7 @@ def run_pipeline_for_song(
                 "auditor.py",
             )
             dep_paths = [os.path.join(ROOT_DIR, m_fn) for m_fn in compiler_modules]
-            for s_fn in ("drums.wav", "vocals.wav", "piano.wav", "other.wav"):
+            for s_fn in ("drums.wav", "bass.wav", "guitar.wav", "vocals.wav", "piano.wav", "other.wav"):
                 dep_paths.append(os.path.join(stem_dir, s_fn))
             if os.path.isfile(grid_npz):
                 dep_paths.append(grid_npz)
