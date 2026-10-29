@@ -14,8 +14,8 @@ from difficulty_reducer import reduce_drum_difficulties
 # ==========================================
 DEFAULT_STEM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stems_demucs", "htdemucs_6s", "01 - Agape")
 DEFAULT_MIX_WAV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Test Songs", "agape_fixed.wav")
-DEFAULT_GRID_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agape_beat_grid.npz")
-DEFAULT_OUTPUT_MID = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agape_drums_and_tempo.mid")
+DEFAULT_GRID_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "beat_grids", "agape_beat_grid.npz")
+DEFAULT_OUTPUT_MID = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "beat_grids", "agape_drums_and_tempo.mid")
 DEFAULT_TITLE = "01 - Agape"
 
 SR = 44100
@@ -1728,7 +1728,7 @@ def main():
         else:
             import re
             slug = re.sub(r"[^a-z0-9]+", "_", args.title.lower()).strip("_") or "song"
-            args.midi_out = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{slug}_drums_and_tempo.mid")
+            args.midi_out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "beat_grids", f"{slug}_drums_and_tempo.mid")
     drums_wav = os.path.join(args.stem_dir, "drums.wav")
 
     print(f"Loading '{drums_wav}' at {SR} Hz mono...", flush=True)

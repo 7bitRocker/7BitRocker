@@ -9,10 +9,13 @@ stem_cache/
 temp_stems/
 
 # ==========================================
-# Generated Chart Packages & Local Archives
+# Generated Chart Packages, Caches & Local Archives
 # ==========================================
 Output/
 Output_Archive/
+_local_archive/
+cache/
+reference/
 05 - Fresh Snow (Octave)/
 Agape/
 Agape_Vibe/

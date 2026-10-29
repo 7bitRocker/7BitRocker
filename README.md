@@ -26,7 +26,7 @@ All active modules live in the repository root for direct CLI execution and clea
 | Stage / Role | Script | Description |
 | :--- | :--- | :--- |
 | **Stage 1 & Orchestrator** | [`autocharter.py`](autocharter.py) | Discovers songs/albums/multi-stem folders, normalizes `44.1 kHz` 16-bit WAVs with `2.70s` lead-in clearance, runs `htdemucs_6s` (or hybrid) 6-stem separation, chains Stages 2–5, and updates benchmark/playtest scoreboards. |
-| **Stage 2: Tempo & Pro Drums** | [`tempo_and_drums.py`](tempo_and_drums.py) | Extracts bar-aligned beat grids (`*_beat_grid.npz`), builds zero-drift Track 0 `CONDUCTOR` tempo maps (`40–300 BPM`, `<68 BPM` auto-doubling), and compiles 3-Way Pro Drums. |
+| **Stage 2: Tempo & Pro Drums** | [`tempo_and_drums.py`](tempo_and_drums.py) | Extracts bar-aligned beat grids (`cache/beat_grids/*_beat_grid.npz`), builds zero-drift Track 0 `CONDUCTOR` tempo maps (`40–300 BPM`, `<68 BPM` auto-doubling), and compiles 3-Way Pro Drums. |
 | **Stage 3a: Guitar & Bass** | [`guitar_and_bass.py`](guitar_and_bass.py) | Profiles stem activity, detects genre presets (`indie_rock`, `folk_banjo`, `classic_rock`, `keys_indie`) and AI/vocal-ducked mixes, and compiles Viterbi-optimized `PART GUITAR` and `PART BASS`. |
 | **Stage 3b: 5-Lane Keys** | [`keys_and_synths.py`](keys_and_synths.py) | Compiles 5-lane `PART KEYS` with broken-chord sustain support (up to 3 overlapping lanes) and CQT upper-register keys arbitrage. |
 | **Difficulty Reductions** | [`difficulty_reducer.py`](difficulty_reducer.py) | Deterministically reduces Expert (`96–100`) charts to Hard (`84–88`), Medium (`72–76`), and Easy (`60–64`) across Guitar, Bass, Keys, and Drums per RB3/CAT specifications. |

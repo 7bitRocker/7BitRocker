@@ -19,6 +19,7 @@ DEFAULT_CHART_QUEUE_DIR = r"C:\Users\aebur\Music\Songs to Chart"
 DEMUCS_OUT_ROOT = os.path.join(ROOT_DIR, "stems_demucs")
 DEMUCS_6S_DIR = os.path.join(DEMUCS_OUT_ROOT, "htdemucs_6s")
 OUTPUT_ROOT = os.path.join(ROOT_DIR, "Output")
+GRID_CACHE_DIR = os.path.join(ROOT_DIR, "cache", "beat_grids")
 BENCHMARKS_DIR = os.path.join(ROOT_DIR, "benchmarks")
 SCORECARDS_DIR = os.path.join(BENCHMARKS_DIR, "scorecards")
 HISTORY_DIR = os.path.join(BENCHMARKS_DIR, "history")
@@ -37,7 +38,7 @@ KNOWN_METADATA = {
         "year": "2014",
         "out_folder": "Bear's Den - Agape",
         "mix_wav": os.path.join(TEST_SONGS_DIR, "agape_fixed.wav"),
-        "grid_npz": os.path.join(ROOT_DIR, "agape_beat_grid.npz"),
+        "grid_npz": os.path.join(GRID_CACHE_DIR, "agape_beat_grid.npz"),
     },
     "06 - Campus": {
         "name": "Campus",
@@ -47,7 +48,7 @@ KNOWN_METADATA = {
         "year": "2008",
         "out_folder": "06 - Campus",
         "mix_wav": os.path.join(TEST_SONGS_DIR, "campus_fixed.wav"),
-        "grid_npz": os.path.join(ROOT_DIR, "campus_beat_grid.npz"),
+        "grid_npz": os.path.join(GRID_CACHE_DIR, "campus_beat_grid.npz"),
     },
 }
 
@@ -778,6 +779,7 @@ def _ensure_padded_mix_wav(
     cand_grids = [
         grid_npz,
         KNOWN_METADATA.get(base_id, {}).get("grid_npz", ""),
+        os.path.join(GRID_CACHE_DIR, f"{base_id}_beat_grid.npz"),
         os.path.join(ROOT_DIR, f"{base_id}_beat_grid.npz"),
     ]
     for gp in cand_grids:
@@ -913,6 +915,7 @@ def ensure_universal_lead_in_pad(
             os.path.join(stem_dir, "_mms_fa_emissions.npy"),
             grid_npz,
             KNOWN_METADATA.get(base_id, {}).get("grid_npz", ""),
+            os.path.join(GRID_CACHE_DIR, f"{base_id}_beat_grid.npz"),
             os.path.join(ROOT_DIR, f"{base_id}_beat_grid.npz"),
         ]
         for f_name in os.listdir(stem_dir):
@@ -955,7 +958,7 @@ def ensure_stems_and_mix(
     stem_dir = song_entry["stem_dir"]
     meta = KNOWN_METADATA.get(song_id, {})
     mix_wav = meta.get("mix_wav", os.path.join(TEST_SONGS_DIR, f"{song_id}_fixed.wav"))
-    grid_npz = meta.get("grid_npz", os.path.join(ROOT_DIR, f"{song_id}_beat_grid.npz"))
+    grid_npz = meta.get("grid_npz", os.path.join(GRID_CACHE_DIR, f"{song_id}_beat_grid.npz"))
 
     if not os.path.exists(mix_wav) and song_entry.get("audio_path"):
         ffmpeg_exe = find_ffmpeg_executable()
@@ -1171,7 +1174,8 @@ def run_pipeline_for_song(
     song_year = known.get("year") or extracted_meta.get("year") or "2026"
     song_track_num = known.get("album_track") or extracted_meta.get("album_track")
 
-    grid_npz = known.get("grid_npz", os.path.join(ROOT_DIR, f"{song_id}_beat_grid.npz"))
+    grid_npz = known.get("grid_npz", os.path.join(GRID_CACHE_DIR, f"{song_id}_beat_grid.npz"))
+    os.makedirs(os.path.dirname(os.path.abspath(grid_npz)), exist_ok=True)
 
     import datetime
     now = datetime.datetime.now()

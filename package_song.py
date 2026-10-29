@@ -13,7 +13,7 @@ from vocals_and_harmonies import build_vocals_and_harmonies_tracks
 # ==========================================
 # DEFAULT CONSTANTS & PATHS
 # ==========================================
-DEFAULT_GRID_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agape_beat_grid.npz")
+DEFAULT_GRID_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "beat_grids", "agape_beat_grid.npz")
 DEFAULT_MIDI_IN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notes.mid")
 DEFAULT_STEM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stems_demucs", "htdemucs_6s", "01 - Agape")
 DEFAULT_OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Output", "Bear's Den - Agape")
