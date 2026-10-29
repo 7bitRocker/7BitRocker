@@ -24,6 +24,77 @@ DIFF_BASE_PITCH = {
 # Hard HOPO & Force Strum Marker Pitches
 PITCH_HARD_HOPO = Pitch(89)
 PITCH_HARD_STRUM = Pitch(90)
+TICKS_PER_BEAT = 480
+
+
+def compute_cat_sustain_duration(
+    raw_dur: int,
+    dt_to_next: int | None,
+    local_bpm: float,
+    difficulty: str = "Expert",
+) -> tuple[int, bool, bool]:
+    """
+    v5.4.1 CAT / RBN 2.0 Sustain Eligibility, 75 ms-Floored Sustain Gap & <= 120-Tick Unsustained Clamp:
+      - Pre-Gap Sustain Eligibility (restored v5.3.2 thresholds so quarter-note sustains are preserved):
+          * BPM < 100.0        : raw_dur >= 240 ticks (post-gap truncated >= 241 ticks)
+          * 100.0 <= BPM <= 160: raw_dur >= 360 ticks (post-gap truncated >= max(241, 360 - req_gap))
+          * BPM > 160.0        : raw_dur >= 600 ticks (post-gap truncated >= max(241, 600 - req_gap))
+        All shorter notes (including unsustained 160-tick triplets) are clamped to [30, 120] ticks.
+      - Sustain Gap Truncation (minimum floor = floor(0.075 * (BPM / 60) * 480) ticks):
+          * Expert & Hard: 60 (40-70 BPM), 120 (71-160 BPM), 240 (161-300 BPM)
+          * Medium       : 360 (BPM > 160) else 480
+          * Easy         : 480
+        Every sustained note is guaranteed strictly > 240 ticks after gap truncation (0 stubby (120, 240] notes).
+      Returns: (final_L, is_sustain, was_triplet_160_clamped)
+    """
+    bpm = float(np.clip(local_bpm if local_bpm and local_bpm > 0 else 120.0, 40.0, 300.0))
+    if bpm < 100.0:
+        min_elig = 240
+    elif bpm <= 160.0:
+        min_elig = 360
+    else:
+        min_elig = 600
+
+    floor_75ms = int(np.floor(0.075 * (bpm / 60.0) * float(TICKS_PER_BEAT)))
+    diff_key = str(difficulty).capitalize()
+    if diff_key in ("Expert", "Hard"):
+        if bpm <= 70.0:
+            base_gap = 60
+        elif bpm <= 160.0:
+            base_gap = 120
+        else:
+            base_gap = 240
+    elif diff_key == "Medium":
+        base_gap = 360 if bpm > 160.0 else 480
+    else:
+        base_gap = 480
+    req_gap = max(base_gap, floor_75ms)
+
+    dur = int(raw_dur)
+    was_triplet_160 = (120 < dur <= 180)
+
+    def _clamp_discrete_tap() -> int:
+        # Clamp unsustained discrete gems to [30, 120] while strictly avoiding overlap with next note
+        base_tap = TAP_GATE_TICKS if not was_triplet_160 else min(120, TAP_GATE_TICKS)
+        if dt_to_next is not None:
+            safe_cap = max(30, min(120, int(dt_to_next) - 15))
+            return int(np.clip(min(base_tap, safe_cap), 30, 120))
+        return int(np.clip(base_tap, 30, 120))
+
+    if dur < min_elig:
+        return _clamp_discrete_tap(), False, was_triplet_160
+
+    if dt_to_next is not None:
+        max_allowed = int(dt_to_next) - req_gap
+        truncated = min(dur, max_allowed)
+    else:
+        truncated = dur
+
+    min_post_gap = max(241, min_elig - req_gap)
+    if truncated < min_post_gap:
+        return _clamp_discrete_tap(), False, (was_triplet_160 or (120 < truncated <= 180))
+
+    return int(truncated), True, False
 
 
 def _thin_candidates_to_cap(
@@ -68,27 +139,41 @@ def reduce_5lane_difficulties(
     tk: int,
     ch: int,
     medium_mode: str = "quarter",
+    global_bpm: float | None = None,
 ) -> tuple[list[NoteEvent], dict]:
     """
     Generate Hard (MIDI 84-88), Medium (MIDI 72-76), and Easy (MIDI 60-64) NoteEvents
     for 5-lane Guitar/Bass tracks (PART GUITAR / PART BASS) following RB3 Customs rules:
       - Hard (84-88): 8th-note skeleton (240 ticks), 4-fret hand-box locking per 2-measure phrase
         (G-R-Y-B [0..3] or R-Y-B-O [1..4]) so the hand never teleports across all 5 frets,
-        and capped 2-3 note HOPO (89) trips.
+        0 3-note or GO (1-5) chords, and articulation-driven HOPO (89) & Force Strum (90) markers.
       - Medium (72-76): Quarter-note skeleton (480 ticks) by default ("quarter" for Indie Rock/Campus),
         or "folk_balanced" (quarter-note backbone + 1 signature 8th-note banjo pickup per measure on Guitar),
-        mapped onto 4 lanes (GRYB) + 1 isolated Orange (76) gem.
-      - Easy (60-64): Half-note skeleton (960 ticks) on 3 lanes (GRY: 60-62) with no chords.
+        mapped onto 4 lanes (GRYB) + 1 isolated Orange (76) gem; 0 3-note, 1-5, or 1-4 (GB/RO) chords;
+        0 HOPO/Strum markers.
+      - Easy (60-64): Half-note skeleton (960 ticks) on 3 lanes (GRY: 60-62) with 0 chords and 0 markers.
     """
     all_reduced_events = []
     counts = {
-        "Hard": {"gems": 0, "onsets": 0, "chords": 0, "sustains": 0, "hopos": 0},
+        "Hard": {"gems": 0, "onsets": 0, "chords": 0, "sustains": 0, "hopos": 0, "force_strums": 0},
         "Medium": {"gems": 0, "onsets": 0, "chords": 0, "sustains": 0, "orange_gems": 0},
         "Easy": {"gems": 0, "onsets": 0, "chords": 0, "sustains": 0},
     }
 
     if not resolved_events:
         return all_reduced_events, counts
+
+    if global_bpm is None:
+        if min_sustain_ticks <= 240 and sustain_gap_ticks <= 60:
+            inferred_bpm = 65.0
+        elif min_sustain_ticks <= 240:
+            inferred_bpm = 90.0
+        elif min_sustain_ticks >= 600:
+            inferred_bpm = 175.0
+        else:
+            inferred_bpm = 120.0
+    else:
+        inferred_bpm = float(global_bpm)
 
     # ------------------------------------------
     # 1. HARD (MIDI 84-88, 8th-note skeleton, 4-Fret Hand-Box Locking, capped HOPO trips <= 3)
@@ -111,13 +196,20 @@ def reduce_5lane_difficulties(
     prev_h_single_lane = None
     for ev in resolved_events:
         t = ev["tick"]
-        if (t % GRID_8TH == 0 and t > last_hard_tick) or (t - last_hard_tick >= GRID_8TH):
+        is_explicit_fs = bool(ev.get("is_force_strum", False)) or bool(ev.get("is_force_strum_leadin", False))
+        if (
+            (t % GRID_8TH == 0 and t > last_hard_tick)
+            or (t - last_hard_tick >= GRID_8TH)
+            or (is_explicit_fs and 0 < (t - last_hard_tick) <= int(ev.get("hopo_threshold_ticks", 120)))
+        ):
             b_min, b_max = box_bounds.get(t // HAND_BOX_WINDOW, (0, 3))
             lanes = sorted(list(set(int(np.clip(l, b_min, b_max)) for l in ev["lanes"])))
             if len(lanes) > 2:
                 lanes = [lanes[0], lanes[-1]]
             if len(lanes) >= 2 and lanes[0] == 0 and lanes[-1] == 4:
                 lanes = [0, 3]
+            if len(lanes) >= 2 and lanes[0] == lanes[-1]:
+                lanes = [lanes[0]]
             # Smooth fast single-note fret jumps on Hard to adjacent +/-1 finger movement
             if len(lanes) == 1:
                 cur_l = lanes[0]
@@ -137,6 +229,15 @@ def reduce_5lane_difficulties(
                     "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
                     "attack_rms": float(ev.get("attack_rms", 1.0)),
                     "was_hopo": ev.get("is_hopo", False),
+                    "was_force_strum": ev.get("is_force_strum", False),
+                    "was_force_strum_leadin": bool(ev.get("is_force_strum_leadin", False)),
+                    "is_palm_mute": bool(ev.get("is_palm_mute", False)),
+                    "has_sharp_flux": bool(ev.get("has_sharp_flux", False)),
+                    "env_trough_ratio": float(ev.get("env_trough_ratio", 0.0)),
+                    "hopo_threshold_ticks": int(ev.get("hopo_threshold_ticks", 120)),
+                    "local_bpm": float(ev.get("local_bpm", inferred_bpm)),
+                    "is_legato_shift": bool(ev.get("is_legato_shift", False)),
+                    "is_trill": bool(ev.get("is_trill", False)),
                 }
             )
             last_hard_tick = t
@@ -199,45 +300,87 @@ def reduce_5lane_difficulties(
         )
     elif len(resolved_events) > 2 and len(filtered_hard_candidates) >= len(resolved_events):
         drop_idx = next(
-            (idx for idx in range(len(filtered_hard_candidates) - 1, -1, -1) if filtered_hard_candidates[idx]["tick"] % GRID_4TH != 0),
-            len(filtered_hard_candidates) - 1,
+            (
+                idx
+                for idx in range(len(filtered_hard_candidates) - 1, -1, -1)
+                if filtered_hard_candidates[idx]["tick"] % GRID_4TH != 0
+                and not filtered_hard_candidates[idx].get("was_force_strum", False)
+                and not filtered_hard_candidates[idx].get("was_force_strum_leadin", False)
+                and not filtered_hard_candidates[idx].get("was_hopo", False)
+            ),
+            next(
+                (
+                    idx
+                    for idx in range(len(filtered_hard_candidates) - 1, -1, -1)
+                    if filtered_hard_candidates[idx]["tick"] % GRID_4TH != 0
+                ),
+                len(filtered_hard_candidates) - 1,
+            ),
         )
         filtered_hard_candidates.pop(drop_idx)
 
     hard_candidates = filtered_hard_candidates
 
+    is_bass_track = int(tk) == 2
     prev_hard_t = -999999
     prev_hard_lanes = []
+    prev_hard_sharp = False
+    prev_hard_pm = False
+    prev_hard_rms = 1.0
     consec_hard_hopos = 0
     for i, hev in enumerate(hard_candidates):
         t = hev["tick"]
         lanes = hev["lanes"]
         dur = hev["raw_dur"]
+        loc_bpm = float(hev.get("local_bpm", inferred_bpm))
+        dt_next_h = (hard_candidates[i + 1]["tick"] - t) if (i + 1 < len(hard_candidates)) else None
 
-        if dur < min_sustain_ticks:
-            final_L = TAP_GATE_TICKS
-            is_sus = False
-        else:
-            if i + 1 < len(hard_candidates):
-                max_allowed = (hard_candidates[i + 1]["tick"] - t) - sustain_gap_ticks
-                if max_allowed < min_sustain_ticks - sustain_gap_ticks:
-                    final_L = TAP_GATE_TICKS
-                    is_sus = False
-                else:
-                    final_L = max(TAP_GATE_TICKS, min(dur, max_allowed))
-                    is_sus = True
-            else:
-                final_L = dur
-                is_sus = True
+        final_L, is_sus, _ = compute_cat_sustain_duration(
+            raw_dur=dur,
+            dt_to_next=dt_next_h,
+            local_bpm=loc_bpm,
+            difficulty="Hard",
+        )
 
-        if i > 0 and (t - prev_hard_t) <= GRID_8TH:
-            if (
-                len(lanes) == 1
-                and len(prev_hard_lanes) == 1
-                and lanes != prev_hard_lanes
-                and hev["was_hopo"]
-                and consec_hard_hopos < 3
-            ):
+        if i > 0 and len(lanes) == 1 and len(prev_hard_lanes) == 1 and lanes != prev_hard_lanes:
+            dt_h = t - prev_hard_t
+            hopo_thresh = int(hev.get("hopo_threshold_ticks", 160))
+            attack_ratio_h = float(hev.get("attack_rms", 1.0)) / max(prev_hard_rms, 1e-6)
+            is_repick_gallop = (
+                (not is_bass_track)
+                and bool(hev.get("has_sharp_flux", False))
+                and prev_hard_sharp
+                and bool(hev.get("is_palm_mute", False))
+                and prev_hard_pm
+            )
+            is_offbeat_to_downbeat = (
+                (not is_bass_track)
+                and (not bool(hev.get("is_trill", False)))
+                and ((prev_hard_t % TICKS_PER_BEAT) != 0)
+                and ((t % TICKS_PER_MEASURE) == 0)
+                and (bool(hev.get("has_sharp_flux", False)) or attack_ratio_h >= 1.20)
+            )
+            if 0 < dt_h <= hopo_thresh and (is_repick_gallop or is_offbeat_to_downbeat):
+                all_reduced_events.append(
+                    NoteEvent(t=t, n=PITCH_HARD_STRUM, L=final_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
+                )
+                counts["Hard"]["force_strums"] += 1
+                consec_hard_hopos = 0
+            elif (
+                (0 < dt_h <= hopo_thresh and (bool(hev.get("was_hopo", False)) or attack_ratio_h < 1.35))
+                or (
+                    hopo_thresh < dt_h <= GRID_8TH
+                    and (
+                        (
+                            loc_bpm < 115.0
+                            and float(hev.get("env_trough_ratio", 0.0)) >= 0.45
+                            and not bool(hev.get("has_sharp_flux", False))
+                        )
+                        or bool(hev.get("is_legato_shift", False))
+                        or bool(hev.get("was_hopo", False))
+                    )
+                )
+            ) and consec_hard_hopos < 3:
                 all_reduced_events.append(
                     NoteEvent(t=t, n=PITCH_HARD_HOPO, L=final_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
                 )
@@ -269,6 +412,9 @@ def reduce_5lane_difficulties(
 
         prev_hard_t = t
         prev_hard_lanes = lanes
+        prev_hard_sharp = bool(hev.get("has_sharp_flux", False))
+        prev_hard_pm = bool(hev.get("is_palm_mute", False))
+        prev_hard_rms = float(hev.get("attack_rms", 1.0))
 
     # ------------------------------------------
     # 2. MEDIUM (MIDI 72-76, Quarter-Note Backbone + at most 1 Signature 8th-Note Riff Hook/Bar, GRYB + 1 isolated Orange)
@@ -336,6 +482,7 @@ def reduce_5lane_difficulties(
                     "tick": t,
                     "orig_lanes": orig_lanes,
                     "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
+                    "local_bpm": float(ev.get("local_bpm", inferred_bpm)),
                 }
             )
             last_med_tick_filter = t
@@ -409,27 +556,19 @@ def reduce_5lane_difficulties(
             l2 = min(orig[-1], 3)
             if l2 <= l1:
                 l2 = min(3, l1 + 1)
-            if l1 == 0 and l2 == 3:
-                l2 = 2
+            if (l2 - l1) >= 3:
+                l2 = min(3, l1 + 2)
             lanes = [l1, l2]
             prev_med_single_lane = l1
         prev_med_t = t
 
-        if dur < min_sustain_ticks:
-            final_L = TAP_GATE_TICKS
-            is_sus = False
-        else:
-            if i + 1 < len(med_candidates):
-                max_allowed = (med_candidates[i + 1]["tick"] - t) - MED_SUSTAIN_GAP
-                if max_allowed < min_sustain_ticks:
-                    final_L = TAP_GATE_TICKS
-                    is_sus = False
-                else:
-                    final_L = max(TAP_GATE_TICKS, min(dur, max_allowed))
-                    is_sus = True
-            else:
-                final_L = dur
-                is_sus = True
+        dt_next_m = (med_candidates[i + 1]["tick"] - t) if (i + 1 < len(med_candidates)) else None
+        final_L, is_sus, _ = compute_cat_sustain_duration(
+            raw_dur=dur,
+            dt_to_next=dt_next_m,
+            local_bpm=float(mev.get("local_bpm", inferred_bpm)),
+            difficulty="Medium",
+        )
 
         for lane in lanes:
             all_reduced_events.append(
@@ -466,11 +605,10 @@ def reduce_5lane_difficulties(
                     "tick": t,
                     "lane": easy_lane,
                     "raw_dur": ev.get("raw_dur", ev.get("L", 0)),
+                    "local_bpm": float(ev.get("local_bpm", inferred_bpm)),
                 }
             )
             last_easy_tick = t
-
-    EASY_SUSTAIN_GAP = 480
 
     if len(med_candidates) > 15:
         max_easy = int(round(len(med_candidates) * 0.72))
@@ -487,22 +625,14 @@ def reduce_5lane_difficulties(
         t = eev["tick"]
         lane = eev["lane"]
         dur = eev["raw_dur"]
+        dt_next_e = (easy_candidates[i + 1]["tick"] - t) if (i + 1 < len(easy_candidates)) else None
 
-        if dur < min_sustain_ticks:
-            final_L = TAP_GATE_TICKS
-            is_sus = False
-        else:
-            if i + 1 < len(easy_candidates):
-                max_allowed = (easy_candidates[i + 1]["tick"] - t) - EASY_SUSTAIN_GAP
-                if max_allowed < min_sustain_ticks:
-                    final_L = TAP_GATE_TICKS
-                    is_sus = False
-                else:
-                    final_L = max(TAP_GATE_TICKS, min(dur, max_allowed))
-                    is_sus = True
-            else:
-                final_L = dur
-                is_sus = True
+        final_L, is_sus, _ = compute_cat_sustain_duration(
+            raw_dur=dur,
+            dt_to_next=dt_next_e,
+            local_bpm=float(eev.get("local_bpm", inferred_bpm)),
+            difficulty="Easy",
+        )
 
         all_reduced_events.append(
             NoteEvent(
@@ -632,8 +762,10 @@ def reduce_keys_difficulties(
             else:
                 max_allowed = max(TAP_GATE_TICKS, (next_t - t) - GRID_16TH)
                 final_L = min(final_L, max_allowed)
+        if 120 < final_L <= 240:
+            final_L = TAP_GATE_TICKS
 
-        is_sus = final_L > TAP_GATE_TICKS
+        is_sus = final_L > 240
 
         for lane in lanes:
             all_reduced_events.append(

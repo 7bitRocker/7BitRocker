@@ -424,11 +424,9 @@ def build_drum_fills_events_and_beat(
             and "ld_range_shift" in str(getattr(ev, "value", ""))
         ):
             continue
-        if (
-            isinstance(ev, NoteEvent)
-            and t_name in ("PART GUITAR", "PART BASS", "PART KEYS")
-            and int(ev.n) in (90, 102, 126, 127)
-        ):
+        if isinstance(ev, NoteEvent) and t_name in ("PART GUITAR", "PART BASS") and int(ev.n) in (126, 127):
+            continue
+        if isinstance(ev, NoteEvent) and t_name == "PART KEYS" and int(ev.n) in (89, 90, 102, 126, 127):
             continue
         if getattr(ev, "mtype", None) == pt.M_EOT:
             continue
@@ -454,7 +452,7 @@ def build_drum_fills_events_and_beat(
                 if t_name == "PART DRUMS":
                     if int(ev.L) > 120:
                         ev.L = 60
-                elif 120 < int(ev.L) < 240:
+                elif 120 < int(ev.L) <= 240:
                     ev.L = 60
             if tk_num in inst_tks and 60 <= p <= 100:
                 playable_notes.append(ev)
@@ -828,6 +826,174 @@ def convert_stems_to_ogg(
     return song_length_ms
 
 
+def map_csc_score_to_tier(score_val: float) -> int:
+    """Map continuous CSC difficulty score to calibrated 0..6 song.ini tier."""
+    s = float(score_val)
+    if s < 1.8:
+        return 0
+    if s < 3.0:
+        return 1
+    if s < 4.4:
+        return 2
+    if s < 5.8:
+        return 3
+    if s < 7.5:
+        return 4
+    if s < 9.5:
+        return 5
+    return 6
+
+
+def compute_csc_5lane_difficulty(
+    score: EventList,
+    track_name: str,
+    beat_times: np.ndarray | None = None,
+    beat_ticks: np.ndarray | None = None,
+) -> tuple[int, dict]:
+    """
+    v5.4 Multi-Factor CSC `diff_guitar` & `diff_bass` Calculator:
+      Evaluates active 2-second sliding windows of the Expert chart (MIDI 96-100 + 101/102):
+        score = 0.45 * nps_95 + 0.80 * anchor_vel + 2.50 * alt_strum_density + 0.65 * hopo_entropy
+      and maps `score` onto tiers 0..6 (-1 if track has 0 Expert notes).
+    """
+    target_tk = None
+    for ev in score.stream():
+        if getattr(ev, "mtype", None) == M_TRACKNAME and str(getattr(ev, "value", "")).strip() == track_name:
+            target_tk = int(getattr(ev, "tk", 0))
+            break
+    if target_tk is None:
+        return -1, {"score": 0.0, "nps_95": 0.0, "anchor_vel": 0.0, "alt_strum_density": 0.0, "hopo_entropy": 0.0}
+
+    gems_by_tick: dict[int, list[int]] = {}
+    hopo_101_ticks: set[int] = set()
+    strum_102_ticks: set[int] = set()
+    for ev in score.stream():
+        if isinstance(ev, NoteEvent) and int(getattr(ev, "tk", -1)) == target_tk:
+            p = int(ev.n)
+            t = int(ev.t)
+            if 96 <= p <= 100:
+                gems_by_tick.setdefault(t, []).append(p - 96)
+            elif p == 101:
+                hopo_101_ticks.add(t)
+            elif p == 102:
+                strum_102_ticks.add(t)
+
+    if not gems_by_tick:
+        return -1, {"score": 0.0, "nps_95": 0.0, "anchor_vel": 0.0, "alt_strum_density": 0.0, "hopo_entropy": 0.0}
+
+    ticks_sorted = sorted(gems_by_tick.keys())
+    lanes_list = [sorted(set(gems_by_tick[t])) for t in ticks_sorted]
+    ticks_arr = np.asarray(ticks_sorted, dtype=np.float64)
+
+    if beat_times is not None and beat_ticks is not None and len(beat_times) >= 2 and len(beat_ticks) >= 2:
+        secs_arr = np.interp(ticks_arr, np.asarray(beat_ticks, dtype=np.float64), np.asarray(beat_times, dtype=np.float64))
+    else:
+        from auditor import _build_tick_to_sec_converter
+        t2s, _ = _build_tick_to_sec_converter(score)
+        secs_arr = np.asarray(t2s(ticks_arr), dtype=np.float64)
+
+    n_on = len(ticks_sorted)
+    is_hopo = [False] * n_on
+    is_strum = [True] * n_on
+    for k in range(1, n_on):
+        dt_t = ticks_sorted[k] - ticks_sorted[k - 1]
+        single_diff = len(lanes_list[k]) == 1 and len(lanes_list[k - 1]) == 1 and lanes_list[k] != lanes_list[k - 1]
+        if single_diff and (ticks_sorted[k] in hopo_101_ticks or (dt_t <= 160 and ticks_sorted[k] not in strum_102_ticks)):
+            is_hopo[k] = True
+            is_strum[k] = False
+
+    win_sec = 2.0
+    step_sec = 0.5
+    t_min = float(secs_arr[0])
+    t_max = float(secs_arr[-1])
+    starts = np.arange(t_min, max(t_min + 0.01, t_max - 0.25), step_sec)
+    if starts.size == 0:
+        starts = np.array([t_min], dtype=np.float64)
+
+    win_nps = []
+    win_anchor_vel = []
+    win_alt_strum = []
+    win_hopo_ent = []
+
+    min_active = 2 if n_on >= 2 else 1
+    for w0 in starts:
+        w1 = w0 + win_sec
+        idxs = [int(i) for i in np.where((secs_arr >= w0) & (secs_arr < w1))[0]]
+        if len(idxs) < min_active:
+            continue
+        win_nps.append(float(len(idxs)) / win_sec)
+
+        anchor_disp = 0.0
+        fast_strums = 0
+        hopo_transitions = []
+        first_lanes = lanes_list[idxs[0]]
+        hand_anchor = 1 if max(first_lanes) >= 4 and min(first_lanes) >= 1 else 0
+        for pos in range(1, len(idxs)):
+            k_cur = idxs[pos]
+            k_prv = idxs[pos - 1]
+            cur_l = lanes_list[k_cur]
+            prv_l = lanes_list[k_prv]
+            new_anchor = hand_anchor
+            if max(cur_l) > hand_anchor + 3:
+                new_anchor = max(cur_l) - 3
+            if min(cur_l) < new_anchor:
+                new_anchor = min(cur_l)
+            box_shift = float(abs(new_anchor - hand_anchor))
+            hand_anchor = new_anchor
+            root_diff = abs(min(cur_l) - min(prv_l))
+            if len(cur_l) >= 2 and len(prv_l) >= 2:
+                anchor_disp += max(box_shift, 0.50 * float(root_diff))
+            elif root_diff >= 3:
+                anchor_disp += max(box_shift, 0.35 * float(root_diff - 1))
+            else:
+                anchor_disp += box_shift
+
+            dt_t = ticks_sorted[k_cur] - ticks_sorted[k_prv]
+            dt_s = float(secs_arr[k_cur] - secs_arr[k_prv])
+            if is_strum[k_cur] and is_strum[k_prv] and dt_t <= 160 and 0.0 < dt_s <= 0.155:
+                fast_strums += 1
+            if is_hopo[k_cur]:
+                hopo_transitions.append((min(prv_l), min(cur_l)))
+
+        win_anchor_vel.append(anchor_disp / win_sec)
+        win_alt_strum.append(float(fast_strums) / float(max(1, len(idxs))))
+        if len(hopo_transitions) >= 2:
+            _, cnts = np.unique(np.asarray(hopo_transitions, dtype=np.int32), axis=0, return_counts=True)
+            probs = cnts.astype(np.float64) / float(np.sum(cnts))
+            ent = float(-np.sum(probs * np.log2(np.maximum(probs, 1e-12))))
+            hopo_ratio = float(len(hopo_transitions)) / float(max(1, len(idxs) - 1))
+            win_hopo_ent.append(ent * hopo_ratio)
+        else:
+            win_hopo_ent.append(0.0)
+
+    if not win_nps:
+        dur_span = max(win_sec, t_max - t_min)
+        nps_95 = float(n_on) / dur_span
+        anchor_vel = 0.0
+        alt_strum_density = 0.0
+        hopo_entropy = 0.0
+    else:
+        nps_95 = float(np.percentile(win_nps, 95))
+        anchor_vel = float(np.percentile(win_anchor_vel, 90))
+        alt_strum_density = float(np.percentile(win_alt_strum, 95))
+        hopo_entropy = float(np.percentile(win_hopo_ent, 90))
+
+    score_val = (
+        0.45 * nps_95
+        + 0.80 * anchor_vel
+        + 2.50 * alt_strum_density
+        + 0.65 * hopo_entropy
+    )
+    tier = map_csc_score_to_tier(score_val)
+    return tier, {
+        "score": round(float(score_val), 3),
+        "nps_95": round(nps_95, 3),
+        "anchor_vel": round(anchor_vel, 3),
+        "alt_strum_density": round(alt_strum_density, 3),
+        "hopo_entropy": round(hopo_entropy, 3),
+    }
+
+
 def write_song_ini(
     out_dir: str,
     song_length_ms: int,
@@ -844,12 +1010,34 @@ def write_song_ini(
     album_track: int | str | None = None,
     playlist: str = "",
     playlist_track: int | str | None = None,
+    chart_score: EventList | None = None,
+    beat_times: np.ndarray | None = None,
+    beat_ticks: np.ndarray | None = None,
+    diff_guitar_override: int | None = None,
+    diff_bass_override: int | None = None,
 ):
     """Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks."""
     if active_tracks is None:
         active_tracks = {"PART GUITAR", "PART BASS", "PART DRUMS", "PART KEYS"}
-    diff_g = 3 if "PART GUITAR" in active_tracks else -1
-    diff_b = 2 if "PART BASS" in active_tracks else -1
+    if "PART GUITAR" not in active_tracks:
+        diff_g = -1
+    elif diff_guitar_override is not None:
+        diff_g = int(diff_guitar_override)
+    elif chart_score is not None:
+        csc_g, _ = compute_csc_5lane_difficulty(chart_score, "PART GUITAR", beat_times=beat_times, beat_ticks=beat_ticks)
+        diff_g = csc_g if csc_g >= 0 else 3
+    else:
+        diff_g = 3
+
+    if "PART BASS" not in active_tracks:
+        diff_b = -1
+    elif diff_bass_override is not None:
+        diff_b = int(diff_bass_override)
+    elif chart_score is not None:
+        csc_b, _ = compute_csc_5lane_difficulty(chart_score, "PART BASS", beat_times=beat_times, beat_ticks=beat_ticks)
+        diff_b = csc_b if csc_b >= 0 else 2
+    else:
+        diff_b = 2
     diff_d = 3 if "PART DRUMS" in active_tracks else -1
     diff_k = 3 if "PART KEYS" in active_tracks else -1
     diff_v = 3 if "PART VOCALS" in active_tracks else -1
@@ -1033,6 +1221,12 @@ def main():
             pass
 
     song_length_ms = max(int(song_length_ms), int(midi_summary.get("min_song_length_ms", 0)))
+    csc_g_tier, csc_g_info = compute_csc_5lane_difficulty(
+        final_score, "PART GUITAR", beat_times=beat_times, beat_ticks=beat_ticks
+    )
+    csc_b_tier, csc_b_info = compute_csc_5lane_difficulty(
+        final_score, "PART BASS", beat_times=beat_times, beat_ticks=beat_ticks
+    )
     ini_path, diff_k = write_song_ini(
         out_dir=args.out_dir,
         song_length_ms=song_length_ms,
@@ -1049,8 +1243,19 @@ def main():
         album_track=args.album_track,
         playlist=args.playlist,
         playlist_track=args.playlist_track,
+        chart_score=final_score,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        diff_guitar_override=(csc_g_tier if csc_g_tier >= 0 else None),
+        diff_bass_override=(csc_b_tier if csc_b_tier >= 0 else None),
     )
-    print(f"4. Generated '{ini_path}' (song_length = {song_length_ms} ms, diff_keys = {diff_k})...", flush=True)
+    print(
+        f"4. Generated '{ini_path}' (song_length = {song_length_ms} ms, "
+        f"diff_guitar = {csc_g_tier} [CSC={csc_g_info['score']:.2f}], "
+        f"diff_bass = {csc_b_tier} [CSC={csc_b_info['score']:.2f}], "
+        f"diff_keys = {diff_k})...",
+        flush=True,
+    )
 
     print(f"\n=== PACKAGED SONG DIRECTORY: {args.out_dir} ===", flush=True)
     for fname in sorted(os.listdir(args.out_dir)):

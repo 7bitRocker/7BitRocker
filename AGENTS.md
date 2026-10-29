@@ -1,11 +1,26 @@
 # AutoCharter Workspace Rules (Google Antigravity & GitHub Jules)
 
 ## 1. Project Overview & Philosophy
-AutoCharter (**7-Bit Rocker**, `v5.3.2`) is an automated Python rhythm-game charting pipeline in `C:\AutoCharter` targeting **Rock Band 3 Customs (Magma/CARV)**, **Clone Hero**, and **YARG** Format-1 Standard MIDI Files (`notes.mid` at `480` ticks per quarter note).
+AutoCharter (**7-Bit Rocker**, `v5.4.1`) is an automated Python rhythm-game charting pipeline in `C:\AutoCharter` targeting **Rock Band 3 Customs (Magma/CARV)**, **Clone Hero**, and **YARG** Format-1 Standard MIDI Files (`notes.mid` at `480` ticks per quarter note).
 Our primary engineering goal is **ergonomic human playability and strict RB3/C3 authoring compliance**, never naive 1-to-1 acoustic transcription.
 
 **Mandatory Domain & Architecture Reference:**
 Always consult @[AutoCharter Playability & RB3/C3 Authoring Reference](research_report.md) before modifying beat grids, conductor tempo maps, drum filters, 5-lane fretboard mappers, keys arbitrage, vocal/harmony tubes, sustain gaps, difficulty reducers, or MIDI packaging logic.
+
+---
+
+## CORE ARCHITECTURAL INVARIANTS (DO NOT VIOLATE)
+1. **100% Pure DSP / Zero Neural Networks for Instrument Charting:**
+   * `guitar_and_bass.py`, `tempo_and_drums.py`, `keys_and_synths.py`, and `difficulty_reducer.py` must use **100% deterministic DSP (`librosa`, `scipy`, `numpy`) and ZERO neural networks** for note transcription and 5-fret/drum mapping.
+   * **Never** import, load, cache, or run `Basic Pitch` (`basic_pitch`), `ONNX` (`onnxruntime`), `CloneCharter`, `MERT`, `Beat This!`, or neural sequence-to-sequence models in instrument charting scripts.
+2. **Onset & Chord Gate Authority (`auto_calibrate_onsets` + CQT `fresh_attack`):**
+   * `auto_calibrate_onsets` and the CQT `fresh_attack` (`0.55 * prev_sieved_slice`, `0.74` secondary-peak threshold on Guitar) harmonic sieve are the **sole authoritative onset and chord detectors**.
+   * **Never** inject external uncalibrated onsets after `auto_calibrate_onsets`, and **never** override `fresh_attack` with external pitch/chord clusters. Pure-DSP CQT hygiene (`MIDI 36..88` frequency clamping, `+12/+19/+24` harmonic overtone ghost pruning, and `vocals.wav` `300–3000 Hz` crosstalk bleed masking) may only pre-filter CQT candidates at the calibrated onset frames.
+   * **Never** enable per-section `r_swing` ternary grid switching on `PART GUITAR` unless a global Track-0 tempo/drum analyzer explicitly flags the entire song as a true shuffle/triplet meter, and **never** run destructive single-stem section role arbitration that deletes upper-register melody notes.
+3. **Playability Guardrails (`PART GUITAR` & `PART BASS`):**
+   * **2-Note Dyad Cap (`max_chord_notes=2`):** Standard `PART GUITAR` strumming uses interval-proportional 2-note dyads (`1-2`, `1-3`, `1-4`) with unconditional `120`-tick pre-mutation neighbor chord collapse (`0` 3-note triad spam and **`0` `G+O` triads** across Guitar and Bass). `PART BASS` is strictly monophonic (`0` chords, `0` open notes, `0` MIDI `102`/`90` force strums, `0` `[ld_range_shift]` events).
+   * **Sustain & Tap Clamps:** Clamp all unsustained gems (including `160`-tick triplets) to `[30, 120]` ticks (`0` notes in `(120, 240]` ticks), preserve pre-gap sustain eligibility (`240 / 360 / 600` ticks with post-gap `>= max(241, min_elig - req_gap)` so quarter-note sustains survive), and enforce tempo-scaled CAT sustain gaps with a **`75 ms` minimum gap floor** (`0` overlaps).
+   * **4-Measure Phrase Memory Bound:** Reset guitar phrase pitch/chord memory at every `SECTION_WINDOW_TICKS` (`4` measures = `7,680` ticks) boundary or `> 1.0 s` rest gap so verse-to-chorus transitions re-anchor cleanly with Viterbi quantiles without pinning consecutive different pitches to the same fret lane.
 
 ---
 

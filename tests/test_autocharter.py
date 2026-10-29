@@ -637,6 +637,7 @@ def test_bass_secondary_guitar_crossover_and_handoff():
         ticks_per_beat=480,
         beat_times=beat_times,
         beat_ticks=beat_ticks,
+        min_empty_measures=4,
     )
 
     routed_notes = [e for e in merged_bass if e.get("is_guitar_crossover")]
@@ -2509,16 +2510,602 @@ def test_v5_3_2_history_archive_and_playtest_input_dir(tmp_path, monkeypatch):
     assert short_words[1].start_sec > short_words[0].start_sec
 
 
+def test_v5_4_green_tier_bass_upgrades():
+    """Verify v5.4 Green-Tier PART BASS & Cross-Stem Arbitration upgrades:
+      1. Smooth bass target_nps curve (crest_factor ~ 2.0 yields target_nps >= 1.85 instead of 1.05).
+      2. Legato bass pitch-shift detection & CQT pitch re-sampling on pocket re-plucks.
+      3. Ignore Gap register reset + 1-semitone bass lane movement (0 same-lane repeats on +/-1 or +/-2
+         semitone steps) and turnaround bar exemption + 1-2 semitone preservation in enforce_riff_consistency.
+      4. 2-measure Guitar-2 crossover routing (with weak ghost-note stripping) and Low Synth-Bass recovery
+         + PART KEYS < MIDI 55 de-duplication.
+    """
+    import librosa
+    from guitar_and_bass import (
+        auto_calibrate_onsets,
+        detect_legato_bass_pitch_shifts,
+        apply_bass_pocket_and_crescendo_subdivision,
+        enforce_riff_consistency,
+        build_5lane_track,
+        route_bass_secondary_guitar,
+        recover_low_synth_bass_notes,
+        HOP_LENGTH,
+    )
+    from keys_and_synths import extract_playable_keys_cqt, make_tempo_interpolators
+
+    sr = 22050
+    beat_times = np.arange(0, 65, dtype=np.float64) * 0.5  # 120 BPM (480 ticks = 0.5s)
+    beat_ticks = np.arange(0, 65, dtype=np.int64) * 480
+
+    # --- 1. Smooth Bass Target NPS Calibration (crest_factor ~ 2.0 -> target_nps >= 1.85) ---
+    n_env_frames = int(round(20.0 * sr / HOP_LENGTH))
+    rng = np.random.default_rng(54)
+    # Construct warm compressed studio bass onset envelope with crest_factor == p95 / mean ~ 2.0
+    onset_env_warm = np.full(n_env_frames, 0.50, dtype=np.float64)
+    for pulse_f in range(20, n_env_frames - 10, 16):
+        onset_env_warm[pulse_f] = 1.15
+        onset_env_warm[pulse_f + 1] = 1.12
+    onset_env_warm += rng.uniform(0.0, 0.02, size=n_env_frames)
+    rms_warm = np.full(n_env_frames, 0.18, dtype=np.float64)
+
+    _, _, bass_prof = auto_calibrate_onsets(
+        onset_env=onset_env_warm,
+        sr=sr,
+        hop_length=HOP_LENGTH,
+        beat_times=beat_times[:41],
+        role="bass",
+        intensity="standard",
+        wait=3,
+        rms=rms_warm,
+    )
+    assert 1.80 <= bass_prof["crest_factor"] <= 2.35, f"Unexpected synthetic crest: {bass_prof['crest_factor']}"
+    assert bass_prof["target_nps"] >= 1.85, (
+        f"Expected smooth bass target_nps >= 1.85 at crest={bass_prof['crest_factor']:.2f}, got {bass_prof['target_nps']}"
+    )
+    assert bass_prof["min_nps"] == pytest.approx(1.55)
+    assert bass_prof["max_nps"] == pytest.approx(2.95)
+
+    # --- 2a. Legato Bass Pitch-Shift Detection across >= 8 CQT frames (>= 480 ticks) ---
+    n_cqt_f = int(round(12.0 * sr / HOP_LENGTH))
+    cqt_leg = np.full((47, n_cqt_f), 0.02, dtype=np.float64)  # midi_min=28 (E1), 35 fund + 12 harmonic bins
+    rms_leg = np.full(n_cqt_f, 0.30, dtype=np.float64)
+    # Start note at t = 4.0s (tick 3840) on A1 (MIDI 33 = bin 5), then legato shift at 4.5s (B1 = bin 7) and 5.0s (C2 = bin 8)
+    f_4s = int(round(4.0 * sr / HOP_LENGTH))
+    f_45s = int(round(4.5 * sr / HOP_LENGTH))
+    f_50s = int(round(5.0 * sr / HOP_LENGTH))
+    f_55s = int(round(5.5 * sr / HOP_LENGTH))
+    cqt_leg[5, f_4s:f_45s] = 1.0
+    cqt_leg[5 + 12, f_4s:f_45s] = 0.65
+    cqt_leg[7, f_45s:f_50s] = 0.95
+    cqt_leg[7 + 12, f_45s:f_50s] = 0.60
+    cqt_leg[8, f_50s:f_55s] = 0.92
+    cqt_leg[8 + 12, f_50s:f_55s] = 0.58
+
+    leg_shifts = detect_legato_bass_pitch_shifts(
+        cqt_mag=cqt_leg,
+        rms_sub=rms_leg,
+        midi_min=28,
+        n_fund_bins=35,
+        f_start=f_4s,
+        f_end=f_55s,
+        cur_bin=5,
+        peak_rms=0.32,
+        q_tick_start=3840,
+        tick_rel_raw=5280.0,
+        sr=sr,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+    )
+    leg_pitches = [ev["pitches"][0] for ev in leg_shifts]
+    assert 35 in leg_pitches and 36 in leg_pitches, f"Expected legato shifts to MIDI 35 and 36, got {leg_pitches}"
+    assert all(int(ev["tick"]) % 120 == 0 for ev in leg_shifts)
+
+    # --- 2b. CQT Pitch Re-Sampling on Pocket Sustain Re-Plucks ---
+    pluck_val = np.full(n_cqt_f, 1.05, dtype=np.float64)
+    cqt_pocket = np.full((47, n_cqt_f), 0.02, dtype=np.float64)
+    # Bar 2 sustain (ticks 3840..5760): pitch shifts across beats 33 -> 35 -> 36 -> 38
+    slot_pitches_expected = [(3840, 33), (4320, 35), (4800, 36), (5280, 38)]
+    for idx_sp, (tk_s, mp) in enumerate(slot_pitches_expected):
+        t_s0 = (tk_s / 480.0) * 0.5
+        t_s1 = ((tk_s + 480) / 480.0) * 0.5
+        fs0 = int(round(t_s0 * sr / HOP_LENGTH))
+        fs1 = min(n_cqt_f, int(round(t_s1 * sr / HOP_LENGTH)))
+        b_i = mp - 28
+        cqt_pocket[b_i, fs0:fs1] = 1.0
+        cqt_pocket[b_i + 12, fs0:fs1] = 0.65
+        if idx_sp > 0:
+            pluck_val[max(0, fs0 - 1) : min(n_cqt_f, fs0 + 2)] = 1.42
+
+    pocket_in = [
+        {"tick": 3840, "tick_raw": 3840.0, "pitches": [33], "raw_dur": 1920, "attack_rms": 0.30, "sub_rms": 0.30}
+    ]
+    pocket_out, pocket_stats = apply_bass_pocket_and_crescendo_subdivision(
+        pocket_in,
+        arc_info=None,
+        kick_ticks=[4320, 4800, 5280],
+        rms_sub=rms_leg,
+        pluck_valley_ratio=pluck_val,
+        cqt_mag=cqt_pocket,
+        midi_min=28,
+        sr=sr,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        ticks_per_beat=480,
+    )
+    assert pocket_stats["pocket_replucks"] == 3
+    out_pitches = [ev["pitches"][0] for ev in sorted(pocket_out, key=lambda e: int(e["tick"]))]
+    assert out_pitches == [33, 35, 36, 38], f"Expected CQT-resampled pocket pitches [33, 35, 36, 38], got {out_pitches}"
+
+    # --- 3. Riff Consistency 1-2 Semitone Preservation, Turnaround Exemption & Ignore-Gap Anti-Spam ---
+    # 4 repeats of a 1-bar bass riff (bars 2, 3, 4, 5):
+    # - Bar 3 has a real +1 semitone chromatic passing note (41 instead of 40) that MUST NOT be flattened to 40
+    # - Bar 5 (4th bar of the 1-bar cluster) is a 6-note bass turnaround fill that MUST be exempted from locked_lane
+    riff_notes = []
+    for bar_i in (2, 3, 4):
+        b0 = bar_i * 1920
+        passing_p = 41 if bar_i == 3 else 40
+        riff_notes.extend([
+            {"tick": b0 + 0, "pitches": [40], "raw_dur": 240, "attack_rms": 0.9},
+            {"tick": b0 + 480, "pitches": [passing_p], "raw_dur": 240, "attack_rms": 0.9},
+            {"tick": b0 + 960, "pitches": [43], "raw_dur": 240, "attack_rms": 0.9},
+            {"tick": b0 + 1440, "pitches": [45], "raw_dur": 240, "attack_rms": 0.9},
+        ])
+    b5 = 5 * 1920
+    turnaround_pitches = [40, 42, 43, 45, 47, 48]
+    for step_t, tp in enumerate(turnaround_pitches):
+        riff_notes.append({"tick": b5 + step_t * 240, "pitches": [tp], "raw_dur": 180, "attack_rms": 0.92})
+
+    # Add >= 480-tick Ignore Gap rest (bar 6 empty), then a high-register +/-1 & +/-2 semitone bass phrase in bar 7
+    b7 = 7 * 1920
+    high_phrase_pitches = [52, 53, 55, 53, 52, 50, 52]
+    for step_h, hp in enumerate(high_phrase_pitches):
+        riff_notes.append({"tick": b7 + step_h * 240, "pitches": [hp], "raw_dur": 180, "attack_rms": 0.88})
+
+    checked_bass = enforce_riff_consistency(riff_notes, beat_times=beat_times, ticks_per_beat=480, role="bass")
+    bar3_second = [e for e in checked_bass if int(e["tick"]) == 3 * 1920 + 480][0]
+    assert bar3_second["pitches"] == [41], f"1-semitone bass step was flattened: {bar3_second}"
+    bar5_turnaround = [e for e in checked_bass if 5 * 1920 <= int(e["tick"]) < 6 * 1920]
+    assert len(bar5_turnaround) == 6
+    assert all("locked_lane" not in e for e in bar5_turnaround), "Turnaround bar must be exempt from locked_lane"
+
+    bass_trk, _, bass_fs, _ = build_5lane_track(
+        checked_bass, beat_ticks=beat_ticks, global_bpm=120.0, tk=2, ch=2
+    )
+    assert bass_fs == 0
+    assert not any(isinstance(ev, NoteEvent) and int(ev.n) in (90, 102) for ev in bass_trk)
+
+    exp_bass_gems = sorted(
+        [ev for ev in bass_trk if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100],
+        key=lambda e: int(e.t),
+    )
+    lane_by_tick = {int(ev.t): int(ev.n) - 96 for ev in exp_bass_gems}
+    sorted_checked = sorted(checked_bass, key=lambda e: int(e["tick"]))
+    for i_ev in range(1, len(sorted_checked)):
+        p_prev = sorted_checked[i_ev - 1]["pitches"][0]
+        p_curr = sorted_checked[i_ev]["pitches"][0]
+        l_prev = lane_by_tick[int(sorted_checked[i_ev - 1]["tick"])]
+        l_curr = lane_by_tick[int(sorted_checked[i_ev]["tick"])]
+        if p_curr != p_prev:
+            assert l_curr != l_prev, (
+                f"Same-lane repeat ({l_prev} -> {l_curr}) on bass pitch shift {p_prev} -> {p_curr} at tick {sorted_checked[i_ev]['tick']}"
+            )
+    # High-register post-Ignore-Gap phrase must re-center across >= 3 distinct middle/lower lanes (not pinned to Orange 4)
+    high_lanes = [lane_by_tick[b7 + s_i * 240] for s_i in range(len(high_phrase_pitches))]
+    assert len(set(high_lanes)) >= 3 and min(high_lanes) <= 1, f"Ignore Gap failed to re-center window: {high_lanes}"
+
+    # --- 4a. 2-Measure Guitar-2 Crossover Routing with Weak Ghost-Note Stripping ---
+    # Bars 2..3 have 0 real bass notes except 1 weak ghost note in bar 2 (attack_rms=0.15 < 0.32*1.0, raw_dur=60)
+    ghost_tick = 2 * 1920 + 240
+    xover_bass_in = [
+        {"tick": ghost_tick, "tick_raw": float(ghost_tick), "pitches": [33], "raw_dur": 60, "attack_rms": 0.15},
+        {"tick": 4 * 1920, "tick_raw": float(4 * 1920), "pitches": [40], "raw_dur": 480, "attack_rms": 1.0},
+        {"tick": 4 * 1920 + 960, "tick_raw": float(4 * 1920 + 960), "pitches": [43], "raw_dur": 480, "attack_rms": 1.0},
+        {"tick": 5 * 1920, "tick_raw": float(5 * 1920), "pitches": [45], "raw_dur": 480, "attack_rms": 1.0},
+    ]
+    xover_gtr_in = [
+        {"tick": b_m * 1920 + st * 480, "tick_raw": float(b_m * 1920 + st * 480), "pitches": [50, 62], "raw_dur": 240, "attack_rms": 0.85}
+        for b_m in (2, 3)
+        for st in range(4)
+    ]
+    routed_bass, x_cnt, x_bars = route_bass_secondary_guitar(
+        xover_bass_in,
+        xover_gtr_in,
+        ticks_per_beat=480,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+    )
+    assert x_bars == 2 and x_cnt >= 4
+    assert not any(int(e["tick"]) == ghost_tick and not e.get("is_guitar_crossover") for e in routed_bass)
+    assert all(len(e["pitches"]) == 1 for e in routed_bass)
+
+    # --- 4b. Low Synth-Bass Recovery & PART KEYS < MIDI 55 De-Duplication ---
+    dur_synth_s = 12.0
+    t_arr = np.arange(int(dur_synth_s * sr), dtype=np.float32) / float(sr)
+    # Bar 2 (4.0s..6.0s, ticks 3840..5760): piano stem plays low E2 synth-bass (MIDI 40, 82.41 Hz)
+    # on quarter-note pulses PLUS a right-hand E-major triad (MIDI 64, 68, 71 >= MIDI 55) at 4.0s & 5.0s
+    y_synth_piano = np.zeros_like(t_arr)
+    for beat_s in (4.0, 4.5, 5.0, 5.5):
+        m_b = (t_arr >= beat_s) & (t_arr < beat_s + 0.42)
+        env_b = np.exp(-(t_arr[m_b] - beat_s) / 0.30)
+        f_e2 = float(librosa.midi_to_hz(40))
+        y_synth_piano[m_b] += (0.28 * env_b * np.sin(2.0 * np.pi * f_e2 * t_arr[m_b])).astype(np.float32)
+        y_synth_piano[m_b] += (0.14 * env_b * np.sin(2.0 * np.pi * (2.0 * f_e2) * t_arr[m_b])).astype(np.float32)
+    for chord_s in (4.0, 5.0):
+        m_c = (t_arr >= chord_s) & (t_arr < chord_s + 0.45)
+        env_c = np.exp(-(t_arr[m_c] - chord_s) / 0.35)
+        for rh_midi in (64, 68, 71):
+            y_synth_piano[m_c] += (0.16 * env_c * np.sin(2.0 * np.pi * float(librosa.midi_to_hz(rh_midi)) * t_arr[m_c])).astype(np.float32)
+
+    # Real bass only enters in Bar 4 (tick 7680 / 8.0s), leaving Bar 2 (ticks 3840..5760) empty
+    synth_bass_seed = [
+        {"tick": 4 * 1920, "tick_raw": float(4 * 1920), "pitches": [40], "raw_dur": 480, "attack_rms": 1.0}
+    ]
+    rec_bass, s_cnt, s_bars = recover_low_synth_bass_notes(
+        bass_events=synth_bass_seed,
+        beat_times=beat_times[:25],
+        beat_ticks=beat_ticks[:25],
+        y_piano=y_synth_piano,
+        sr=sr,
+        ticks_per_beat=480,
+    )
+    assert s_bars >= 1 and s_cnt >= 2
+    rec_bar2 = [e for e in rec_bass if 2 * 1920 <= int(e["tick"]) < 3 * 1920]
+    assert len(rec_bar2) >= 2 and all(28 <= e["pitches"][0] <= 55 for e in rec_bar2)
+
+    # Verify PART KEYS suppresses the low MIDI 40 drone when PART BASS is active in Bar 2 while keeping >= MIDI 55 right-hand notes
+    t2tk, tk2bpm = make_tempo_interpolators(beat_times[:25], beat_ticks[:25], 120.0)
+    keys_evs_dedup = extract_playable_keys_cqt(
+        y_keys=y_synth_piano,
+        sr=sr,
+        time_to_tick_fn=t2tk,
+        tick_to_bpm_fn=tk2bpm,
+        active_bass_pitches_by_bar={2: [40]},
+    )
+    assert len(keys_evs_dedup) >= 1
+    for kev in keys_evs_dedup:
+        if 2 * 1920 <= kev.tick_start < 3 * 1920:
+            assert all(p >= 55 for p in kev.raw_pitches), (
+                f"Expected low < MIDI 55 bass pitch class to be suppressed on PART KEYS, got {kev.raw_pitches}"
+            )
 
 
+def test_v5_4_1_pure_dsp_cqt_hygiene_and_zero_neural_invariants():
+    """
+    Verify v5.4.1 Section 1 — 100% Pure-DSP CQT Hygiene & Zero Neural Network Invariants:
+      1. `guitar_and_bass.py` contains ZERO imports/references to `basic_pitch`, `onnxruntime`,
+         `predict_basic_pitch_guitar_notes`, `infer_presong_guitar_sections`,
+         `arbitrate_section_guitar_role`, `compute_section_swing_ratio`, or
+         `compute_monotonic_scale_wrap_lanes`.
+      2. Frequency Window Clamping strictly to MIDI 36..88 (C2..E6).
+      3. Simultaneous Harmonic Ghost Pruning (+/- 50 ms, +12/+19/+24 semitones, amp <= 0.5x).
+      4. Decay-Tail Harmonic Ghost Pruning (>= 100 ms delay, +12/+19/+24, amp <= 0.7x, +/- 30 ms offset,
+         while preserving high octave notes that outlive the lower note).
+      5. Vocal-Guitar Bleed Masking in MIDI 60..84 when coinciding with high-confidence vocal contour
+         and lacking guitar pick-attack transient (< section median flux).
+      6. Polyphony Cap (default 2-note dyad cap on PART GUITAR) & 30 ms chord coalescing.
+    """
+    import guitar_and_bass as gb
+    from guitar_and_bass import (
+        clamp_guitar_frequency_window,
+        enforce_polyphony_and_min_duration,
+        mask_vocal_guitar_bleed,
+        prune_decay_tail_harmonic_ghosts,
+        prune_simultaneous_harmonic_ghosts,
+        run_guitar_cqt_hygiene,
+    )
+
+    # 1. Zero Neural Networks & Removed Regression Symbols Assertion
+    gb_src = open(gb.__file__, "r", encoding="utf-8").read()
+    for forbidden_token in (
+        "basic_pitch",
+        "onnxruntime",
+        "predict_basic_pitch_guitar_notes",
+        "infer_presong_guitar_sections",
+        "arbitrate_section_guitar_role",
+        "compute_section_swing_ratio",
+        "compute_monotonic_scale_wrap_lanes",
+    ):
+        assert not hasattr(gb, forbidden_token), f"Forbidden symbol still on guitar_and_bass: {forbidden_token}"
+        assert forbidden_token not in gb_src, f"Forbidden reference still in guitar_and_bass.py: {forbidden_token}"
+
+    # 2. Frequency Window Clamping (MIDI 36..88)
+    raw_freq_notes = [
+        {"start_sec": 3.0, "end_sec": 3.4, "pitch": 31, "amp": 0.9},  # < 36 -> clamp
+        {"start_sec": 3.0, "end_sec": 3.4, "pitch": 36, "amp": 0.9},  # C2 -> keep
+        {"start_sec": 3.5, "end_sec": 3.9, "pitch": 88, "amp": 0.8},  # E6 -> keep
+        {"start_sec": 3.5, "end_sec": 3.9, "pitch": 93, "amp": 0.8},  # > 88 -> clamp
+    ]
+    kept_freq, n_clamped = clamp_guitar_frequency_window(raw_freq_notes, midi_min=36, midi_max=88)
+    assert n_clamped == 2
+    assert [n["pitch"] for n in kept_freq] == [36, 88]
+
+    # 3. Simultaneous Harmonic Ghost Pruning (+/- 50 ms, +12/+19/+24, amp <= 0.5x)
+    sim_notes = [
+        {"start_sec": 4.000, "end_sec": 4.500, "pitch": 40, "amp": 0.90},  # Fundamental E2
+        {"start_sec": 4.035, "end_sec": 4.480, "pitch": 52, "amp": 0.42},  # +12 within 50ms, <= 0.5x -> prune
+        {"start_sec": 3.955, "end_sec": 4.450, "pitch": 59, "amp": 0.35},  # +19 within 50ms, <= 0.5x -> prune
+        {"start_sec": 4.010, "end_sec": 4.420, "pitch": 64, "amp": 0.45},  # +24 within 50ms, == 0.5x -> prune
+        {"start_sec": 4.015, "end_sec": 4.500, "pitch": 47, "amp": 0.80},  # +7 fifth power chord -> keep
+        {"start_sec": 5.000, "end_sec": 5.500, "pitch": 45, "amp": 0.80},  # Fundamental A2
+        {"start_sec": 5.010, "end_sec": 5.500, "pitch": 57, "amp": 0.65},  # +12 strong (> 0.5x) octave dyad -> keep
+    ]
+    kept_sim, n_sim = prune_simultaneous_harmonic_ghosts(sim_notes)
+    assert n_sim == 3
+    assert [n["pitch"] for n in kept_sim] == [40, 47, 45, 57]
+
+    # 4. Decay-Tail Harmonic Ghost Pruning (>= 100 ms after onset, amp <= 0.7x, ends within +/- 30 ms of offset)
+    decay_notes = [
+        {"start_sec": 6.000, "end_sec": 6.800, "pitch": 40, "amp": 0.90},  # Lower note E2
+        {"start_sec": 6.180, "end_sec": 6.820, "pitch": 52, "amp": 0.58},  # +12 decay overtone (+20ms end) -> prune
+        {"start_sec": 6.220, "end_sec": 6.775, "pitch": 59, "amp": 0.50},  # +19 decay overtone (-25ms end) -> prune
+        {"start_sec": 6.250, "end_sec": 7.150, "pitch": 64, "amp": 0.55},  # +24 OUTLIVES lower note (+350ms) -> keep!
+    ]
+    kept_dec, n_dec = prune_decay_tail_harmonic_ghosts(decay_notes)
+    assert n_dec == 2
+    assert [n["pitch"] for n in kept_dec] == [40, 64]
+
+    # 5. Vocal-Guitar Bleed Masking (MIDI 60..84)
+    voc_contour = [{"start_sec": 8.0, "end_sec": 8.6, "pitch": 67, "confidence": 0.92}]
+    bleed_cands = [
+        # Coincides with vocal G4 (67) and lacks guitar pick transient (0.35 < 1.0) -> suppress
+        {"start_sec": 8.10, "end_sec": 8.45, "pitch": 67, "amp": 0.60, "onset_flux": 0.35, "section_median_flux": 1.0},
+        # Coincides with vocal G4 (67) BUT has distinct guitar pick transient (1.65 >= 1.0) -> keep
+        {"start_sec": 8.30, "end_sec": 8.55, "pitch": 67, "amp": 0.70, "onset_flux": 1.65, "section_median_flux": 1.0},
+        # Low guitar root C3 (48 < 60) outside vocal overlap band -> keep even with soft flux
+        {"start_sec": 8.10, "end_sec": 8.50, "pitch": 48, "amp": 0.75, "onset_flux": 0.30, "section_median_flux": 1.0},
+    ]
+    kept_voc, n_voc = mask_vocal_guitar_bleed(bleed_cands, vocal_contour=voc_contour)
+    assert n_voc == 1
+    assert [(n["start_sec"], n["pitch"]) for n in kept_voc] == [(8.30, 67), (8.10, 48)]
+
+    # 6. Pure-DSP CQT Hygiene Pipeline & 2-Note Dyad Polyphony Cap
+    poly_cands = [
+        {"start_sec": 9.000, "end_sec": 9.085, "pitch": 55, "amp": 0.50},  # < 128 ms non-transient -> prune
+        {"start_sec": 9.500, "end_sec": 9.640, "pitch": 57, "amp": 0.65},  # >= 128 ms -> keep
+        {"start_sec": 10.000, "end_sec": 10.450, "pitch": 40, "amp": 0.95},
+        {"start_sec": 10.006, "end_sec": 10.450, "pitch": 47, "amp": 0.85},
+        {"start_sec": 10.012, "end_sec": 10.450, "pitch": 52, "amp": 0.55},  # 3rd note dropped by 2-note dyad cap
+    ]
+    kept_poly, poly_st = enforce_polyphony_and_min_duration(poly_cands, max_polyphony=2)
+    assert poly_st["short_pruned"] == 1
+    assert poly_st["coalesced_clusters"] == 1
+    assert poly_st["polyphony_capped"] == 1
+    chord_at_10 = [n for n in kept_poly if n["start_sec"] >= 9.9]
+    assert [n["pitch"] for n in chord_at_10] == [40, 47]
+
+    clean_all, h_stats = run_guitar_cqt_hygiene(
+        raw_freq_notes + sim_notes, vocal_contour=voc_contour
+    )
+    assert h_stats["freq_clamped"] == 2 and h_stats["sim_harmonic_pruned"] == 3 and len(clean_all) == 6
 
 
+def test_v5_4_1_ergonomic_5fret_dyad_cap_chord_collapse_and_articulation():
+    """
+    Verify v5.4.1 Section 2 — Pure-DSP 5-Fret Dyad Cap, Pre-Mutation Chord Collapse, 4-Bar Phrase Bound & Articulation:
+      1. Unconditional `120`-tick neighbor chord collapse (pre-mutation chord state), Palm-Mute (`f0 < 165 Hz`)
+         collapse, and `240`-tick 8th-note pickup strum collapse onto target chord's lowest fret.
+      2. Strict 2-note dyad cap (`max_chord_notes=2`, `0` 3-note triads on `PART GUITAR`), interval-proportional
+         dyads (`1-2`, `1-3`, `1-4`), and `0` illegal `G+O` triads even if `allow_triads=True`.
+      3. 4-measure (`SECTION_WINDOW_TICKS = 7680` ticks) phrase pitch memory reset + zero same-lane pinning on
+         consecutive different single-note pitches.
+      4. Restored explicit `Force HOPO` (`101` / Hard `89`) on 16ths & legato 8ths, surgical `Force Strum`
+         (`102` / Hard `90`) on Guitar palm-mute gallops & accented pickup-to-downbeat hits, and strictly
+         `0` `Force Strum` (`102`/`90`) + `0` duplicate-tick chords on `PART BASS` (`tk=2`).
+    """
+    from guitar_and_bass import (
+        build_5lane_track,
+        evaluate_palm_mute_flag,
+        select_rb3_chord_shape,
+    )
+
+    # 1. Palm-Mute Detector
+    assert evaluate_palm_mute_flag(82.4, 0.065, 0.125, 720.0, 1400.0) is True
+    assert evaluate_palm_mute_flag(196.0, 0.065, 0.125, 720.0, 1400.0) is False  # f0 >= 165 Hz
+    assert evaluate_palm_mute_flag(82.4, 0.140, 0.125, 720.0, 1400.0) is False   # slow decay > 100 ms
+    assert evaluate_palm_mute_flag(82.4, 0.065, 0.125, 1200.0, 1400.0) is False  # bright centroid >= 0.75x
+
+    beat_ticks = np.arange(0, 16 * 4 + 1, dtype=np.int64) * 480
+    collapse_evs = [
+        # Bar 2: Active open chord [45, 52], followed by palm-muted chug [45, 52] at 4320
+        {"tick": 3840, "pitches": [45, 52], "raw_dur": 480, "attack_rms": 1.0, "local_centroid_hz": 1500.0, "decay_12db_sec": 0.22},
+        {"tick": 4320, "pitches": [45, 52], "raw_dur": 120, "attack_rms": 0.9, "local_centroid_hz": 750.0, "decay_12db_sec": 0.055},
+        # Back-to-back 120-tick chords at 4800 -> 4920 -> BOTH collapse unconditionally via pre-mutation neighbor state!
+        {"tick": 4800, "pitches": [48, 55], "raw_dur": 120, "attack_rms": 0.9, "local_centroid_hz": 1500.0, "decay_12db_sec": 0.20},
+        {"tick": 4920, "pitches": [50, 57], "raw_dur": 240, "attack_rms": 0.9, "local_centroid_hz": 1500.0, "decay_12db_sec": 0.20},
+        # 8th-note (240-tick) pickup strum at 5520 before sustained chord change at 5760 ([52, 59])
+        {"tick": 5520, "pitches": [48, 55], "raw_dur": 180, "attack_rms": 0.85, "local_centroid_hz": 1450.0, "decay_12db_sec": 0.18},
+        {"tick": 5760, "pitches": [52, 59], "raw_dur": 720, "attack_rms": 1.1, "local_centroid_hz": 1550.0, "decay_12db_sec": 0.25},
+        # Multi-pitch input [52, 56, 59, 62] at 6720 -> strictly capped to 2-note dyad (0 triads!) on PART GUITAR
+        {"tick": 6720, "pitches": [52, 56, 59, 62], "raw_dur": 720, "attack_rms": 1.1},
+    ]
+    trk_col, _, _, st_col = build_5lane_track(collapse_evs, beat_ticks, global_bpm=120.0, tk=1, ch=1)
+    assert st_col["palm_mute_collapsed"] >= 1
+    assert st_col["pickup_collapsed"] >= 1
+
+    exp_by_t: dict[int, list[int]] = {}
+    hard_by_t: dict[int, list[int]] = {}
+    med_by_t: dict[int, list[int]] = {}
+    easy_by_t: dict[int, list[int]] = {}
+    for ev in trk_col:
+        if isinstance(ev, NoteEvent):
+            p = int(ev.n)
+            t = int(ev.t)
+            if 96 <= p <= 100:
+                exp_by_t.setdefault(t, []).append(p - 96)
+            elif 84 <= p <= 88:
+                hard_by_t.setdefault(t, []).append(p - 84)
+            elif 72 <= p <= 76:
+                med_by_t.setdefault(t, []).append(p - 72)
+            elif 60 <= p <= 64:
+                easy_by_t.setdefault(t, []).append(p - 60)
+
+    # Palm-mute at 4320 collapsed to single gem matching lowest fret of active chord at 3840
+    assert len(exp_by_t[3840]) == 2 and exp_by_t[4320] == [min(exp_by_t[3840])]
+    # Unconditional 120-tick neighbor chord collapse collapsed BOTH 4800 and 4920 to single notes
+    assert len(exp_by_t[4800]) == 1 and len(exp_by_t[4920]) == 1
+    # 8th-note pickup at 5520 collapsed to single gem matching lowest fret of sustained chord at 5760
+    assert len(exp_by_t[5760]) == 2 and exp_by_t[5520] == [min(exp_by_t[5760])]
+    # Strict 2-note dyad cap on Expert Guitar (0 3-note triads!)
+    assert len(exp_by_t[6720]) == 2
+    assert all(len(v) <= 2 for v in exp_by_t.values())
+    assert all(len(v) <= 2 and set(v) != {0, 4} for v in hard_by_t.values())
+    assert all(len(v) <= 2 and (max(v) - min(v) <= 2 if len(v) == 2 else True) for v in med_by_t.values())
+    assert all(len(v) == 1 for v in easy_by_t.values())
+
+    # 2. Interval-Proportional 2-Note Dyads & G+O Safety Guard
+    assert select_rb3_chord_shape([50, 54], root_prior_lane=1, dt_from_prev=480) == [1, 2]       # ds=4 -> 1-2 (RY)
+    assert select_rb3_chord_shape([50, 57], root_prior_lane=1, dt_from_prev=480) == [1, 3]       # ds=7 -> 1-3 (RB)
+    assert select_rb3_chord_shape([50, 62], root_prior_lane=1, dt_from_prev=480) == [1, 4]       # ds=12 -> 1-4 (RO)
+    assert len(select_rb3_chord_shape([48, 52, 55, 58], root_prior_lane=1, dt_from_prev=480)) == 2  # default allow_triads=False
+    for r_prior in range(5):
+        for test_p in ([48, 52, 55, 58], [48, 51, 54], [48, 52, 56]):
+            shape = select_rb3_chord_shape(test_p, root_prior_lane=r_prior, dt_from_prev=480, allow_triads=True)
+            assert 1 <= len(shape) <= 3
+            assert not (len(shape) == 3 and 0 in shape and 4 in shape), f"Illegal G+O triad emitted: {shape}"
+
+    # 3. Restored Explicit HOPO (101) & Surgical Guitar-Only Force Strum (102), Plus 0 Force Strums / Chords on Bass
+    artic_evs = [
+        # (a) Bar 2: Re-picked 16th-note palm-mute gallop at 3840 -> 3960 (dt=120, both palm-muted + sharp flux) -> 102 & Hard 90
+        {"tick": 3840, "pitches": [40], "raw_dur": 90, "attack_rms": 1.0, "is_palm_mute": True, "has_sharp_flux": True, "local_bpm": 105.0},
+        {"tick": 3960, "pitches": [42], "raw_dur": 90, "attack_rms": 1.0, "is_palm_mute": True, "has_sharp_flux": True, "local_bpm": 105.0},
+        # (b) Bar 2: Standard 16th-note melodic slur at 4320 -> 4440 (dt=120, non-palm-mute) -> explicit HOPO 101!
+        {"tick": 4320, "pitches": [45], "raw_dur": 90, "attack_rms": 0.95, "is_palm_mute": False, "has_sharp_flux": False, "local_bpm": 105.0},
+        {"tick": 4440, "pitches": [47], "raw_dur": 90, "attack_rms": 0.88, "is_palm_mute": False, "has_sharp_flux": False, "local_bpm": 105.0},
+        # (c) Bar 3: Slow-tempo (< 115 BPM) continuous-envelope 8th-note slur at 5760 -> 6000 -> 101 & Hard 89
+        {"tick": 5760, "pitches": [40], "raw_dur": 200, "attack_rms": 0.9, "has_sharp_flux": True, "env_trough_ratio": 0.10, "local_bpm": 105.0},
+        {"tick": 6000, "pitches": [43], "raw_dur": 200, "attack_rms": 0.85, "has_sharp_flux": False, "env_trough_ratio": 0.68, "local_bpm": 105.0},
+        {"tick": 6240, "pitches": [45], "raw_dur": 200, "attack_rms": 1.05, "has_sharp_flux": True, "env_trough_ratio": 0.10, "local_bpm": 105.0},
+        # (d) Bar 3->4: Off-beat 16th pickup (7560) landing on accented measure downbeat (7680, 7680 % 1920 == 0) -> 102 & Hard 90
+        {"tick": 7560, "pitches": [43], "raw_dur": 90, "attack_rms": 0.9, "has_sharp_flux": False, "local_bpm": 105.0},
+        {"tick": 7680, "pitches": [45], "raw_dur": 240, "attack_rms": 1.15, "has_sharp_flux": True, "local_bpm": 105.0},
+    ]
+    trk_art, n_hopo, n_fstrum, _ = build_5lane_track(artic_evs, beat_ticks, global_bpm=105.0, tk=1, ch=1)
+    exp_102_ticks = sorted(int(e.t) for e in trk_art if isinstance(e, NoteEvent) and int(e.n) == 102)
+    exp_101_ticks = sorted(int(e.t) for e in trk_art if isinstance(e, NoteEvent) and int(e.n) == 101)
+    hard_90_ticks = sorted(int(e.t) for e in trk_art if isinstance(e, NoteEvent) and int(e.n) == 90)
+    hard_89_ticks = sorted(int(e.t) for e in trk_art if isinstance(e, NoteEvent) and int(e.n) == 89)
+    assert n_fstrum == 2 and exp_102_ticks == [3960, 7680]
+    assert n_hopo == 2 and exp_101_ticks == [4440, 6000]
+    assert 3960 in hard_90_ticks and 7680 in hard_90_ticks
+    assert 6000 in hard_89_ticks
+
+    # Verify PART BASS (tk=2) emits strictly 0 MIDI 102 / Hard 90 Force Strums and deduplicates same-tick collisions
+    bass_dup_evs = [dict(e) for e in artic_evs] + [{"tick": 7680, "pitches": [38, 45], "raw_dur": 360, "attack_rms": 1.3}]
+    trk_bass, _, n_bass_fstrum, st_bass = build_5lane_track(bass_dup_evs, beat_ticks, global_bpm=105.0, tk=2, ch=2)
+    assert n_bass_fstrum == 0
+    assert st_bass["chords"] == 0
+    assert not any(isinstance(e, NoteEvent) and int(e.n) in (90, 102) for e in trk_bass)
 
 
+def test_v5_4_1_triplet_clamp_restored_sustains_csc_tiers_and_carv_audit(tmp_path):
+    """
+    Verify v5.4.1 Section 3 — Unsustained <= 120-Tick Clamp, Restored Quarter-Note Sustains, CSC Tiers & CARV Audit:
+      1. 160-tick unsustained triplet bug fix (clamped to <= 120 ticks across all difficulties).
+      2. Restored v5.3.2 sustain eligibility (`240 / 360 / 600` ticks pre-gap, `>= max(241, min_elig - req_gap)`
+         post-gap) so 480-tick quarter notes at 120 BPM sustain cleanly (`360` ticks > `240` with `120`-tick gap),
+         while shorter notes never land in `(120, 240]` ticks.
+      3. Multi-Factor CSC `diff_guitar` / `diff_bass` 0..6 tier calculator in `package_song.py`.
+      4. `auditor.py` CARV assertions catching illegal G+O triads, (120, 240]-tick unsustained notes, and overlaps.
+    """
+    from difficulty_reducer import compute_cat_sustain_duration
+    from guitar_and_bass import build_5lane_track
+    from package_song import (
+        build_drum_fills_events_and_beat,
+        compute_csc_5lane_difficulty,
+        map_csc_score_to_tier,
+    )
+    from tempo_and_drums import build_dynamic_conductor
 
+    # 1. 160-Tick Triplet Clamp & Restored Quarter-Note CAT Sustains
+    L_trip, is_sus_trip, clamped_trip = compute_cat_sustain_duration(160, dt_to_next=160, local_bpm=120.0, difficulty="Expert")
+    assert L_trip <= 120 and is_sus_trip is False and clamped_trip is True
 
+    # Pre-gap eligibility & > 240 post-gap invariant checks
+    assert compute_cat_sustain_duration(240, dt_to_next=960, local_bpm=90.0)[1] is False   # 240 < 241 -> tap <= 120
+    assert compute_cat_sustain_duration(241, dt_to_next=960, local_bpm=90.0)[1] is True    # 241 >= 241 -> sustain!
+    assert compute_cat_sustain_duration(359, dt_to_next=960, local_bpm=120.0)[1] is False  # < 360 -> tap <= 120
+    assert compute_cat_sustain_duration(360, dt_to_next=960, local_bpm=120.0)[1] is True   # 360 before rest -> sustain!
+    assert compute_cat_sustain_duration(360, dt_to_next=360, local_bpm=120.0)[1] is False  # 360 - 120 = 240 < 241 -> tap <= 120!
+    assert compute_cat_sustain_duration(599, dt_to_next=1440, local_bpm=180.0)[1] is False
+    assert compute_cat_sustain_duration(600, dt_to_next=1440, local_bpm=180.0)[1] is True
 
+    # Restored quarter-note sustain: 480-tick note at 120 BPM with dt_to_next=480 -> 360-tick sustain + 120-tick gap!
+    L_qtr, is_sus_qtr, _ = compute_cat_sustain_duration(480, dt_to_next=480, local_bpm=120.0, difficulty="Expert")
+    assert L_qtr == 360 and is_sus_qtr is True
 
+    # Build a full 4-difficulty track containing 160-tick raw durations and tight sustains -> 0 (120, 240] notes & 0 overlaps
+    beat_times = np.arange(0, 65, dtype=np.float64) * 0.5  # 120 BPM, 16 measures
+    beat_ticks = np.arange(0, 65, dtype=np.int64) * 480
+    triplet_events = [
+        {"tick": 3840, "pitches": [50], "raw_dur": 160, "attack_rms": 1.0},
+        {"tick": 4000, "pitches": [53], "raw_dur": 160, "attack_rms": 0.95},
+        {"tick": 4160, "pitches": [55], "raw_dur": 160, "attack_rms": 0.95},
+        {"tick": 4320, "pitches": [57], "raw_dur": 720, "attack_rms": 1.1},
+        {"tick": 5280, "pitches": [52, 59], "raw_dur": 480, "attack_rms": 1.0},
+        {"tick": 5760, "pitches": [50, 57], "raw_dur": 960, "attack_rms": 1.0},
+    ]
+    trk_t, _, _, st_t = build_5lane_track(triplet_events, beat_ticks, global_bpm=120.0, tk=1, ch=1)
+    assert st_t["triplet_160_clamped"] == 3
+    assert st_t["sustain_events"] == 3
+    for ev in trk_t:
+        if isinstance(ev, NoteEvent) and 60 <= int(ev.n) <= 102:
+            assert not (120 < int(ev.L) <= 240), f"Illegal (120, 240] gem duration {ev.L} at tick {ev.t}"
+
+    # 2. Multi-Factor CSC Tier Mapping & Sliding-Window Calculator
+    assert [map_csc_score_to_tier(v) for v in (1.2, 2.4, 3.8, 5.1, 6.8, 8.4, 10.2)] == [0, 1, 2, 3, 4, 5, 6]
+
+    conductor = build_dynamic_conductor(
+        beat_times,
+        120.0,
+        song_title="CSC Test",
+        track_headers=[("PART GUITAR", 1, 1), ("PART BASS", 2, 2)],
+    )
+    sparse_evs = [{"tick": b * 1920, "pitches": [48], "raw_dur": 240, "attack_rms": 0.9} for b in range(2, 14)]
+    dense_evs = [
+        {"tick": 3840 + k * 120, "pitches": [48 + ((k * 3) % 11)], "raw_dur": 60, "attack_rms": 1.0}
+        for k in range(120)
+    ]
+    sparse_trk, _, _, _ = build_5lane_track(sparse_evs, beat_ticks, global_bpm=120.0, tk=1, ch=1)
+    dense_trk, _, _, _ = build_5lane_track(dense_evs, beat_ticks, global_bpm=120.0, tk=2, ch=2)
+    full_test_score, _ = build_drum_fills_events_and_beat(
+        conductor & sparse_trk & dense_trk,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        global_bpm=120.0,
+        force_instrumental=True,
+    )
+    tier_sparse, _ = compute_csc_5lane_difficulty(full_test_score, "PART GUITAR", beat_times=beat_times, beat_ticks=beat_ticks)
+    tier_dense, _ = compute_csc_5lane_difficulty(full_test_score, "PART BASS", beat_times=beat_times, beat_ticks=beat_ticks)
+    assert 0 <= tier_sparse <= 1, f"Expected sparse chart CSC tier 0..1, got {tier_sparse}"
+    assert tier_dense >= 4, f"Expected dense 16th-note chart CSC tier >= 4, got {tier_dense}"
+
+    # 3. CARV Auditor Enforcement (valid chart passes; G+O triad or 160-tick unsustained gem fails)
+    valid_mid = str(tmp_path / "valid_v541.mid")
+    full_test_score.writesmf(valid_mid)
+    assert audit_chart(valid_mid) is True
+    rep_valid = compute_carv_scorecard(pt.readsmf(valid_mid))
+    assert rep_valid["all_ok"] is True
+    assert rep_valid["total_illegal_go_triads"] == 0
+    assert rep_valid["total_invalid_nonsustain"] == 0
+    assert rep_valid["total_note_overlaps"] == 0
+
+    # Inject an illegal G+Y+O (96, 98, 100) triad and an illegal 160-tick unsustained gem -> must FAIL CARV
+    end_tick = int(beat_ticks[-1])
+    bad_score = full_test_score & EventList(
+        [
+            NoteEvent(t=8640, n=Pitch(96), L=60, v=100, tk=1, ch=1),
+            NoteEvent(t=8640, n=Pitch(98), L=60, v=100, tk=1, ch=1),
+            NoteEvent(t=8640, n=Pitch(100), L=60, v=100, tk=1, ch=1),
+            NoteEvent(t=8160, n=Pitch(97), L=160, v=100, tk=1, ch=1),
+        ],
+        duration=end_tick,
+    )
+    bad_mid = str(tmp_path / "bad_v541.mid")
+    bad_score.writesmf(bad_mid)
+    assert audit_chart(bad_mid) is False
+    rep_bad = compute_carv_scorecard(pt.readsmf(bad_mid))
+    assert rep_bad["all_ok"] is False
+    assert rep_bad["total_illegal_go_triads"] >= 1
+    assert rep_bad["total_invalid_nonsustain"] >= 1
 
 
 

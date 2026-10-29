@@ -96,6 +96,7 @@ def extract_playable_keys_cqt(
     mix_floor: float = 0.0,
     delta: float = 0.16,
     wait: int = 3,
+    active_bass_pitches_by_bar: Optional[Dict[int, List[int]]] = None,
 ) -> List[KeyEvent]:
     """
     Fast, zero-TensorFlow polyphonic keyboard extractor built on librosa CQT:
@@ -207,6 +208,34 @@ def extract_playable_keys_cqt(
         gtr_sub = np.where(C_gtr[:, :nf] > 1.25 * C_keys[:, :nf], 0.50, 0.22)
         C_keys[:, :nf] = np.maximum(0.0, C_keys[:, :nf] - gtr_sub * C_gtr[:, :nf])
 
+    # Left-Hand Keys / Synth-Bass De-Duplication (< MIDI 55 / G3, bins < 19):
+    # Whenever PART BASS is active in a measure, attenuate low bins < 16 (< 165 Hz) by 0.35x and
+    # suppress C_keys bins < 19 (< MIDI 55) matching the active bass pitch class so PART BASS and
+    # PART KEYS never double-chart the same low synth-bass drone while preserving >= MIDI 55 voicings.
+    active_bass_pcs_by_bar: Dict[int, set[int]] = {}
+    if active_bass_pitches_by_bar:
+        for b_idx, p_list in active_bass_pitches_by_bar.items():
+            if p_list:
+                active_bass_pcs_by_bar[int(b_idx)] = {int(p) % 12 for p in p_list}
+
+    if active_bass_pcs_by_bar and C_keys.shape[1] > 0:
+        bar_ticks = 4 * TICKS_PER_BEAT
+        frame_times_all = librosa.frames_to_time(np.arange(C_keys.shape[1]), sr=sr, hop_length=hop_length)
+        frame_bars = np.array(
+            [int(time_to_tick_fn(float(ts))) // bar_ticks for ts in frame_times_all],
+            dtype=np.int64,
+        )
+        for b_idx, bass_pcs in active_bass_pcs_by_bar.items():
+            f_mask = frame_bars == b_idx
+            if not np.any(f_mask):
+                continue
+            n_att = min(16, C_keys.shape[0])
+            C_keys[:n_att, f_mask] *= 0.35
+            n_sup = min(19, C_keys.shape[0])
+            for bin_i in range(n_sup):
+                if ((36 + bin_i) % 12) in bass_pcs:
+                    C_keys[bin_i, f_mask] *= 0.05
+
     if float(np.max(C_keys)) < 1e-5:
         return []
 
@@ -315,13 +344,23 @@ def extract_playable_keys_cqt(
             if not is_harmonic:
                 true_bins.append(b)
 
-        midi_pitches = sorted(36 + b for b in true_bins)
-        p_max = midi_pitches[-1]
-
         raw_tick = float(time_to_tick_fn(raw_t_start))
         s16 = round(raw_tick / float(GRID_16TH)) * GRID_16TH
         s12 = round(raw_tick / float(GRID_12TH)) * GRID_12TH
         t_start = int(s12 if (abs(raw_tick - s12) + 12.0 < abs(raw_tick - s16)) else s16)
+
+        if active_bass_pcs_by_bar:
+            bass_pcs_here = active_bass_pcs_by_bar.get(t_start // (4 * TICKS_PER_BEAT))
+            if bass_pcs_here:
+                true_bins = [
+                    b for b in true_bins
+                    if not ((36 + b) < 55 and ((36 + b) % 12) in bass_pcs_here)
+                ]
+                if not true_bins:
+                    continue
+
+        midi_pitches = sorted(36 + b for b in true_bins)
+        p_max = midi_pitches[-1]
 
         # Left-Hand Bass Hijacking Guard ("Sawtooth Highway" suppression):
         # If the right hand was recently active (prev_rh_skyline >= 60 within < 2 beats = 960 ticks)
@@ -642,8 +681,8 @@ def apply_broken_chord_and_sustain_rules(
             actual_end = min(ev.tick_end, max_end)
             dur = actual_end - ev.tick_start
 
-            # Strip stubby sustains and quarter-note chord tails (<= 480 ticks on PART KEYS)
-            if dur < min_sustain_len or (is_chord and dur <= GRID_4TH):
+            # Strip stubby sustains (<= 240 ticks or <= min_sustain_len) and quarter-note chord tails (<= 480 ticks on PART KEYS)
+            if dur <= max(min_sustain_len, 240) or (is_chord and dur <= GRID_4TH):
                 tap_end = min(next_start - 30, ev.tick_start + TAP_GATE_TICKS)
                 ev.lane_ends_5[lane] = max(ev.tick_start + 30, tap_end)
             else:
@@ -805,11 +844,11 @@ def compile_key_events_to_5lane_track(
         next_t = key_events[i + 1].tick_start if (i + 1) < len(key_events) else (ev.tick_end + 960)
         lane_durs = [max(30, int(ev.lane_ends_5.get(l, t_cur + TAP_GATE_TICKS) - t_cur)) for l in lanes]
         max_L = max(lane_durs) if lane_durs else TAP_GATE_TICKS
-        is_sustain = any(d >= 240 for d in lane_durs)
+        is_sustain = any(d > 240 for d in lane_durs)
 
         if is_sustain:
             sustain_event_count += 1
-            sustain_note_count += sum(1 for d in lane_durs if d >= 240)
+            sustain_note_count += sum(1 for d in lane_durs if d > 240)
             if len(lanes) == 1 and (i + 1) < len(key_events) and (t_cur + max_L) > next_t:
                 broken_chord_count += 1
 
@@ -824,21 +863,23 @@ def compile_key_events_to_5lane_track(
                 is_hopo = False
             elif dt <= 160 and attack_ratio < 1.35:
                 is_hopo = True
+                hopo_L = TAP_GATE_TICKS if (120 < max_L <= 240) else max_L
                 note_events.append(
-                    NoteEvent(t=t_cur, n=PITCH_FORCE_HOPO, L=max_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
+                    NoteEvent(t=t_cur, n=PITCH_FORCE_HOPO, L=hopo_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
                 )
                 hopo_count += 1
             elif 160 < dt <= 240 and (attack_ratio <= 0.78 or (prev_was_hopo and attack_ratio <= 1.10)):
                 is_hopo = True
+                hopo_L = TAP_GATE_TICKS if (120 < max_L <= 240) else max_L
                 note_events.append(
-                    NoteEvent(t=t_cur, n=PITCH_FORCE_HOPO, L=max_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
+                    NoteEvent(t=t_cur, n=PITCH_FORCE_HOPO, L=hopo_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
                 )
                 hopo_count += 1
 
         for lane in lanes:
             l_end = int(ev.lane_ends_5.get(lane, t_cur + TAP_GATE_TICKS))
             l_dur = max(30, l_end - t_cur)
-            if 120 < l_dur < 240:
+            if 120 < l_dur <= 240:
                 l_dur = TAP_GATE_TICKS
             note_events.append(
                 NoteEvent(
@@ -918,6 +959,7 @@ def transcribe_and_build_keys_track(
     kick_ticks: Optional[List[int]] = None,
     snare_ticks: Optional[List[int]] = None,
     y_guitar_cached: Optional[np.ndarray] = None,
+    active_bass_pitches_by_bar: Optional[Dict[int, List[int]]] = None,
 ) -> Tuple[EventList, int, int, dict, List[KeyEvent]]:
     """
     End-to-end Stage 3 Polyphonic Keyboard Pipeline:
@@ -999,6 +1041,7 @@ def transcribe_and_build_keys_track(
         mix_floor=mix_floor,
         delta=delta_val,
         wait=3,
+        active_bass_pitches_by_bar=active_bass_pitches_by_bar,
     )
 
     trk, h_cnt, fs_cnt, stats = compile_key_events_to_5lane_track(

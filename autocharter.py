@@ -12,7 +12,7 @@ from guitar_and_bass import (
 from package_song import find_ffmpeg_executable, extract_audio_metadata
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-PIPELINE_VERSION = "v5.3.2"
+PIPELINE_VERSION = "v5.4.1"
 TEST_SONGS_DIR = os.path.join(ROOT_DIR, "Test Songs")
 BENCHMARK_SONGS_DIR = os.path.join(ROOT_DIR, "Benchmark Songs")
 DEFAULT_CHART_QUEUE_DIR = r"C:\Users\aebur\Music\Songs to Chart"
@@ -2176,7 +2176,8 @@ def parse_args():
     )
     parser.add_argument(
         "--song",
-        help="Song ID, semicolon-separated song list, or Album/Artist folder name (e.g. 'Dashboard Confessional')",
+        action="append",
+        help="Song ID, semicolon-separated song list, repeatable --song flag, or Album/Artist folder name",
     )
     parser.add_argument(
         "--album",
@@ -2398,7 +2399,8 @@ def main():
                 )
         return
 
-    query_str = args.album or args.song
+    song_arg = ";".join(args.song) if isinstance(args.song, list) else (args.song or "")
+    query_str = args.album or song_arg
     if query_str:
         songs = discover_songs(
             test_songs_dir=source_dir,
