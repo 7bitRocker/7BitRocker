@@ -1,11 +1,11 @@
 # AutoCharter -- Chronological Benchmark Scoreboard History
 
-This file preserves every historical benchmark scoreboard table recovered from Git history plus every subsequent --benchmark --audit run. Full per-song Stage 3/4/5 CARV scorecards for each run are archived under [enchmarks/history/](history/).
+This file preserves every historical benchmark scoreboard table recovered from Git history plus every subsequent --benchmark --audit run. Full per-song Stage 3/4/5 CARV scorecards for each run are archived under [`benchmarks/history/`](history/).
 
 ## 1. 2026-10-24 10:55:16 -- init (5345869)
 
 - **Milestone:** Docs(benchmarks): add Git-tracked SCOREBOARD.md, per-song scorecards, and benchmark_history.csv
-- **Archived Snapshot:** [enchmarks/history/20261024_105516_init_5345869/SCOREBOARD.md](history/20261024_105516_init_5345869/SCOREBOARD.md) (5 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261024_105516_init_5345869/SCOREBOARD.md`](history/20261024_105516_init_5345869/SCOREBOARD.md) (5 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -20,7 +20,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 2. 2026-10-24 11:10:02 -- v4.2 (94ee747)
 
 - **Milestone:** Feat(v4.2): upgrade AI-music detection/recovery, drum cymbal hiss gate, and H/M/E difficulty curve
-- **Archived Snapshot:** [enchmarks/history/20261024_111002_v4.2_94ee747/SCOREBOARD.md](history/20261024_111002_v4.2_94ee747/SCOREBOARD.md) (5 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261024_111002_v4.2_94ee747/SCOREBOARD.md`](history/20261024_111002_v4.2_94ee747/SCOREBOARD.md) (5 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -35,7 +35,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 3. 2026-10-24 12:26:33 -- v4.3 (196338e)
 
 - **Milestone:** Feat(v4.3): add native multi-stem folder ingester, smooth AI-mode jitter, and recalibrate H/M/E difficulty curve
-- **Archived Snapshot:** [enchmarks/history/20261024_122633_v4.3_196338e/SCOREBOARD.md](history/20261024_122633_v4.3_196338e/SCOREBOARD.md) (6 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261024_122633_v4.3_196338e/SCOREBOARD.md`](history/20261024_122633_v4.3_196338e/SCOREBOARD.md) (6 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -51,7 +51,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 4. 2026-10-24 12:43:38 -- v4.3 (3bd4184)
 
 - **Milestone:** Docs(benchmarks): add v4.3 scorecards for Good to Be Alive, Great Fairy Fountain, and I See A Dreamer
-- **Archived Snapshot:** [enchmarks/history/20261024_124338_v4.3_3bd4184/SCOREBOARD.md](history/20261024_124338_v4.3_3bd4184/SCOREBOARD.md) (9 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261024_124338_v4.3_3bd4184/SCOREBOARD.md`](history/20261024_124338_v4.3_3bd4184/SCOREBOARD.md) (9 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -70,7 +70,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 5. 2026-10-24 20:30:39 -- v4.4 (e1ca757)
 
 - **Milestone:** Feat(v4.4): dial in +10% complexity sweet spot and ingest Get Back 4 Pizza (TMNT) 10-stem folder
-- **Archived Snapshot:** [enchmarks/history/20261024_203039_v4.4_e1ca757/SCOREBOARD.md](history/20261024_203039_v4.4_e1ca757/SCOREBOARD.md) (10 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261024_203039_v4.4_e1ca757/SCOREBOARD.md`](history/20261024_203039_v4.4_e1ca757/SCOREBOARD.md) (10 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -90,7 +90,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 6. 2026-10-24 21:26:18 -- v4.5 (7a10800)
 
 - **Milestone:** Feat(v4.5): restore v4.3 playability baseline, eliminate isolated 16th/8th double-taps, and add 05 - Fresh Snow
-- **Archived Snapshot:** [enchmarks/history/20261024_212618_v4.5_7a10800/SCOREBOARD.md](history/20261024_212618_v4.5_7a10800/SCOREBOARD.md) (11 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261024_212618_v4.5_7a10800/SCOREBOARD.md`](history/20261024_212618_v4.5_7a10800/SCOREBOARD.md) (11 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -111,7 +111,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 7. 2026-10-24 22:48:31 -- v4.6 (85e40e4)
 
 - **Milestone:** v4.6: Implement Secondary Guitar-to-Bass Crossover Router (route_bass_secondary_guitar) with 1-beat handoff and update 05 - Fresh Snow benchmark
-- **Archived Snapshot:** [enchmarks/history/20261024_224831_v4.6_85e40e4/SCOREBOARD.md](history/20261024_224831_v4.6_85e40e4/SCOREBOARD.md) (11 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261024_224831_v4.6_85e40e4/SCOREBOARD.md`](history/20261024_224831_v4.6_85e40e4/SCOREBOARD.md) (11 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -132,7 +132,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 8. 2026-10-24 23:47:12 -- v4.7 (a1d81ca)
 
 - **Milestone:** v4.7: Reclaim ghost-piano lead bleed, 3-stage macro-crescendo climax engine & trill detector
-- **Archived Snapshot:** [enchmarks/history/20261024_234712_v4.7_a1d81ca/SCOREBOARD.md](history/20261024_234712_v4.7_a1d81ca/SCOREBOARD.md) (11 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261024_234712_v4.7_a1d81ca/SCOREBOARD.md`](history/20261024_234712_v4.7_a1d81ca/SCOREBOARD.md) (11 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -153,7 +153,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 9. 2026-10-25 01:12:40 -- v4.8 (a91e866)
 
 - **Milestone:** v4.8: Dual-Band Bass Pluck Detection, Pocket Sustain Re-Plucking, Macro-Crescendo Bass Chugs & Harmonic Overtone Steps
-- **Archived Snapshot:** [enchmarks/history/20261025_011240_v4.8_a91e866/SCOREBOARD.md](history/20261025_011240_v4.8_a91e866/SCOREBOARD.md) (11 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261025_011240_v4.8_a91e866/SCOREBOARD.md`](history/20261025_011240_v4.8_a91e866/SCOREBOARD.md) (11 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -174,7 +174,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 10. 2026-10-25 09:16:10 -- v4.8 (e54c039)
 
 - **Milestone:** v4.8: Batch-update entire 10-song benchmark library to 7BR_v4.8 and retire duplicate GetBack4PizzaTMNT scorecard
-- **Archived Snapshot:** [enchmarks/history/20261025_091610_v4.8_e54c039/SCOREBOARD.md](history/20261025_091610_v4.8_e54c039/SCOREBOARD.md) (10 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261025_091610_v4.8_e54c039/SCOREBOARD.md`](history/20261025_091610_v4.8_e54c039/SCOREBOARD.md) (10 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -194,7 +194,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 11. 2026-10-25 12:48:45 -- v4.9 (6cc9130)
 
 - **Milestone:** v4.9: Album subfolder ingestion, ID3 metadata & cover art, drumless acoustic safeguards, CLI part toggles, and 23-song SCOREBOARD (100% CARV PASS)
-- **Archived Snapshot:** [enchmarks/history/20261025_124845_v4.9_6cc9130/SCOREBOARD.md](history/20261025_124845_v4.9_6cc9130/SCOREBOARD.md) (23 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261025_124845_v4.9_6cc9130/SCOREBOARD.md`](history/20261025_124845_v4.9_6cc9130/SCOREBOARD.md) (23 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -227,7 +227,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 12. 2026-10-25 21:25:21 -- v4.9 (7d022bb)
 
 - **Milestone:** v4.9: Upgrade detect_ghost_piano_bleed with envelope correlation & onset coincidence rules and reclaim 06 - Ghost Of A Good Thing into PART GUITAR
-- **Archived Snapshot:** [enchmarks/history/20261025_212521_v4.9_7d022bb/SCOREBOARD.md](history/20261025_212521_v4.9_7d022bb/SCOREBOARD.md) (23 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261025_212521_v4.9_7d022bb/SCOREBOARD.md`](history/20261025_212521_v4.9_7d022bb/SCOREBOARD.md) (23 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -260,7 +260,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 13. 2026-10-25 22:25:36 -- v5.0 (0e4c901)
 
 - **Milestone:** v5.0: 3-Way Pro Cymbals (Yellow Hi-Hat 98, Blue Ride 99, Green Crash 100), Measure-Level Right-Hand Cohesion, Snare Ghost-Note & Snare-Wire De-Bleed Filter
-- **Archived Snapshot:** [enchmarks/history/20261025_222536_v5.0_0e4c901/SCOREBOARD.md](history/20261025_222536_v5.0_0e4c901/SCOREBOARD.md) (23 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261025_222536_v5.0_0e4c901/SCOREBOARD.md`](history/20261025_222536_v5.0_0e4c901/SCOREBOARD.md) (23 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -293,7 +293,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 14. 2026-10-26 23:27:36 -- v5.2.2 (3fe135b)
 
 - **Milestone:** v5.2.2: 10-song multi-genre benchmark suite (B01-B10), CQT parallel duet HARM2, <68 BPM auto-doubling, and acoustic slap/thumb-bass gates (30/30 tests, 10/10 CARV PASS)
-- **Archived Snapshot:** [enchmarks/history/20261026_232736_v5.2.2_3fe135b/SCOREBOARD.md](history/20261026_232736_v5.2.2_3fe135b/SCOREBOARD.md) (10 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261026_232736_v5.2.2_3fe135b/SCOREBOARD.md`](history/20261026_232736_v5.2.2_3fe135b/SCOREBOARD.md) (10 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
@@ -313,7 +313,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 15. 2026-10-27 14:45:15 -- v5.3 (b567bcc)
 
 - **Milestone:** v5.3: Offline torchaudio MMS_FA CTC phoneme/syllable forced aligner + RBN Green-Light playability guardrails (32/32 tests, 10/10 CARV PASS)
-- **Archived Snapshot:** [enchmarks/history/20261027_144515_v5.3_b567bcc/SCOREBOARD.md](history/20261027_144515_v5.3_b567bcc/SCOREBOARD.md) (10 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261027_144515_v5.3_b567bcc/SCOREBOARD.md`](history/20261027_144515_v5.3_b567bcc/SCOREBOARD.md) (10 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
@@ -333,7 +333,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 16. 2026-10-27 17:26:49 -- v5.3.1 (ff4c716)
 
 - **Milestone:** v5.3.1: Universal 2.70s audio lead-in normalizer, auto-LRCLIB pipeline fetch, Tier 4 vocal smoothing, and .lrc breath-valley trim (33/33 tests, 10/10 CARV PASS)
-- **Archived Snapshot:** [enchmarks/history/20261027_172649_v5.3.1_ff4c716/SCOREBOARD.md](history/20261027_172649_v5.3.1_ff4c716/SCOREBOARD.md) (10 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261027_172649_v5.3.1_ff4c716/SCOREBOARD.md`](history/20261027_172649_v5.3.1_ff4c716/SCOREBOARD.md) (10 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |
@@ -353,7 +353,7 @@ This file preserves every historical benchmark scoreboard table recovered from G
 ## 17. 2026-10-27 20:43:00 -- v5.3.2_pre_still_breathing (working)
 
 - **Milestone:** v5.3.2 (pre-Still Breathing lineup with B04 03 - The World Has Turned): CQT upper-register keys arbitrage & full tail pad
-- **Archived Snapshot:** [enchmarks/history/v5.3.2_pre_still_breathing/SCOREBOARD.md](history/v5.3.2_pre_still_breathing/SCOREBOARD.md) (10 scorecards)
+- **Archived Snapshot:** [`benchmarks/history/20261027_210112_pre_v5.3.2_still_breathing/SCOREBOARD.md`](history/20261027_210112_pre_v5.3.2_still_breathing/SCOREBOARD.md) (10 scorecards)
 
 | Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | CARV Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: |

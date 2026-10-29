@@ -1,21 +1,54 @@
+# ==========================================
+# Local Song Inputs & Separated Audio Stems
+# ==========================================
 Test Songs/
+Benchmark Songs/
 stems_demucs/
+stems_uvr5/
+stem_cache/
+temp_stems/
+
+# ==========================================
+# Generated Chart Packages & Local Archives
+# ==========================================
 Output/
-__pycache__/
-.pytest_cache/
-*.wav
-*.ogg
-*.mp3
-*.flac
-*.npz
-*.mid
-full_code_audit.txt
-output.txt
-.vscode/
+Output_Archive/
+05 - Fresh Snow (Octave)/
 Agape/
 Agape_Vibe/
 Alberts_Shuffle/
 Alberts_Shuffle_v2/
 Campus/
-stem_cache/
+
+# ==========================================
+# Audio, MIDI, Beat Grids, Backups & Docs
+# ==========================================
+*.wav
+*.ogg
+*.mp3
+*.flac
+*.m4a
+*.npz
+*.mid
+*.mid.bak*
+*.bak
+*.bak*
 *.pdf
+
+# ==========================================
+# Scratch Audit / Batch Logs (Root Only)
+# ==========================================
+/full_code_audit*.txt
+/*_output.txt
+/output*.txt
+
+# ==========================================
+# Python, Pytest, IDE & OS Artifacts
+# ==========================================
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
