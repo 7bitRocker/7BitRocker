@@ -20,11 +20,12 @@ Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, 
   [AutoProfile] PART BASS: crest=2.21, active_bars=58%, calibrated_delta=0.027 -> 212 onsets (1.30 active NPS)
   [BassDeBleed] PART BASS: suppressed 0 kick-bleed and 8 guitar-low-bleed transients
   [BassPulse] PART BASS: +2 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +0 upper-neck bass notes (0 bars) | +106 drought companion notes (50 bars, intro_runs=1, mid_runs=1)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 197 gems (197 onsets: 197 single, 0 chords) | Sustains: 124 (124 gems) | HOPOs (101): 5 | Force Strums (102): 0
-  - Hard   (84-88) : 165 gems (165 onsets, 104 sustains, 3 HOPOs)
-  - Medium (72-76) : 132 gems (132 onsets, 69 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 95 gems (95 onsets, 71 sustains)
+  - Expert (96-100): 303 gems (303 onsets: 303 single, 0 chords) | Sustains: 169 (169 gems) | HOPOs (101): 7 | Force Strums (102): 0
+  - Hard   (84-88) : 255 gems (255 onsets, 141 sustains, 3 HOPOs)
+  - Medium (72-76) : 204 gems (204 onsets, 90 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 147 gems (147 onsets, 87 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\02 - Bird's Eye_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -51,13 +52,13 @@ Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.e
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\02 - Bird's Eye ===
   - album.png       :    242,025 bytes (236.35 KB)
-  - audit_report.txt :      8,733 bytes (8.53 KB)
+  - audit_report.txt :      8,692 bytes (8.49 KB)
   - bass.ogg        :  4,556,594 bytes (4.35 MB)
   - drums.ogg       :  5,285,543 bytes (5.04 MB)
   - guitar.ogg      :  6,094,036 bytes (5.81 MB)
-  - notes.mid       :     61,563 bytes (60.12 KB)
+  - notes.mid       :     63,611 bytes (62.12 KB)
   - song.ini        :        513 bytes (0.50 KB)
-  - song.ogg        :  4,741,758 bytes (4.52 MB)
+  - song.ogg        :  5,408,273 bytes (5.16 MB)
   - vocals.ogg      :  4,989,988 bytes (4.76 MB)
 
 Auditing C:\AutoCharter\Output\02 - Bird's Eye\notes.mid...
@@ -77,10 +78,10 @@ Auditing C:\AutoCharter\Output\02 - Bird's Eye\notes.mid...
    PART GUITAR   | Hard   |    496 |    547 |     51 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    397 |    442 |     45 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    254 |    254 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    197 |    197 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    165 |    165 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    132 |    132 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     95 |     95 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    303 |    303 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    255 |    255 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    204 |    204 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    147 |    147 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    722 |   1173 |    300 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    501 |    788 |    287 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    371 |    588 |    217 |          0 |           0 |            0 | PASS  
@@ -97,10 +98,10 @@ Auditing C:\AutoCharter\Output\02 - Bird's Eye\notes.mid...
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  98.13% (0.981)        | 3.00x (6.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  97.45% (0.974)        | 3.00x (3.0 / 1.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  98.01% (0.980)        | 3.00x (3.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  92.79% (0.928)        | 1.80x (9.0 / 5.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.79% (0.978)        | 3.00x (9.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  98.07% (0.981)        | 3.00x (9.0 / 2.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9779
+transition_familiarity: 0.9807

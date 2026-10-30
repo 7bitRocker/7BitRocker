@@ -1378,7 +1378,9 @@ def parse_and_align_lyrics_file(
     if len(non_empty) == 1 and re.fullmatch(r"\[?\s*instrumental\s*\]?", non_empty[0], re.I):
         return ParsedLyricBundle([], [], [], is_explicit_instrumental=True)
 
-    lrc_regex = re.compile(r"^\[(\d+):(\d+(?:\.\d+)?)\](.*)$")
+    lrc_multi_regex = re.compile(r"^((?:\[\d+:\d+(?:\.\d+)?\])+)(.*)$")
+    lrc_tag_regex = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
+    offset_regex = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.I)
     section_regex = re.compile(
         r"^\[(verse|chorus|bridge|intro|outro|pre-chorus|hook|solo|guitar solo|instrumental)[^\]]*\]$",
         re.I,
@@ -1390,8 +1392,14 @@ def parse_and_align_lyrics_file(
     section_markers: List[Tuple[float, str]] = []
     pending_sec_tag: Optional[str] = None
     lead_in_pad_sec = _read_lead_in_pad_sec(stem_dir=stem_dir, lyrics_path=lyrics_path)
+    lrc_offset_sec = 0.0
 
     for ln in non_empty:
+        off_m = offset_regex.match(ln)
+        if off_m:
+            lrc_offset_sec = float(int(off_m.group(1))) / 1000.0
+            continue
+
         # 1. Check for [Verse 1], [Chorus], etc.
         sec_m = section_regex.match(ln)
         if sec_m:
@@ -1399,29 +1407,35 @@ def parse_and_align_lyrics_file(
             pending_sec_tag = f"[prc_{raw_sec}]"
             continue
 
-        # 2. Check for timestamped LRC line: [mm:ss.xx]
-        lrc_m = lrc_regex.match(ln)
+        # 2. Check for single or multi-timestamped LRC line: [mm:ss.xx] or [mm:ss.xx][mm:ss.xx]
+        lrc_m = lrc_multi_regex.match(ln)
         if lrc_m:
-            t_sec = int(lrc_m.group(1)) * 60.0 + float(lrc_m.group(2)) + lead_in_pad_sec
-            body = lrc_m.group(3).strip()
+            ts_pairs = lrc_tag_regex.findall(lrc_m.group(1))
+            body = lrc_m.group(2).strip()
+            t_secs = [
+                max(0.0, int(mm_s) * 60.0 + float(ss_s) - lrc_offset_sec) + lead_in_pad_sec
+                for mm_s, ss_s in ts_pairs
+            ]
             if not body:
-                if lrc_lines and lrc_lines[-1][1] is None and t_sec > lrc_lines[-1][0]:
+                if len(t_secs) == 1 and lrc_lines and lrc_lines[-1][1] is None and t_secs[0] > lrc_lines[-1][0]:
                     prev_s, _, prev_lead, prev_back = lrc_lines[-1]
-                    lrc_lines[-1] = (prev_s, t_sec, prev_lead, prev_back)
+                    lrc_lines[-1] = (prev_s, t_secs[0], prev_lead, prev_back)
                 continue
             if section_regex.match(body):
                 raw_sec = re.sub(r"[^a-z0-9_]+", "_", body.strip("[]").lower()).strip("_")
-                section_markers.append((t_sec, f"[prc_{raw_sec}]"))
+                for t_sec in t_secs:
+                    section_markers.append((t_sec, f"[prc_{raw_sec}]"))
                 continue
 
             back_matches = paren_regex.findall(body)
             back_txt = " ".join(back_matches).strip()
             lead_txt = paren_regex.sub("", body).strip()
-            if pending_sec_tag:
-                section_markers.append((t_sec, pending_sec_tag))
+            if pending_sec_tag and t_secs:
+                section_markers.append((min(t_secs), pending_sec_tag))
                 pending_sec_tag = None
             if lead_txt or back_txt:
-                lrc_lines.append((t_sec, None, lead_txt, back_txt))
+                for t_sec in t_secs:
+                    lrc_lines.append((t_sec, None, lead_txt, back_txt))
             continue
 
         # 3. Plain text lyric line (no timestamp)
@@ -1433,6 +1447,11 @@ def parse_and_align_lyrics_file(
         if lead_txt or back_txt:
             plain_lines.append((lead_txt, back_txt, pending_sec_tag))
             pending_sec_tag = None
+
+    if lrc_lines:
+        lrc_lines.sort(key=lambda x: x[0])
+    if section_markers:
+        section_markers.sort(key=lambda x: x[0])
 
     # Pre-compute formant onset strength, RMS envelopes, and 16 kHz MMS_FA CTC emissions
     onset_env = librosa.onset.onset_strength(y=y_formant, sr=sr, hop_length=hop_length)
@@ -2235,12 +2254,14 @@ def quantize_and_clean_tubes(
         return []
 
     grid_step = GRID_128TH if global_bpm < 90.0 else GRID_64TH
+    raw_min_tick = float(np.interp(FIRST_VOCAL_MIN_SEC, beat_times, beat_ticks))
+    min_vocal_tick = max(0, int(np.ceil(raw_min_tick / float(grid_step)) * grid_step))
     end_tick_limit = int(beat_ticks[-1]) - MIN_PHRASE_TICKS - PHRASE_PAD_TICKS * 2
     sorted_tubes = sorted(tubes, key=lambda n: n.start_sec)
     quantized: List[VocalNoteTube] = []
 
     for n in sorted_tubes:
-        t0 = sec_to_quantized_tick(n.start_sec, beat_times, beat_ticks, global_bpm)
+        t0 = max(min_vocal_tick, sec_to_quantized_tick(n.start_sec, beat_times, beat_ticks, global_bpm))
         t1 = sec_to_quantized_tick(n.end_sec, beat_times, beat_ticks, global_bpm)
         t1 = max(t0 + grid_step, t1)
 

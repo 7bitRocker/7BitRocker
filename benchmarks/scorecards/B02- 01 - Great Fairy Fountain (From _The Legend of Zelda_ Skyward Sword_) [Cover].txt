@@ -28,11 +28,11 @@ PART KEYS (tk=2, ch=3):
   - Easy   (60-64) : 58 gems (58 onsets, 0 chords, 24 sustains)
   - Markers        : Overdrive (116): 3
 
-Wrote 3-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1555_v5.4.2]\notes.mid'.
+Wrote 3-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1857_v5.4.3]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1555_v5.4.2]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1857_v5.4.3]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 5-track Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1555_v5.4.2]\notes.mid'
+   Saved 5-track Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1857_v5.4.3]\notes.mid'
    - Active Instruments       : PART GUITAR, PART KEYS
    - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
    - Stage 5 Vocals/Harmonies : Skipped (Global RMS (0.00121) below vocal silence floor (0.003))
@@ -40,10 +40,10 @@ Wrote 3-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B02- 01 - Gre
    - BEAT Track (tk=4)        : 199 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Reusing existing .ogg stems from 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261027_2104_v5.3.2_still_breathing]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1555_v5.4.2]\album.png'
-4. Generated 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1555_v5.4.2]\song.ini' (song_length = 90733 ms, diff_guitar = 2 [CSC=3.48], diff_bass = -1 [CSC=0.00], diff_keys = 3)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1857_v5.4.3]\album.png'
+4. Generated 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1857_v5.4.3]\song.ini' (song_length = 90733 ms, diff_guitar = 2 [CSC=3.48], diff_bass = -1 [CSC=0.00], diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1555_v5.4.2] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1857_v5.4.3] ===
   - album.png       :    355,932 bytes (347.59 KB)
   - bass.ogg        :  1,361,157 bytes (1.30 MB)
   - drums.ogg       :  1,518,156 bytes (1.45 MB)
@@ -54,7 +54,7 @@ Reusing existing .ogg stems from 'C:\AutoCharter\Output\B02- 01 - Great Fairy Fo
   - song.ogg        :  2,232,260 bytes (2.13 MB)
   - vocals.ogg      :  1,450,854 bytes (1.38 MB)
 
-Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1555_v5.4.2]\notes.mid...
+Auditing C:\AutoCharter\Output\B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover] [20261029_1857_v5.4.3]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD

@@ -20,11 +20,12 @@ PART GUITAR (tk=1, ch=1):
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
   [AutoProfile] PART BASS: crest=3.22, active_bars=6%, calibrated_delta=0.086 -> 20 onsets (1.65 active NPS)
   [BassPulse] PART BASS: +2 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +0 upper-neck bass notes (0 bars) | +12 drought companion notes (11 bars, intro_runs=1, mid_runs=3)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 24 gems (24 onsets: 24 single, 0 chords) | Sustains: 9 (9 gems) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 23 gems (23 onsets, 9 sustains, 0 HOPOs)
-  - Medium (72-76) : 18 gems (18 onsets, 6 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 13 gems (13 onsets, 6 sustains)
+  - Expert (96-100): 36 gems (36 onsets: 36 single, 0 chords) | Sustains: 18 (18 gems) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 35 gems (35 onsets, 18 sustains, 0 HOPOs)
+  - Medium (72-76) : 28 gems (28 onsets, 15 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 20 gems (20 onsets, 14 sustains)
   - Markers        : Overdrive (116): 2
 Transcribing PART KEYS (tk=3, ch=3 | Skyline-Shell Polyphonic CQT, Broken Chords, Intensity=standard)...
 PART KEYS (tk=3, ch=3):
@@ -47,16 +48,16 @@ Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\23 - Homesick
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\23 - Homesick (Piano)\album.png'
-4. Generated 'C:\AutoCharter\Output\23 - Homesick (Piano)\song.ini' (song_length = 219593 ms, diff_guitar = 1 [CSC=2.67], diff_bass = 0 [CSC=1.63], diff_keys = 3)...
+4. Generated 'C:\AutoCharter\Output\23 - Homesick (Piano)\song.ini' (song_length = 219593 ms, diff_guitar = 1 [CSC=2.67], diff_bass = 0 [CSC=1.54], diff_keys = 3)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\23 - Homesick (Piano) ===
   - album.png       :    392,413 bytes (383.22 KB)
-  - audit_report.txt :      8,966 bytes (8.76 KB)
+  - audit_report.txt :      8,719 bytes (8.51 KB)
   - bass.ogg        :  3,271,168 bytes (3.12 MB)
   - drums.ogg       :  3,506,259 bytes (3.34 MB)
   - guitar.ogg      :  3,329,333 bytes (3.18 MB)
   - keys.ogg        :  4,274,041 bytes (4.08 MB)
-  - notes.mid       :     29,621 bytes (28.93 KB)
+  - notes.mid       :     29,888 bytes (29.19 KB)
   - song.ini        :        536 bytes (0.52 KB)
   - song.ogg        :  3,142,140 bytes (3.00 MB)
   - vocals.ogg      :  3,441,366 bytes (3.28 MB)
@@ -68,7 +69,7 @@ Auditing C:\AutoCharter\Output\23 - Homesick (Piano)\notes.mid...
 ==================================================================================================
 1. Track 0 Tempo Map & Global Sync Invariants:
    - Tempo Range [40.0, 300.0] BPM : min=166.43 BPM, max=198.12 BPM [PASS]
-   - First Playable Gem (>= 2.50s) : 3.54s (tick 5040) [PASS]
+   - First Playable Gem (>= 2.50s) : 2.91s (tick 4140) [PASS]
    - BEAT / [end] Alignment        : [end]=tick 314400, last BEAT=tick 313920 (655 beats, 0 post-[end] events) [PASS]
 
 2. Per-Instrument & Per-Difficulty CARV Invariants:
@@ -78,10 +79,10 @@ Auditing C:\AutoCharter\Output\23 - Homesick (Piano)\notes.mid...
    PART GUITAR   | Hard   |    203 |    209 |      6 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    162 |    166 |      4 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    117 |    117 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |     24 |     24 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |     23 |     23 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |     18 |     18 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     13 |     13 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |     36 |     36 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |     35 |     35 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     28 |     28 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     20 |     20 |      0 |          0 |           0 |            0 | PASS  
    PART KEYS     | Expert |    147 |    259 |     84 |          0 |           0 |            0 | PASS  
    PART KEYS     | Hard   |    123 |    220 |     73 |          0 |           0 |            0 | PASS  
    PART KEYS     | Medium |     98 |    154 |     56 |          0 |           0 |            0 | PASS  
@@ -98,7 +99,7 @@ Auditing C:\AutoCharter\Output\23 - Homesick (Piano)\notes.mid...
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  98.76% (0.988)        | 7.00x (7.0 / 1.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 2.00x (4.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 4.00x (4.0 / 1.0 NPS)             
    PART KEYS     | 0.000 ms / 0.000 ms               |  98.63% (0.986)        | 3.00x (3.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
    AGGREGATE     | 0.000 ms / 0.000 ms               |  99.13% (0.991)        | 7.00x (7.0 / 1.0 NPS)             

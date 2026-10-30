@@ -93,6 +93,8 @@ from bass_charter import (
     collapse_bass_16th_flurries,
     route_bass_secondary_guitar,
     recover_low_synth_bass_notes,
+    recover_upper_neck_bass_notes,
+    integrate_long_drought_bass_companion,
     extract_bass_f0_notes,
     build_bass_5lane_track,
 )
@@ -1201,6 +1203,11 @@ def parse_args():
         help="Opt-in Guitar-to-Bass rest crossover (disabled by default in v5.4.2 so bass rests stay silent)",
     )
     parser.add_argument(
+        "--no-bass-drought-companion",
+        action="store_true",
+        help="Disable v5.4.3 Long-Drought Bass Companion & Upper-Neck Recovery",
+    )
+    parser.add_argument(
         "--show",
         action="store_true",
         help="Open Pytakt Piano Roll viewer after writing MIDI",
@@ -1382,6 +1389,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
 
     raw_guitar_events_for_bass = []
     built_guitar_track = None
+    guitar_playable_gems: int | None = None
     intensity_scale = {"chill": 0.82, "standard": 1.0, "technical": 1.20}.get(args.intensity, 1.0)
     song_dur_est = float(beat_times[-1] - beat_times[0]) if len(beat_times) >= 2 else 180.0
     g_crest_est = float(stem_info.get("guitar", {}).get("crest", 2.5))
@@ -1470,6 +1478,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
             medium_mode=medium_mode,
         )
         built_guitar_track = guitar_track
+        guitar_playable_gems = int(guitar_stats["playable_gems"])
         full_chart = full_chart & guitar_track
         g_diff = guitar_stats["difficulties"]
         pm_col = int(guitar_stats.get("palm_mute_collapsed", 0))
@@ -1523,7 +1532,29 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
             kick_ticks=kick_ticks_arr,
             guitar_target_nps=guitar_ref_target_nps,
         )
-        # v5.4.2: Disabled automatic Guitar-to-Bass rest crossover so intentional bass rests stay silent
+        # v5.4.3: True Bass First + Upper-Neck Recovery + Long-Drought Companion + Velvet Handoff
+        if not getattr(args, "no_bass_drought_companion", False) and not getattr(args, "allow_bass_guitar_crossover", False):
+            bass_events, drought_stats = integrate_long_drought_bass_companion(
+                bass_events=bass_events,
+                guitar_events=raw_guitar_events_for_bass,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                bass_wav=bass_wav,
+                guitar_wav=guitar_wav,
+                other_wav=other_wav,
+                mix_wav=args.mix_wav,
+                ticks_per_beat=TICKS_PER_BEAT,
+                guitar_gem_count=guitar_playable_gems,
+            )
+            if drought_stats["upper_neck_notes"] > 0 or drought_stats["companion_notes"] > 0:
+                print(
+                    f"  [BassDroughtCompanion] PART BASS: +{drought_stats['upper_neck_notes']} upper-neck bass notes "
+                    f"({drought_stats['upper_neck_bars']} bars) | +{drought_stats['companion_notes']} drought companion notes "
+                    f"({drought_stats['companion_bars']} bars, intro_runs={drought_stats['intro_drought_runs']}, "
+                    f"mid_runs={drought_stats['mid_drought_runs']})",
+                    flush=True,
+                )
+        # v5.4.2 legacy opt-in Guitar-to-Bass rest crossover
         if getattr(args, "allow_bass_guitar_crossover", False) and raw_guitar_events_for_bass:
             bass_events, xover_cnt, xover_bars = route_bass_secondary_guitar(
                 bass_events=bass_events,
@@ -1576,6 +1607,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         else:
             bar_ticks_main = 4 * TICKS_PER_BEAT
             for b_ev in bass_events:
+                if b_ev.get("is_guitar_crossover", False) or b_ev.get("is_upper_neck_bass", False):
+                    continue
                 b_bar_idx = int(b_ev["tick"]) // bar_ticks_main
                 active_bass_pitches_by_bar.setdefault(b_bar_idx, []).extend(
                     int(p) for p in b_ev.get("pitches", [])

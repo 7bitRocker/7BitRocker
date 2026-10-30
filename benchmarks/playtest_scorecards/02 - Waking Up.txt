@@ -20,12 +20,13 @@ Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, 
   [AutoProfile] PART BASS: crest=2.22, active_bars=42%, calibrated_delta=0.033 -> 163 onsets (1.31 active NPS)
   [BassDeBleed] PART BASS: suppressed 0 kick-bleed and 10 guitar-low-bleed transients
   [BassPulse] PART BASS: +2 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +1 upper-neck bass notes (1 bars) | +70 drought companion notes (43 bars, intro_runs=0, mid_runs=2)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 129 gems (129 onsets: 129 single, 0 chords) | Sustains: 79 (79 gems) | HOPOs (101): 3 | Force Strums (102): 0
-  - Hard   (84-88) : 108 gems (108 onsets, 68 sustains, 3 HOPOs)
-  - Medium (72-76) : 86 gems (86 onsets, 51 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 62 gems (62 onsets, 44 sustains)
-  - Markers        : Overdrive (116): 6
+  - Expert (96-100): 200 gems (200 onsets: 200 single, 0 chords) | Sustains: 120 (120 gems) | HOPOs (101): 3 | Force Strums (102): 0
+  - Hard   (84-88) : 168 gems (168 onsets, 101 sustains, 3 HOPOs)
+  - Medium (72-76) : 134 gems (134 onsets, 72 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 96 gems (96 onsets, 64 sustains)
+  - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\02 - Waking Up_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 489 gems (Kick(96)=103 [-0 fatigue], Snare(97)=126 [-1 ghost], HiHat_Y(98)=7, Ride_B(99)=93, Crash_G(100)=29, Pro Toms=131 [Tom_Y(110)=37, Tom_B(111)=44, Tom_G(112)=50])
@@ -47,17 +48,17 @@ Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\02 - Waking U
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\02 - Waking Up\album.png'
-4. Generated 'C:\AutoCharter\Output\02 - Waking Up\song.ini' (song_length = 293400 ms, diff_guitar = 2 [CSC=4.29], diff_bass = 0 [CSC=1.63], diff_keys = -1)...
+4. Generated 'C:\AutoCharter\Output\02 - Waking Up\song.ini' (song_length = 293400 ms, diff_guitar = 2 [CSC=4.29], diff_bass = 0 [CSC=1.30], diff_keys = -1)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\02 - Waking Up ===
   - album.png       :    482,625 bytes (471.31 KB)
-  - audit_report.txt :      8,208 bytes (8.02 KB)
+  - audit_report.txt :      8,055 bytes (7.87 KB)
   - bass.ogg        :  4,527,272 bytes (4.32 MB)
   - drums.ogg       :  4,370,575 bytes (4.17 MB)
   - guitar.ogg      :  4,791,657 bytes (4.57 MB)
-  - notes.mid       :     32,627 bytes (31.86 KB)
+  - notes.mid       :     34,005 bytes (33.21 KB)
   - song.ini        :        569 bytes (0.56 KB)
-  - song.ogg        :  4,317,723 bytes (4.12 MB)
+  - song.ogg        :  4,718,605 bytes (4.50 MB)
   - vocals.ogg      :  3,738,368 bytes (3.57 MB)
 
 Auditing C:\AutoCharter\Output\02 - Waking Up\notes.mid...
@@ -77,10 +78,10 @@ Auditing C:\AutoCharter\Output\02 - Waking Up\notes.mid...
    PART GUITAR   | Hard   |    412 |    431 |     19 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    330 |    346 |     16 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    207 |    207 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    129 |    129 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    108 |    108 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |     86 |     86 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     62 |     62 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    200 |    200 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    168 |    168 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    134 |    134 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     96 |     96 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    406 |    489 |     79 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    282 |    335 |     53 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    163 |    189 |     26 |          0 |           0 |            0 | PASS  

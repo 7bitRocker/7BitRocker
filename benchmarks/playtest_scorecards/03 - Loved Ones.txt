@@ -20,12 +20,13 @@ Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, 
   [AutoProfile] PART BASS: crest=2.84, active_bars=33%, calibrated_delta=0.060 -> 184 onsets (1.51 active NPS)
   [BassDeBleed] PART BASS: suppressed 15 kick-bleed and 28 guitar-low-bleed transients
   [BassPulse] PART BASS: +20 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +4 upper-neck bass notes (4 bars) | +82 drought companion notes (37 bars, intro_runs=0, mid_runs=6)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 170 gems (170 onsets: 170 single, 0 chords) | Sustains: 52 (52 gems) | HOPOs (101): 4 | Force Strums (102): 0
-  - Hard   (84-88) : 143 gems (143 onsets, 45 sustains, 3 HOPOs)
-  - Medium (72-76) : 114 gems (114 onsets, 24 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 82 gems (82 onsets, 27 sustains)
-  - Markers        : Overdrive (116): 6
+  - Expert (96-100): 256 gems (256 onsets: 256 single, 0 chords) | Sustains: 96 (96 gems) | HOPOs (101): 9 | Force Strums (102): 0
+  - Hard   (84-88) : 215 gems (215 onsets, 81 sustains, 7 HOPOs)
+  - Medium (72-76) : 172 gems (172 onsets, 47 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 124 gems (124 onsets, 54 sustains)
+  - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\03 - Loved Ones_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 931 gems (Kick(96)=276 [-0 fatigue], Snare(97)=350 [-0 ghost], HiHat_Y(98)=78, Ride_B(99)=113, Crash_G(100)=35, Pro Toms=79 [Tom_Y(110)=27, Tom_B(111)=27, Tom_G(112)=25])
@@ -54,16 +55,16 @@ Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\03 - Loved On
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\03 - Loved Ones\album.png'
-4. Generated 'C:\AutoCharter\Output\03 - Loved Ones\song.ini' (song_length = 372195 ms, diff_guitar = 2 [CSC=4.21], diff_bass = 0 [CSC=1.79], diff_keys = 3)...
+4. Generated 'C:\AutoCharter\Output\03 - Loved Ones\song.ini' (song_length = 372195 ms, diff_guitar = 2 [CSC=4.21], diff_bass = 0 [CSC=1.63], diff_keys = 3)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\03 - Loved Ones ===
   - album.png       :    276,632 bytes (270.15 KB)
-  - audit_report.txt :      9,297 bytes (9.08 KB)
+  - audit_report.txt :      9,147 bytes (8.93 KB)
   - bass.ogg        :  6,211,867 bytes (5.92 MB)
   - drums.ogg       :  7,506,572 bytes (7.16 MB)
   - guitar.ogg      :  7,055,213 bytes (6.73 MB)
   - keys.ogg        :  7,199,595 bytes (6.87 MB)
-  - notes.mid       :     49,433 bytes (48.27 KB)
+  - notes.mid       :     51,152 bytes (49.95 KB)
   - song.ini        :        527 bytes (0.51 KB)
   - song.ogg        :  6,835,242 bytes (6.52 MB)
   - vocals.ogg      :  6,155,142 bytes (5.87 MB)
@@ -85,10 +86,10 @@ Auditing C:\AutoCharter\Output\03 - Loved Ones\notes.mid...
    PART GUITAR   | Hard   |    402 |    435 |     33 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    322 |    348 |     26 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    214 |    214 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    170 |    170 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    143 |    143 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    114 |    114 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     82 |     82 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    256 |    256 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    215 |    215 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    172 |    172 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    124 |    124 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    562 |    931 |    298 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    528 |    794 |    266 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    355 |    495 |    140 |          0 |           0 |            0 | PASS  
@@ -102,11 +103,11 @@ Auditing C:\AutoCharter\Output\03 - Loved Ones\notes.mid...
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  96.65% (0.967)        | 3.50x (7.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  99.41% (0.994)        | 4.00x (4.0 / 1.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  99.22% (0.992)        | 4.00x (4.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 1.75x (7.0 / 4.0 NPS)             
    PART KEYS     | 0.000 ms / 0.000 ms               |  97.10% (0.971)        | 4.00x (4.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.72% (0.977)        | 4.00x (7.0 / 1.5 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.66% (0.977)        | 4.00x (7.0 / 1.5 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9772
+transition_familiarity: 0.9766

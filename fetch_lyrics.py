@@ -9,6 +9,7 @@ in `Test Songs/` and inside `stems_demucs/htdemucs_6s/<song_id>/`.
 import os
 import re
 import json
+import math
 import argparse
 import time
 import urllib.parse
@@ -29,13 +30,15 @@ LRCLIB_GET_URL = "https://lrclib.net/api/get"
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AutoCharter/5.1"
 
-INSTRUMENTAL_BENCHMARK_SKIP = (
+INSTRUMENTAL_BENCHMARK_SKIP = {
     "05 - fresh snow",
+    "fresh snow",
     "01 - great fairy fountain",
+    "great fairy fountain",
     "korokrocklegendofzelda",
     "urbosasfury",
     "goron strength",
-)
+}
 
 
 def _strip_parenthetical_suffixes(title: str) -> str:
@@ -45,6 +48,22 @@ def _strip_parenthetical_suffixes(title: str) -> str:
     cleaned = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", title).strip()
     cleaned = re.sub(r"^\d{1,3}\s*[-._)\s]+\s*", "", cleaned).strip()
     return cleaned or title.strip()
+
+
+def _tokens_match(query_str: str, candidate_str: str) -> bool:
+    """Verify normalized substring containment or >= 50% alphanumeric token overlap."""
+    q_clean = _strip_parenthetical_suffixes(query_str or "").lower().strip()
+    c_clean = _strip_parenthetical_suffixes(candidate_str or "").lower().strip()
+    if not q_clean or not c_clean:
+        return False
+    if q_clean in c_clean or c_clean in q_clean:
+        return True
+    q_tokens = set(re.findall(r"[a-z0-9]+", q_clean))
+    c_tokens = set(re.findall(r"[a-z0-9]+", c_clean))
+    if not q_tokens or not c_tokens:
+        return False
+    req_overlap = max(1, int(math.ceil(0.5 * len(q_tokens))))
+    return len(q_tokens & c_tokens) >= req_overlap
 
 
 def _http_get_json(url: str, retries: int = 3) -> Any:
@@ -116,59 +135,48 @@ def query_lrclib(artist: str, track: str, album: str = "") -> Optional[Dict[str,
 
     album_low = (album or "").strip().lower()
     artist_low = (artist or "").strip().lower()
+    require_artist = bool(artist_low and artist_low != "unknown artist")
     best_synced = None
     best_plain = None
 
     for item in data:
+        if not isinstance(item, dict):
+            continue
+        item_track = str(item.get("trackName") or "").strip()
         item_album = str(item.get("albumName") or "").strip().lower()
-        item_artist = str(item.get("artistName") or "").strip().lower()
-        artist_match = (not artist_low) or (artist_low in item_artist) or (item_artist in artist_low)
+        item_artist = str(item.get("artistName") or "").strip()
+        if not _tokens_match(track, item_track):
+            continue
+        if require_artist and not _tokens_match(artist, item_artist):
+            continue
         has_synced = bool((item.get("syncedLyrics") or "").strip())
         has_plain = bool((item.get("plainLyrics") or "").strip())
-        if has_synced and artist_match:
+        if has_synced:
             if best_synced is None or (album_low and album_low in item_album):
                 best_synced = item
                 if album_low and album_low in item_album:
                     break
-        elif has_plain and artist_match and best_plain is None:
+        elif has_plain and best_plain is None:
             best_plain = item
 
-    if best_synced is None and best_plain is None:
-        for item in data:
-            if (item.get("syncedLyrics") or "").strip():
-                best_synced = item
-                break
-            if (item.get("plainLyrics") or "").strip() and best_plain is None:
-                best_plain = item
-
-    return best_synced or best_plain or data[0]
+    return best_synced or best_plain
 
 
-def fetch_and_save_for_song(song_entry: dict, overwrite: bool = True) -> Dict[str, Any]:
+def fetch_and_save_for_song(song_entry: dict, overwrite: bool = False) -> Dict[str, Any]:
     """Fetch lyrics from LRCLIB for `song_entry` and write `.lrc` (or `.txt`) sidecars."""
     song_id = song_entry["id"]
     stem_dir = song_entry["stem_dir"]
     audio_path = song_entry.get("audio_path")
-    id_low = song_id.lower()
+    id_low = song_id.lower().strip()
+    stripped_id_low = _strip_parenthetical_suffixes(song_id).lower().strip()
+    no_parens_low = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", id_low).strip()
 
-    if any(skip_tok in id_low for skip_tok in INSTRUMENTAL_BENCHMARK_SKIP):
-        # Remove any stale sidecar files on instrumental benchmark tracks so Stage 5 tests the 4-Stage Instrumental Gate live
-        for d in (
-            os.path.dirname(os.path.abspath(audio_path)) if audio_path else "",
-            stem_dir or "",
-        ):
-            if d and os.path.isdir(d):
-                for ext_rm in (".lrc", ".txt"):
-                    for b_rm in (song_id, "lyrics"):
-                        if b_rm == "lyrics" and d != stem_dir:
-                            continue
-                        p_rm = os.path.join(d, f"{b_rm}{ext_rm}")
-                        if os.path.isfile(p_rm):
-                            try:
-                                os.remove(p_rm)
-                            except Exception:
-                                pass
-        print(f"Skipping '{song_id}' (Instrumental track left without .lrc/.txt to test 4-Stage Instrumental Gate).", flush=True)
+    if (
+        id_low in INSTRUMENTAL_BENCHMARK_SKIP
+        or stripped_id_low in INSTRUMENTAL_BENCHMARK_SKIP
+        or no_parens_low in INSTRUMENTAL_BENCHMARK_SKIP
+    ):
+        print(f"Skipping '{song_id}' (Instrumental benchmark track; existing sidecars untouched).", flush=True)
         return {
             "song_id": song_id,
             "found": False,
@@ -282,6 +290,11 @@ def main():
         action="store_true",
         help="Scan all songs in 'C:\\AutoCharter\\Benchmark Songs' and save .lrc/.txt sidecars",
     )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing .lrc/.txt sidecar files if already present",
+    )
     args = parser.parse_args()
 
     if args.benchmark:
@@ -297,7 +310,7 @@ def main():
 
     results = []
     for s in matched:
-        res = fetch_and_save_for_song(s)
+        res = fetch_and_save_for_song(s, overwrite=args.overwrite)
         results.append(res)
 
     print("\n=== LYRIC SIDECAR SUMMARY ===", flush=True)

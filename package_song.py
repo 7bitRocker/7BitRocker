@@ -455,7 +455,7 @@ def build_drum_fills_events_and_beat(
                     ev.L = 60
             if tk_num in inst_tks and 60 <= p <= 100:
                 playable_notes.append(ev)
-            if drums_tk is not None and tk_num == drums_tk and p == PITCH_OVERDRIVE:
+            if drums_tk is not None and tk_num == drums_tk and p in (PITCH_OVERDRIVE, 103):
                 drum_od_intervals.append((int(ev.t), int(ev.t + ev.L)))
 
         cleaned_events.append(ev)
@@ -464,22 +464,35 @@ def build_drum_fills_events_and_beat(
     drum_fill_events = []
     drum_fill_count = 0
 
-    activation_ticks = set()
+    crash_activation_ticks = set()
+    kick_activation_ticks = set()
     if drums_tk is not None:
         for ev in playable_notes:
-            if getattr(ev, "tk", 0) == drums_tk and int(ev.n) in [96, 100]:
-                activation_ticks.add(int(ev.t))
+            if getattr(ev, "tk", 0) == drums_tk:
+                p_n = int(ev.n)
+                if p_n == 100:
+                    crash_activation_ticks.add(int(ev.t))
+                elif p_n == 96:
+                    kick_activation_ticks.add(int(ev.t))
 
     if drums_tk is not None:
         for m in range(8, max(8, total_measures - 4), 4):
             fill_start = m * TICKS_PER_MEASURE
 
             fill_end = fill_start + TICKS_PER_MEASURE
-            possible_activations = [t for t in activation_ticks if t > fill_start and t <= fill_start + TICKS_PER_MEASURE + 960]
-            if possible_activations:
-                fill_end = min(possible_activations)
+            possible_crashes = [
+                t for t in crash_activation_ticks if fill_start < t <= fill_start + TICKS_PER_MEASURE + 960
+            ]
+            if possible_crashes:
+                fill_end = min(possible_crashes)
             else:
-                fill_end = fill_start + TICKS_PER_MEASURE
+                possible_kicks = [
+                    t for t in kick_activation_ticks if fill_start < t <= fill_start + TICKS_PER_MEASURE + 960
+                ]
+                if possible_kicks:
+                    fill_end = min(possible_kicks)
+                else:
+                    fill_end = fill_start + TICKS_PER_MEASURE
 
             guard_start = fill_start - TICKS_PER_BEAT
             guard_end = fill_end + TICKS_PER_BEAT
@@ -715,10 +728,12 @@ def convert_stems_to_ogg(
     song_id: str = "",
     include_keys: bool = True,
     include_vocals: bool = True,
+    fold_skipped_piano_into_song: bool = True,
 ) -> int:
     """
     Export guitar.ogg, bass.ogg, drums.ogg, keys.ogg (from piano.wav when include_keys=True),
-    vocals.ogg (when include_vocals=True), and song.ogg (from other.wav).
+    vocals.ogg (when include_vocals=True), and song.ogg (from other.wav, or other.wav + piano.wav
+    when include_keys=False and fold_skipped_piano_into_song=True).
     Returns exact song duration in milliseconds.
     """
     os.makedirs(out_dir, exist_ok=True)
@@ -758,28 +773,41 @@ def convert_stems_to_ogg(
     parent_dir = os.path.dirname(os.path.abspath(out_dir))
     raw_base_prefix = os.path.basename(os.path.abspath(out_dir)).split(" [")[0].lower()
     base_prefix = re.sub(r"^b\d{1,2}-\s*", "", raw_base_prefix).strip()
+    clean_song_id = re.sub(r"^b\d{1,2}-\s*", "", (song_id or "").lower().split(" [")[0]).strip()
     drums_wav_mtime = os.path.getmtime(os.path.join(stem_dir, "drums.wav"))
     existing_dir = None
     for d in glob.glob(os.path.join(parent_dir, "*")):
         if os.path.isdir(d) and os.path.abspath(d) != os.path.abspath(out_dir):
-            d_base_raw = os.path.basename(d).lower()
-            d_base = re.sub(r"^b\d{1,2}-\s*", "", d_base_raw).strip()
-            match_id = bool(song_id) and (song_id.lower() in d_base or d_base.startswith(song_id.lower()))
-            match_prefix = bool(base_prefix) and d_base.startswith(base_prefix)
+            d_song_prefix = re.sub(r"^b\d{1,2}-\s*", "", os.path.basename(d).lower().split(" [")[0]).strip()
+            match_id = bool(clean_song_id) and (d_song_prefix == clean_song_id)
+            match_prefix = bool(base_prefix) and (d_song_prefix == base_prefix)
             d_drums_ogg = os.path.join(d, "drums.ogg")
             if (match_id or match_prefix) and os.path.exists(d_drums_ogg):
-                if include_keys and not os.path.exists(os.path.join(d, "keys.ogg")):
+                if bool(include_keys) != os.path.exists(os.path.join(d, "keys.ogg")):
                     continue
-                if include_vocals and not os.path.exists(os.path.join(d, "vocals.ogg")):
-                    continue
-                if os.path.getmtime(d_drums_ogg) >= drums_wav_mtime:
-                    try:
-                        ogg_dur = float(sf.info(d_drums_ogg).duration)
-                    except Exception:
-                        ogg_dur = -1.0
-                    if ogg_dur > 0.0 and abs(ogg_dur - float(info.duration)) <= 0.05:
-                        existing_dir = d
+                all_valid = True
+                for src_name, dst_name in stem_mappings:
+                    cand_ogg = os.path.join(d, dst_name)
+                    src_wav = os.path.join(stem_dir, src_name)
+                    req_mtime = drums_wav_mtime
+                    if os.path.isfile(src_wav):
+                        req_mtime = max(req_mtime, os.path.getmtime(src_wav))
+                    if (
+                        not os.path.isfile(cand_ogg)
+                        or os.path.getsize(cand_ogg) <= 0
+                        or os.path.getmtime(cand_ogg) < req_mtime
+                    ):
+                        all_valid = False
                         break
+                if not all_valid:
+                    continue
+                try:
+                    ogg_dur = float(sf.info(d_drums_ogg).duration)
+                except Exception:
+                    ogg_dur = -1.0
+                if ogg_dur > 0.0 and abs(ogg_dur - float(info.duration)) <= 0.05:
+                    existing_dir = d
+                    break
 
     if existing_dir:
         print(f"Reusing existing .ogg stems from '{existing_dir}'...", flush=True)
@@ -795,11 +823,57 @@ def convert_stems_to_ogg(
                     shutil.copy2(old_ogg, new_ogg)
         return song_length_ms
 
+    # Preserve auto-skipped ghost piano audio in song.ogg when encoding fresh .ogg stems
+    if not include_keys and fold_skipped_piano_into_song:
+        piano_wav = os.path.join(stem_dir, "piano.wav")
+        other_wav = os.path.join(stem_dir, "other.wav")
+        if os.path.isfile(piano_wav) and os.path.isfile(other_wav):
+            try:
+                y_p, sr_p = sf.read(piano_wav, always_2d=True, dtype="float32")
+                p_rms = float(np.sqrt(np.mean(y_p ** 2))) if y_p.size > 0 else 0.0
+                if p_rms >= 0.0005:
+                    folded_wav = os.path.join(stem_dir, "other_with_piano.wav")
+                    need_fold = (
+                        not os.path.isfile(folded_wav)
+                        or os.path.getmtime(folded_wav) < max(os.path.getmtime(piano_wav), os.path.getmtime(other_wav))
+                    )
+                    if need_fold:
+                        other_info = sf.info(other_wav)
+                        y_o, sr_o = sf.read(other_wav, always_2d=True, dtype="float32")
+                        if int(sr_o) == int(sr_p):
+                            n_ch = y_o.shape[1]
+                            if y_p.shape[1] == 1 and n_ch == 2:
+                                y_p_use = np.repeat(y_p, 2, axis=1)
+                            elif y_p.shape[1] > n_ch:
+                                y_p_use = y_p[:, :n_ch]
+                            else:
+                                y_p_use = y_p
+                            n_min = min(len(y_o), len(y_p_use))
+                            y_mix = y_o.copy()
+                            y_mix[:n_min] += y_p_use[:n_min]
+                            pk = float(np.max(np.abs(y_mix))) if y_mix.size > 0 else 0.0
+                            if pk > 0.95:
+                                y_mix *= float(0.95 / pk)
+                            out_arr = y_mix[:, 0] if other_info.channels == 1 else y_mix
+                            sf.write(folded_wav, out_arr, sr_o, subtype=other_info.subtype)
+                    if os.path.isfile(folded_wav):
+                        stem_mappings = [
+                            ("other_with_piano.wav", dst_n) if dst_n == "song.ogg" else (src_n, dst_n)
+                            for src_n, dst_n in stem_mappings
+                        ]
+            except Exception:
+                pass
+
     if ffmpeg_exe:
         print(f"Using ffmpeg at '{ffmpeg_exe}' to encode Ogg Vorbis (-q:a 6)...", flush=True)
         for src_name, dst_name in stem_mappings:
             src_path = os.path.join(stem_dir, src_name)
             dst_path = os.path.join(out_dir, dst_name)
+            if os.path.exists(dst_path):
+                try:
+                    os.remove(dst_path)
+                except Exception:
+                    pass
             cmd = [
                 ffmpeg_exe,
                 "-y",
@@ -819,6 +893,11 @@ def convert_stems_to_ogg(
         for src_name, dst_name in stem_mappings:
             src_path = os.path.join(stem_dir, src_name)
             dst_path = os.path.join(out_dir, dst_name)
+            if os.path.exists(dst_path):
+                try:
+                    os.remove(dst_path)
+                except Exception:
+                    pass
             data, sr = sf.read(src_path, dtype="float32")
             sf.write(dst_path, data, sr, format="OGG", subtype="VORBIS")
 
@@ -1133,6 +1212,11 @@ def parse_args():
         action="store_true",
         help="Enable Whisper transcription fallback when no .lrc/.txt/ID3 lyrics exist",
     )
+    parser.add_argument(
+        "--mute-keys-audio",
+        action="store_true",
+        help="Do not fold piano.wav into song.ogg when PART KEYS is explicitly excluded (--no-keys)",
+    )
     parser.add_argument("--timestamp", default="", help="Build timestamp")
     parser.add_argument("--tag", default="", help="Build tag")
     parser.add_argument("--bpm", default=120.0, type=float, help="Global BPM")
@@ -1201,6 +1285,7 @@ def main():
         song_id=args.song_id,
         include_keys=has_keys,
         include_vocals=not args.no_vocals,
+        fold_skipped_piano_into_song=not args.mute_keys_audio,
     )
 
     art_path = export_album_art(

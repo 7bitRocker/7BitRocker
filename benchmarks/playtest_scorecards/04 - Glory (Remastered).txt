@@ -21,11 +21,12 @@ Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, 
   [AutoProfile] PART BASS: crest=6.13, active_bars=46%, calibrated_delta=0.043 -> 286 onsets (1.65 active NPS)
   [BassDeBleed] PART BASS: suppressed 1 kick-bleed and 28 guitar-low-bleed transients
   [BassPulse] PART BASS: +2 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +1 upper-neck bass notes (1 bars) | +145 drought companion notes (50 bars, intro_runs=1, mid_runs=4)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 269 gems (269 onsets: 269 single, 0 chords) | Sustains: 125 (125 gems) | HOPOs (101): 3 | Force Strums (102): 0
-  - Hard   (84-88) : 226 gems (226 onsets, 108 sustains, 2 HOPOs)
-  - Medium (72-76) : 181 gems (181 onsets, 48 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 130 gems (130 onsets, 63 sustains)
+  - Expert (96-100): 415 gems (415 onsets: 415 single, 0 chords) | Sustains: 205 (205 gems) | HOPOs (101): 4 | Force Strums (102): 0
+  - Hard   (84-88) : 349 gems (349 onsets, 180 sustains, 2 HOPOs)
+  - Medium (72-76) : 279 gems (279 onsets, 82 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 201 gems (201 onsets, 101 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\04 - Glory (Remastered)_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -48,23 +49,23 @@ Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\04 - Glory (R
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
    Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\04 - Glory (Remastered)\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
-   - Drum Fill Lanes (120-124): 33 fills (165 NoteEvents)
+   - Drum Fill Lanes (120-124): 31 fills (155 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=231 notes (25 phrases, 7 OD, HARM1=231, HARM2=21, Source=Tier 2 (.txt: 04 - Glory (Remastered).txt))
    - EVENTS Track (tk=8)      : 275 text events (8 practice sections)
    - BEAT Track (tk=9)        : 607 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\04 - Glory (Remastered)\album.png'
-4. Generated 'C:\AutoCharter\Output\04 - Glory (Remastered)\song.ini' (song_length = 374633 ms, diff_guitar = 1 [CSC=2.72], diff_bass = 0 [CSC=0.90], diff_keys = 3)...
+4. Generated 'C:\AutoCharter\Output\04 - Glory (Remastered)\song.ini' (song_length = 374633 ms, diff_guitar = 1 [CSC=2.72], diff_bass = 0 [CSC=1.30], diff_keys = 3)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\04 - Glory (Remastered) ===
   - album.png       :    392,413 bytes (383.22 KB)
-  - audit_report.txt :     10,219 bytes (9.98 KB)
+  - audit_report.txt :     10,073 bytes (9.84 KB)
   - bass.ogg        :  6,034,160 bytes (5.75 MB)
   - drums.ogg       :  7,878,019 bytes (7.51 MB)
   - guitar.ogg      :  8,551,696 bytes (8.16 MB)
   - keys.ogg        :  7,365,711 bytes (7.02 MB)
-  - notes.mid       :     80,399 bytes (78.51 KB)
+  - notes.mid       :     83,164 bytes (81.21 KB)
   - song.ini        :        535 bytes (0.52 KB)
   - song.ogg        :  6,788,898 bytes (6.47 MB)
   - vocals.ogg      :  6,740,002 bytes (6.43 MB)
@@ -86,10 +87,10 @@ Auditing C:\AutoCharter\Output\04 - Glory (Remastered)\notes.mid...
    PART GUITAR   | Hard   |    727 |    913 |    186 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    566 |    725 |    159 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    282 |    282 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    269 |    269 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    226 |    226 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    181 |    181 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    130 |    130 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    415 |    415 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    349 |    349 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    279 |    279 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    201 |    201 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |   1221 |   1931 |    537 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    864 |   1187 |    323 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    598 |    803 |    205 |          0 |           0 |            0 | PASS  
@@ -110,11 +111,11 @@ Auditing C:\AutoCharter\Output\04 - Glory (Remastered)\notes.mid...
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  90.27% (0.903)        | 1.67x (5.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  99.63% (0.996)        | 1.50x (3.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  99.52% (0.995)        | 3.00x (3.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  96.07% (0.961)        | 1.75x (7.0 / 4.0 NPS)             
    PART KEYS     | 0.000 ms / 0.000 ms               |  98.25% (0.982)        | 4.00x (4.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.05% (0.960)        | 4.00x (7.0 / 2.5 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.01% (0.960)        | 4.00x (7.0 / 2.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9605
+transition_familiarity: 0.9601

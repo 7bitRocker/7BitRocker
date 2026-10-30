@@ -20,11 +20,12 @@ Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, 
   [AutoProfile] PART BASS: crest=3.24, active_bars=91%, calibrated_delta=0.060 -> 329 onsets (1.64 active NPS)
   [BassDeBleed] PART BASS: suppressed 1 kick-bleed and 0 guitar-low-bleed transients
   [BassPulse] PART BASS: +3 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +0 upper-neck bass notes (0 bars) | +20 drought companion notes (5 bars, intro_runs=1, mid_runs=1)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 353 gems (353 onsets: 353 single, 0 chords) | Sustains: 313 (313 gems) | HOPOs (101): 2 | Force Strums (102): 0
-  - Hard   (84-88) : 297 gems (297 onsets, 266 sustains, 1 HOPOs)
-  - Medium (72-76) : 238 gems (238 onsets, 134 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 171 gems (171 onsets, 161 sustains)
+  - Expert (96-100): 373 gems (373 onsets: 373 single, 0 chords) | Sustains: 320 (320 gems) | HOPOs (101): 2 | Force Strums (102): 0
+  - Hard   (84-88) : 313 gems (313 onsets, 268 sustains, 1 HOPOs)
+  - Medium (72-76) : 250 gems (250 onsets, 145 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 180 gems (180 onsets, 164 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\11 - Water And Bridges_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -40,7 +41,7 @@ Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\11 - Water An
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
    Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\11 - Water And Bridges\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
-   - Drum Fill Lanes (120-124): 27 fills (135 NoteEvents)
+   - Drum Fill Lanes (120-124): 26 fills (130 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=365 notes (45 phrases, 7 OD, HARM1=365, HARM2=81, Source=Tier 1 (.lrc: 11 - Water And Bridges.lrc))
    - EVENTS Track (tk=7)      : 454 text events (8 practice sections)
    - BEAT Track (tk=8)        : 549 beat markers (Pitch 12/13)
@@ -51,13 +52,13 @@ Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.e
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\11 - Water And Bridges ===
   - album.png       :    502,242 bytes (490.47 KB)
-  - audit_report.txt :      8,828 bytes (8.62 KB)
+  - audit_report.txt :      8,794 bytes (8.59 KB)
   - bass.ogg        :  3,656,457 bytes (3.49 MB)
   - drums.ogg       :  5,106,665 bytes (4.87 MB)
   - guitar.ogg      :  5,000,458 bytes (4.77 MB)
-  - notes.mid       :     67,068 bytes (65.50 KB)
+  - notes.mid       :     67,407 bytes (65.83 KB)
   - song.ini        :        586 bytes (0.57 KB)
-  - song.ogg        :  3,988,970 bytes (3.80 MB)
+  - song.ogg        :  4,419,341 bytes (4.21 MB)
   - vocals.ogg      :  4,192,234 bytes (4.00 MB)
 
 Auditing C:\AutoCharter\Output\11 - Water And Bridges\notes.mid...
@@ -77,10 +78,10 @@ Auditing C:\AutoCharter\Output\11 - Water And Bridges\notes.mid...
    PART GUITAR   | Hard   |    429 |    529 |    100 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    343 |    426 |     83 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    215 |    215 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    353 |    353 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    297 |    297 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    238 |    238 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    171 |    171 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    373 |    373 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    313 |    313 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    250 |    250 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    180 |    180 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    649 |   1060 |    302 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    541 |    826 |    285 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    418 |    555 |    137 |          0 |           0 |            0 | PASS  

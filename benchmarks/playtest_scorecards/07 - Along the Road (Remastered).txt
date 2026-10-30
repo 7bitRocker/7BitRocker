@@ -19,12 +19,13 @@ Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, 
   [AutoProfile] PART BASS: crest=2.60, active_bars=16%, calibrated_delta=0.070 -> 59 onsets (1.42 active NPS)
   [BassDeBleed] PART BASS: suppressed 1 kick-bleed and 0 guitar-low-bleed transients
   [BassPulse] PART BASS: +4 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +0 upper-neck bass notes (0 bars) | +27 drought companion notes (19 bars, intro_runs=1, mid_runs=2)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 51 gems (51 onsets: 51 single, 0 chords) | Sustains: 27 (27 gems) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 47 gems (47 onsets, 26 sustains, 0 HOPOs)
-  - Medium (72-76) : 38 gems (38 onsets, 15 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 27 gems (27 onsets, 12 sustains)
-  - Markers        : Overdrive (116): 2
+  - Expert (96-100): 78 gems (78 onsets: 78 single, 0 chords) | Sustains: 31 (31 gems) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 66 gems (66 onsets, 27 sustains, 0 HOPOs)
+  - Medium (72-76) : 53 gems (53 onsets, 14 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 38 gems (38 onsets, 14 sustains)
+  - Markers        : Overdrive (116): 4
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\07 - Along the Road (Remastered)_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 1380 gems (Kick(96)=296 [-1 fatigue], Snare(97)=520 [-35 ghost], HiHat_Y(98)=228, Ride_B(99)=304, Crash_G(100)=10, Pro Toms=22 [Tom_Y(110)=8, Tom_B(111)=9, Tom_G(112)=5])
@@ -53,16 +54,16 @@ Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\07 - Along th
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\07 - Along the Road (Remastered)\album.png'
-4. Generated 'C:\AutoCharter\Output\07 - Along the Road (Remastered)\song.ini' (song_length = 259851 ms, diff_guitar = 2 [CSC=4.02], diff_bass = 0 [CSC=1.10], diff_keys = 3)...
+4. Generated 'C:\AutoCharter\Output\07 - Along the Road (Remastered)\song.ini' (song_length = 259851 ms, diff_guitar = 2 [CSC=4.02], diff_bass = 0 [CSC=0.90], diff_keys = 3)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\07 - Along the Road (Remastered) ===
   - album.png       :    392,413 bytes (383.22 KB)
-  - audit_report.txt :     10,028 bytes (9.79 KB)
+  - audit_report.txt :      9,869 bytes (9.64 KB)
   - bass.ogg        :  3,911,870 bytes (3.73 MB)
   - drums.ogg       :  5,432,665 bytes (5.18 MB)
   - guitar.ogg      :  4,651,332 bytes (4.44 MB)
   - keys.ogg        :  4,859,341 bytes (4.63 MB)
-  - notes.mid       :     46,607 bytes (45.51 KB)
+  - notes.mid       :     47,077 bytes (45.97 KB)
   - song.ini        :        544 bytes (0.53 KB)
   - song.ogg        :  4,818,439 bytes (4.60 MB)
   - vocals.ogg      :  4,385,215 bytes (4.18 MB)
@@ -84,10 +85,10 @@ Auditing C:\AutoCharter\Output\07 - Along the Road (Remastered)\notes.mid...
    PART GUITAR   | Hard   |    277 |    301 |     24 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    222 |    243 |     21 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    137 |    137 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |     51 |     51 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |     47 |     47 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |     38 |     38 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     27 |     27 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |     78 |     78 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |     66 |     66 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     53 |     53 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     38 |     38 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    866 |   1380 |    409 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    561 |    801 |    240 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    378 |    547 |    169 |          0 |           0 |            0 | PASS  

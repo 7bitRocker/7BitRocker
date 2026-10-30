@@ -54,11 +54,11 @@ Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\07 - Dance Wi
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\07 - Dance With Everybody\album.png'
-4. Generated 'C:\AutoCharter\Output\07 - Dance With Everybody\song.ini' (song_length = 213304 ms, diff_guitar = 2 [CSC=3.44], diff_bass = 0 [CSC=1.75], diff_keys = 3)...
+4. Generated 'C:\AutoCharter\Output\07 - Dance With Everybody\song.ini' (song_length = 213304 ms, diff_guitar = 2 [CSC=3.44], diff_bass = 1 [CSC=1.82], diff_keys = 3)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\07 - Dance With Everybody ===
   - album.png       :    168,468 bytes (164.52 KB)
-  - audit_report.txt :     10,072 bytes (9.84 KB)
+  - audit_report.txt :      9,931 bytes (9.70 KB)
   - bass.ogg        :  3,174,464 bytes (3.03 MB)
   - drums.ogg       :  4,696,863 bytes (4.48 MB)
   - guitar.ogg      :  4,841,002 bytes (4.62 MB)
@@ -109,11 +109,11 @@ Auditing C:\AutoCharter\Output\07 - Dance With Everybody\notes.mid...
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  94.17% (0.942)        | 2.00x (6.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  98.26% (0.983)        | 2.00x (4.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  97.68% (0.977)        | 2.00x (4.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  98.25% (0.982)        | 1.75x (7.0 / 4.0 NPS)             
    PART KEYS     | 0.000 ms / 0.000 ms               |  96.79% (0.968)        | 2.00x (4.0 / 2.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.41% (0.964)        | 2.00x (7.0 / 2.5 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  96.22% (0.962)        | 2.00x (7.0 / 2.5 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9641
+transition_familiarity: 0.9622

@@ -138,6 +138,23 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
             if not any(int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L)) for p in phrases):
                 errors.append(f"{trk_name}: Orphan vocal note at tick {int(n.t)} outside MIDI 105 phrase")
 
+        # 2b. Consecutive vocal notes on the same track must never overlap
+        notes_sorted = sorted(notes, key=lambda e: (int(e.t), int(e.n)))
+        for i in range(len(notes_sorted) - 1):
+            if int(notes_sorted[i].t) + int(notes_sorted[i].L) > int(notes_sorted[i + 1].t):
+                errors.append(
+                    f"{trk_name}: Overlapping vocal notes at tick {int(notes_sorted[i].t)} and {int(notes_sorted[i + 1].t)}"
+                )
+
+        # 2c. Every Vocal Overdrive (116) must match a MIDI 105 phrase marker tick-for-tick
+        phrase_spans_set = {(int(p.t), int(p.L)) for p in phrases}
+        for ev in trk_evs:
+            if isinstance(ev, pt.NoteEvent) and int(ev.n) == 116:
+                if (int(ev.t), int(ev.L)) not in phrase_spans_set:
+                    errors.append(
+                        f"{trk_name}: Vocal Overdrive (116) at tick {int(ev.t)} (L={int(ev.L)}) does not match any MIDI 105 phrase marker"
+                    )
+
         # 3. Phrase markers must not overlap, must be >= 480 ticks, and must leave >= 120 ticks before talkie phrases
         for i, p in enumerate(phrases):
             if int(p.L) < 480:
@@ -354,7 +371,11 @@ def _is_illegal_chord(inst_name: str, diff_name: str, lanes: list[int]) -> bool:
     if k <= 1:
         return False
 
-    if inst_name in ("PART GUITAR", "PART BASS"):
+    if inst_name == "PART BASS":
+        # PART BASS is strictly monophonic across all difficulties (0 chords allowed)
+        return k >= 2
+
+    elif inst_name == "PART GUITAR":
         if diff_name == "Expert":
             # Forbidden on Guitar/Bass: 4+ note chords, or 3-note chords containing BOTH Green (0) and Orange (4)
             if k >= 4:
@@ -436,8 +457,11 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         t_name = track_map.get(tk_num, "")
         t_ev = int(getattr(ev, "t", 0))
 
-        if end_tick is not None and t_ev > end_tick:
-            if isinstance(ev, pt.NoteEvent) or getattr(ev, "mtype", None) == pt.M_TEXT:
+        if end_tick is not None:
+            if isinstance(ev, pt.NoteEvent):
+                if t_ev > end_tick or (t_ev + int(ev.L)) > end_tick:
+                    events_after_end += 1
+            elif getattr(ev, "mtype", None) == pt.M_TEXT and t_ev > end_tick:
                 events_after_end += 1
 
         if t_name in ("PART GUITAR", "PART BASS", "PART KEYS"):
@@ -451,6 +475,8 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
             dur = int(ev.L)
             if t_name == "BEAT" and p in (12, 13):
                 beat_ticks_list.append(t_ev)
+            elif t_name in ("PART VOCALS", "HARM1", "HARM2") and 36 <= p <= 83:
+                playable_gem_ticks.append(t_ev)
             elif t_name in inst_notes:
                 if t_name in ("PART GUITAR", "PART BASS") and p in (120, 121, 122, 123, 124, 126, 127):
                     forbidden_5lane_pitches += 1
@@ -467,6 +493,8 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
                     inst_od_starts[t_name].append(t_ev)
                     if t_name == "PART DRUMS":
                         drum_od_intervals.append((t_ev, t_ev + dur))
+                elif t_name == "PART DRUMS" and p == 103:
+                    drum_od_intervals.append((t_ev, t_ev + dur))
                 elif t_name == "PART DRUMS" and 120 <= p <= 124:
                     drum_fill_intervals.add((t_ev, t_ev + dur))
 
@@ -499,9 +527,12 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         first_gem_sec = 0.0
         first_gem_ok = True
 
+    has_final_tracks = ("EVENTS" in track_map.values()) or ("BEAT" in track_map.values())
     max_beat_tick = int(max(beat_ticks_list)) if beat_ticks_list else 0
     if end_tick is not None and beat_ticks_list:
         beat_end_aligned = (max_beat_tick <= end_tick - TICKS_PER_BEAT) and (events_after_end == 0)
+    elif has_final_tracks:
+        beat_end_aligned = False
     else:
         beat_end_aligned = events_after_end == 0
 

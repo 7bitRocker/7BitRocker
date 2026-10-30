@@ -19,11 +19,11 @@ PART GUITAR (tk=1, ch=1):
   - Easy   (60-62) : 229 gems (229 onsets, 0 chords, 126 sustains)
   - Markers        : Overdrive (116): 7
 
-Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1558_v5.4.2]\notes.mid'.
+Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1902_v5.4.3]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1558_v5.4.2]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\05 - More Than Words_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1902_v5.4.3]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1558_v5.4.2]\notes.mid'
+   Saved 7-track Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1902_v5.4.3]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 0 fills (0 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=281 notes (35 phrases, 5 OD, HARM1=281, HARM2=101, Source=Tier 1 (.lrc: 05 - More Than Words.lrc))
@@ -31,10 +31,10 @@ Wrote 2-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B05- 05 - Mor
    - BEAT Track (tk=6)        : 515 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Reusing existing .ogg stems from 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261027_2111_v5.3.2_still_breathing]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1558_v5.4.2]\album.png'
-4. Generated 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1558_v5.4.2]\song.ini' (song_length = 336458 ms, diff_guitar = 1 [CSC=2.75], diff_bass = -1 [CSC=0.00], diff_keys = -1)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1902_v5.4.3]\album.png'
+4. Generated 'C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1902_v5.4.3]\song.ini' (song_length = 336458 ms, diff_guitar = 1 [CSC=2.75], diff_bass = -1 [CSC=0.00], diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1558_v5.4.2] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1902_v5.4.3] ===
   - album.png       :    482,581 bytes (471.27 KB)
   - bass.ogg        :  4,658,171 bytes (4.44 MB)
   - drums.ogg       :  5,711,436 bytes (5.45 MB)
@@ -44,7 +44,7 @@ Reusing existing .ogg stems from 'C:\AutoCharter\Output\B05- 05 - More Than Word
   - song.ogg        :  4,393,373 bytes (4.19 MB)
   - vocals.ogg      :  6,142,637 bytes (5.86 MB)
 
-Auditing C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1558_v5.4.2]\notes.mid...
+Auditing C:\AutoCharter\Output\B05- 05 - More Than Words [20261029_1902_v5.4.3]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD

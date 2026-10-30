@@ -19,11 +19,12 @@ PART GUITAR (tk=1, ch=1):
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
   [AutoProfile] PART BASS: crest=2.14, active_bars=85%, calibrated_delta=0.034 -> 284 onsets (1.29 active NPS)
   [BassPulse] PART BASS: +1 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +0 upper-neck bass notes (0 bars) | +23 drought companion notes (8 bars, intro_runs=1, mid_runs=1)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 259 gems (259 onsets: 259 single, 0 chords) | Sustains: 205 (205 gems) | HOPOs (101): 4 | Force Strums (102): 0
-  - Hard   (84-88) : 218 gems (218 onsets, 173 sustains, 0 HOPOs)
-  - Medium (72-76) : 174 gems (174 onsets, 93 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 125 gems (125 onsets, 96 sustains)
+  - Expert (96-100): 282 gems (282 onsets: 282 single, 0 chords) | Sustains: 214 (214 gems) | HOPOs (101): 4 | Force Strums (102): 0
+  - Hard   (84-88) : 237 gems (237 onsets, 180 sustains, 0 HOPOs)
+  - Medium (72-76) : 190 gems (190 onsets, 95 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 137 gems (137 onsets, 104 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\agape_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -33,11 +34,11 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 299 gems (299 onsets, 2 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1554_v5.4.2]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1856_v5.4.3]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\agape_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1554_v5.4.2]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\agape_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1856_v5.4.3]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1554_v5.4.2]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1856_v5.4.3]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
    - Drum Fill Lanes (120-124): 32 fills (160 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=317 notes (35 phrases, 7 OD, HARM1=317, HARM2=80, Source=Tier 1 (.lrc: 01 - Agape.lrc))
@@ -45,20 +46,20 @@ Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B01- Bear's D
    - BEAT Track (tk=8)        : 649 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Reusing existing .ogg stems from 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261027_2101_v5.3.2_still_breathing]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1554_v5.4.2]\album.png'
-4. Generated 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1554_v5.4.2]\song.ini' (song_length = 257567 ms, diff_guitar = 2 [CSC=3.45], diff_bass = 0 [CSC=1.41], diff_keys = -1)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1856_v5.4.3]\album.png'
+4. Generated 'C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1856_v5.4.3]\song.ini' (song_length = 257567 ms, diff_guitar = 2 [CSC=3.45], diff_bass = 0 [CSC=1.41], diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1554_v5.4.2] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1856_v5.4.3] ===
   - album.png       :    603,941 bytes (589.79 KB)
   - bass.ogg        :  3,985,215 bytes (3.80 MB)
   - drums.ogg       :  5,204,720 bytes (4.96 MB)
   - guitar.ogg      :  6,022,915 bytes (5.74 MB)
-  - notes.mid       :     65,802 bytes (64.26 KB)
+  - notes.mid       :     66,244 bytes (64.69 KB)
   - song.ini        :        568 bytes (0.55 KB)
   - song.ogg        :  4,582,535 bytes (4.37 MB)
   - vocals.ogg      :  4,967,385 bytes (4.74 MB)
 
-Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1554_v5.4.2]\notes.mid...
+Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1856_v5.4.3]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -75,10 +76,10 @@ Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1554_v5.4.2]\no
    PART GUITAR   | Hard   |    559 |    567 |      8 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    443 |    450 |      7 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    266 |    266 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    259 |    259 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    218 |    218 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    174 |    174 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    125 |    125 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    282 |    282 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    237 |    237 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    190 |    190 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    137 |    137 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    636 |   1006 |    322 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    553 |    857 |    304 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    431 |    667 |    236 |          0 |           0 |            0 | PASS  
@@ -95,10 +96,10 @@ Auditing C:\AutoCharter\Output\B01- Bear's Den - Agape [20261029_1554_v5.4.2]\no
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  91.87% (0.919)        | 2.00x (6.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  99.22% (0.992)        | 3.00x (3.0 / 1.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  99.29% (0.993)        | 4.00x (4.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  98.90% (0.989)        | 2.33x (7.0 / 3.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.55% (0.955)        | 3.00x (7.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.58% (0.956)        | 4.00x (7.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9555
+transition_familiarity: 0.9558

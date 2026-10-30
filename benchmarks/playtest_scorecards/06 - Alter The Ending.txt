@@ -22,11 +22,12 @@ PART GUITAR (tk=1, ch=1):
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
   [AutoProfile] PART BASS: crest=3.49, active_bars=95%, calibrated_delta=0.090 -> 328 onsets (1.66 active NPS)
   [BassPulse] PART BASS: +32 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +1 upper-neck bass notes (1 bars) | +0 drought companion notes (0 bars, intro_runs=0, mid_runs=0)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 363 gems (363 onsets: 363 single, 0 chords) | Sustains: 127 (127 gems) | HOPOs (101): 9 | Force Strums (102): 0
-  - Hard   (84-88) : 305 gems (305 onsets, 102 sustains, 3 HOPOs)
-  - Medium (72-76) : 244 gems (244 onsets, 87 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 176 gems (176 onsets, 69 sustains)
+  - Expert (96-100): 364 gems (364 onsets: 364 single, 0 chords) | Sustains: 127 (127 gems) | HOPOs (101): 9 | Force Strums (102): 0
+  - Hard   (84-88) : 306 gems (306 onsets, 101 sustains, 3 HOPOs)
+  - Medium (72-76) : 245 gems (245 onsets, 84 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 176 gems (176 onsets, 68 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\06 - Alter The Ending_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -53,11 +54,11 @@ Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.e
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\06 - Alter The Ending ===
   - album.png       :    502,242 bytes (490.47 KB)
-  - audit_report.txt :      8,974 bytes (8.76 KB)
+  - audit_report.txt :      8,977 bytes (8.77 KB)
   - bass.ogg        :  3,296,916 bytes (3.14 MB)
   - drums.ogg       :  5,153,133 bytes (4.91 MB)
   - guitar.ogg      :  4,260,762 bytes (4.06 MB)
-  - notes.mid       :     67,396 bytes (65.82 KB)
+  - notes.mid       :     67,419 bytes (65.84 KB)
   - song.ini        :        584 bytes (0.57 KB)
   - song.ogg        :  3,756,552 bytes (3.58 MB)
   - vocals.ogg      :  3,864,838 bytes (3.69 MB)
@@ -79,9 +80,9 @@ Auditing C:\AutoCharter\Output\06 - Alter The Ending\notes.mid...
    PART GUITAR   | Hard   |    464 |    577 |    113 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    371 |    474 |    103 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    232 |    232 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    363 |    363 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    305 |    305 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    244 |    244 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    364 |    364 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    306 |    306 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    245 |    245 |      0 |          0 |           0 |            0 | PASS  
    PART BASS     | Easy   |    176 |    176 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    858 |   1376 |    388 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    764 |    925 |    161 |          0 |           0 |            0 | PASS  
@@ -99,10 +100,10 @@ Auditing C:\AutoCharter\Output\06 - Alter The Ending\notes.mid...
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  96.15% (0.961)        | 2.67x (8.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  99.17% (0.992)        | 2.00x (4.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  98.90% (0.989)        | 2.00x (4.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  98.02% (0.980)        | 1.60x (8.0 / 5.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.66% (0.977)        | 2.67x (8.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  97.52% (0.975)        | 2.67x (8.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9766
+transition_familiarity: 0.9752

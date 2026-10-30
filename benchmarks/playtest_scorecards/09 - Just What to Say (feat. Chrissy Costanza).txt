@@ -20,12 +20,13 @@ PART GUITAR (tk=1, ch=1):
 Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, Intensity=standard)...
   [AutoProfile] PART BASS: crest=1.96, active_bars=9%, calibrated_delta=0.040 -> 24 onsets (1.20 active NPS)
   [BassDeBleed] PART BASS: suppressed 0 kick-bleed and 6 guitar-low-bleed transients
+  [BassDroughtCompanion] PART BASS: +2 upper-neck bass notes (1 bars) | +11 drought companion notes (9 bars, intro_runs=1, mid_runs=2)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 20 gems (20 onsets: 20 single, 0 chords) | Sustains: 12 (12 gems) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 19 gems (19 onsets, 11 sustains, 0 HOPOs)
-  - Medium (72-76) : 17 gems (17 onsets, 10 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 12 gems (12 onsets, 7 sustains)
-  - Markers        : Overdrive (116): 1
+  - Expert (96-100): 33 gems (33 onsets: 33 single, 0 chords) | Sustains: 13 (13 gems) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 32 gems (32 onsets, 13 sustains, 0 HOPOs)
+  - Medium (72-76) : 26 gems (26 onsets, 10 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 19 gems (19 onsets, 7 sustains)
+  - Markers        : Overdrive (116): 2
 
 Wrote 3-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\notes.mid'.
 
@@ -40,17 +41,17 @@ Wrote 3-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\09 - Just Wha
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\album.png'
-4. Generated 'C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\song.ini' (song_length = 213935 ms, diff_guitar = 1 [CSC=2.25], diff_bass = 0 [CSC=1.30], diff_keys = -1)...
+4. Generated 'C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\song.ini' (song_length = 213935 ms, diff_guitar = 1 [CSC=2.25], diff_bass = 0 [CSC=1.31], diff_keys = -1)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza) ===
   - album.png       :    262,101 bytes (255.96 KB)
-  - audit_report.txt :      8,256 bytes (8.06 KB)
+  - audit_report.txt :      7,989 bytes (7.80 KB)
   - bass.ogg        :  3,312,046 bytes (3.16 MB)
   - drums.ogg       :  3,657,393 bytes (3.49 MB)
   - guitar.ogg      :  3,996,760 bytes (3.81 MB)
-  - notes.mid       :     42,198 bytes (41.21 KB)
+  - notes.mid       :     42,471 bytes (41.48 KB)
   - song.ini        :        572 bytes (0.56 KB)
-  - song.ogg        :  3,566,305 bytes (3.40 MB)
+  - song.ogg        :  3,940,826 bytes (3.76 MB)
   - vocals.ogg      :  4,004,890 bytes (3.82 MB)
 
 Auditing C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\notes.mid...
@@ -70,10 +71,10 @@ Auditing C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\no
    PART GUITAR   | Hard   |    360 |    407 |     47 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    288 |    325 |     37 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    201 |    201 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |     20 |     20 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |     19 |     19 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |     17 |     17 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     12 |     12 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |     33 |     33 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |     32 |     32 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     26 |     26 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     19 |     19 |      0 |          0 |           0 |            0 | PASS  
 
 2b. Stage 5 Vocal & Harmony Invariants (RB3 / YARG / Magma):
    Track         |  Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
@@ -86,9 +87,9 @@ Auditing C:\AutoCharter\Output\09 - Just What to Say (feat. Chrissy Costanza)\no
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  97.89% (0.979)        | 3.50x (7.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 4.00x (4.0 / 1.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 3.00x (3.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  98.95% (0.989)        | 4.00x (7.0 / 1.5 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  98.95% (0.989)        | 3.50x (7.0 / 1.5 NPS)             
 ==================================================================================================
 Audit passed.
 transition_familiarity: 0.9895

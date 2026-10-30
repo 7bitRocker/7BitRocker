@@ -34,32 +34,32 @@ PART DRUMS (tk=3, ch=10):
   - Easy   (60-62) : 297 gems (297 onsets, 9 kicks, 0 chords)
   - Markers        : Overdrive (116): 7
 
-Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1559_v5.4.2]\notes.mid'.
+Wrote 4-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1903_v5.4.3]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\05 - Stolen (Single Version)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1559_v5.4.2]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\05 - Stolen (Single Version)_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1903_v5.4.3]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1559_v5.4.2]\notes.mid'
+   Saved 9-track Format-1 SMF to 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1903_v5.4.3]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART VOCALS
-   - Drum Fill Lanes (120-124): 16 fills (80 NoteEvents)
+   - Drum Fill Lanes (120-124): 14 fills (70 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=199 notes (28 phrases, 7 OD, HARM1=199, HARM2=68, Source=Tier 1 (.lrc: 05 - Stolen (Single Version).lrc))
    - EVENTS Track (tk=7)      : 262 text events (8 practice sections)
    - BEAT Track (tk=8)        : 343 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Reusing existing .ogg stems from 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261027_2112_v5.3.2_still_breathing]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1559_v5.4.2]\album.png'
-4. Generated 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1559_v5.4.2]\song.ini' (song_length = 201381 ms, diff_guitar = 2 [CSC=3.01], diff_bass = 1 [CSC=1.90], diff_keys = -1)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1903_v5.4.3]\album.png'
+4. Generated 'C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1903_v5.4.3]\song.ini' (song_length = 201381 ms, diff_guitar = 2 [CSC=3.01], diff_bass = 0 [CSC=1.77], diff_keys = -1)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1559_v5.4.2] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1903_v5.4.3] ===
   - album.png       :    340,336 bytes (332.36 KB)
   - bass.ogg        :  3,193,370 bytes (3.05 MB)
   - drums.ogg       :  4,648,308 bytes (4.43 MB)
   - guitar.ogg      :  4,093,200 bytes (3.90 MB)
-  - notes.mid       :     50,354 bytes (49.17 KB)
+  - notes.mid       :     50,294 bytes (49.12 KB)
   - song.ini        :        612 bytes (0.60 KB)
   - song.ogg        :  3,593,801 bytes (3.43 MB)
   - vocals.ogg      :  3,804,723 bytes (3.63 MB)
 
-Auditing C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1559_v5.4.2]\notes.mid...
+Auditing C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1903_v5.4.3]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -96,10 +96,10 @@ Auditing C:\AutoCharter\Output\B06- 05 - Stolen (Single Version) [20261029_1559_
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  91.76% (0.918)        | 2.00x (6.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  96.85% (0.968)        | 2.00x (4.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  96.21% (0.962)        | 2.00x (4.0 / 2.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  98.41% (0.984)        | 2.33x (7.0 / 3.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  94.30% (0.943)        | 2.33x (7.0 / 3.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  93.99% (0.940)        | 2.33x (7.0 / 3.0 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9430
+transition_familiarity: 0.9399

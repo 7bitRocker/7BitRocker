@@ -20,11 +20,12 @@ Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, 
   [AutoProfile] PART BASS: crest=2.18, active_bars=82%, calibrated_delta=0.037 -> 255 onsets (1.30 active NPS)
   [BassDeBleed] PART BASS: suppressed 0 kick-bleed and 1 guitar-low-bleed transients
   [BassPulse] PART BASS: +7 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +0 upper-neck bass notes (0 bars) | +11 drought companion notes (5 bars, intro_runs=1, mid_runs=1)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 250 gems (250 onsets: 250 single, 0 chords) | Sustains: 150 (150 gems) | HOPOs (101): 17 | Force Strums (102): 0
-  - Hard   (84-88) : 210 gems (210 onsets, 130 sustains, 8 HOPOs)
-  - Medium (72-76) : 168 gems (168 onsets, 65 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 121 gems (121 onsets, 76 sustains)
+  - Expert (96-100): 261 gems (261 onsets: 261 single, 0 chords) | Sustains: 158 (158 gems) | HOPOs (101): 17 | Force Strums (102): 0
+  - Hard   (84-88) : 219 gems (219 onsets, 137 sustains, 8 HOPOs)
+  - Medium (72-76) : 175 gems (175 onsets, 68 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 126 gems (126 onsets, 79 sustains)
   - Markers        : Overdrive (116): 7
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\08 - All Alright_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
@@ -41,33 +42,33 @@ PART KEYS (tk=4, ch=3):
   - Easy   (60-64) : 71 gems (71 onsets, 0 chords, 12 sustains)
   - Markers        : Overdrive (116): 4
 
-Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1601_v5.4.2]\notes.mid'.
+Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1907_v5.4.3]\notes.mid'.
 
-1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\08 - All Alright_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1601_v5.4.2]\notes.mid')...
+1. Loading beat grid ('C:\AutoCharter\cache\beat_grids\08 - All Alright_beat_grid.npz') and MIDI ('C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1907_v5.4.3]\notes.mid')...
 2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...
-   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1601_v5.4.2]\notes.mid'
+   Saved 10-track Format-1 SMF to 'C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1907_v5.4.3]\notes.mid'
    - Active Instruments       : HARM1, HARM2, PART BASS, PART DRUMS, PART GUITAR, PART KEYS, PART VOCALS
-   - Drum Fill Lanes (120-124): 22 fills (110 NoteEvents)
+   - Drum Fill Lanes (120-124): 21 fills (105 NoteEvents)
    - Stage 5 Vocals/Harmonies : PART VOCALS=488 notes (52 phrases, 7 OD, HARM1=488, HARM2=98, Source=Tier 1 (.lrc: 08 - All Alright.lrc))
    - EVENTS Track (tk=8)      : 577 text events (8 practice sections)
    - BEAT Track (tk=9)        : 438 beat markers (Pitch 12/13)
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Reusing existing .ogg stems from 'C:\AutoCharter\Output\B09- 08 - All Alright [20261027_2118_v5.3.2_still_breathing]'...
-   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1601_v5.4.2]\album.png'
-4. Generated 'C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1601_v5.4.2]\song.ini' (song_length = 240030 ms, diff_guitar = 2 [CSC=3.60], diff_bass = 0 [CSC=1.36], diff_keys = 3)...
+   Extracted/copied album cover art -> 'C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1907_v5.4.3]\album.png'
+4. Generated 'C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1907_v5.4.3]\song.ini' (song_length = 240030 ms, diff_guitar = 2 [CSC=3.60], diff_bass = 0 [CSC=1.54], diff_keys = 3)...
 
-=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1601_v5.4.2] ===
+=== PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1907_v5.4.3] ===
   - album.png       :    198,718 bytes (194.06 KB)
   - bass.ogg        :  4,244,563 bytes (4.05 MB)
   - drums.ogg       :  4,805,824 bytes (4.58 MB)
   - guitar.ogg      :  4,688,861 bytes (4.47 MB)
   - keys.ogg        :  4,566,399 bytes (4.35 MB)
-  - notes.mid       :     71,912 bytes (70.23 KB)
+  - notes.mid       :     72,092 bytes (70.40 KB)
   - song.ini        :        588 bytes (0.57 KB)
   - song.ogg        :  5,009,364 bytes (4.78 MB)
   - vocals.ogg      :  5,101,909 bytes (4.87 MB)
 
-Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1601_v5.4.2]\notes.mid...
+Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1907_v5.4.3]\notes.mid...
 
 ==================================================================================================
   RB3 CARV / MAGMA & CHARTGENEVAL PLAYABILITY SCORECARD
@@ -84,10 +85,10 @@ Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1601_v5.4.2]\note
    PART GUITAR   | Hard   |    369 |    438 |     69 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    295 |    348 |     53 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    174 |    174 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |    250 |    250 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |    210 |    210 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |    168 |    168 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |    121 |    121 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |    261 |    261 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |    219 |    219 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |    175 |    175 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |    126 |    126 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    718 |   1227 |    428 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    497 |    708 |    211 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    351 |    491 |    140 |          0 |           0 |            0 | PASS  
@@ -108,11 +109,11 @@ Auditing C:\AutoCharter\Output\B09- 08 - All Alright [20261029_1601_v5.4.2]\note
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  92.55% (0.925)        | 3.00x (6.0 / 2.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               |  94.78% (0.948)        | 3.00x (3.0 / 1.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               |  94.62% (0.946)        | 3.00x (3.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  97.77% (0.978)        | 2.00x (8.0 / 4.0 NPS)             
    PART KEYS     | 0.000 ms / 0.000 ms               |  97.92% (0.979)        | 4.00x (4.0 / 1.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.08% (0.951)        | 4.00x (8.0 / 1.5 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  95.03% (0.950)        | 4.00x (8.0 / 1.5 NPS)             
 ==================================================================================================
 Audit passed.
-transition_familiarity: 0.9508
+transition_familiarity: 0.9503

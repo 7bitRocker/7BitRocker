@@ -44,7 +44,7 @@ Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.e
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\03 - Broken Headlights ===
   - album.png       :    346,290 bytes (338.17 KB)
-  - audit_report.txt :      8,671 bytes (8.47 KB)
+  - audit_report.txt :      7,554 bytes (7.38 KB)
   - bass.ogg        :  3,059,937 bytes (2.92 MB)
   - drums.ogg       :  3,554,695 bytes (3.39 MB)
   - guitar.ogg      :  3,651,574 bytes (3.48 MB)

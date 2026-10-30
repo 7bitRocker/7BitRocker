@@ -20,12 +20,13 @@ Transcribing PART BASS (tk=2, ch=2 | Sub-Band f0 35-180Hz Gate, -22ms Lag Comp, 
   [AutoProfile] PART BASS: crest=3.45, active_bars=12%, calibrated_delta=0.174 -> 31 onsets (1.64 active NPS)
   [BassDeBleed] PART BASS: suppressed 1 kick-bleed and 16 guitar-low-bleed transients
   [BassPulse] PART BASS: +20 pocket re-plucks, +0 plateau/climax pulses, 0 harmonic overtone (+7/+12) steps
+  [BassDroughtCompanion] PART BASS: +0 upper-neck bass notes (0 bars) | +21 drought companion notes (13 bars, intro_runs=1, mid_runs=4)
 PART BASS (tk=2, ch=2):
-  - Expert (96-100): 39 gems (39 onsets: 39 single, 0 chords) | Sustains: 3 (3 gems) | HOPOs (101): 0 | Force Strums (102): 0
-  - Hard   (84-88) : 36 gems (36 onsets, 3 sustains, 0 HOPOs)
-  - Medium (72-76) : 29 gems (29 onsets, 3 sustains, 1 isolated Orange)
-  - Easy   (60-62) : 21 gems (21 onsets, 2 sustains)
-  - Markers        : Overdrive (116): 2
+  - Expert (96-100): 60 gems (60 onsets: 60 single, 0 chords) | Sustains: 4 (4 gems) | HOPOs (101): 0 | Force Strums (102): 0
+  - Hard   (84-88) : 56 gems (56 onsets, 4 sustains, 0 HOPOs)
+  - Medium (72-76) : 45 gems (45 onsets, 3 sustains, 1 isolated Orange)
+  - Easy   (60-62) : 32 gems (32 onsets, 2 sustains)
+  - Markers        : Overdrive (116): 3
 Loaded cached Stage 2 PART DRUMS from 'C:\AutoCharter\cache\beat_grids\03 - Submarines_beat_grid.npz' (tk=3, ch=10)...
 PART DRUMS (tk=3, ch=10):
   - Expert (96-100): 495 gems (Kick(96)=149 [-0 fatigue], Snare(97)=163 [-0 ghost], HiHat_Y(98)=51, Ride_B(99)=79, Crash_G(100)=49, Pro Toms=4 [Tom_Y(110)=1, Tom_B(111)=2, Tom_G(112)=1])
@@ -54,16 +55,16 @@ Wrote 5-track, 4-difficulty Format-1 SMF to 'C:\AutoCharter\Output\03 - Submarin
 3. Converting separated stems to multi-track Ogg Vorbis files...
 Using ffmpeg at 'C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe' to encode Ogg Vorbis (-q:a 6)...
    Extracted/copied album cover art -> 'C:\AutoCharter\Output\03 - Submarines\album.png'
-4. Generated 'C:\AutoCharter\Output\03 - Submarines\song.ini' (song_length = 165566 ms, diff_guitar = 1 [CSC=2.96], diff_bass = 1 [CSC=2.37], diff_keys = 3)...
+4. Generated 'C:\AutoCharter\Output\03 - Submarines\song.ini' (song_length = 165566 ms, diff_guitar = 1 [CSC=2.96], diff_bass = 1 [CSC=2.27], diff_keys = 3)...
 
 === PACKAGED SONG DIRECTORY: C:\AutoCharter\Output\03 - Submarines ===
   - album.png       :    143,508 bytes (140.14 KB)
-  - audit_report.txt :      9,915 bytes (9.68 KB)
+  - audit_report.txt :      9,756 bytes (9.53 KB)
   - bass.ogg        :  2,509,224 bytes (2.39 MB)
   - drums.ogg       :  3,010,217 bytes (2.87 MB)
   - guitar.ogg      :  2,935,397 bytes (2.80 MB)
   - keys.ogg        :  3,225,670 bytes (3.08 MB)
-  - notes.mid       :     47,727 bytes (46.61 KB)
+  - notes.mid       :     48,165 bytes (47.04 KB)
   - song.ini        :        515 bytes (0.50 KB)
   - song.ogg        :  2,634,350 bytes (2.51 MB)
   - vocals.ogg      :  2,931,476 bytes (2.80 MB)
@@ -85,10 +86,10 @@ Auditing C:\AutoCharter\Output\03 - Submarines\notes.mid...
    PART GUITAR   | Hard   |    335 |    362 |     27 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Medium |    268 |    286 |     18 |          0 |           0 |            0 | PASS  
    PART GUITAR   | Easy   |    193 |    193 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Expert |     39 |     39 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Hard   |     36 |     36 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Medium |     29 |     29 |      0 |          0 |           0 |            0 | PASS  
-   PART BASS     | Easy   |     21 |     21 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Expert |     60 |     60 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Hard   |     56 |     56 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Medium |     45 |     45 |      0 |          0 |           0 |            0 | PASS  
+   PART BASS     | Easy   |     32 |     32 |      0 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Expert |    280 |    495 |    159 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Hard   |    248 |    406 |    158 |          0 |           0 |            0 | PASS  
    PART DRUMS    | Medium |    229 |    313 |     84 |          0 |           0 |            0 | PASS  
@@ -109,11 +110,11 @@ Auditing C:\AutoCharter\Output\03 - Submarines\notes.mid...
    Track         | grid_phase_offset_ms (mean / p95) | transition_familiarity | density_spike_ratio (peak/med NPS)
    --------------------------------------------------------------------------------------------
    PART GUITAR   | 0.000 ms / 0.000 ms               |  95.98% (0.960)        | 2.33x (7.0 / 3.0 NPS)             
-   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 2.50x (5.0 / 2.0 NPS)             
+   PART BASS     | 0.000 ms / 0.000 ms               | 100.00% (1.000)        | 6.00x (6.0 / 1.0 NPS)             
    PART DRUMS    | 0.000 ms / 0.000 ms               |  99.28% (0.993)        | 3.00x (6.0 / 2.0 NPS)             
    PART KEYS     | 0.000 ms / 0.000 ms               |  98.69% (0.987)        | 2.00x (4.0 / 2.0 NPS)             
    --------------------------------------------------------------------------------------------
-   AGGREGATE     | 0.000 ms / 0.000 ms               |  98.22% (0.982)        | 3.00x (7.0 / 2.0 NPS)             
+   AGGREGATE     | 0.000 ms / 0.000 ms               |  98.22% (0.982)        | 6.00x (7.0 / 2.0 NPS)             
 ==================================================================================================
 Audit passed.
 transition_familiarity: 0.9822

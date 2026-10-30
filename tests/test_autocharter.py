@@ -3153,7 +3153,7 @@ def test_v5_4_2_modular_split_and_bass_pocket_hygiene():
     import guitar_and_bass as gb
 
     # 1. Acyclic 3-Module Import DAG & Backward-Compatible Re-Exports
-    assert ac.PIPELINE_VERSION == "v5.4.2"
+    assert ac.PIPELINE_VERSION >= "v5.4.2"
 
     def _imported_top_modules(mod_path: str) -> set[str]:
         tree = ast.parse(open(mod_path, "r", encoding="utf-8").read(), filename=mod_path)
@@ -3311,6 +3311,367 @@ def test_v5_4_2_modular_split_and_bass_pocket_hygiene():
     assert len(set(exp_lanes[:4])) == 1 and exp_lanes[7] == exp_lanes[0]
     assert exp_lanes[4] == exp_lanes[5] and exp_lanes[4] > exp_lanes[0]
     assert exp_lanes[6] > exp_lanes[5]
+
+
+def test_v5_4_3_long_drought_bass_companion_and_velvet_handoff(tmp_path, monkeypatch):
+    """
+    Verify v5.4.3 "True Bass First + Long-Drought Companion + Velvet Handoff" & Tier 1 Hardening:
+      1) Short 1..5-bar mid-song bass rests produce 0 companion notes.
+      2) >= 4-bar Intro drought and >= 6-bar Mid-Song drought produce monophonic GRID_8TH/GRID_4TH
+         companion notes (<= 4 notes/bar, 0 <= 120-tick pairs, <= 35% companion share).
+      3) Mid-song droughts enforce >= 1,920-tick (1-bar) Entry Breath after real bass release and
+         >= 960-tick (2-beat) Exit Breath before real bass re-enters.
+      4) `build_bass_5lane_track` places final 2 pre-handoff companion notes on lanes >= 2 (Y/B/O)
+         and drops the first re-entering real bass note onto Green (0) or Red (1).
+      5) Bassless tracks (< 20 real bass notes) produce 0 companion notes.
+      6) Tier 1 Auditor, Vocal >= 2.50s clamp, LRC [offset]/multi-timestamp, LRCLIB token matching &
+         non-destructive skip, OGG prefix/key-parity/piano-fold hardening, and Fast-Reuse CSC song.ini.
+    """
+    import json
+    import soundfile as sf
+    import pytakt as pt
+    import bass_charter as bc
+    import auditor as aud
+    import fetch_lyrics as fl
+    import package_song as pkg
+    from vocals_and_harmonies import (
+        VocalNoteTube,
+        LyricFormatter,
+        quantize_and_clean_tubes,
+        parse_and_align_lyrics_file,
+    )
+
+    bar_ticks = 1920
+    # 24 bars at 120 BPM (bar 0..23 -> 96 beats + 4 padding beats = 100 beats -> 0..50s)
+    beat_ticks = np.arange(0, 101 * 480, 480, dtype=np.float64)
+    beat_times = beat_ticks / 960.0  # 120 BPM -> 960 ticks/sec (2.50s = tick 2400)
+
+    # Active guitar pattern across bars 1..22 (4 notes/bar on quarter beats)
+    guitar_evs = []
+    for m in range(1, 23):
+        for b_step, p_g in enumerate([52, 55, 57, 59]):
+            guitar_evs.append(
+                {
+                    "tick": m * bar_ticks + b_step * 480,
+                    "tick_raw": float(m * bar_ticks + b_step * 480),
+                    "pitches": [p_g, p_g + 7],
+                    "raw_dur": 360,
+                    "attack_rms": 0.45,
+                    "strength": 1.0,
+                }
+            )
+
+    # A) Bassless guard (< 20 real bass notes) -> strictly 0 companion notes
+    sparse_bass = [
+        {"tick": 6 * bar_ticks + i * 480, "pitches": [40], "raw_dur": 360, "attack_rms": 0.6}
+        for i in range(10)
+    ]
+    out_sparse, st_sparse = bc.integrate_long_drought_bass_companion(
+        bass_events=sparse_bass,
+        guitar_events=guitar_evs,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+    )
+    assert len(out_sparse) == 10 and st_sparse["companion_notes"] == 0
+
+    # B) Short 5-bar mid-song rest (bars 8..12 empty; real bass in bars 1..7 and 13..20) -> 0 companion notes
+    real_bass_short_rest = []
+    for m in list(range(2, 8)) + list(range(13, 20)):
+        for b_step, p_b in enumerate([36, 36, 41, 43]):
+            real_bass_short_rest.append(
+                {
+                    "tick": m * bar_ticks + b_step * 480,
+                    "pitches": [p_b],
+                    "raw_dur": 360,
+                    "attack_rms": 0.65,
+                    "is_true_bass": True,
+                }
+            )
+    out_short, st_short = bc.integrate_long_drought_bass_companion(
+        bass_events=real_bass_short_rest,
+        guitar_events=guitar_evs,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+    )
+    assert st_short["companion_notes"] == 0 and len(out_short) == len(real_bass_short_rest)
+
+    # C) Qualifying >= 4-bar Intro drought (bars 1..5 empty before first real bass at bar 6)
+    #    AND >= 6-bar Mid-Song drought (bars 10..16 = 7 empty bars before real bass re-enters at bar 17)
+    real_bass_droughts = []
+    for m in list(range(6, 10)) + list(range(17, 23)):
+        for b_step, p_b in enumerate([36, 36, 41, 43]):
+            real_bass_droughts.append(
+                {
+                    "tick": m * bar_ticks + b_step * 480,
+                    "pitches": [p_b],
+                    "raw_dur": 360,
+                    "attack_rms": 0.70,
+                    "is_true_bass": True,
+                }
+            )
+    out_drought, st_drought = bc.integrate_long_drought_bass_companion(
+        bass_events=real_bass_droughts,
+        guitar_events=guitar_evs,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        guitar_gem_count=300,
+    )
+    assert st_drought["intro_drought_runs"] == 1
+    assert st_drought["mid_drought_runs"] == 1
+    assert st_drought["companion_notes"] > 0
+
+    comp_evs = [e for e in out_drought if e.get("is_guitar_crossover", False)]
+    assert len(comp_evs) == st_drought["companion_notes"]
+    assert len(comp_evs) <= int(np.floor((0.35 / 0.65) * len(real_bass_droughts)))
+
+    # Verify <= 4 companion notes per bar and 0 <= 120-tick rapid pairs
+    comp_by_bar: dict[int, list[dict]] = {}
+    for ce in comp_evs:
+        assert len(ce["pitches"]) == 1
+        assert int(ce["tick"]) % 240 == 0
+        comp_by_bar.setdefault(int(ce["tick"]) // bar_ticks, []).append(ce)
+    assert all(len(v) <= 4 for v in comp_by_bar.values())
+
+    all_ticks_sorted = [int(e["tick"]) for e in sorted(out_drought, key=lambda x: int(x["tick"]))]
+    assert all((all_ticks_sorted[i + 1] - all_ticks_sorted[i]) > 120 for i in range(len(all_ticks_sorted) - 1))
+
+    # Verify Entry Breath (>= 1920t after bar-9 last real bass release) and Exit Breath (>= 960t before bar-6 / bar-17 real bass)
+    intro_comp = [e for e in comp_evs if int(e["tick"]) < 6 * bar_ticks]
+    mid_comp = [e for e in comp_evs if 10 * bar_ticks <= int(e["tick"]) < 17 * bar_ticks]
+    assert len(intro_comp) >= 2 and len(mid_comp) >= 2
+
+    last_intro_end = max(int(e["tick"]) + int(e["raw_dur"]) for e in intro_comp)
+    assert (6 * bar_ticks) - last_intro_end >= 960
+
+    bar9_last_end = max(
+        int(e["tick"]) + int(e["raw_dur"])
+        for e in real_bass_droughts
+        if int(e["tick"]) < 10 * bar_ticks
+    )
+    first_mid_start = min(int(e["tick"]) for e in mid_comp)
+    last_mid_end = max(int(e["tick"]) + int(e["raw_dur"]) for e in mid_comp)
+    assert (first_mid_start - bar9_last_end) >= 1920
+    assert (17 * bar_ticks - last_mid_end) >= 960
+
+    # Verify Velvet Handoff Register-Drop Lane Bridge (Y/B/O >= 2 -> G/R in {0, 1})
+    b_track, _, b_fs, b_stats = bc.build_bass_5lane_track(
+        out_drought, beat_ticks=beat_ticks, global_bpm=120.0, tk=2, ch=2
+    )
+    assert b_fs == 0 and b_stats["chords"] == 0
+    exp_notes_by_tick = {
+        int(ev.t): int(ev.n) - 96
+        for ev in b_track
+        if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
+    }
+    intro_comp_ticks = sorted(int(e["tick"]) for e in intro_comp)
+    mid_comp_ticks = sorted(int(e["tick"]) for e in mid_comp)
+    for t_pre in intro_comp_ticks[-2:] + mid_comp_ticks[-2:]:
+        assert exp_notes_by_tick[t_pre] >= 2, f"Expected pre-handoff companion lane >= 2 (Y/B/O), got {exp_notes_by_tick[t_pre]}"
+    assert exp_notes_by_tick[6 * bar_ticks] in (0, 1)
+    assert exp_notes_by_tick[17 * bar_ticks] in (0, 1)
+
+    # D) Tier 1 Auditor Hardening Checks
+    assert aud._is_illegal_chord("PART BASS", "Expert", [0, 2]) is True
+    assert aud._is_illegal_chord("PART BASS", "Hard", [0, 1]) is True
+
+    # Build minimal synthetic chart with:
+    # - 2-note Expert Bass chord, sustain tail extending past [end], Drum Fill overlapping Drum Solo (103),
+    # - < 2.50s vocal note, overlapping vocal notes, and mismatched Vocal 116 Overdrive
+    bad_evs = [
+        pt.TempoEvent(0, 120.0, tk=0),
+        pt.MetaEvent(0, pt.M_TIMESIG, b"\x04\x02\x18\x08", tk=0),
+        pt.MetaEvent(0, pt.M_TRACKNAME, "PART BASS", tk=1),
+        pt.NoteEvent(2880, 96, 120, 96, tk=1, ch=1),
+        pt.NoteEvent(2880, 98, 120, 96, tk=1, ch=1),  # Illegal 2-note bass chord
+        pt.NoteEvent(3600, 96, 600, 96, tk=1, ch=1),  # Tail extends to 4200 > [end]=3840
+        pt.MetaEvent(0, pt.M_TRACKNAME, "PART DRUMS", tk=2),
+        pt.NoteEvent(2880, 103, 480, 96, tk=2, ch=9),  # Drum Solo [2880, 3360]
+        pt.NoteEvent(2880, 120, 480, 96, tk=2, ch=9),  # Drum Fill overlapping Drum Solo
+        pt.MetaEvent(0, pt.M_TRACKNAME, "PART VOCALS", tk=3),
+        pt.NoteEvent(1920, 60, 240, 96, tk=3, ch=3),   # 2.00s < 2.50s vocal note!
+        pt.MetaEvent(1920, pt.M_LYRIC, "Ear-", tk=3),
+        pt.NoteEvent(2880, 62, 240, 96, tk=3, ch=3),   # Overlaps next vocal note at 3000!
+        pt.MetaEvent(2880, pt.M_LYRIC, "ly", tk=3),
+        pt.NoteEvent(3000, 64, 120, 96, tk=3, ch=3),
+        pt.MetaEvent(3000, pt.M_LYRIC, "word", tk=3),
+        pt.NoteEvent(1890, 105, 1320, 96, tk=3, ch=3),
+        pt.NoteEvent(1920, 116, 960, 96, tk=3, ch=3),  # Mismatched 116 vs 105!
+        pt.MetaEvent(0, pt.M_TRACKNAME, "EVENTS", tk=4),
+        pt.MetaEvent(3840, pt.M_TEXT, "[end]", tk=4),
+        pt.MetaEvent(0, pt.M_TRACKNAME, "BEAT", tk=5),
+        pt.NoteEvent(0, 12, 120, 96, tk=5, ch=0),
+        pt.NoteEvent(3360, 13, 120, 96, tk=5, ch=0),
+    ]
+    bad_score = pt.EventList(bad_evs, duration=4200)
+    bad_rep = aud.compute_carv_scorecard(bad_score)
+    assert bad_rep["all_ok"] is False
+    assert bad_rep["total_illegal_chords"] >= 1
+    assert bad_rep["tempo_stats"]["events_after_end"] >= 1
+    assert bad_rep["tempo_stats"]["first_gem_ok"] is False
+    assert bad_rep["drum_fill_od_overlaps"] >= 1
+    assert any("Overlapping vocal notes" in err for err in bad_rep["vocal_errors"])
+    assert any("Vocal Overdrive (116)" in err for err in bad_rep["vocal_errors"])
+
+    # E) Vocal >= 2.50s Ceil Quantization at 140 BPM (`2.50s` = `2800.0` ticks -> rounds up to `2820` >= `2800`, never `2790`!)
+    bt_140 = np.arange(0, 40 * 480, 480, dtype=np.float64)
+    bsec_140 = bt_140 * (60.0 / (140.0 * 480.0))
+    q_tubes = quantize_and_clean_tubes(
+        [VocalNoteTube(lyric="Go", midi_pitch=60, start_sec=2.50, end_sec=2.90, phrase_id=0)],
+        bsec_140,
+        bt_140,
+        140.0,
+    )
+    assert len(q_tubes) == 1
+    first_vox_sec = float(np.interp(q_tubes[0].start_tick, bt_140, bsec_140))
+    assert first_vox_sec >= 2.50 - 1e-6 and q_tubes[0].start_tick >= 2800
+
+    # F) LRC `[offset:+500]` and multi-timestamp `[00:03.50][00:06.50]Hello world`
+    sr_v = 22050
+    t_v = np.arange(sr_v * 10, dtype=np.float32) / float(sr_v)
+    y_v = np.zeros_like(t_v)
+    mask_v = ((t_v >= 3.00) & (t_v <= 4.20)) | ((t_v >= 6.00) & (t_v <= 7.20))
+    y_v[mask_v] = (0.30 * np.sin(2.0 * np.pi * 220.0 * t_v[mask_v])).astype(np.float32)
+    lrc_multi = tmp_path / "multi.lrc"
+    lrc_multi.write_text(
+        "[offset:+500]\n"
+        "[00:03.50] [Chorus]\n"
+        "[00:03.50][00:06.50]Hello world\n",
+        encoding="utf-8",
+    )
+    b_multi = parse_and_align_lyrics_file(
+        str(lrc_multi), y_v, [(2.9, 4.3), (5.9, 7.3)], LyricFormatter(), sr=sr_v, stem_dir=str(tmp_path)
+    )
+    assert b_multi is not None and len(b_multi.lead_words) == 4
+    assert len(b_multi.section_markers) == 1 and abs(b_multi.section_markers[0][0] - 3.00) <= 0.02
+    assert abs(b_multi.lead_words[0].start_sec - 3.00) <= 0.20
+    assert abs(b_multi.lead_words[2].start_sec - 6.00) <= 0.20
+
+    # G) `fetch_lyrics`: non-destructive skip + exact normalized title + token match guard
+    cover_dir = tmp_path / "cover_stems"
+    cover_dir.mkdir()
+    cover_txt = cover_dir / "lyrics.txt"
+    cover_txt.write_text("Custom user lyrics", encoding="utf-8")
+    inst_dir = tmp_path / "inst_stems"
+    inst_dir.mkdir()
+    inst_txt = inst_dir / "lyrics.txt"
+    inst_txt.write_text("Keep me untouched", encoding="utf-8")
+
+    res_inst = fl.fetch_and_save_for_song(
+        {"id": "05 - Fresh Snow", "stem_dir": str(inst_dir), "audio_path": str(inst_dir / "05 - Fresh Snow.mp3")},
+        overwrite=False,
+    )
+    assert res_inst["found"] is False and "Instrumental" in res_inst["tier"]
+    assert inst_txt.is_file() and inst_txt.read_text(encoding="utf-8") == "Keep me untouched"
+
+    monkeypatch.setattr(
+        fl,
+        "_http_get_json",
+        lambda url, **kw: (
+            None
+            if "/api/get?" in url
+            else [
+                {
+                    "trackName": "Completely Unrelated Song",
+                    "artistName": "Wrong Artist",
+                    "syncedLyrics": "[00:10.00]Wrong lyrics",
+                }
+            ]
+        ),
+    )
+    assert fl.query_lrclib(track="Bird's Eye", artist="The Oh Hellos") is None
+
+    monkeypatch.setattr(
+        fl,
+        "_http_get_json",
+        lambda url, **kw: (
+            None
+            if "/api/get?" in url
+            else [
+                {
+                    "trackName": "Fresh Snow - Vocal Cover",
+                    "artistName": "Cover Artist",
+                    "plainLyrics": "Fetched LRCLIB lyrics should not overwrite existing lyrics.txt",
+                }
+            ]
+        ),
+    )
+    res_cover = fl.fetch_and_save_for_song(
+        {
+            "id": "05 - Fresh Snow - Vocal Cover",
+            "stem_dir": str(cover_dir),
+            "audio_path": str(cover_dir / "05 - Fresh Snow - Vocal Cover.mp3"),
+            "artist_hint": "Cover Artist",
+        },
+        overwrite=False,
+    )
+    assert res_cover["found"] is True and "Instrumental" not in res_cover["tier"]
+    assert cover_txt.read_text(encoding="utf-8") == "Custom user lyrics"
+
+    # H) `convert_stems_to_ogg`: prefix-collision & key-parity guard + skipped `piano.wav` fold-in + `write_song_ini` CSC tiers
+    sr_ogg = 44100
+    t_ogg = np.arange(sr_ogg * 2, dtype=np.float32) / float(sr_ogg)
+    ogg_stems = tmp_path / "ogg_stems"
+    ogg_stems.mkdir()
+    for s_nm in ("guitar.wav", "bass.wav", "drums.wav", "vocals.wav", "other.wav"):
+        y_z = np.zeros((len(t_ogg), 2), dtype=np.float32)
+        sf.write(str(ogg_stems / s_nm), y_z, sr_ogg, subtype="PCM_16")
+    y_piano_sig = np.column_stack(
+        [0.40 * np.sin(2.0 * np.pi * 440.0 * t_ogg), 0.40 * np.sin(2.0 * np.pi * 440.0 * t_ogg)]
+    ).astype(np.float32)
+    sf.write(str(ogg_stems / "piano.wav"), y_piano_sig, sr_ogg, subtype="PCM_16")
+
+    out_parent = tmp_path / "OggOut"
+    wrong_neighbor = out_parent / "01 - Home Again [old]"
+    wrong_neighbor.mkdir(parents=True)
+    for o_nm in ("guitar.ogg", "bass.ogg", "drums.ogg", "vocals.ogg", "song.ogg"):
+        (wrong_neighbor / o_nm).write_bytes(b"FAKE_NEIGHBOR_OGG")
+
+    copied_sources: list[str] = []
+
+    def _fake_subproc_run(cmd, check=True, **kw):
+        copied_sources.append(os.path.basename(cmd[-6]))
+        with open(cmd[-1], "wb") as f_out:
+            f_out.write(b"FRESH_ENCODED_OGG")
+
+    monkeypatch.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")
+    monkeypatch.setattr(pkg.subprocess, "run", _fake_subproc_run)
+    target_home = out_parent / "01 - Home [new]"
+    pkg.convert_stems_to_ogg(
+        stem_dir=str(ogg_stems),
+        out_dir=str(target_home),
+        song_id="01 - Home",
+        include_keys=False,
+        include_vocals=True,
+        fold_skipped_piano_into_song=True,
+    )
+    assert "other_with_piano.wav" in copied_sources
+    assert (target_home / "song.ogg").read_bytes() == b"FRESH_ENCODED_OGG"
+    y_folded, _ = sf.read(str(ogg_stems / "other_with_piano.wav"), always_2d=True, dtype="float32")
+    assert float(np.sqrt(np.mean(y_folded ** 2))) > 0.20
+
+    # `write_song_ini` with `chart_score` computes dynamic CSC tier instead of hardcoded 3/2
+    dense_gtr_evs = [
+        pt.TempoEvent(0, 160.0, tk=0),
+        pt.MetaEvent(0, pt.M_TRACKNAME, "PART GUITAR", tk=1),
+    ] + [
+        pt.NoteEvent(2880 + k * 120, 96 + (k % 5), 60, 96, tk=1, ch=1)
+        for k in range(60)
+    ]
+    dense_score = pt.EventList(dense_gtr_evs, duration=12000)
+    pkg.write_song_ini(
+        out_dir=str(target_home),
+        name="Home",
+        artist="Artist",
+        album="Album",
+        genre="Rock",
+        year="2026",
+        song_length_ms=15000,
+        active_tracks={"PART GUITAR"},
+        chart_score=dense_score,
+    )
+    ini_txt = (target_home / "song.ini").read_text(encoding="utf-8")
+    assert "diff_guitar = 3\n" not in ini_txt
+
 
 
 

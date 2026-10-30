@@ -79,3 +79,23 @@ timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,bass_exp,
 2026-10-29 16:37,v5.4.2,11 - Water and Bridges (Re-Record),classic_rock,False,154.0,477,403,324,190,0,0,0,350,350,101,Tier 1 (.lrc: 11 - Water and Bridges (Re-Record),0.9898,3.00,PASS
 2026-10-29 16:37,v5.4.2,17 - Along the Road (Live),keys_indie,False,107.8,793,620,511,207,118,264,217,136,0,0,Tier 1 (.lrc: 17 - Along the Road (Live),0.9686,4.00,PASS
 2026-10-29 16:39,v5.4.2,23 - Homesick (Piano),keys_indie,False,178.8,248,209,166,117,24,0,259,170,170,12,Tier 2 (.txt: 23 - Homesick (Piano),0.9913,7.00,PASS
+2026-10-29 19:12,v5.4.3,01 - Permanent,classic_rock,False,112.5,663,557,441,239,0,144,0,401,401,81,Tier 2 (.txt: 01 - Permanent.txt),0.9709,8.00,PASS
+2026-10-29 19:13,v5.4.3,01 - Someone To You,indie_rock,False,150.0,603,506,409,208,379,1349,245,479,479,41,Tier 1 (.lrc: 01 - Someone To You.lrc),0.9592,4.00,PASS
+2026-10-29 19:15,v5.4.3,02 - Bird's Eye,indie_rock,False,130.0,647,547,442,254,303,1173,0,274,274,79,Tier 1 (.lrc: 02 - Bird's Eye.lrc),0.9807,3.00,PASS
+2026-10-29 19:17,v5.4.3,02 - Waking Up,indie_rock,False,137.9,566,431,346,207,200,489,0,0,0,0,Instrumental (Gated),0.9814,4.00,PASS
+2026-10-29 19:19,v5.4.3,03 - Broken Headlights,classic_rock,False,165.7,506,427,339,188,0,80,0,309,309,59,Tier 1 (.lrc: 03 - Broken Headlights.lrc),0.9791,4.00,PASS
+2026-10-29 19:21,v5.4.3,03 - Loved Ones,keys_indie,False,120.1,545,435,348,214,256,931,400,0,0,0,Instrumental (Gated),0.9766,4.00,PASS
+2026-10-29 19:24,v5.4.3,03 - Submarines,keys_indie,False,190.0,431,362,286,193,60,495,661,172,172,21,Tier 1 (.lrc: 03 - Submarines.lrc),0.9822,6.00,PASS
+2026-10-29 19:26,v5.4.3,04 - Glory (Remastered),keys_indie,False,98.1,1088,913,725,282,415,1931,342,231,231,21,Tier 2 (.txt: 04 - Glory (Remastered),0.9601,4.00,PASS
+2026-10-29 19:29,v5.4.3,04 - The Funeral,classic_rock,False,82.0,900,604,473,215,415,871,0,244,244,28,Tier 1 (.lrc: 04 - The Funeral.lrc),0.9355,4.00,PASS
+2026-10-29 19:31,v5.4.3,05 - About Today,indie_rock,False,139.5,672,568,462,227,255,1915,0,109,109,24,Tier 1 (.lrc: 05 - About Today.lrc),0.9647,4.00,PASS
+2026-10-29 19:33,v5.4.3,06 - Alter The Ending,classic_rock,True,162.0,729,577,474,232,364,1376,0,308,308,51,Tier 1 (.lrc: 06 - Alter The Ending.lrc),0.9752,2.67,PASS
+2026-10-29 19:34,v5.4.3,06 - The Crooked Kind,indie_rock,False,82.5,871,606,483,181,337,910,0,268,268,33,Tier 1 (.lrc: 06 - The Crooked Kind.lrc),0.9545,3.00,PASS
+2026-10-29 19:36,v5.4.3,07 - Along the Road (Remastered),keys_indie,False,109.8,391,301,243,137,78,1380,181,136,136,20,Tier 2 (.txt: 07 - Along the Road (Remastered),0.9764,3.50,PASS
+2026-10-29 19:38,v5.4.3,07 - Dance With Everybody,indie_rock,True,126.0,622,483,385,201,346,1139,298,436,436,12,Tier 1 (.lrc: 07 - Dance With Everybody.lrc),0.9622,2.00,PASS
+2026-10-29 19:40,v5.4.3,09 - Just What to Say (feat. Chrissy Costanza),indie_rock,False,168.0,479,407,325,201,33,0,0,380,380,102,Tier 1 (.lrc: 09 - Just What to Say (feat. Chrissy Costanza),0.9895,3.50,PASS
+2026-10-29 19:41,v5.4.3,11 - Dear Wormwood,folk_banjo,False,79.0,868,546,424,197,284,636,0,253,253,40,Tier 1 (.lrc: 11 - Dear Wormwood.lrc),0.9398,4.00,PASS
+2026-10-29 19:43,v5.4.3,11 - Water And Bridges,indie_rock,False,150.0,626,529,426,215,373,1060,0,365,365,81,Tier 1 (.lrc: 11 - Water And Bridges.lrc),0.9765,3.00,PASS
+2026-10-29 19:45,v5.4.3,11 - Water and Bridges (Re-Record),classic_rock,False,154.0,477,403,324,190,0,0,0,350,350,101,Tier 1 (.lrc: 11 - Water and Bridges (Re-Record),0.9898,3.00,PASS
+2026-10-29 19:46,v5.4.3,17 - Along the Road (Live),keys_indie,False,107.8,793,620,511,207,181,264,217,136,0,0,Tier 1 (.lrc: 17 - Along the Road (Live),0.9667,4.00,PASS
+2026-10-29 19:48,v5.4.3,23 - Homesick (Piano),keys_indie,False,178.8,248,209,166,117,36,0,259,170,170,12,Tier 2 (.txt: 23 - Homesick (Piano),0.9913,7.00,PASS
