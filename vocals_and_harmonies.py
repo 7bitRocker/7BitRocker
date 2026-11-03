@@ -50,6 +50,7 @@ GRID_128TH = 15         # 480 * 4 / 128 = 15 ticks (used when BPM < 90)
 PITCH_MIN = 36          # C1: Lowest valid RB3/YARG vocal pitch
 PITCH_MAX = 83          # B4: Avoid 84 (C5) for legacy RB Blitz/Magma compatibility
 PITCH_TALKIE_DEFAULT = 60  # C3 nominal pitch for unpitched '#' / '^' tubes
+PITCH_RANGE_SHIFT = 0   # C-2: Vocal Range Shift marker in inter-phrase gap
 PITCH_PHRASE = 105      # A6: Vocal Phrase Marker
 PITCH_OVERDRIVE = 116   # G#7: Overdrive Marker (must match MIDI 105 tick-for-tick)
 
@@ -62,8 +63,13 @@ FIRST_VOCAL_MIN_SEC = 2.50      # Enforce 2.50s RB3/Magma gamertag rule before f
 # Standard RBN Contraction & Syllabification Overrides
 RBN_CONTRACTIONS: Dict[str, List[str]] = {
     "it'd": ["It-", "'d"],
+    "that'd": ["That-", "'d"],
+    "what'd": ["What-", "'d"],
+    "there'd": ["There-", "'d"],
+    "where'd": ["Where-", "'d"],
     "it'll": ["It-", "'ll"],
     "must've": ["Must-", "'ve"],
+    "might've": ["Might-", "'ve"],
     "should've": ["Should-", "'ve"],
     "would've": ["Would-", "'ve"],
     "could've": ["Could-", "'ve"],
@@ -71,6 +77,8 @@ RBN_CONTRACTIONS: Dict[str, List[str]] = {
     "wouldn't": ["Would-", "n't"],
     "couldn't": ["Could-", "n't"],
     "mustn't": ["Must-", "n't"],
+    "mightn't": ["Might-", "n't"],
+    "needn't": ["Need-", "n't"],
     "doesn't": ["Does-", "n't"],
     "didn't": ["Did-", "n't"],
     "isn't": ["Is-", "n't"],
@@ -93,8 +101,29 @@ RBN_CONTRACTIONS: Dict[str, List[str]] = {
     "open": ["o-", "pen"],
     "cloudy": ["cloud-", "y"],
     "liquor": ["liq-", "uor"],
-    "alright": ["al-", "right"],
     "tonight": ["to-", "night"],
+}
+
+SINGLE_SYLLABLE_CONTRACTIONS = {
+    "don't",
+    "won't",
+    "can't",
+    "shan't",
+    "ain't",
+    "i've",
+    "you've",
+    "we've",
+    "they've",
+    "who've",
+    "i'd",
+    "you'd",
+    "he'd",
+    "she'd",
+    "we'd",
+    "they'd",
+    "who'd",
+    "how'd",
+    "why'd",
 }
 
 # Whisper ASR Hallucination Blacklist on residual stem bleed
@@ -142,6 +171,7 @@ class VocalPhraseSpan:
     start_sec: float
     end_sec: float
     is_overdrive: bool = False
+    range_shift_after: bool = False
 
 
 @dataclass
@@ -363,10 +393,101 @@ class LyricFormatter:
     def __init__(self, lang: str = "en_US"):
         self.dic = pyphen.Pyphen(lang=lang) if HAS_PYPHEN else None
 
+    @staticmethod
+    def normalize_lyric_line(raw_text: str) -> str:
+        """
+        RBN Lyric Text Normalizer (v5.5.0):
+        - Converts curly apostrophes to ASCII `'`
+        - Strips commas (`,`), quotation marks (`"`, `“`, `”`), colons/semicolons, and periods (`.`)
+          EXCEPT inside dotted abbreviations like `A.M.` / `P.M.` / `U.S.A.`
+        - Normalizes RBN standard spellings (`"Alright"` -> `"All right"`, `"Woah"` -> `"Whoa"`, `"Yea"` -> `"Yeah"`)
+        """
+        if not raw_text:
+            return ""
+        txt = str(raw_text).replace("\u2019", "'").replace("\u2018", "'")
+
+        # Protect dotted abbreviations (e.g. A.M., P.M., U.S.A.) before stripping periods
+        abbrev_map: List[str] = []
+
+        def _stash_abbrev(m: re.Match) -> str:
+            idx_a = len(abbrev_map)
+            abbrev_map.append(m.group(0))
+            return f"__RBNABBR{idx_a}__"
+
+        txt = re.sub(r"\b(?:[A-Za-z]\.){2,}", _stash_abbrev, txt)
+        txt = re.sub(r"[\u2014\u2013]", " ", txt)
+        txt = re.sub(r'[,"\u201c\u201d\u201e\u00ab\u00bb\.\;\:]', "", txt)
+        for idx_a, val_a in enumerate(abbrev_map):
+            txt = txt.replace(f"__RBNABBR{idx_a}__", val_a)
+
+        def _repl_alright(m: re.Match) -> str:
+            w = m.group(0)
+            if w.isupper():
+                return "ALL RIGHT"
+            if w[0].isupper():
+                return "All right"
+            return "all right"
+
+        def _repl_whoa(m: re.Match) -> str:
+            w = m.group(0)
+            if w.isupper():
+                return "WHOA"
+            if w[0].isupper():
+                return "Whoa"
+            return "whoa"
+
+        def _repl_yeah(m: re.Match) -> str:
+            w = m.group(0)
+            if w.isupper():
+                return "YEAH"
+            if w[0].isupper():
+                return "Yeah"
+            return "yeah"
+
+        txt = re.sub(r"\balright\b", _repl_alright, txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\bwoah+\b", _repl_whoa, txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\byea\b", _repl_yeah, txt, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", txt).strip()
+
+    @staticmethod
+    def capitalize_lyric_token(lyric_tok: str) -> str:
+        """Capitalizes the first alphabetic character of `lyric_tok`."""
+        if not lyric_tok or lyric_tok == "+":
+            return lyric_tok
+        m = re.search(r"[A-Za-z]", lyric_tok)
+        if not m:
+            return lyric_tok
+        i = m.start()
+        if i > 0 and lyric_tok[:i] == "'":
+            return lyric_tok
+        return lyric_tok[:i] + lyric_tok[i].upper() + lyric_tok[i + 1 :]
+
     def clean_and_syllabify_word(self, raw_word: str, is_phrase_start: bool = False) -> List[str]:
-        # Strip commas, periods, quotes, colons, semicolons; keep ? and ! per RBN spec
-        cleaned = re.sub(r'[,"\.\;\:\(\)\[\]]', "", raw_word.strip())
-        cleaned = cleaned.strip("'")
+        norm = self.normalize_lyric_line(raw_word)
+        norm = re.sub(r"[\(\)\[\]]", "", norm).strip()
+        if not norm:
+            return []
+
+        # Handle multi-word expansions (e.g. "Alright" -> "All right")
+        if " " in norm:
+            sub_words = [w for w in norm.split(" ") if w]
+            multi_out: List[str] = []
+            for w_idx, sw in enumerate(sub_words):
+                multi_out.extend(
+                    self.clean_and_syllabify_word(sw, is_phrase_start=(is_phrase_start and w_idx == 0))
+                )
+            return multi_out
+
+        # Preserve leading apostrophe only on genuine contractions ('ve, 'd, 'll, 'cause, 'til, 'em)
+        cleaned = norm
+        if cleaned.startswith("'") and cleaned.endswith("'") and len(cleaned) >= 2:
+            cleaned = cleaned.strip("'")
+        elif cleaned.endswith("'") and not cleaned.lower().endswith("in'"):
+            cleaned = cleaned.rstrip("'")
+        elif cleaned.startswith("'") and not re.match(
+            r"^'(?:d|ve|ll|re|m|s|cause|til|tis|twas|em|round|bout)\b", cleaned, flags=re.IGNORECASE
+        ):
+            cleaned = cleaned.lstrip("'")
         if not cleaned:
             return []
 
@@ -385,12 +506,19 @@ class LyricFormatter:
             syllables = self._split_single_token(cleaned)
 
         if is_phrase_start and syllables:
-            syllables[0] = syllables[0][0].upper() + syllables[0][1:]
+            syllables[0] = self.capitalize_lyric_token(syllables[0])
         return syllables
 
+    syllabify_word = clean_and_syllabify_word
+
     def _split_single_token(self, token: str) -> List[str]:
+        # Preserve dotted abbreviations like A.M. / P.M. / U.S.A.
+        abbrev_match = re.match(r"^((?:[A-Za-z]\.){2,})([\!\?]+)?$", token)
+        if abbrev_match:
+            return [abbrev_match.group(1) + (abbrev_match.group(2) or "")]
+
         # Separate trailing ! or ? so hyphenation doesn't break
-        punct_match = re.match(r"^([A-Za-z0-9']+?)([\!\?]+)?$", token)
+        punct_match = re.match(r"^([A-Za-z0-9'\.]+?)([\!\?]+)?$", token)
         if punct_match:
             core = punct_match.group(1)
             punct = punct_match.group(2) or ""
@@ -407,6 +535,19 @@ class LyricFormatter:
                 syls[0] = syls[0].lower()
             syls[-1] = syls[-1] + punct
             return syls
+
+        if lower_core in SINGLE_SYLLABLE_CONTRACTIONS:
+            return [core + punct]
+
+        # General multi-syllable RBN contraction rules before n't, 've, and 'd
+        for c_suf in ("n't", "'ve", "'d"):
+            if lower_core.endswith(c_suf) and len(core) > len(c_suf) + 1:
+                stem = core[: -len(c_suf)]
+                if re.search(r"[aeiouyAEIOUY]", stem):
+                    stem_syls = self._split_single_token(stem)
+                    if stem_syls:
+                        stem_syls[-1] = stem_syls[-1].rstrip("-") + "-"
+                        return stem_syls + [core[-len(c_suf) :] + punct]
 
         if self.dic is not None:
             hyphenated = self.dic.inserted(core)
@@ -635,12 +776,11 @@ class MelodicPitchExtractor:
             or nucleus_flat > 0.35
         )
 
-        # Choose '^' (generous talkie) for short soft-onset words ('w', 'y', 'h') or exclamations
+        # Choose '^' (generous talkie) for short soft-onset words ('w', 'y', 'h', 'm') or exclamations
         clean_alpha = re.sub(r"[^a-zA-Z]", "", word_text).lower()
-        use_caret = len(syllables) <= 2 and (
-            clean_alpha.startswith(("w", "y", "h")) or word_text.endswith("!")
+        word_use_caret = len(syllables) <= 2 and (
+            clean_alpha.startswith(("w", "y", "h", "m")) or word_text.endswith("!")
         )
-        talkie_suffix = "^" if use_caret else "#"
 
         # 2. Sub-divide word interval into syllable windows using CTC spans or internal vowel-onset peaks & consonant RMS dips
         n_syls = len(syllables)
@@ -719,7 +859,10 @@ class MelodicPitchExtractor:
         tubes: List[VocalNoteTube] = []
         for syl_text, (s_start, s_end) in zip(syllables, syl_spans):
             if word_is_unpitched:
-                # Place '#' or '^' AFTER any trailing hyphen per RBN/Magma rule (e.g. 'cow-#')
+                # Place '#' or '^' AFTER any trailing hyphen per RBN/Magma rule (e.g. 'cow-#', 'ard-^', 'ice#')
+                syl_alpha = re.sub(r"^[^A-Za-z]+", "", syl_text).lower()
+                use_syl_caret = word_use_caret or syl_alpha.startswith(("w", "y", "h", "m"))
+                talkie_suffix = "^" if use_syl_caret else "#"
                 tagged_lyric = f"{syl_text}{talkie_suffix}"
                 tubes.append(
                     VocalNoteTube(
@@ -1086,6 +1229,29 @@ def _get_mms_fa_bundle() -> Tuple[Optional[object], Optional[Dict[str, int]]]:
         return None, None
 
 
+_ORIG_GET_MMS_FA_BUNDLE = _get_mms_fa_bundle
+
+
+def _get_mms_fa_char_dict() -> Optional[Dict[str, int]]:
+    """
+    Returns the MMS_FA character dictionary without allocating the 1.18 GB neural
+    network weights on CPU when hitting/resampling a pre-cached `_mms_fa_emissions.npy`.
+    """
+    if _get_mms_fa_bundle is not _ORIG_GET_MMS_FA_BUNDLE:
+        _, c_dict = _get_mms_fa_bundle()
+        return c_dict
+    if "dict" in _MMS_FA_CACHE and _MMS_FA_CACHE["dict"] is not None:
+        return _MMS_FA_CACHE.get("dict")  # type: ignore
+    try:
+        import torchaudio
+
+        char_dict = dict(torchaudio.pipelines.MMS_FA.get_dict(star=None))
+        _MMS_FA_CACHE["dict"] = char_dict
+        return char_dict
+    except Exception:
+        return None
+
+
 def _get_or_compute_ctc_emissions(
     y_audio: np.ndarray,
     sr: int = SR,
@@ -1095,15 +1261,82 @@ def _get_or_compute_ctc_emissions(
     """
     Computes (or loads from `<stem_dir>/_mms_fa_emissions.npy`) the 20ms CTC character
     log-probability emissions using `torchaudio.pipelines.MMS_FA` on 16 kHz vocal audio.
+
+    Cache Validation & Colab GPU `.npy` Time-Axis Resampling (`v5.4.4`):
+      - `duration_diff <= 0.50s` and `emissions.shape[0] != expected_frames`:
+        Linearly resamples `emissions` along axis 0 to `expected_frames`, re-normalizes
+        log-probabilities (`log_softmax`), atomically overwrites `_mms_fa_emissions.npy`,
+        and returns immediately without invoking `MMS_FA` on CPU.
+      - `duration_diff > 0.50s` (or corrupt/unreadable `.npy`):
+        Invalidates the stale cache and recomputes `MMS_FA` with 80-sample conv lookahead.
     """
     if y_audio is None or len(y_audio) < int(sr * min_duration_sec):
         return None, None
 
-    model, char_dict = _get_mms_fa_bundle()
-    if model is None or char_dict is None:
-        return None, None
-
     try:
+        audio_duration = float(len(y_audio)) / float(sr)
+        expected_frames = max(1, int(round(audio_duration / CTC_FRAME_SEC)))
+        cache_file = (
+            os.path.join(stem_dir, "_mms_fa_emissions.npy")
+            if (stem_dir and os.path.isdir(stem_dir))
+            else None
+        )
+
+        char_dict = _get_mms_fa_char_dict()
+        if cache_file and os.path.isfile(cache_file) and char_dict is not None:
+            try:
+                cached_em = np.load(cache_file)
+                if (
+                    isinstance(cached_em, np.ndarray)
+                    and cached_em.ndim == 2
+                    and cached_em.shape[0] >= 2
+                    and cached_em.shape[1] >= len(char_dict)
+                    and bool(np.all(np.isfinite(cached_em)))
+                ):
+                    src_n = int(cached_em.shape[0])
+                    npy_duration = float(src_n) * CTC_FRAME_SEC
+                    duration_diff = abs(npy_duration - audio_duration)
+                    if duration_diff <= 0.50:
+                        em_f32 = cached_em.astype(np.float32)
+                        if src_n != expected_frames:
+                            pos = np.linspace(0.0, float(src_n - 1), expected_frames, dtype=np.float64)
+                            idx0 = np.floor(pos).astype(np.int64)
+                            idx1 = np.minimum(idx0 + 1, src_n - 1)
+                            alpha = (pos - idx0.astype(np.float64)).astype(np.float32)[:, np.newaxis]
+                            resampled = (1.0 - alpha) * em_f32[idx0] + alpha * em_f32[idx1]
+                            row_max = np.max(resampled, axis=1, keepdims=True)
+                            log_sum_exp = row_max + np.log(
+                                np.sum(np.exp(resampled - row_max), axis=1, keepdims=True) + 1e-12
+                            )
+                            em_f32 = (resampled - log_sum_exp).astype(np.float32)
+                            tmp_cache = f"{cache_file}.{os.getpid()}.tmp.npy"
+                            try:
+                                np.save(tmp_cache, em_f32.astype(np.float16))
+                                os.replace(tmp_cache, cache_file)
+                            except Exception:
+                                if os.path.exists(tmp_cache):
+                                    try:
+                                        os.remove(tmp_cache)
+                                    except Exception:
+                                        pass
+                            print(
+                                f"   🔄 Resampled cached _mms_fa_emissions.npy "
+                                f"({src_n} -> {expected_frames} frames; diff={npy_duration - audio_duration:+.3f}s <= 0.50s)"
+                            )
+                        return em_f32, char_dict
+                    print(
+                        f"   ⚠️ Stale _mms_fa_emissions.npy invalidated "
+                        f"({npy_duration:.2f}s vs audio {audio_duration:.2f}s; diff={npy_duration - audio_duration:+.3f}s > 0.50s)"
+                    )
+                else:
+                    print("   ⚠️ Corrupt/incompatible _mms_fa_emissions.npy invalidated; recomputing...")
+            except Exception:
+                print("   ⚠️ Unreadable _mms_fa_emissions.npy invalidated; recomputing...")
+
+        model, char_dict = _get_mms_fa_bundle()
+        if model is None or char_dict is None:
+            return None, None
+
         import torch
 
         y_16k = (
@@ -1111,28 +1344,24 @@ def _get_or_compute_ctc_emissions(
             if sr != CTC_SAMPLE_RATE
             else y_audio
         )
-        expected_frames = len(y_16k) // CTC_HOP_SAMPLES
-        cache_file = (
-            os.path.join(stem_dir, "_mms_fa_emissions.npy")
-            if (stem_dir and os.path.isdir(stem_dir))
-            else None
-        )
-        if cache_file and os.path.isfile(cache_file):
-            try:
-                cached_em = np.load(cache_file)
-                if abs(int(cached_em.shape[0]) - expected_frames) <= 12:
-                    return cached_em.astype(np.float32), char_dict
-            except Exception:
-                pass
 
-        # Run MMS_FA in 30-second chunks to keep memory footprint low and CPU throughput fast
+        # Run MMS_FA in 30-second chunks with 80-sample wav2vec2 conv receptive-field lookahead
+        # (400-sample kernel - 320-sample stride = 80 samples) so zero frames are dropped at chunk boundaries.
         chunk_samples = 30 * CTC_SAMPLE_RATE
+        conv_lookahead = 80
+        target_16k_len = max(400, expected_frames * CTC_HOP_SAMPLES + conv_lookahead)
+        if len(y_16k) < target_16k_len:
+            y_16k_pad = np.pad(y_16k, (0, target_16k_len - len(y_16k)), mode="constant")
+        else:
+            y_16k_pad = y_16k
+
         em_chunks: List[np.ndarray] = []
         with torch.inference_mode():
-            for s0 in range(0, len(y_16k), chunk_samples):
-                seg = y_16k[s0 : s0 + chunk_samples]
-                if len(seg) < CTC_HOP_SAMPLES * 2:
-                    break
+            for s0 in range(0, expected_frames * CTC_HOP_SAMPLES, chunk_samples):
+                s1 = min(len(y_16k_pad), s0 + chunk_samples + conv_lookahead)
+                seg = y_16k_pad[s0:s1]
+                if len(seg) < 400:
+                    seg = np.pad(seg, (0, 400 - len(seg)), mode="constant")
                 wav_t = torch.from_numpy(np.ascontiguousarray(seg, dtype=np.float32)).unsqueeze(0)
                 em_t, _ = model(wav_t)  # type: ignore
                 em_chunks.append(em_t[0].cpu().numpy().astype(np.float32))
@@ -1140,12 +1369,18 @@ def _get_or_compute_ctc_emissions(
         if not em_chunks:
             return None, None
 
-        full_em = np.concatenate(em_chunks, axis=0)
+        full_em = np.concatenate(em_chunks, axis=0)[:expected_frames]
         if cache_file:
+            tmp_cache = f"{cache_file}.{os.getpid()}.tmp.npy"
             try:
-                np.save(cache_file, full_em.astype(np.float16))
+                np.save(tmp_cache, full_em.astype(np.float16))
+                os.replace(tmp_cache, cache_file)
             except Exception:
-                pass
+                if os.path.exists(tmp_cache):
+                    try:
+                        os.remove(tmp_cache)
+                    except Exception:
+                        pass
         return full_em, char_dict
     except Exception:
         return None, None
@@ -1345,7 +1580,731 @@ def _align_line_words_with_ctc(
             )
         )
 
+    if aligned_words and rms_env is not None and len(rms_env) > 0:
+        aligned_words = snap_words_to_vocal_rising_edge(
+            aligned_words, rms_env=rms_env, frame_sec=frame_sec
+        )
+
     return aligned_words if aligned_words else None
+
+
+def compute_true_voiced_singing_gate_20ms(
+    y_vox: np.ndarray,
+    sr: int = SR,
+    n_ctc_frames: Optional[int] = None,
+    active_rms_ratio: float = 0.18,
+    min_vband_ratio: float = 0.40,
+) -> Tuple[np.ndarray, float, np.ndarray]:
+    """
+    Computes a 20ms frame-level True Voiced Singing Gate on `vocals.wav` combining:
+      1. Local RMS energy >= 18% of the 75th-percentile active vocal RMS, and
+      2. Vocal-band (200-3500 Hz) energy ratio vs. full-band energy (rejecting
+         sub-bass thumps, acoustic guitar pick clicks, and unvoiced inhale breath noise).
+
+    Returns `(vocal_gate_20ms, first_voiced_sec, rms_total_20ms)`.
+    """
+    if y_vox is None or len(y_vox) == 0:
+        empty_len = max(0, int(n_ctc_frames or 0))
+        return np.zeros(empty_len, dtype=bool), 0.0, np.zeros(empty_len, dtype=np.float32)
+
+    hop_20ms = max(1, int(round(CTC_FRAME_SEC * float(sr))))
+    win_20ms = max(hop_20ms * 2, 1024)
+    rms_total = librosa.feature.rms(y=y_vox, frame_length=win_20ms, hop_length=hop_20ms)[0].astype(np.float32)
+
+    nyq_guard = min(3500.0, 0.45 * float(sr))
+    if nyq_guard > 240.0:
+        y_vband = _bandpass_filter(y_vox, sr, low_hz=200.0, high_hz=nyq_guard)
+        rms_vband = librosa.feature.rms(y=y_vband, frame_length=win_20ms, hop_length=hop_20ms)[0].astype(np.float32)
+    else:
+        rms_vband = rms_total.copy()
+
+    if n_ctc_frames is not None and n_ctc_frames > 0:
+        if len(rms_total) > n_ctc_frames:
+            rms_total = rms_total[:n_ctc_frames]
+            rms_vband = rms_vband[:n_ctc_frames]
+        elif len(rms_total) < n_ctc_frames:
+            pad_n = n_ctc_frames - len(rms_total)
+            rms_total = np.pad(rms_total, (0, pad_n), mode="edge")
+            rms_vband = np.pad(rms_vband, (0, pad_n), mode="edge")
+
+    if len(rms_total) == 0:
+        return np.zeros(0, dtype=bool), 0.0, rms_total
+
+    peak_rms = float(np.max(rms_total))
+    if peak_rms <= 1e-6:
+        return np.zeros(len(rms_total), dtype=bool), 0.0, rms_total
+
+    active_pool = rms_total[rms_total > max(0.0020, 0.05 * peak_rms)]
+    p75_active_rms = float(np.percentile(active_pool, 75)) if len(active_pool) > 0 else peak_rms
+    rms_gate_thr = max(0.0018, float(active_rms_ratio) * p75_active_rms)
+
+    vband_energy_ratio = (rms_vband.astype(np.float64) ** 2) / (rms_total.astype(np.float64) ** 2 + 1e-10)
+    vocal_gate = (
+        (rms_total >= rms_gate_thr)
+        & (rms_vband >= 0.75 * rms_gate_thr)
+        & (vband_energy_ratio >= float(min_vband_ratio))
+    )
+
+    # Identify first_voiced_sec: require sustained voiced singing confirmation so brief
+    # pre-vocal inhale breaths or isolated guitar pick transients do not unlock the intro early.
+    first_idx: Optional[int] = None
+    n_f = len(vocal_gate)
+    strong_vband_thr = max(rms_gate_thr, 0.28 * p75_active_rms)
+    for t_i in range(n_f):
+        if not vocal_gate[t_i]:
+            continue
+        c_hi = min(n_f, t_i + 6)   # 120ms unbroken voiced onset (rejects brief inhale breaths)
+        w_hi = min(n_f, t_i + 12)  # 240ms confirmation window
+        if np.all(vocal_gate[t_i:c_hi]) and int(np.sum(vocal_gate[t_i:w_hi])) >= min(8, max(1, w_hi - t_i)):
+            if float(np.max(rms_vband[t_i:w_hi])) >= strong_vband_thr:
+                first_idx = t_i
+                break
+
+    if first_idx is None:
+        for t_i in range(n_f):
+            if not vocal_gate[t_i]:
+                continue
+            w_hi = min(n_f, t_i + 6)
+            if int(np.sum(vocal_gate[t_i:w_hi])) >= min(4, max(1, w_hi - t_i)):
+                first_idx = t_i
+                break
+
+    if first_idx is None:
+        nz_idx = np.where(vocal_gate)[0]
+        first_idx = int(nz_idx[0]) if len(nz_idx) > 0 else 0
+
+    first_voiced_sec = float(first_idx) * CTC_FRAME_SEC
+    return vocal_gate.astype(bool), first_voiced_sec, rms_total
+
+
+def mask_ctc_emissions_with_vocal_gate(
+    ctc_emissions: np.ndarray,
+    vocal_gate: np.ndarray,
+    first_voiced_sec: float,
+    pre_onset_pad_sec: float = 0.05,
+    min_gap_sec: float = 1.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Forces the CTC blank token (`-` / index 0) log-probability to `0.0` and all non-blank
+    character log-probabilities (`1..V-1`) to `-10.0` on:
+      1. All frames prior to `first_voiced_sec - pre_onset_pad_sec` (`0.05s`), and
+      2. All frames inside any sustained instrumental gap (`>= min_gap_sec` = `1.0s`
+         consecutively below `vocal_gate`).
+
+    Returns `(masked_emissions, force_blank_mask)`.
+    """
+    if ctc_emissions is None or ctc_emissions.ndim != 2 or ctc_emissions.shape[0] == 0:
+        return ctc_emissions, np.zeros(0, dtype=bool)
+
+    T = int(ctc_emissions.shape[0])
+    if vocal_gate is None or len(vocal_gate) == 0:
+        gate = np.ones(T, dtype=bool)
+    elif len(vocal_gate) >= T:
+        gate = vocal_gate[:T].astype(bool)
+    else:
+        gate = np.pad(vocal_gate.astype(bool), (0, T - len(vocal_gate)), mode="edge")
+
+    force_blank = np.zeros(T, dtype=bool)
+    cutoff_sec = max(0.0, float(first_voiced_sec) - float(pre_onset_pad_sec))
+    cutoff_frame = min(T, max(0, int(np.floor(cutoff_sec / CTC_FRAME_SEC))))
+    if cutoff_frame > 0:
+        force_blank[:cutoff_frame] = True
+
+    min_gap_frames = max(1, int(round(float(min_gap_sec) / CTC_FRAME_SEC)))
+    inactive = ~gate
+    padded = np.concatenate([[False], inactive, [False]])
+    g_starts = np.where(padded[1:] & ~padded[:-1])[0]
+    g_ends = np.where(~padded[1:] & padded[:-1])[0]
+    for g0, g1 in zip(g_starts, g_ends):
+        if (int(g1) - int(g0)) >= min_gap_frames:
+            force_blank[int(g0) : int(g1)] = True
+
+    masked = np.array(ctc_emissions, dtype=np.float32, copy=True)
+    if np.any(force_blank):
+        masked[force_blank, 0] = 0.0
+        masked[force_blank, 1:] = -10.0
+
+    return masked, force_blank
+
+
+def snap_words_to_vocal_rising_edge(
+    words: List[TimedWord],
+    rms_env: Optional[np.ndarray],
+    frame_sec: float,
+    min_pre_attack_sec: float = 0.080,
+    rising_edge_ratio: float = 0.25,
+) -> List[TimedWord]:
+    """
+    Word Onset Rising-Edge Snap:
+    If a CTC-aligned word's start timestamp lands in a low-energy pre-attack tail
+    (`> 80 ms` before the local vocal RMS rising edge at `25%` of local peak RMS),
+    snaps the word's start timestamp (and leading syllable span) forward to the
+    actual vocal attack rising edge prior to MIDI grid quantization.
+    """
+    if not words or rms_env is None or len(rms_env) == 0 or frame_sec <= 0.0:
+        return words
+
+    n_rms = len(rms_env)
+    for i, w in enumerate(words):
+        w_start = float(w.start_sec)
+        w_end = float(w.end_sec)
+        if w_end <= w_start:
+            continue
+
+        first_syl_end = (
+            float(w.syllable_spans[0][2])
+            if (w.syllable_spans and len(w.syllable_spans) > 0)
+            else w_end
+        )
+        f0 = max(0, min(n_rms - 1, int(np.floor(w_start / frame_sec))))
+        f1 = max(f0 + 1, min(n_rms, int(np.ceil(first_syl_end / frame_sec)) + 1))
+
+        # If the word onset sits in a deep pre-attack silence valley (< 10% of full-word peak)
+        # or the first syllable window was placed completely in near-silence, inspect up to w_end.
+        f1_word = max(f1, min(n_rms, int(np.ceil(w_end / frame_sec)) + 1))
+        peak_word = float(np.max(rms_env[f0:f1_word]))
+        peak_initial = float(np.max(rms_env[f0:f1]))
+        if (peak_word > 1e-5 and float(rms_env[f0]) < 0.10 * peak_word) or peak_initial < 0.012:
+            f1 = f1_word
+
+        seg_rms = rms_env[f0:f1]
+        if len(seg_rms) < 2:
+            continue
+        local_peak = float(np.max(seg_rms))
+        if local_peak <= 1e-5:
+            continue
+
+        edge_thr = float(rising_edge_ratio) * local_peak
+        if float(seg_rms[0]) >= edge_thr:
+            continue
+
+        pk_rel = int(np.argmax(seg_rms))
+        edge_sec: Optional[float] = None
+        for rel_k in range(1, pk_rel + 1):
+            r_curr = float(seg_rms[rel_k])
+            if r_curr >= edge_thr:
+                r_prev = float(seg_rms[rel_k - 1])
+                frac = (
+                    (edge_thr - r_prev) / max(1e-9, r_curr - r_prev)
+                    if r_curr > r_prev
+                    else 0.0
+                )
+                edge_sec = (float(f0 + rel_k - 1) + float(np.clip(frac, 0.0, 1.0))) * float(frame_sec)
+                break
+
+        if edge_sec is None or (edge_sec - w_start) <= float(min_pre_attack_sec):
+            continue
+
+        n_syls_w = len(w.syllable_spans) if w.syllable_spans else 1
+        min_w_dur = 0.042 * float(n_syls_w)
+        if i + 1 < len(words):
+            strict_next_bound = float(words[i + 1].start_sec) - 0.012
+            if strict_next_bound <= w_start + min_w_dur:
+                continue
+            eff_w_end = min(w_end, strict_next_bound)
+        else:
+            eff_w_end = w_end
+
+        new_start = min(edge_sec, max(w_start, eff_w_end - min_w_dur))
+        if new_start <= w_start + 1e-4:
+            continue
+
+        w.start_sec = new_start
+        w.end_sec = eff_w_end
+        if w.syllable_spans:
+            cur_s = new_start
+            rem_syls = len(w.syllable_spans)
+            new_spans: List[Tuple[str, float, float]] = []
+            for s_idx, (s_txt, orig_ss, orig_se) in enumerate(w.syllable_spans):
+                rem_after = rem_syls - 1 - s_idx
+                max_this_s = max(cur_s, w.end_sec - 0.040 * float(rem_after) - 0.038)
+                ss = new_start if s_idx == 0 else min(max(cur_s, float(orig_ss)), max_this_s)
+                max_this_e = max(ss + 0.038, w.end_sec - 0.040 * float(rem_after))
+                se = (
+                    max(ss + 0.038, w.end_sec)
+                    if s_idx == rem_syls - 1
+                    else min(max(ss + 0.038, float(orig_se)), max_this_e)
+                )
+                new_spans.append((s_txt, ss, se))
+                cur_s = se + 0.002
+            w.syllable_spans = new_spans
+            w.start_sec = new_spans[0][1]
+            w.end_sec = new_spans[-1][2]
+
+    return words
+
+
+def _align_plain_lines_globally_with_ctc(
+    plain_lines: List[Tuple[str, str, Optional[str]]],
+    masked_ctc_emissions: np.ndarray,
+    force_blank_mask: Optional[np.ndarray],
+    char_dict: Dict[str, int],
+    rms_env: Optional[np.ndarray],
+    onset_env: np.ndarray,
+    frame_sec: float,
+    formatter: LyricFormatter,
+    first_voiced_sec: float = 0.0,
+) -> Optional[Tuple[List[TimedWord], List[TimedWord], List[Tuple[float, str]]]]:
+    """
+    Global Full-Song Tier 2 (.txt) CTC Forced Aligner:
+    Aligns all plain-text lyric lines simultaneously across the vocal-gated full-song
+    `masked_ctc_emissions` via `torchaudio.functional.forced_align`, preventing mid-line
+    breath pauses from causing heuristic phrase-island drift across verses.
+    """
+    if (
+        not plain_lines
+        or masked_ctc_emissions is None
+        or masked_ctc_emissions.ndim != 2
+        or len(masked_ctc_emissions) == 0
+        or not char_dict
+    ):
+        return None
+
+    digit_map = {
+        "0": "zero",
+        "1": "one",
+        "2": "two",
+        "3": "three",
+        "4": "four",
+        "5": "five",
+        "6": "six",
+        "7": "seven",
+        "8": "eight",
+        "9": "nine",
+    }
+
+    # Build global flat character target stream across all lines
+    # Each line entry: (line_idx, is_backing_only, sec_tag, sim_back_txt, word_syl_entries)
+    line_records: List[
+        Tuple[
+            int,
+            bool,
+            Optional[str],
+            str,
+            List[Tuple[str, List[Tuple[str, List[int]]]]],
+        ]
+    ] = []
+    flat_ids: List[int] = []
+
+    for line_idx, (lead_txt, back_txt, sec_tag) in enumerate(plain_lines):
+        primary_txt = lead_txt.strip() if lead_txt and lead_txt.strip() else ""
+        is_backing_only = False
+        sim_back_txt = back_txt.strip() if back_txt and back_txt.strip() else ""
+        if not primary_txt and sim_back_txt:
+            primary_txt = sim_back_txt
+            sim_back_txt = ""
+            is_backing_only = True
+        if not primary_txt:
+            continue
+
+        words = [w for w in primary_txt.split() if w.strip()]
+        word_syl_entries: List[Tuple[str, List[Tuple[str, List[int]]]]] = []
+        for w_idx, w in enumerate(words):
+            syls = formatter.clean_and_syllabify_word(w, is_phrase_start=(w_idx == 0))
+            if not syls:
+                continue
+            s_list: List[Tuple[str, List[int]]] = []
+            for s_txt in syls:
+                norm_s = s_txt.lower()
+                for dg, d_word in digit_map.items():
+                    norm_s = norm_s.replace(dg, d_word)
+                c_ids = [char_dict[c] for c in norm_s if c in char_dict and c not in ("-", "*")]
+                if not c_ids and "a" in char_dict:
+                    c_ids = [char_dict["a"]]
+                if c_ids:
+                    s_list.append((s_txt, c_ids))
+                    flat_ids.extend(c_ids)
+            if s_list:
+                word_syl_entries.append((w, s_list))
+
+        if word_syl_entries:
+            line_records.append((line_idx, is_backing_only, sec_tag, sim_back_txt, word_syl_entries))
+
+    if not flat_ids or not line_records:
+        return None
+
+    c_f0 = max(
+        0,
+        min(
+            len(masked_ctc_emissions) - 1,
+            int(np.floor(max(0.0, float(first_voiced_sec) - 0.05) / CTC_FRAME_SEC)),
+        ),
+    )
+    em_slice = masked_ctc_emissions[c_f0:]
+    if em_slice.shape[0] <= len(flat_ids) * 2:
+        return None
+
+    try:
+        import torch
+        import torchaudio
+
+        em_tensor = torch.from_numpy(np.ascontiguousarray(em_slice, dtype=np.float32)).unsqueeze(0)
+        targets_tensor = torch.tensor([flat_ids], dtype=torch.int32)
+        alignments, scores = torchaudio.functional.forced_align(em_tensor, targets_tensor, blank=0)
+        token_spans = torchaudio.functional.merge_tokens(alignments[0], scores[0])
+        if len(token_spans) != len(flat_ids):
+            return None
+        mean_score = float(np.mean([float(sp.score) for sp in token_spans]))
+        if mean_score < -6.5:
+            return None
+    except Exception:
+        return None
+
+    total_audio_sec = float(len(masked_ctc_emissions)) * CTC_FRAME_SEC
+    min_vocal_sec = FIRST_VOCAL_MIN_SEC if total_audio_sec > 5.0 else 0.0
+    base_sec = float(c_f0) * CTC_FRAME_SEC
+
+    # Unpack global syllable spans: [rec_idx, w_idx, s_txt, s_start, s_ctc_end]
+    flat_syls: List[List[object]] = []
+    cur_tok = 0
+    for rec_idx, (_, _, _, _, word_syl_entries) in enumerate(line_records):
+        for w_idx, (_, s_list) in enumerate(word_syl_entries):
+            for s_txt, c_ids in s_list:
+                n_c = len(c_ids)
+                s_start = max(
+                    min_vocal_sec,
+                    base_sec + float(token_spans[cur_tok].start) * CTC_FRAME_SEC,
+                )
+                s_ctc_end = min(
+                    total_audio_sec,
+                    base_sec + float(token_spans[cur_tok + n_c - 1].end) * CTC_FRAME_SEC,
+                )
+                flat_syls.append([rec_idx, w_idx, s_txt, s_start, max(s_start + 0.040, s_ctc_end)])
+                cur_tok += n_c
+
+    if not flat_syls:
+        return None
+
+    # Enforce monotonic starts, masked instrumental-gap barriers, and 0.22 * peak_rms tail clamping
+    M = len(flat_syls)
+    for m in range(M):
+        rec_curr = int(flat_syls[m][0])  # type: ignore
+        s_start = float(flat_syls[m][3])  # type: ignore
+        s_ctc_end = float(flat_syls[m][4])  # type: ignore
+
+        if m > 0:
+            prev_end = float(flat_syls[m - 1][4])  # type: ignore
+            if s_start < prev_end + 0.012:
+                prev_start = float(flat_syls[m - 1][3])  # type: ignore
+                s_start = max(s_start, prev_start + 0.050)
+                flat_syls[m - 1][4] = max(prev_start + 0.038, s_start - 0.012)
+                flat_syls[m][3] = s_start
+                s_ctc_end = max(s_ctc_end, s_start + 0.040)
+
+        if m + 1 < M:
+            rec_next = int(flat_syls[m + 1][0])  # type: ignore
+            next_start = float(flat_syls[m + 1][3])  # type: ignore
+            if rec_next == rec_curr:
+                next_cap = min(next_start - 0.015, max(s_ctc_end, s_start) + 1.15)
+            else:
+                next_cap = min(next_start - 0.045, max(s_ctc_end, s_start) + 1.80)
+        else:
+            next_cap = min(total_audio_sec, max(s_ctc_end, s_start) + 1.80)
+
+        # Never let a syllable sustain into a masked >= 1.0s instrumental gap
+        if force_blank_mask is not None and len(force_blank_mask) > 0 and next_cap > s_ctc_end:
+            fb_lo = max(0, min(len(force_blank_mask), int(np.ceil(s_ctc_end / CTC_FRAME_SEC))))
+            fb_hi = max(fb_lo, min(len(force_blank_mask), int(np.ceil(next_cap / CTC_FRAME_SEC))))
+            if fb_hi > fb_lo and np.any(force_blank_mask[fb_lo:fb_hi]):
+                first_fb = fb_lo + int(np.argmax(force_blank_mask[fb_lo:fb_hi]))
+                next_cap = min(next_cap, float(first_fb) * CTC_FRAME_SEC)
+
+        s_limit = max(s_start + 0.045, next_cap)
+        s_end = s_limit
+        if rms_env is not None and len(rms_env) > 0:
+            rf0 = max(0, int(round(s_start / frame_sec)))
+            rf1 = min(len(rms_env), max(rf0 + 1, int(round(s_limit / frame_sec))))
+            if (rf1 - rf0) >= 4:
+                s_rms = rms_env[rf0:rf1]
+                s_peak = float(np.max(s_rms))
+                if s_peak > 0.0:
+                    pk_rel = int(np.argmax(s_rms))
+                    ctc_rel = max(0, int(round((s_ctc_end - s_start) / frame_sec)))
+                    start_chk = max(pk_rel + 1, min(len(s_rms) - 1, ctc_rel))
+                    decay_thr = 0.22 * s_peak
+                    for rel_i in range(start_chk, len(s_rms)):
+                        look_hi = min(len(s_rms), rel_i + 4)
+                        if float(np.max(s_rms[rel_i:look_hi])) < decay_thr:
+                            clamped_e = float(rf0 + rel_i) * frame_sec
+                            s_end = max(s_start + 0.045, min(s_limit, max(s_ctc_end, clamped_e)))
+                            break
+
+        flat_syls[m][4] = max(s_start + 0.045, min(s_limit, s_end))
+
+    # Group syllables by (rec_idx, w_idx) -> build TimedWords and phrase IDs
+    syls_by_rec_w: Dict[Tuple[int, int], List[Tuple[str, float, float]]] = {}
+    for rec_obj, w_obj, stxt_obj, ss_obj, se_obj in flat_syls:
+        syls_by_rec_w.setdefault((int(rec_obj), int(w_obj)), []).append(  # type: ignore
+            (str(stxt_obj), float(ss_obj), float(se_obj))  # type: ignore
+        )
+
+    lead_words: List[TimedWord] = []
+    backing_words: List[TimedWord] = []
+    section_markers: List[Tuple[float, str]] = []
+    cur_pid = 0
+
+    for rec_idx, (_line_idx, is_backing_only, sec_tag, sim_back_txt, word_syl_entries) in enumerate(line_records):
+        rec_words: List[TimedWord] = []
+        total_rec_syls = 0
+        for w_idx, (w_text, _) in enumerate(word_syl_entries):
+            w_syls = syls_by_rec_w.get((rec_idx, w_idx), [])
+            if not w_syls:
+                continue
+            total_rec_syls += len(w_syls)
+            rec_words.append(
+                TimedWord(
+                    text=w_text,
+                    start_sec=w_syls[0][1],
+                    end_sec=w_syls[-1][2],
+                    phrase_id=cur_pid,
+                    syllable_spans=w_syls,
+                )
+            )
+        if not rec_words:
+            continue
+
+        line_start_sec = rec_words[0].start_sec
+        line_end_sec = rec_words[-1].end_sec
+
+        # Guard against trailing/leading consonant hops across a masked >= 1.0s instrumental gap
+        if force_blank_mask is not None and len(force_blank_mask) > 0 and line_end_sec > line_start_sec + 1.0:
+            lf0 = max(0, min(len(force_blank_mask), int(np.ceil(line_start_sec / CTC_FRAME_SEC))))
+            lf1 = max(lf0, min(len(force_blank_mask), int(np.floor(line_end_sec / CTC_FRAME_SEC))))
+            if lf1 > lf0 and np.any(force_blank_mask[lf0:lf1]):
+                sub_fb = force_blank_mask[lf0:lf1]
+                first_gap_f = lf0 + int(np.argmax(sub_fb))
+                last_gap_f = lf1 - 1 - int(np.argmax(sub_fb[::-1]))
+                gap_start_sec = float(first_gap_f) * CTC_FRAME_SEC
+                gap_end_sec = float(last_gap_f + 1) * CTC_FRAME_SEC
+                med_w_sec = float(np.median([0.5 * (w.start_sec + w.end_sec) for w in rec_words]))
+                raw_line_txt = " ".join(w_t for (w_t, _) in word_syl_entries)
+                prev_word_floor = (
+                    (backing_words[-1].end_sec + 0.025)
+                    if (is_backing_only and backing_words)
+                    else ((lead_words[-1].end_sec + 0.025) if (not is_backing_only and lead_words) else min_vocal_sec)
+                )
+                realigned: Optional[List[TimedWord]] = None
+                if med_w_sec <= gap_start_sec and gap_start_sec >= line_start_sec + 0.45:
+                    realigned = _align_line_words_to_acoustic_window(
+                        raw_line_txt,
+                        max(min_vocal_sec, prev_word_floor, line_start_sec - 0.04),
+                        gap_start_sec + 0.04,
+                        cur_pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_env,
+                        ctc_emissions=masked_ctc_emissions,
+                        char_dict=char_dict,
+                    )
+                elif med_w_sec >= gap_end_sec and line_end_sec >= gap_end_sec + 0.45:
+                    realigned = _align_line_words_to_acoustic_window(
+                        raw_line_txt,
+                        max(min_vocal_sec, prev_word_floor, gap_end_sec - 0.04),
+                        line_end_sec + 0.10,
+                        cur_pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_env,
+                        ctc_emissions=masked_ctc_emissions,
+                        char_dict=char_dict,
+                    )
+                if realigned:
+                    rec_words = realigned
+                    line_start_sec = rec_words[0].start_sec
+                    line_end_sec = rec_words[-1].end_sec
+
+        if sec_tag:
+            section_markers.append((line_start_sec, sec_tag))
+
+        # Split extra-long lines (>= 15 syllables and >= 4.5s) at the largest internal breath pause
+        used_two_pids = False
+        if not is_backing_only and total_rec_syls >= 15 and (line_end_sec - line_start_sec) >= 4.5 and len(rec_words) >= 4:
+            lo_k = max(1, len(rec_words) // 4)
+            hi_k = min(len(rec_words) - 1, (3 * len(rec_words)) // 4 + 1)
+            best_k = -1
+            best_gap = -1.0
+            for k in range(lo_k, hi_k):
+                gap_k = rec_words[k].start_sec - rec_words[k - 1].end_sec
+                if gap_k > best_gap:
+                    best_gap = gap_k
+                    best_k = k
+            if best_k > 0 and best_gap >= 0.18:
+                for w_sub in rec_words[best_k:]:
+                    w_sub.phrase_id = cur_pid + 1
+                used_two_pids = True
+
+        if is_backing_only:
+            backing_words.extend(rec_words)
+        else:
+            lead_words.extend(rec_words)
+            if sim_back_txt:
+                backing_words.extend(
+                    _align_line_words_to_acoustic_window(
+                        sim_back_txt,
+                        line_start_sec,
+                        max(line_start_sec + 0.35, line_end_sec),
+                        cur_pid,
+                        onset_env,
+                        frame_sec,
+                        formatter,
+                        rms_env=rms_env,
+                        ctc_emissions=masked_ctc_emissions,
+                        char_dict=char_dict,
+                    )
+                )
+
+        cur_pid += 2 if used_two_pids else 1
+
+    for w_seq in (lead_words, backing_words):
+        for k_w in range(1, len(w_seq)):
+            prev_w = w_seq[k_w - 1]
+            curr_w = w_seq[k_w]
+            if curr_w.start_sec < prev_w.end_sec + 0.012:
+                # Trim previous word's tail first; if still overlapping, shift current word forward
+                clamped_prev_e = max(prev_w.start_sec + 0.038, curr_w.start_sec - 0.012)
+                if clamped_prev_e < prev_w.end_sec:
+                    prev_w.end_sec = clamped_prev_e
+                    if prev_w.syllable_spans:
+                        ls_txt, ls_s, _ = prev_w.syllable_spans[-1]
+                        prev_w.syllable_spans[-1] = (ls_txt, min(ls_s, clamped_prev_e - 0.030), clamped_prev_e)
+                if curr_w.start_sec < prev_w.end_sec + 0.012:
+                    shifted_s = prev_w.end_sec + 0.012
+                    curr_w.start_sec = shifted_s
+                    curr_w.end_sec = max(curr_w.end_sec, shifted_s + 0.042)
+                    if curr_w.syllable_spans:
+                        fs_txt, _, fs_e = curr_w.syllable_spans[0]
+                        curr_w.syllable_spans[0] = (fs_txt, shifted_s, max(fs_e, shifted_s + 0.038))
+                        curr_w.end_sec = max(curr_w.end_sec, curr_w.syllable_spans[-1][2])
+
+    if lead_words and rms_env is not None and len(rms_env) > 0:
+        lead_words = snap_words_to_vocal_rising_edge(lead_words, rms_env=rms_env, frame_sec=frame_sec)
+    if backing_words and rms_env is not None and len(rms_env) > 0:
+        backing_words = snap_words_to_vocal_rising_edge(backing_words, rms_env=rms_env, frame_sec=frame_sec)
+
+    return lead_words, backing_words, section_markers
+
+
+def detect_lrc_vocal_desync(
+    lrc_lines: List[Tuple[float, Optional[float], str, str]],
+    rms_full: np.ndarray,
+    frame_sec: float,
+    phrase_spans: List[Tuple[float, float]],
+    ctc_emissions: Optional[np.ndarray] = None,
+    lyrics_guard: str = "",
+    max_fail_ratio: float = 0.25,
+    max_onset_drift_sec: float = 1.20,
+) -> dict:
+    """
+    Upgrade 6 (v5.4.4): Stage 5 Acoustic Vocal-Activity vs. LRC Timestamp Desync Guard.
+    Measures what fraction of Tier 1 `.lrc` lines overlap silent vocal frames or drift
+    > `max_onset_drift_sec` (1.2s) from actual vocal phrase onsets in `vocals.wav`
+    (and `_mms_fa_emissions.npy` CTC non-blank probability when available).
+    """
+    total_lines = len(lrc_lines)
+    guard_mode = str(lyrics_guard or "").strip().lower()
+    if guard_mode == "strict_audio_align" and total_lines > 0:
+        return {
+            "desynced": True,
+            "fail_ratio": 1.0,
+            "failed_lines": total_lines,
+            "total_lines": total_lines,
+            "reason": "lyrics_guard=strict_audio_align",
+        }
+
+    if total_lines == 0 or (len(rms_full) == 0 and ctc_emissions is None):
+        return {
+            "desynced": False,
+            "fail_ratio": 0.0,
+            "failed_lines": 0,
+            "total_lines": total_lines,
+            "reason": "no_audio_or_lines",
+        }
+
+    eff_frame_sec = max(1e-4, float(frame_sec))
+    if len(rms_full) > 0:
+        nz = rms_full[rms_full > 0.0010]
+        p90 = float(np.percentile(nz, 90)) if len(nz) > 0 else 0.0
+        rms_thr = max(0.0020, 0.14 * p90)
+        vocal_active = (rms_full >= rms_thr).astype(bool)
+    else:
+        rms_thr = 0.0020
+        vocal_active = np.zeros(0, dtype=bool)
+
+    if ctc_emissions is not None and getattr(ctc_emissions, "ndim", 0) == 2 and ctc_emissions.shape[0] > 0:
+        ctc_frame_sec = float(CTC_HOP_SAMPLES) / float(CTC_SAMPLE_RATE)
+        blank_logp = np.clip(ctc_emissions[:, 0].astype(np.float64), -30.0, 0.0)
+        non_blank_prob = 1.0 - np.clip(np.exp(blank_logp), 0.0, 1.0)
+        ctc_active = non_blank_prob >= 0.14
+        if len(vocal_active) > 0:
+            ctc_idx = np.clip(
+                np.round(np.arange(len(vocal_active)) * (eff_frame_sec / ctc_frame_sec)).astype(int),
+                0,
+                len(ctc_active) - 1,
+            )
+            vocal_active = vocal_active | ((rms_full >= 0.45 * rms_thr) & ctc_active[ctc_idx])
+        else:
+            vocal_active = ctc_active
+            eff_frame_sec = ctc_frame_sec
+
+    n_frames = len(vocal_active)
+    if n_frames == 0:
+        return {
+            "desynced": False,
+            "fail_ratio": 0.0,
+            "failed_lines": 0,
+            "total_lines": total_lines,
+            "reason": "empty_activity_envelope",
+        }
+
+    # Collect active vocal spans & phrase onsets for drift check
+    active_spans: List[Tuple[float, float]] = list(phrase_spans) if phrase_spans else []
+    padded = np.concatenate([[False], vocal_active, [False]])
+    s_idxs = np.where(padded[1:] & ~padded[:-1])[0]
+    e_idxs = np.where(~padded[1:] & padded[:-1])[0]
+    for s_i, e_i in zip(s_idxs, e_idxs):
+        if (e_i - s_i) * eff_frame_sec >= 0.12:
+            active_spans.append((float(s_i) * eff_frame_sec, float(e_i) * eff_frame_sec))
+
+    onset_anchors = sorted({float(s0) for s0, _ in active_spans})
+    failed_lines = 0
+    for idx, (t_start_raw, explicit_end, _lead_txt, _back_txt) in enumerate(lrc_lines):
+        t0 = max(0.0, float(t_start_raw))
+        if explicit_end is not None and float(explicit_end) > t0:
+            next_t = float(explicit_end)
+        elif idx + 1 < total_lines:
+            next_t = max(t0 + 0.45, float(lrc_lines[idx + 1][0]))
+        else:
+            next_t = t0 + 3.50
+        win_end = min(max(t0 + 0.45, next_t - 0.05), t0 + 3.50)
+
+        f0 = max(0, min(n_frames - 1, int(round(max(0.0, t0 - 0.15) / eff_frame_sec))))
+        f1 = max(f0 + 1, min(n_frames, int(round(win_end / eff_frame_sec))))
+        overlap_frac = float(np.mean(vocal_active[f0:f1])) if f1 > f0 else 0.0
+
+        in_active_span = any((s0 - 0.35) <= t0 <= (s1 + 0.25) for s0, s1 in active_spans)
+        nearest_onset_drift = (
+            min(abs(t0 - anc) for anc in onset_anchors) if onset_anchors else float("inf")
+        )
+
+        # Fail if line window is mostly silent OR line start lands outside active singing and > 1.2s from any phrase onset
+        if overlap_frac < 0.12 or (not in_active_span and nearest_onset_drift > max_onset_drift_sec):
+            failed_lines += 1
+
+    fail_ratio = float(failed_lines) / float(max(1, total_lines))
+    is_desynced = fail_ratio > float(max_fail_ratio)
+    return {
+        "desynced": bool(is_desynced),
+        "fail_ratio": round(fail_ratio, 4),
+        "failed_lines": int(failed_lines),
+        "total_lines": int(total_lines),
+        "reason": (
+            f"{failed_lines}/{total_lines} ({fail_ratio:.0%}) LRC lines failed vocal activity/onset alignment"
+            if is_desynced
+            else "ok"
+        ),
+    }
 
 
 def parse_and_align_lyrics_file(
@@ -1357,6 +2316,7 @@ def parse_and_align_lyrics_file(
     hop_length: int = HOP_LENGTH,
     y_vox: Optional[np.ndarray] = None,
     stem_dir: Optional[str] = None,
+    lyrics_guard: str = "",
 ) -> Optional[ParsedLyricBundle]:
     """
     Loads a synced .lrc or plain .txt lyric file and aligns every word and syllable using
@@ -1428,8 +2388,8 @@ def parse_and_align_lyrics_file(
                 continue
 
             back_matches = paren_regex.findall(body)
-            back_txt = " ".join(back_matches).strip()
-            lead_txt = paren_regex.sub("", body).strip()
+            back_txt = formatter.normalize_lyric_line(" ".join(back_matches).strip())
+            lead_txt = formatter.normalize_lyric_line(paren_regex.sub("", body).strip())
             if pending_sec_tag and t_secs:
                 section_markers.append((min(t_secs), pending_sec_tag))
                 pending_sec_tag = None
@@ -1442,8 +2402,8 @@ def parse_and_align_lyrics_file(
         if ln.startswith("[") and ln.endswith("]"):
             continue
         back_matches = paren_regex.findall(ln)
-        back_txt = " ".join(back_matches).strip()
-        lead_txt = paren_regex.sub("", ln).strip()
+        back_txt = formatter.normalize_lyric_line(" ".join(back_matches).strip())
+        lead_txt = formatter.normalize_lyric_line(paren_regex.sub("", ln).strip())
         if lead_txt or back_txt:
             plain_lines.append((lead_txt, back_txt, pending_sec_tag))
             pending_sec_tag = None
@@ -1463,6 +2423,38 @@ def parse_and_align_lyrics_file(
 
     lead_words: List[TimedWord] = []
     backing_words: List[TimedWord] = []
+    tier2_source_label = "Tier 2 (.txt)"
+
+    # Upgrade 6 (v5.4.4): Stage 5 Acoustic Vocal-Activity vs. LRC Timestamp Desync Guard
+    if lrc_lines:
+        desync_chk = detect_lrc_vocal_desync(
+            lrc_lines=lrc_lines,
+            rms_full=rms_full,
+            frame_sec=frame_sec,
+            phrase_spans=phrase_spans,
+            ctc_emissions=ctc_emissions,
+            lyrics_guard=lyrics_guard,
+        )
+        if desync_chk["desynced"]:
+            print(
+                "   ⚠️ Tier 1 .lrc desync detected; falling back to Tier 2 CTC Forced Alignment via _mms_fa_emissions.npy"
+                f" ({desync_chk['reason']})"
+            )
+            # Re-bind timestamped LRC lines & section markers into plain_lines for Tier 2 CTC alignment
+            sec_idx = 0
+            fallback_plain: List[Tuple[str, str, Optional[str]]] = []
+            for t_s, _t_e, l_txt, b_txt in lrc_lines:
+                attached_sec: Optional[str] = None
+                while sec_idx < len(section_markers) and section_markers[sec_idx][0] <= t_s + 0.05:
+                    attached_sec = section_markers[sec_idx][1]
+                    sec_idx += 1
+                if l_txt or b_txt:
+                    fallback_plain.append((l_txt, b_txt, attached_sec))
+            fallback_plain.extend(plain_lines)
+            plain_lines = fallback_plain
+            section_markers = []
+            lrc_lines = []
+            tier2_source_label = "Tier 2 (CTC Fallback from desynced .lrc)"
 
     # PATH A: Timestamped .LRC Alignment
     if lrc_lines:
@@ -1604,49 +2596,106 @@ def parse_and_align_lyrics_file(
             lead_words, backing_words, section_markers, False, source_tier="Tier 1 (.lrc)"
         )
 
-    # PATH B: Plain .TXT Forced Alignment onto Acoustic Vocal Phrase Islands
-    if plain_lines and phrase_spans:
+    # PATH B: Plain .TXT Tier 2 Forced Alignment (Vocal-Gated Global CTC + Gated Phrase-Island Fallback)
+    if plain_lines:
+        y_gate_src = y_vox if y_vox is not None else y_formant
+        vocal_gate_20ms, first_voiced_sec, _ = compute_true_voiced_singing_gate_20ms(
+            y_gate_src,
+            sr=sr,
+            n_ctc_frames=(len(ctc_emissions) if ctc_emissions is not None else None),
+        )
+        masked_ctc: Optional[np.ndarray] = None
+        force_blank_20ms: Optional[np.ndarray] = None
+        if ctc_emissions is not None:
+            masked_ctc, force_blank_20ms = mask_ctc_emissions_with_vocal_gate(
+                ctc_emissions=ctc_emissions,
+                vocal_gate=vocal_gate_20ms,
+                first_voiced_sec=first_voiced_sec,
+                pre_onset_pad_sec=0.05,
+                min_gap_sec=1.0,
+            )
+
+        if masked_ctc is not None and char_dict is not None:
+            global_ctc_res = _align_plain_lines_globally_with_ctc(
+                plain_lines=plain_lines,
+                masked_ctc_emissions=masked_ctc,
+                force_blank_mask=force_blank_20ms,
+                char_dict=char_dict,
+                rms_env=rms_full,
+                onset_env=onset_env,
+                frame_sec=frame_sec,
+                formatter=formatter,
+                first_voiced_sec=first_voiced_sec,
+            )
+            if global_ctc_res is not None:
+                g_lead, g_back, g_secs = global_ctc_res
+                if g_lead or g_back:
+                    merged_secs = sorted(list(section_markers) + list(g_secs), key=lambda x: x[0])
+                    return ParsedLyricBundle(
+                        g_lead,
+                        g_back,
+                        merged_secs,
+                        False,
+                        source_tier=tier2_source_label,
+                    )
+
         finer_spans = detect_active_vocal_phrases(
             y_formant, sr=sr, hop_length=hop_length, min_rest_sec=0.22, max_phrase_sec=3.60
         )
-        use_spans = finer_spans if finer_spans else phrase_spans
-        mapped_spans = _map_plain_lines_to_phrase_spans(plain_lines, use_spans, formatter)
-        for pid, ((lead_txt, back_txt, sec_tag), (p_start, p_end)) in enumerate(mapped_spans):
-            if sec_tag:
-                section_markers.append((p_start, sec_tag))
-            if lead_txt:
-                lead_words.extend(
-                    _align_line_words_to_acoustic_window(
-                        lead_txt,
-                        p_start,
-                        p_end,
-                        pid,
-                        onset_env,
-                        frame_sec,
-                        formatter,
-                        rms_env=rms_full,
-                        ctc_emissions=ctc_emissions,
-                        char_dict=char_dict,
-                    )
-                )
-            if back_txt:
-                backing_words.extend(
-                    _align_line_words_to_acoustic_window(
-                        back_txt,
-                        p_start,
-                        p_end,
-                        pid,
-                        onset_env,
-                        frame_sec,
-                        formatter,
-                        rms_env=rms_full,
-                        ctc_emissions=ctc_emissions,
-                        char_dict=char_dict,
-                    )
-                )
-        return ParsedLyricBundle(
-            lead_words, backing_words, section_markers, False, source_tier="Tier 2 (.txt)"
+        raw_spans = finer_spans if finer_spans else phrase_spans
+        audio_dur_sec = float(len(y_gate_src)) / float(max(1, sr))
+        gate_min_sec = max(
+            FIRST_VOCAL_MIN_SEC if audio_dur_sec > 5.0 else 0.0,
+            max(0.0, first_voiced_sec - 0.05),
         )
+        gated_spans = [
+            (max(gate_min_sec, float(s0)), float(s1))
+            for (s0, s1) in raw_spans
+            if float(s1) > gate_min_sec + 0.08
+        ]
+        use_spans = gated_spans if gated_spans else raw_spans
+        if use_spans:
+            mapped_spans = _map_plain_lines_to_phrase_spans(plain_lines, use_spans, formatter)
+            for pid, ((lead_txt, back_txt, sec_tag), (p_start, p_end)) in enumerate(mapped_spans):
+                if sec_tag:
+                    section_markers.append((p_start, sec_tag))
+                if lead_txt:
+                    lead_words.extend(
+                        _align_line_words_to_acoustic_window(
+                            lead_txt,
+                            p_start,
+                            p_end,
+                            pid,
+                            onset_env,
+                            frame_sec,
+                            formatter,
+                            rms_env=rms_full,
+                            ctc_emissions=masked_ctc,
+                            char_dict=char_dict,
+                        )
+                    )
+                if back_txt:
+                    backing_words.extend(
+                        _align_line_words_to_acoustic_window(
+                            back_txt,
+                            p_start,
+                            p_end,
+                            pid,
+                            onset_env,
+                            frame_sec,
+                            formatter,
+                            rms_env=rms_full,
+                            ctc_emissions=masked_ctc,
+                            char_dict=char_dict,
+                        )
+                    )
+            if lead_words and len(rms_full) > 0:
+                lead_words = snap_words_to_vocal_rising_edge(lead_words, rms_env=rms_full, frame_sec=frame_sec)
+            if backing_words and len(rms_full) > 0:
+                backing_words = snap_words_to_vocal_rising_edge(backing_words, rms_env=rms_full, frame_sec=frame_sec)
+            return ParsedLyricBundle(
+                lead_words, backing_words, section_markers, False, source_tier=tier2_source_label
+            )
 
     return None
 
@@ -2243,17 +3292,204 @@ def sec_to_quantized_tick(
     return max(0, int(round(raw_tick / grid_step) * grid_step))
 
 
+def enforce_word_talkie_consistency(
+    tubes: List[VocalNoteTube],
+    phrase_spans: Optional[List[VocalPhraseSpan]] = None,
+) -> List[VocalNoteTube]:
+    """
+    Part 5.3 (v5.5.0) Whole-Word Talkie Consistency & Generous ('^') Talkies:
+    - Never mix pitched and talkie ('#' / '^') syllables within the same word; if any syllable
+      in a multi-syllable word is unpitched, convert every syllable of that word to unpitched
+      with hyphens ('-' or '=') placed strictly BEFORE '#' or '^' (e.g. `cow-# ard-^ ice#`).
+    - Use '^' (generous talkie scoring) instead of '#' when the enclosing phrase has <= 3
+      syllables or when a talkie syllable starts with a soft/glottal consonant ('w', 'y', 'h', 'm').
+    """
+    if not tubes:
+        return tubes
+
+    def _split_lyric_parts(raw_lyr: str) -> Tuple[str, str, str, str]:
+        """Returns (stem_without_hyphen_or_tags, connector_hyphen_or_eq, talkie_tag, hud_mod)."""
+        s = str(raw_lyr or "")
+        if s == "+":
+            return "+", "", "", ""
+        hud_mod = ""
+        while s and s[-1] in ("%", "$"):
+            hud_mod = s[-1] + hud_mod
+            s = s[:-1]
+        talkie_tag = ""
+        connector = ""
+        # Handle both canonical `cow-#` and malformed `cow#-` ordering, normalizing to `cow-#`
+        while s and s[-1] in ("#", "^", "-", "="):
+            ch = s[-1]
+            if ch in ("#", "^") and not talkie_tag:
+                talkie_tag = ch
+            elif ch in ("-", "=") and not connector:
+                connector = ch
+            s = s[:-1]
+        return s, connector, talkie_tag, hud_mod
+
+    # Assign each tube to a phrase bucket
+    if phrase_spans:
+        phrase_buckets: List[List[VocalNoteTube]] = []
+        assigned_ids = set()
+        for sp in phrase_spans:
+            b_notes = [
+                t
+                for t in tubes
+                if sp.start_tick <= t.start_tick and t.end_tick <= sp.end_tick and id(t) not in assigned_ids
+            ]
+            for bn in b_notes:
+                assigned_ids.add(id(bn))
+            if b_notes:
+                phrase_buckets.append(b_notes)
+        leftovers = [t for t in tubes if id(t) not in assigned_ids]
+        if leftovers:
+            by_pid_left: Dict[int, List[VocalNoteTube]] = {}
+            for t in leftovers:
+                by_pid_left.setdefault(int(t.phrase_id), []).append(t)
+            for pid_k in sorted(by_pid_left.keys()):
+                phrase_buckets.append(by_pid_left[pid_k])
+    else:
+        by_pid: Dict[int, List[VocalNoteTube]] = {}
+        for t in tubes:
+            by_pid.setdefault(int(t.phrase_id), []).append(t)
+        phrase_buckets = [by_pid[k] for k in sorted(by_pid.keys())]
+
+    melisma_ids_to_drop = set()
+
+    for p_notes in phrase_buckets:
+        p_sorted = sorted(p_notes, key=lambda x: (x.start_tick, x.start_sec))
+        # Group consecutive syllables belonging to the same word (connected by '-' or '=')
+        words: List[List[VocalNoteTube]] = []
+        cur_word: List[VocalNoteTube] = []
+        expect_next_syllable = False
+
+        for t in p_sorted:
+            if t.lyric == "+":
+                if cur_word:
+                    cur_word.append(t)
+                else:
+                    words.append([t])
+                continue
+
+            _stem, conn, _tk_tag, _hud = _split_lyric_parts(t.lyric)
+            if cur_word and expect_next_syllable:
+                cur_word.append(t)
+            else:
+                if cur_word:
+                    words.append(cur_word)
+                cur_word = [t]
+            expect_next_syllable = conn in ("-", "=")
+
+        if cur_word:
+            words.append(cur_word)
+
+        # Whole-word talkie propagation
+        for w_group in words:
+            has_talkie = any(
+                bool(wt.unpitched) or (_split_lyric_parts(wt.lyric)[2] in ("#", "^"))
+                for wt in w_group
+                if wt.lyric != "+"
+            )
+            if has_talkie:
+                last_syl: Optional[VocalNoteTube] = None
+                for wt in w_group:
+                    if wt.lyric == "+":
+                        if last_syl is not None:
+                            last_syl.end_sec = max(last_syl.end_sec, wt.end_sec)
+                            last_syl.end_tick = max(last_syl.end_tick, wt.end_tick)
+                        melisma_ids_to_drop.add(id(wt))
+                    else:
+                        wt.unpitched = True
+                        wt.midi_pitch = PITCH_TALKIE_DEFAULT
+                        last_syl = wt
+
+        active_p_notes = [t for t in p_sorted if id(t) not in melisma_ids_to_drop]
+        phrase_syl_count = sum(1 for t in active_p_notes if t.lyric != "+")
+
+        for t in active_p_notes:
+            if t.lyric == "+":
+                continue
+            stem, conn, tk_tag, hud_mod = _split_lyric_parts(t.lyric)
+            is_unp = bool(t.unpitched) or (tk_tag in ("#", "^"))
+            if is_unp:
+                t.unpitched = True
+                t.midi_pitch = PITCH_TALKIE_DEFAULT
+                alpha_stem = re.sub(r"^[^A-Za-z]+", "", stem).lower()
+                use_caret = (
+                    (tk_tag == "^")
+                    or (phrase_syl_count <= 3)
+                    or alpha_stem.startswith(("w", "y", "h", "m"))
+                )
+                marker = "^" if use_caret else "#"
+                t.lyric = f"{stem}{conn}{marker}{hud_mod}"
+            else:
+                t.midi_pitch = int(np.clip(int(t.midi_pitch), PITCH_MIN, PITCH_MAX))
+                t.lyric = f"{stem}{conn}{hud_mod}"
+
+    if melisma_ids_to_drop:
+        tubes[:] = [t for t in tubes if id(t) not in melisma_ids_to_drop]
+    return tubes
+
+
+def _vocal_grid_ticks_for_bpm(global_bpm: float) -> int:
+    """Returns 1/128th (15 ticks) below 90 BPM and 1/64th (30 ticks) at >= 90 BPM."""
+    return GRID_128TH if float(global_bpm) < 90.0 else GRID_64TH
+
+
+def apply_phrase_lyric_capitalization(
+    tubes: List[VocalNoteTube],
+    phrase_spans: Optional[List[VocalPhraseSpan]] = None,
+) -> None:
+    """
+    Capitalize the first syllable of every new MIDI 105 phrase and any word immediately
+    following `?` or `!` mid-phrase (Part 5.3).
+    """
+    if not tubes:
+        return
+    if phrase_spans:
+        groups = [
+            sorted(
+                [n for n in tubes if sp.start_tick <= n.start_tick and n.end_tick <= sp.end_tick and n.lyric != "+"],
+                key=lambda x: (x.start_tick, x.start_sec),
+            )
+            for sp in phrase_spans
+        ]
+    else:
+        by_pid: Dict[int, List[VocalNoteTube]] = {}
+        for n in tubes:
+            if n.lyric != "+":
+                by_pid.setdefault(int(n.phrase_id), []).append(n)
+        groups = [
+            sorted(by_pid[k], key=lambda x: (x.start_tick, x.start_sec))
+            for k in sorted(by_pid.keys())
+        ]
+    for p_notes in groups:
+        cap_next = True
+        in_continuation_syllable = False
+        for n in p_notes:
+            core_no_tags = re.sub(r"[#^%$]+$", "", str(n.lyric))
+            if cap_next and not in_continuation_syllable:
+                n.lyric = LyricFormatter.capitalize_lyric_token(str(n.lyric))
+                core_no_tags = re.sub(r"[#^%$]+$", "", str(n.lyric))
+            ends_hyphen = core_no_tags.endswith(("-", "="))
+            stripped_punct_chk = core_no_tags.rstrip("-=")
+            cap_next = stripped_punct_chk.endswith(("?", "!"))
+            in_continuation_syllable = ends_hyphen
+
+
 def quantize_and_clean_tubes(
     tubes: List[VocalNoteTube],
     beat_times: np.ndarray,
     beat_ticks: np.ndarray,
     global_bpm: float,
 ) -> List[VocalNoteTube]:
-    """Quantizes VocalNoteTubes to the 1/64th grid and enforces non-overlapping tubes + slide gaps."""
+    """Quantizes VocalNoteTubes to the 1/64th (or 1/128th < 90 BPM) grid and enforces MIDI 36-83 & non-overlap."""
     if not tubes:
         return []
 
-    grid_step = GRID_128TH if global_bpm < 90.0 else GRID_64TH
+    enforce_word_talkie_consistency(tubes)
+    grid_step = _vocal_grid_ticks_for_bpm(global_bpm)
     raw_min_tick = float(np.interp(FIRST_VOCAL_MIN_SEC, beat_times, beat_ticks))
     min_vocal_tick = max(0, int(np.ceil(raw_min_tick / float(grid_step)) * grid_step))
     end_tick_limit = int(beat_ticks[-1]) - MIN_PHRASE_TICKS - PHRASE_PAD_TICKS * 2
@@ -2261,6 +3497,12 @@ def quantize_and_clean_tubes(
     quantized: List[VocalNoteTube] = []
 
     for n in sorted_tubes:
+        if n.unpitched or str(n.lyric).rstrip("%$").endswith(("#", "^")):
+            n.unpitched = True
+            n.midi_pitch = PITCH_TALKIE_DEFAULT
+        else:
+            n.midi_pitch = int(np.clip(int(n.midi_pitch), PITCH_MIN, PITCH_MAX))
+
         t0 = max(min_vocal_tick, sec_to_quantized_tick(n.start_sec, beat_times, beat_ticks, global_bpm))
         t1 = sec_to_quantized_tick(n.end_sec, beat_times, beat_ticks, global_bpm)
         t1 = max(t0 + grid_step, t1)
@@ -2300,18 +3542,35 @@ def build_phrase_markers_and_overdrive(
     tubes: List[VocalNoteTube],
     extra_harmony_tubes: Optional[List[VocalNoteTube]] = None,
     max_end_tick: Optional[int] = None,
+    global_bpm: float = 120.0,
 ) -> List[VocalPhraseSpan]:
     """
-    Constructs MIDI 105 Phrase Markers and MIDI 116 Overdrive markers.
-    If `extra_harmony_tubes` (e.g. HARM2) are supplied, expands phrase envelopes to
-    cover all backing vocal notes per RB3 / YARG HARM1 ensemble scoring rules.
+    Constructs MIDI 105 Phrase Markers and MIDI 116 Overdrive markers (v5.5.0):
+    - Enforces >= 15..30-tick (1/128..1/64) leading and trailing buffer around enclosed tubes
+      (never touching a tube boundary at 0 ticks), while respecting >= 120-tick pitched-to-talkie gaps.
+    - Snaps MIDI 105 (and matching MIDI 116) end ticks onto strong beats (`% 480 == 0` or `% 240 == 0`)
+      whenever clearance (`>= 120` ticks) to the next phrase permits.
+    - Enforces whole-word talkie consistency, generous (`^`) talkies, RBN phrase/post-`?!` capitalization,
+      and `>= 26` / `> 26`-semitone Vocal Range Shift (`%` + `range_shift_after=True` -> `MIDI 0`).
     """
+    enforce_word_talkie_consistency(tubes)
+    if extra_harmony_tubes:
+        enforce_word_talkie_consistency(extra_harmony_tubes)
+
     all_tubes = list(tubes) + (list(extra_harmony_tubes) if extra_harmony_tubes else [])
     if not all_tubes:
         return []
 
+    MIN_TUBE_PAD = GRID_128TH  # 15 ticks minimum buffer (> 0 ticks)
+
     by_phrase: Dict[int, List[VocalNoteTube]] = {}
     for n in all_tubes:
+        if not n.unpitched and not str(n.lyric).rstrip("%$").endswith(("#", "^")):
+            n.midi_pitch = int(np.clip(int(n.midi_pitch), PITCH_MIN, PITCH_MAX))
+        if n.start_tick < MIN_TUBE_PAD:
+            shift_up = MIN_TUBE_PAD - n.start_tick
+            n.start_tick += shift_up
+            n.end_tick = max(n.start_tick + MIN_TUBE_PAD, n.end_tick + shift_up)
         by_phrase.setdefault(n.phrase_id, []).append(n)
 
     pids = sorted(by_phrase.keys())
@@ -2319,10 +3578,19 @@ def build_phrase_markers_and_overdrive(
 
     for pid in pids:
         p_notes = sorted(by_phrase[pid], key=lambda x: x.start_tick)
-        p_start = max(0, min(x.start_tick for x in p_notes) - PHRASE_PAD_TICKS)
-        p_end = max(x.end_tick for x in p_notes) + PHRASE_PAD_TICKS
+        min_nt = min(x.start_tick for x in p_notes)
+        max_nt = max(x.end_tick for x in p_notes)
+        p_start = max(0, min_nt - PHRASE_PAD_TICKS)
+        p_end = max_nt + PHRASE_PAD_TICKS
         if max_end_tick is not None and p_end > max_end_tick:
-            p_end = max(max_end_tick, max(x.end_tick for x in p_notes))
+            if max_nt + MIN_TUBE_PAD > max_end_tick:
+                # Trim note tail slightly so >= 15-tick trailing buffer fits inside max_end_tick
+                target_nt_end = max(min_nt + MIN_TUBE_PAD, max_end_tick - MIN_TUBE_PAD)
+                for x in p_notes:
+                    if x.end_tick > target_nt_end:
+                        x.end_tick = max(x.start_tick + MIN_TUBE_PAD, target_nt_end)
+                max_nt = max(x.end_tick for x in p_notes)
+            p_end = max(max_nt + MIN_TUBE_PAD, min(max_end_tick, max_nt + PHRASE_PAD_TICKS))
         if p_end - p_start < MIN_PHRASE_TICKS:
             if max_end_tick is not None and p_start + MIN_PHRASE_TICKS > max_end_tick:
                 p_start = max(0, p_end - MIN_PHRASE_TICKS)
@@ -2341,6 +3609,30 @@ def build_phrase_markers_and_overdrive(
 
     spans.sort(key=lambda s: (s.start_tick, s.end_tick))
 
+    def _is_talkie_tube(t_note: VocalNoteTube) -> bool:
+        return bool(t_note.unpitched) or str(t_note.lyric).rstrip("%$").endswith(("#", "^"))
+
+    voice_track_sets: List[List[VocalNoteTube]] = [tubes]
+    if extra_harmony_tubes:
+        voice_track_sets.append(extra_harmony_tubes)
+        voice_track_sets.append(all_tubes)
+
+    def _notes_in_span(v_set: List[VocalNoteTube], c_start: int, c_end: int) -> List[VocalNoteTube]:
+        return [n for n in v_set if c_start <= n.start_tick and n.end_tick <= c_end]
+
+    def _has_pitched_to_talkie_transition(
+        c_start: int, c_end: int, n_start: int, n_end: int
+    ) -> bool:
+        for v_set in voice_track_sets:
+            v_curr = _notes_in_span(v_set, c_start, c_end)
+            v_next = _notes_in_span(v_set, n_start, n_end)
+            if v_curr and v_next:
+                v_last = max(v_curr, key=lambda n: (n.end_tick, n.start_tick))
+                v_first = min(v_next, key=lambda n: (n.start_tick, n.end_tick))
+                if (not _is_talkie_tube(v_last)) and _is_talkie_tube(v_first):
+                    return True
+        return False
+
     # Merge any overlapping or too-close phrase markers (< MIN_PHRASE_GAP_TICKS apart),
     # while capping merged HARM1/HARM2 ensemble phrases at <= 5760 ticks (3 measures) when a clean note gap exists
     MAX_ENSEMBLE_PHRASE_TICKS = 5760
@@ -2348,81 +3640,193 @@ def build_phrase_markers_and_overdrive(
     for sp in spans:
         if merged and sp.start_tick < merged[-1].end_tick + MIN_PHRASE_GAP_TICKS:
             proposed_len = max(merged[-1].end_tick, sp.end_tick) - merged[-1].start_tick
-            prev_note_end = merged[-1].end_tick - PHRASE_PAD_TICKS
-            cur_note_start = sp.start_tick + PHRASE_PAD_TICKS
-            if (
-                proposed_len > MAX_ENSEMBLE_PHRASE_TICKS
-                and cur_note_start > prev_note_end
-                and (prev_note_end - merged[-1].start_tick) >= MIN_PHRASE_TICKS
-                and (sp.end_tick - cur_note_start) >= MIN_PHRASE_TICKS
-            ):
-                merged[-1].end_tick = prev_note_end
-                sp.start_tick = cur_note_start
-                merged.append(sp)
-            else:
-                merged[-1].end_tick = max(merged[-1].end_tick, sp.end_tick)
-                merged[-1].end_sec = max(merged[-1].end_sec, sp.end_sec)
+            prev_notes = _notes_in_span(all_tubes, merged[-1].start_tick, merged[-1].end_tick)
+            cur_notes = _notes_in_span(all_tubes, sp.start_tick, sp.end_tick)
+            prev_note_end = max(x.end_tick for x in prev_notes) if prev_notes else (merged[-1].end_tick - PHRASE_PAD_TICKS)
+            cur_note_start = min(x.start_tick for x in cur_notes) if cur_notes else (sp.start_tick + PHRASE_PAD_TICKS)
+            is_p2t = _has_pitched_to_talkie_transition(
+                merged[-1].start_tick, merged[-1].end_tick, sp.start_tick, sp.end_tick
+            )
+            req_gap = 120 if is_p2t else MIN_PHRASE_GAP_TICKS
+            if proposed_len > MAX_ENSEMBLE_PHRASE_TICKS and cur_note_start > prev_note_end:
+                needed_note_gap = 2 * MIN_TUBE_PAD + req_gap
+                target_prev_nt_end = cur_note_start - needed_note_gap
+                can_trim_prev = prev_notes and all(
+                    (pn.end_tick <= target_prev_nt_end) or (pn.start_tick + MIN_TUBE_PAD <= target_prev_nt_end)
+                    for pn in prev_notes
+                )
+                if can_trim_prev:
+                    for pn in prev_notes:
+                        if pn.end_tick > target_prev_nt_end:
+                            pn.end_tick = max(pn.start_tick + MIN_TUBE_PAD, target_prev_nt_end)
+                    new_prev_nt_end = max(x.end_tick for x in prev_notes)
+                    cand_prev_sp_end = new_prev_nt_end + MIN_TUBE_PAD
+                    cand_cur_sp_start = cur_note_start - MIN_TUBE_PAD
+                    if (
+                        (cand_prev_sp_end - merged[-1].start_tick) >= MIN_PHRASE_TICKS
+                        and (sp.end_tick - cand_cur_sp_start) >= MIN_PHRASE_TICKS
+                        and (cand_cur_sp_start - cand_prev_sp_end) >= req_gap
+                    ):
+                        merged[-1].end_tick = cand_prev_sp_end
+                        sp.start_tick = cand_cur_sp_start
+                        merged.append(sp)
+                        continue
+            merged[-1].end_tick = max(merged[-1].end_tick, sp.end_tick)
+            merged[-1].end_sec = max(merged[-1].end_sec, sp.end_sec)
         else:
             merged.append(sp)
 
-    # Enforce RB3 Pitched-to-Talkie 120-Tick MIDI 105 Phrase Buffer and Static HUD '%' Range Divider (>= 26 semitones)
+    # Enforce RB3 Pitched-to-Talkie 120-Tick MIDI 105 Phrase Buffer AND >= 15-tick tube buffers (> 0 ticks)
+    idx = 0
+    while idx < len(merged) - 1:
+        curr_sp = merged[idx]
+        next_sp = merged[idx + 1]
+        curr_notes = _notes_in_span(all_tubes, curr_sp.start_tick, curr_sp.end_tick)
+        next_notes = _notes_in_span(all_tubes, next_sp.start_tick, next_sp.end_tick)
+
+        if curr_notes and next_notes:
+            is_p2t = _has_pitched_to_talkie_transition(
+                curr_sp.start_tick, curr_sp.end_tick, next_sp.start_tick, next_sp.end_tick
+            )
+            req_gap = 120 if is_p2t else MIN_PHRASE_GAP_TICKS
+            max_curr_nt_end = max(n.end_tick for n in curr_notes)
+            min_next_nt_start = min(n.start_tick for n in next_notes)
+
+            # Check whether current envelopes already satisfy >= 15t tube buffers + req_gap
+            need_adjust = (
+                (curr_sp.end_tick < max_curr_nt_end + MIN_TUBE_PAD)
+                or (next_sp.start_tick > min_next_nt_start - MIN_TUBE_PAD)
+                or ((next_sp.start_tick - curr_sp.end_tick) < req_gap)
+            )
+            if need_adjust:
+                # 1. Try adjusting next_sp.start_tick to min_next_nt_start - pad (keeping >= 15t buffer)
+                best_next_start = min_next_nt_start - PHRASE_PAD_TICKS
+                if (best_next_start - (max_curr_nt_end + MIN_TUBE_PAD)) < req_gap:
+                    best_next_start = min_next_nt_start - MIN_TUBE_PAD
+
+                after_limit = (
+                    max(next_sp.end_tick, merged[idx + 2].start_tick - 120)
+                    if (idx + 2) < len(merged)
+                    else (max_end_tick if max_end_tick is not None else best_next_start + MIN_PHRASE_TICKS)
+                )
+                cand_next_end = next_sp.end_tick
+                if cand_next_end - best_next_start < MIN_PHRASE_TICKS:
+                    cand_next_end = min(after_limit, max(cand_next_end, best_next_start + MIN_PHRASE_TICKS))
+                if cand_next_end - best_next_start >= MIN_PHRASE_TICKS:
+                    next_sp.start_tick = best_next_start
+                    next_sp.end_tick = cand_next_end
+
+                # 2. Try tightening curr_sp.end_tick (or clamping curr_notes tails keeping >= GRID_64TH / MIN_TUBE_PAD)
+                target_sp_end = next_sp.start_tick - req_gap
+                target_nt_max_end = target_sp_end - MIN_TUBE_PAD
+                min_note_dur = GRID_64TH if is_p2t else MIN_TUBE_PAD
+                can_clamp_notes = all(
+                    (cn.end_tick <= target_nt_max_end) or (cn.start_tick + min_note_dur <= target_nt_max_end)
+                    for cn in curr_notes
+                )
+                if can_clamp_notes:
+                    clamped_nt_end = max(min(cn.end_tick, target_nt_max_end) for cn in curr_notes)
+                    desired_end = max(
+                        clamped_nt_end + MIN_TUBE_PAD,
+                        min(curr_sp.end_tick, target_sp_end),
+                    )
+                    prev_gap_req = (
+                        120
+                        if (
+                            idx > 0
+                            and _has_pitched_to_talkie_transition(
+                                merged[idx - 1].start_tick,
+                                merged[idx - 1].end_tick,
+                                curr_sp.start_tick,
+                                curr_sp.end_tick,
+                            )
+                        )
+                        else MIN_PHRASE_GAP_TICKS
+                    )
+                    prev_limit = 0 if idx == 0 else (merged[idx - 1].end_tick + prev_gap_req)
+                    min_curr_nt_start = min(cn.start_tick for cn in curr_notes)
+                    cand_curr_start = min(curr_sp.start_tick, min_curr_nt_start - MIN_TUBE_PAD)
+                    cand_curr_start = max(prev_limit, cand_curr_start)
+                    if desired_end - cand_curr_start < MIN_PHRASE_TICKS:
+                        cand_curr_start = max(
+                            prev_limit,
+                            min(cand_curr_start, desired_end - MIN_PHRASE_TICKS),
+                        )
+                    if (
+                        cand_curr_start <= (min_curr_nt_start - MIN_TUBE_PAD)
+                        and (desired_end - cand_curr_start) >= MIN_PHRASE_TICKS
+                        and (next_sp.start_tick - desired_end) >= req_gap
+                    ):
+                        for cn in curr_notes:
+                            if cn.end_tick > target_nt_max_end:
+                                cn.end_tick = max(cn.start_tick + min_note_dur, target_nt_max_end)
+                        curr_sp.start_tick = cand_curr_start
+                        curr_sp.end_tick = desired_end
+
+                # 3. Guaranteed Magma/CARV fallback: merge tightly-packed phrases if buffers + gap cannot both fit
+                max_curr_nt_after = max(n.end_tick for n in curr_notes)
+                min_next_nt_after = min(n.start_tick for n in next_notes)
+                if (
+                    (next_sp.start_tick - curr_sp.end_tick) < req_gap
+                    or curr_sp.end_tick < (max_curr_nt_after + MIN_TUBE_PAD)
+                    or next_sp.start_tick > (min_next_nt_after - MIN_TUBE_PAD)
+                ):
+                    curr_sp.end_tick = max(curr_sp.end_tick, next_sp.end_tick)
+                    curr_sp.end_sec = max(curr_sp.end_sec, next_sp.end_sec)
+                    del merged[idx + 1]
+                    continue
+
+        idx += 1
+
+    # Final Tube-Buffer & Strong-Beat End-Tick Snapping Pass (Part 5.2):
+    # - Guarantee every MIDI 105 phrase starts >= 15..30 ticks before first tube and ends >= 15..30 ticks after last tube
+    # - Snap phrase end tick (and matching MIDI 116 Overdrive) onto `% 480 == 0` or `% 240 == 0` when >= 120-tick clearance permits
+    for idx, curr_sp in enumerate(merged):
+        c_notes = _notes_in_span(all_tubes, curr_sp.start_tick, curr_sp.end_tick)
+        if not c_notes:
+            continue
+        min_nt = min(n.start_tick for n in c_notes)
+        max_nt = max(n.end_tick for n in c_notes)
+        if curr_sp.start_tick > min_nt - MIN_TUBE_PAD:
+            prev_floor = 0 if idx == 0 else (merged[idx - 1].end_tick + MIN_PHRASE_GAP_TICKS)
+            curr_sp.start_tick = max(prev_floor, min_nt - PHRASE_PAD_TICKS)
+        min_valid_end = max(curr_sp.start_tick + MIN_PHRASE_TICKS, max_nt + MIN_TUBE_PAD)
+        if curr_sp.end_tick < min_valid_end:
+            curr_sp.end_tick = min_valid_end
+
+        if idx + 1 < len(merged):
+            max_allowed_end = merged[idx + 1].start_tick - 120
+        else:
+            max_allowed_end = max_end_tick if max_end_tick is not None else (curr_sp.end_tick + TICKS_PER_BEAT)
+
+        if (curr_sp.end_tick - curr_sp.start_tick) <= MAX_ENSEMBLE_PHRASE_TICKS:
+            max_allowed_end = min(max_allowed_end, curr_sp.start_tick + MAX_ENSEMBLE_PHRASE_TICKS)
+
+        if max_allowed_end >= min_valid_end:
+            search_hi = min(max_allowed_end, curr_sp.end_tick + TICKS_PER_BEAT)
+            first_240 = ((min_valid_end + 239) // 240) * 240
+            strong_cands = [t_c for t_c in range(first_240, search_hi + 1, 240) if t_c >= min_valid_end]
+            if strong_cands:
+                # Prefer closest strong beat to natural padded end, breaking ties in favor of quarter-note beats (% 480 == 0)
+                best_strong = min(
+                    strong_cands,
+                    key=lambda t_c: (abs(t_c - curr_sp.end_tick), 0 if (t_c % TICKS_PER_BEAT == 0) else 1),
+                )
+                curr_sp.end_tick = int(best_strong)
+
+    # Re-verify whole-word talkie `^` vs `#` per finalized MIDI 105 phrase and apply RBN capitalization
+    enforce_word_talkie_consistency(tubes, phrase_spans=merged)
+    apply_phrase_lyric_capitalization(tubes, merged)
+    if extra_harmony_tubes:
+        enforce_word_talkie_consistency(extra_harmony_tubes, phrase_spans=merged)
+        apply_phrase_lyric_capitalization(extra_harmony_tubes, merged)
+
+    # Vocal Range Shift ('%' + MIDI 0 C-2 marker in inter-phrase gap when pitch shifts >= 26 / > 26 semitones)
     for idx in range(len(merged) - 1):
         curr_sp = merged[idx]
         next_sp = merged[idx + 1]
-        curr_notes = [
-            n for n in all_tubes if curr_sp.start_tick <= n.start_tick and n.end_tick <= curr_sp.end_tick
-        ]
-        next_notes = [
-            n for n in all_tubes if next_sp.start_tick <= n.start_tick and n.end_tick <= next_sp.end_tick
-        ]
-
-        if curr_notes and next_notes:
-            last_curr = max(curr_notes, key=lambda n: (n.end_tick, n.start_tick))
-            first_next = min(next_notes, key=lambda n: (n.start_tick, n.end_tick))
-            curr_ends_pitched = (not last_curr.unpitched) and (
-                not str(last_curr.lyric).rstrip("%$").endswith(("#", "^"))
-            )
-            next_starts_talkie = bool(first_next.unpitched) or (
-                str(first_next.lyric).rstrip("%$").endswith(("#", "^"))
-            )
-
-            if curr_ends_pitched and next_starts_talkie:
-                min_next_start = min(n.start_tick for n in next_notes)
-                # Trim unnecessary leading pad on next_sp if needed to open the 120-tick gap
-                if next_sp.start_tick - curr_sp.end_tick < 120 and next_sp.start_tick < min_next_start:
-                    after_limit = (
-                        merged[idx + 2].start_tick
-                        if (idx + 2) < len(merged)
-                        else (max_end_tick if max_end_tick is not None else min_next_start + MIN_PHRASE_TICKS)
-                    )
-                    if next_sp.end_tick - min_next_start < MIN_PHRASE_TICKS:
-                        next_sp.end_tick = min(after_limit, max(next_sp.end_tick, min_next_start + MIN_PHRASE_TICKS))
-                    if next_sp.end_tick - min_next_start >= MIN_PHRASE_TICKS:
-                        next_sp.start_tick = min_next_start
-
-                # Clamp any note tail in curr_notes if needed to leave >= 120 ticks before next_sp.start_tick
-                target_max_end = next_sp.start_tick - 120
-                for cn in curr_notes:
-                    if cn.end_tick > target_max_end and cn.start_tick + GRID_128TH <= target_max_end:
-                        cn.end_tick = max(cn.start_tick + GRID_128TH, target_max_end)
-
-                max_curr_end = max(n.end_tick for n in curr_notes)
-                desired_end = max(max_curr_end, min(curr_sp.end_tick, next_sp.start_tick - 120))
-                if desired_end - curr_sp.start_tick < MIN_PHRASE_TICKS:
-                    prev_limit = 0 if idx == 0 else merged[idx - 1].end_tick
-                    curr_sp.start_tick = max(
-                        prev_limit,
-                        min(curr_sp.start_tick, desired_end - MIN_PHRASE_TICKS),
-                    )
-                curr_sp.end_tick = max(desired_end, curr_sp.start_tick + MIN_PHRASE_TICKS)
-
-        # Static HUD Range Divider ('%' on >= 26-semitone median pitch jump between phrases)
-        curr_lead = [
-            n for n in tubes if curr_sp.start_tick <= n.start_tick and n.end_tick <= curr_sp.end_tick
-        ]
-        next_lead = [
-            n for n in tubes if next_sp.start_tick <= n.start_tick and n.end_tick <= next_sp.end_tick
-        ]
+        curr_lead = _notes_in_span(tubes, curr_sp.start_tick, curr_sp.end_tick)
+        next_lead = _notes_in_span(tubes, next_sp.start_tick, next_sp.end_tick)
         p_curr = [
             n.midi_pitch
             for n in curr_lead
@@ -2436,10 +3840,18 @@ def build_phrase_markers_and_overdrive(
         if p_curr and p_next:
             med_curr = float(np.median(p_curr))
             med_next = float(np.median(p_next))
-            if abs(med_next - med_curr) >= 26.0:
-                last_lead_note = max(curr_lead, key=lambda n: (n.start_tick, n.end_tick))
-                if not str(last_lead_note.lyric).endswith(("%", "$", "+")):
-                    last_lead_note.lyric = f"{last_lead_note.lyric}%"
+            combined_span = max(p_curr + p_next) - min(p_curr + p_next)
+            if abs(med_next - med_curr) >= 26.0 or (
+                combined_span > 26 and abs(float(np.mean(p_next)) - float(np.mean(p_curr))) >= 14.0
+            ):
+                curr_sp.range_shift_after = True
+                non_melisma_curr = [n for n in curr_lead if n.lyric != "+"]
+                target_lead_note = max(
+                    non_melisma_curr if non_melisma_curr else curr_lead,
+                    key=lambda n: (n.start_tick, n.end_tick),
+                )
+                if not str(target_lead_note.lyric).endswith(("%", "$", "+")):
+                    target_lead_note.lyric = f"{target_lead_note.lyric}%"
 
     # Select Overdrive phrases (every 3rd or 4th phrase, max 7 per song, requiring >605ms rest gap)
     od_count = 0
@@ -2463,9 +3875,9 @@ def snap_harmony_to_lead_tubes(
     snap_window_ticks: int = 60,
 ) -> List[VocalNoteTube]:
     """
-    Implements Rock Band / YARG 'Block Harmony' timing alignment:
-    - When a HARM2 note onset is within ±60 ticks (~45ms) of a HARM1/Lead note onset,
-      snaps HARM2's start/end ticks and lyric token to match HARM1 for visual legibility.
+    Implements Rock Band / YARG 'Block Harmony' timing alignment (Part 5.4):
+    - When a HARM2 note onset is within ±60 ticks of a HARM1/Lead note onset,
+      locks HARM2's start AND end ticks (and lyric token) to match HARM1 exactly.
     - When HARM2 sings an independent overlapping counter-lyric, appends '$' to suppress
       Static Vocals HUD text collision.
     """
@@ -2474,22 +3886,23 @@ def snap_harmony_to_lead_tubes(
 
     snapped: List[VocalNoteTube] = []
     for h in sorted(harm_tubes, key=lambda x: x.start_tick):
+        if not h.unpitched:
+            h.midi_pitch = int(np.clip(int(h.midi_pitch), PITCH_MIN, PITCH_MAX))
         best_lead = min(lead_tubes, key=lambda l: abs(l.start_tick - h.start_tick))
         tick_diff = abs(best_lead.start_tick - h.start_tick)
 
         if tick_diff <= snap_window_ticks:
-            h.start_tick = best_lead.start_tick
-            if abs(best_lead.end_tick - h.end_tick) <= snap_window_ticks or h.end_tick < h.start_tick + GRID_64TH:
-                h.end_tick = max(best_lead.end_tick, h.start_tick + GRID_64TH)
+            h.start_tick = int(best_lead.start_tick)
+            h.end_tick = max(int(best_lead.end_tick), h.start_tick + GRID_128TH)
             h.phrase_id = best_lead.phrase_id
             # Mirror lead syllable text on synchronized block harmonies
             if not h.unpitched and best_lead.lyric != "+":
-                h.lyric = best_lead.lyric
+                h.lyric = str(best_lead.lyric).rstrip("%")
             # Avoid unison pitch collision on block harmony
             if not h.unpitched and not best_lead.unpitched and h.midi_pitch == best_lead.midi_pitch:
                 h.midi_pitch = min(PITCH_MAX, h.midi_pitch + 3)
         else:
-            h.end_tick = max(h.start_tick + GRID_64TH, h.end_tick)
+            h.end_tick = max(h.start_tick + GRID_128TH, h.end_tick)
             # Assign to nearest phrase_id and append '$' if overlapping with different lyric
             h.phrase_id = best_lead.phrase_id
             overlaps_lead = any(
@@ -2502,7 +3915,7 @@ def snap_harmony_to_lead_tubes(
             prev = snapped[-1]
             if h.start_tick <= prev.start_tick:
                 continue
-            if h.start_tick < prev.end_tick + GRID_64TH:
+            if h.start_tick < prev.end_tick + GRID_128TH:
                 prev.end_tick = max(prev.start_tick + GRID_128TH, h.start_tick - GRID_128TH)
                 if h.start_tick <= prev.end_tick:
                     continue
@@ -2625,8 +4038,8 @@ def build_pytakt_vocal_track(
     ev_list = EventList()
     ev_list.append(MetaEvent(0, M_TRACKNAME, track_name, tk=track_num, dt=0))
 
-    # 1. Add MIDI 105 Phrase Markers and MIDI 116 Overdrive Markers
-    for sp in phrase_spans:
+    # 1. Add MIDI 105 Phrase Markers, MIDI 116 Overdrive Markers, and MIDI 0 Range Shift Markers
+    for idx_sp, sp in enumerate(phrase_spans):
         p_len = max(MIN_PHRASE_TICKS, sp.end_tick - sp.start_tick)
         ev_list.append(
             NoteEvent(
@@ -2651,17 +4064,47 @@ def build_pytakt_vocal_track(
                     ch=channel,
                 )
             )
+        has_percent_in_sp = any(
+            sp.start_tick <= n.start_tick and n.end_tick <= sp.end_tick and str(n.lyric).endswith("%")
+            for n in tubes
+        )
+        if (getattr(sp, "range_shift_after", False) or has_percent_in_sp) and (idx_sp + 1) < len(phrase_spans):
+            gap_start = int(sp.start_tick + p_len)
+            gap_end = int(phrase_spans[idx_sp + 1].start_tick)
+            if gap_end > gap_start:
+                avail = gap_end - gap_start
+                if avail >= 30:
+                    rs_t = gap_start + max(0, (avail - 30) // 2)
+                    rs_len = min(30, gap_end - rs_t)
+                else:
+                    rs_t = gap_start
+                    rs_len = max(1, avail)
+                ev_list.append(
+                    NoteEvent(
+                        t=int(rs_t),
+                        n=Pitch(PITCH_RANGE_SHIFT),
+                        L=int(rs_len),
+                        v=100,
+                        nv=0,
+                        tk=track_num,
+                        ch=channel,
+                    )
+                )
 
     # 2. Add M_LYRIC MetaEvents and NoteEvents (36-83) at identical start_tick
     for n in tubes:
         note_len = max(GRID_128TH, n.end_tick - n.start_tick)
+        if n.unpitched or str(n.lyric).rstrip("%$").endswith(("#", "^")):
+            out_pitch = PITCH_TALKIE_DEFAULT
+        else:
+            out_pitch = int(np.clip(int(n.midi_pitch), PITCH_MIN, PITCH_MAX))
         ev_list.append(
             MetaEvent(int(n.start_tick), M_LYRIC, str(n.lyric), tk=track_num)
         )
         ev_list.append(
             NoteEvent(
                 t=int(n.start_tick),
-                n=Pitch(int(n.midi_pitch)),
+                n=Pitch(out_pitch),
                 L=int(note_len),
                 v=100,
                 nv=0,
@@ -2689,13 +4132,17 @@ def _words_to_quantized_tubes(
     """Resolves a list of TimedWords into quantized VocalNoteTubes."""
     raw_tubes: List[VocalNoteTube] = []
     seen_phrases = set()
+    prev_ended_sentence_by_pid: Dict[int, bool] = {}
 
     for tw in timed_words:
         is_first_in_phrase = tw.phrase_id not in seen_phrases
         seen_phrases.add(tw.phrase_id)
-        syls = formatter.clean_and_syllabify_word(tw.text, is_phrase_start=is_first_in_phrase)
+        should_cap = is_first_in_phrase or prev_ended_sentence_by_pid.get(tw.phrase_id, False)
+        syls = formatter.clean_and_syllabify_word(tw.text, is_phrase_start=should_cap)
         if not syls:
             continue
+        last_syl_core = syls[-1].rstrip("-=")
+        prev_ended_sentence_by_pid[tw.phrase_id] = last_syl_core.endswith(("?", "!"))
 
         word_tubes = extractor.resolve_word_to_tubes(
             word_text=tw.text,
@@ -2783,6 +4230,8 @@ def transcribe_stem_to_tubes(
     global_bpm: float,
     use_whisper: bool = False,
     resolved_lyrics_path: Optional[str] = None,
+    lyrics_guard: str = "",
+    _out_meta: Optional[dict] = None,
 ) -> Tuple[List[VocalNoteTube], List[VocalNoteTube], List[Tuple[float, str]], bool]:
     """
     Full stem-to-quantized-VocalNoteTubes pipeline for Lead or Backing vocal audio.
@@ -2811,7 +4260,10 @@ def transcribe_stem_to_tubes(
             hop_length=HOP_LENGTH,
             y_vox=y_vox,
             stem_dir=stem_dir,
+            lyrics_guard=lyrics_guard,
         )
+        if bundle is not None and _out_meta is not None and getattr(bundle, "source_tier", ""):
+            _out_meta["source_tier"] = bundle.source_tier
         if bundle is not None and bundle.is_explicit_instrumental:
             return [], [], [], True
 
@@ -2895,6 +4347,7 @@ def build_vocals_and_harmonies_tracks(
     audio_path: Optional[str] = None,
     album_dir: Optional[str] = None,
     song_id: str = "",
+    lyrics_guard: str = "",
 ) -> Tuple[List[EventList], dict]:
     """
     Evaluates Lead and Backing vocal stems in `stem_dir` using the 4-Tier Lyric Ingestion Cascade:
@@ -2958,6 +4411,7 @@ def build_vocals_and_harmonies_tracks(
             "section_markers": [],
         }
 
+    vox_align_meta: dict = {}
     lead_tubes, paren_harm2_tubes, section_markers, is_exp_inst = transcribe_stem_to_tubes(
         wav_path=lead_wav,
         y_vox=gate_lead["y_vox"],
@@ -2969,7 +4423,11 @@ def build_vocals_and_harmonies_tracks(
         global_bpm=global_bpm,
         use_whisper=use_whisper,
         resolved_lyrics_path=resolved_lyrics_path,
+        lyrics_guard=lyrics_guard,
+        _out_meta=vox_align_meta,
     )
+    if "CTC Fallback" in str(vox_align_meta.get("source_tier", "")):
+        lyric_tier = str(vox_align_meta["source_tier"])
 
     if is_exp_inst:
         return [], {

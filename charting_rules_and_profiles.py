@@ -25,11 +25,15 @@ Design Invariant:
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 # ==============================================================================
 # 1. GLOBAL MIDI GRID & ENGINE BOUNDARY CONSTANTS (`TPQN = 480`)
 # ==============================================================================
+
+PIPELINE_VERSION: str = "v5.6.0"
+"""Canonical AutoCharter (7-Bit Rocker) pipeline release version tag."""
 
 TPQN: int = 480
 """Standard Rock Band 3 / Magma / YARG / Clone Hero MIDI resolution (480 ticks per quarter note)."""
@@ -963,3 +967,178 @@ def resolve_instrument_dial_params(instrument: str, dial: int = DEFAULT_INSTRUME
         "hard_max_notes": 3,
         "med_max_notes": 2,
     }
+
+
+# ==============================================================================
+# 5. UI-READY `SongChartJob` CONFIGURATION DATACLASS
+# ==============================================================================
+
+
+def _default_job_dials() -> dict[str, int]:
+    return {
+        "GUITAR": 5,
+        "BASS": 5,
+        "DRUMS": 5,
+        "KEYS_5LANE": 5,
+        "PRO_KEYS_25": 5,
+    }
+
+
+@dataclass
+class SongChartJob:
+    """
+    Canonical UI-ready and CLI-ready configuration object for a single song charting job.
+    Shared across `fetch_instruments.py`, `chart_hints.json`, `autocharter.py`, `7br.py`, and GUI layers.
+    """
+
+    song_path: str = ""
+    song_id: str = ""
+    tag: str = PIPELINE_VERSION
+    profile: str = "auto"
+    drums: bool | str = "auto"
+    guitar: bool = True
+    bass: bool | str = "auto"
+    keys: bool | str = "auto"
+    vocals: bool | str = "auto"
+    guitar_merge_other: bool = False
+    synth_to_guitar: bool = False
+    lyrics_guard: str = "default"
+    dials: dict = field(default_factory=_default_job_dials)
+    auto_polish: bool = True
+    auto_dial: bool = True
+    keep_versions: int = 2
+
+    def __post_init__(self) -> None:
+        base_dials = _default_job_dials()
+        if isinstance(self.dials, dict):
+            for k, v in self.dials.items():
+                k_up = str(k).strip().upper()
+                if k_up in ("KEYS", "PART KEYS"):
+                    k_up = "KEYS_5LANE"
+                elif k_up in ("PRO_KEYS", "REAL_KEYS"):
+                    k_up = "PRO_KEYS_25"
+                if k_up in base_dials:
+                    base_dials[k_up] = clamp_instrument_dial(v)
+        self.dials = base_dials
+        self.keep_versions = max(1, int(self.keep_versions))
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize `SongChartJob` to a plain JSON-serializable dictionary."""
+        return {
+            "song_path": str(self.song_path),
+            "song_id": str(self.song_id),
+            "tag": str(self.tag),
+            "profile": str(self.profile),
+            "drums": self.drums,
+            "guitar": bool(self.guitar),
+            "bass": self.bass,
+            "keys": self.keys,
+            "vocals": self.vocals,
+            "guitar_merge_other": bool(self.guitar_merge_other),
+            "synth_to_guitar": bool(self.synth_to_guitar),
+            "lyrics_guard": str(self.lyrics_guard),
+            "dials": dict(self.dials),
+            "auto_polish": bool(self.auto_polish),
+            "auto_dial": bool(self.auto_dial),
+            "keep_versions": int(self.keep_versions),
+        }
+
+    @classmethod
+    def from_chart_hints(
+        cls,
+        song_id: str,
+        hints_dict: dict[str, Any] | None = None,
+        song_path: str = "",
+    ) -> SongChartJob:
+        """
+        Deserialize a `SongChartJob` from a `chart_hints.json` song entry (or `.to_dict()` payload).
+        """
+        raw = dict(hints_dict or {})
+        resolved_path = str(song_path or raw.get("song_path", "") or "")
+        resolved_id = str(song_id or raw.get("song_id", "") or "")
+        tag = str(raw.get("tag", PIPELINE_VERSION) or PIPELINE_VERSION)
+        profile = str(raw.get("profile", "auto") or "auto")
+
+        drums_val: bool | str = raw.get("drums", "auto")
+        if isinstance(drums_val, str) and drums_val.strip().lower() in ("true", "false"):
+            drums_val = drums_val.strip().lower() == "true"
+
+        guitar_val = bool(raw.get("guitar", True))
+
+        bass_raw = raw.get("bass", "auto")
+        if bass_raw is True:
+            bass_val: bool | str = "standard"
+        elif bass_raw in (False, "disabled"):
+            bass_val = False
+        else:
+            bass_val = bass_raw
+
+        keys_raw = raw.get("keys", "auto")
+        if keys_raw is False:
+            keys_val: bool | str = "disabled"
+        elif keys_raw is True:
+            keys_val = "standard"
+        else:
+            keys_val = keys_raw
+
+        vocals_val: bool | str = raw.get("vocals", "auto")
+        if isinstance(vocals_val, str) and vocals_val.strip().lower() in ("true", "false"):
+            vocals_val = vocals_val.strip().lower() == "true"
+
+        base_dial = clamp_instrument_dial(raw.get("dial", DEFAULT_INSTRUMENT_DIAL))
+        raw_dials = raw.get("dials") if isinstance(raw.get("dials"), dict) else {}
+        dials = {
+            "GUITAR": clamp_instrument_dial(raw_dials.get("GUITAR", raw.get("guitar_dial", base_dial))),
+            "BASS": clamp_instrument_dial(raw_dials.get("BASS", raw.get("bass_dial", base_dial))),
+            "DRUMS": clamp_instrument_dial(raw_dials.get("DRUMS", raw.get("drums_dial", base_dial))),
+            "KEYS_5LANE": clamp_instrument_dial(raw_dials.get("KEYS_5LANE", raw.get("keys_dial", base_dial))),
+            "PRO_KEYS_25": clamp_instrument_dial(raw_dials.get("PRO_KEYS_25", raw.get("pro_keys_dial", base_dial))),
+        }
+
+        return cls(
+            song_path=resolved_path,
+            song_id=resolved_id,
+            tag=tag,
+            profile=profile,
+            drums=drums_val,
+            guitar=guitar_val,
+            bass=bass_val,
+            keys=keys_val,
+            vocals=vocals_val,
+            guitar_merge_other=bool(raw.get("guitar_merge_other", False)),
+            synth_to_guitar=bool(raw.get("synth_to_guitar", False)),
+            lyrics_guard=str(raw.get("lyrics_guard", "default") or "default"),
+            dials=dials,
+            auto_polish=bool(raw.get("auto_polish", True)),
+            auto_dial=bool(raw.get("auto_dial", True)),
+            keep_versions=int(raw.get("keep_versions", 2)),
+        )
+
+    def to_chart_hints_entry(self) -> dict[str, Any]:
+        """
+        Convert this `SongChartJob` into a canonical `chart_hints.json` entry dictionary.
+        """
+        entry: dict[str, Any] = {
+            "profile": str(self.profile or "auto"),
+            "guitar": bool(self.guitar),
+            "guitar_merge_other": bool(self.guitar_merge_other),
+            "synth_to_guitar": bool(self.synth_to_guitar),
+            "lyrics_guard": str(self.lyrics_guard or "default"),
+            "guitar_dial": clamp_instrument_dial(self.dials.get("GUITAR", DEFAULT_INSTRUMENT_DIAL)),
+            "bass_dial": clamp_instrument_dial(self.dials.get("BASS", DEFAULT_INSTRUMENT_DIAL)),
+            "drums_dial": clamp_instrument_dial(self.dials.get("DRUMS", DEFAULT_INSTRUMENT_DIAL)),
+            "keys_dial": clamp_instrument_dial(self.dials.get("KEYS_5LANE", DEFAULT_INSTRUMENT_DIAL)),
+            "pro_keys_dial": clamp_instrument_dial(self.dials.get("PRO_KEYS_25", DEFAULT_INSTRUMENT_DIAL)),
+            "auto_polish": bool(self.auto_polish),
+            "auto_dial": bool(self.auto_dial),
+        }
+        if self.drums != "auto":
+            entry["drums"] = bool(self.drums)
+        if self.bass != "auto":
+            entry["bass"] = False if self.bass in (False, "disabled") else str(self.bass)
+        if self.keys != "auto":
+            entry["keys"] = False if self.keys in (False, "disabled") else str(self.keys)
+        if self.vocals != "auto":
+            entry["vocals"] = bool(self.vocals)
+        return entry
+

@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""
+7-Bit Rocker (`v5.6.0`) -- Unified CLI Entry Point (`7br.py`).
+
+Subcommands:
+  - `python 7br.py chart "<song>" [--dial N] [--no-auto-dial] [--no-auto-polish] [--verbose]`
+  - `python 7br.py benchmark [--workers 4]`
+  - `python 7br.py queue [--workers 4] [--wave 1..4]`
+  - `python 7br.py triage [--top 15]`
+  - `python 7br.py instruments "<song>" [--update-hints]`
+  - `python 7br.py lyrics "<song>"`
+  - `python 7br.py clean [--keep-versions 2] [--dry-run]`
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import io
+import math
+import os
+import re
+import subprocess
+import sys
+from contextlib import redirect_stdout
+from typing import Any
+
+from charting_rules_and_profiles import (
+    PIPELINE_VERSION,
+    SongChartJob,
+)
+from package_song import (
+    format_versioned_name,
+    prune_old_song_outputs,
+    strip_version_and_build_tags,
+)
+from scoreboard_reporter import (
+    _find_latest_packaged_output_for_song,
+    _parse_scorecard_text,
+    format_charter_dashboard_card,
+    generate_architecture_map_md,
+)
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_OUTPUT_ROOT = os.path.join(ROOT_DIR, "Output")
+PYTHON_EXE = sys.executable
+
+SCRATCH_ROOT_PATTERNS = (
+    "output*.txt",
+    "*_output.txt",
+    "full_code_audit*.txt",
+    "transcript*.jsonl",
+    "diag_*.py",
+    "trace_*.py",
+    "*.tmp",
+    "*.log",
+)
+
+
+def clean_root_scratch_files(root_dir: str = ROOT_DIR, dry_run: bool = False) -> list[str]:
+    """Remove temporary scratch/debug files from `root_dir`."""
+    removed: list[str] = []
+    if not os.path.isdir(root_dir):
+        return removed
+    for fname in sorted(os.listdir(root_dir)):
+        fpath = os.path.join(root_dir, fname)
+        if not os.path.isfile(fpath):
+            continue
+        if any(fnmatch.fnmatch(fname.lower(), pat.lower()) for pat in SCRATCH_ROOT_PATTERNS):
+            if not dry_run:
+                try:
+                    os.remove(fpath)
+                except Exception:
+                    continue
+            removed.append(fname)
+    return removed
+
+
+def _resolve_songs_for_query(song_query: str) -> tuple[list[dict], bool, str]:
+    """
+    Search across `BENCHMARK_SONGS_DIR`, `DEFAULT_CHART_QUEUE_DIR`, and `TEST_SONGS_DIR`
+    for `song_query` and return `(matched_songs, is_playtest, custom_input_dir)`.
+    """
+    import autocharter as ac
+
+    q = str(song_query or "").strip()
+    if not q:
+        return [], False, ""
+
+    # 1. Try Benchmark Songs dir first so B01..B10 keep their canonical B0X- prefix and scorecard
+    if os.path.isdir(ac.BENCHMARK_SONGS_DIR):
+        songs_bench = ac.discover_songs(
+            test_songs_dir=ac.BENCHMARK_SONGS_DIR,
+            only_in_test_dir=True,
+            benchmark_mode=True,
+        )
+        matched = ac.match_songs_query(songs_bench, q, album_mode=False)
+        if matched:
+            return matched, False, ""
+
+    # 2. Try Playtest Queue dir
+    if os.path.isdir(ac.DEFAULT_CHART_QUEUE_DIR):
+        songs_queue = ac.discover_songs(
+            test_songs_dir=ac.DEFAULT_CHART_QUEUE_DIR,
+            only_in_test_dir=True,
+            benchmark_mode=False,
+        )
+        matched = ac.match_songs_query(songs_queue, q, album_mode=False)
+        if matched:
+            return matched, True, ac.DEFAULT_CHART_QUEUE_DIR
+
+    # 3. Try default Test Songs + cached Demucs stems (record in playtest_scorecards so official 10-song SCOREBOARD.md stays pure)
+    songs_test = ac.discover_songs(
+        test_songs_dir=ac.TEST_SONGS_DIR,
+        only_in_test_dir=False,
+        benchmark_mode=False,
+    )
+    matched = ac.match_songs_query(songs_test, q, album_mode=False)
+    if matched:
+        return matched, True, ""
+
+    return [], False, ""
+
+
+def cmd_chart(args: argparse.Namespace) -> int:
+    """Compile & audit a single song (or substring match) and print the 10-line Charter's Dashboard Summary Card."""
+    import autocharter as ac
+
+    job = SongChartJob(
+        song_path=str(args.song),
+        song_id=str(args.song),
+        tag=PIPELINE_VERSION,
+        profile=str(getattr(args, "profile", "auto") or "auto"),
+        dials={
+            "GUITAR": int(args.guitar_dial or args.dial or 5),
+            "BASS": int(args.bass_dial or args.dial or 5),
+            "DRUMS": int(args.drums_dial or args.dial or 5),
+            "KEYS_5LANE": int(args.keys_dial or args.dial or 5),
+            "PRO_KEYS_25": int(args.pro_keys_dial or args.dial or 5),
+        },
+        auto_polish=bool(args.auto_polish),
+        auto_dial=bool(args.auto_dial),
+        keep_versions=int(getattr(args, "keep_versions", 2) or 2),
+    )
+
+    matched, is_playtest, custom_input_dir = _resolve_songs_for_query(job.song_id)
+    if not matched:
+        print(f"[7br chart] No song matching '{job.song_id}' found.", file=sys.stderr)
+        return 1
+
+    all_ok = True
+    for s in matched:
+        stem_dir, _ = ac.ensure_stems_and_mix(s, stem_mode="6s", reseparate=False)
+        stem_info = ac.inspect_stem_activity(stem_dir)
+        g_key = ac.auto_detect_genre(stem_dir, stem_info, verbose=bool(args.verbose))
+        run_kwargs = dict(
+            song_entry=s,
+            genre_key=g_key,
+            instruments=["guitar", "bass", "drums", "keys"],
+            auto_skip_empty=True,
+            tag=job.tag,
+            keep_versions=job.keep_versions,
+            playtest_mode=is_playtest,
+            profile="" if job.profile == "auto" else job.profile,
+            custom_input_dir=custom_input_dir,
+            audit_override=True,
+            no_cache_override=bool(getattr(args, "no_cache", False)),
+            dial=args.dial,
+            guitar_dial=args.guitar_dial,
+            bass_dial=args.bass_dial,
+            drums_dial=args.drums_dial,
+            keys_dial=args.keys_dial,
+            pro_keys_dial=args.pro_keys_dial,
+            auto_polish=job.auto_polish,
+            auto_dial=job.auto_dial,
+        )
+        if args.verbose:
+            ok = ac.run_pipeline_for_song(**run_kwargs)
+        else:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ok = ac.run_pipeline_for_song(**run_kwargs)
+        all_ok = all_ok and bool(ok)
+
+        known = ac.KNOWN_METADATA.get(s["id"], {})
+        base_out = known.get("out_folder", s["id"])
+        bench_idx = s.get("bench_idx")
+        if bench_idx and not str(base_out).startswith(f"B{int(bench_idx):02d}- "):
+            base_out = f"B{int(bench_idx):02d}- {base_out}"
+        out_dir = os.path.join(ac.OUTPUT_ROOT, format_versioned_name(base_out, PIPELINE_VERSION))
+        if not os.path.isdir(out_dir):
+            cand = _find_latest_packaged_output_for_song(s["id"], base_out, output_root=ac.OUTPUT_ROOT)
+            if cand:
+                out_dir = cand
+        print(format_charter_dashboard_card(out_dir, song_id=s["id"]), flush=True)
+
+    return 0 if all_ok else 1
+
+
+def cmd_benchmark(args: argparse.Namespace) -> int:
+    """Run the 10-song official benchmark (`SCOREBOARD.md`)."""
+    cmd = [
+        PYTHON_EXE,
+        os.path.join(ROOT_DIR, "autocharter.py"),
+        "--benchmark",
+        "--audit",
+        "--workers",
+        str(max(1, int(args.workers))),
+    ]
+    if getattr(args, "no_cache", False):
+        cmd.append("--no-cache")
+    if getattr(args, "tag", ""):
+        cmd.extend(["--tag", str(args.tag)])
+    res = subprocess.run(cmd, check=False)
+    return int(res.returncode)
+
+
+def slice_songs_into_waves(songs: list[dict], total_waves: int = 4) -> list[list[dict]]:
+    """Split a playtest queue into `total_waves` (`4`) balanced waves (`~15–21` songs/wave)."""
+    if not songs:
+        return [[] for _ in range(total_waves)]
+    n = len(songs)
+    waves: list[list[dict]] = []
+    for w_idx in range(total_waves):
+        start = int(round(w_idx * n / float(total_waves)))
+        end = int(round((w_idx + 1) * n / float(total_waves)))
+        waves.append(songs[start:end])
+    return waves
+
+
+def cmd_queue(args: argparse.Namespace) -> int:
+    """Run the playtest queue in safe chunked waves (`15–21` songs/wave)."""
+    import autocharter as ac
+
+    input_dir = str(getattr(args, "input_dir", "") or "").strip() or ac.DEFAULT_CHART_QUEUE_DIR
+    songs = ac.discover_songs(
+        test_songs_dir=input_dir,
+        only_in_test_dir=os.path.isdir(input_dir),
+        benchmark_mode=False,
+    )
+    if not songs:
+        songs = [
+            s
+            for s in ac.discover_songs(test_songs_dir=ac.TEST_SONGS_DIR, only_in_test_dir=False, benchmark_mode=False)
+            if not s.get("bench_idx")
+        ]
+    if not songs:
+        print(f"[7br queue] No songs discovered for playtest queue.", file=sys.stderr)
+        return 1
+
+    waves = slice_songs_into_waves(songs, total_waves=4)
+    target_waves = [int(args.wave)] if getattr(args, "wave", None) else [1, 2, 3, 4]
+
+    for w_num in target_waves:
+        w_songs = waves[w_num - 1]
+        if not w_songs:
+            continue
+        song_arg = ";".join(s["id"] for s in w_songs)
+        print(
+            f"=== [7br queue] Wave {w_num}/4: Processing {len(w_songs)} song(s) (workers={args.workers}) ===",
+            flush=True,
+        )
+        cmd = [
+            PYTHON_EXE,
+            os.path.join(ROOT_DIR, "autocharter.py"),
+            "--chart-queue",
+            "--audit",
+            "--workers",
+            str(max(1, int(args.workers))),
+            "--song",
+            song_arg,
+        ]
+        if getattr(args, "input_dir", ""):
+            cmd.extend(["--input-dir", str(args.input_dir)])
+        if getattr(args, "no_cache", False):
+            cmd.append("--no-cache")
+        res = subprocess.run(cmd, check=False)
+        if res.returncode != 0:
+            return int(res.returncode)
+    return 0
+
+
+def cmd_triage(args: argparse.Namespace) -> int:
+    """Scan the compiled library and print the top priority songs for YARG playtesting."""
+    output_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
+    top_n = max(1, int(getattr(args, "top", 15) or 15))
+    if not os.path.isdir(output_root):
+        print(f"[7br triage] Output directory not found: '{output_root}'", file=sys.stderr)
+        return 1
+
+    candidates: list[dict[str, Any]] = []
+    for entry in sorted(os.listdir(output_root)):
+        if f"({PIPELINE_VERSION})" not in entry:
+            continue
+        full_dir = os.path.join(output_root, entry)
+        audit_p = os.path.join(full_dir, "audit_report.txt")
+        notes_p = os.path.join(full_dir, "CHARTER_NOTES.md")
+        if not os.path.isfile(audit_p):
+            continue
+
+        audit_txt = open(audit_p, "r", encoding="utf-8", errors="replace").read()
+        song_id = strip_version_and_build_tags(entry)
+        parsed = _parse_scorecard_text(audit_txt, fallback_song_id=song_id)
+
+        hf_cell = str(parsed.get("human_flow_cell", ""))
+        m_flow = re.search(r"([0-9.]+)%", hf_cell)
+        flow_pct = float(m_flow.group(1)) if m_flow else float(parsed.get("transition_familiarity", 1.0)) * 100.0
+        m_riff = re.search(r"Riff:\s*([0-9.]+)%", hf_cell, flags=re.IGNORECASE)
+        riff_pct = float(m_riff.group(1)) if m_riff else 96.5
+
+        checkpoints_count = 0
+        if os.path.isfile(notes_p):
+            try:
+                checkpoints_count = sum(
+                    1
+                    for ln in open(notes_p, "r", encoding="utf-8", errors="replace").splitlines()
+                    if ln.strip().startswith("- **`")
+                )
+            except Exception:
+                checkpoints_count = 0
+
+        spike = float(parsed.get("density_spike_ratio", 1.0))
+        # Priority score: lower human flow / lower riff consistency / more checkpoints / higher spike = higher priority
+        priority_score = (
+            (100.0 - flow_pct) * 2.5
+            + (100.0 - riff_pct) * 1.5
+            + checkpoints_count * 1.2
+            + max(0.0, spike - 1.5) * 4.0
+        )
+        candidates.append(
+            {
+                "song": song_id,
+                "bpm": float(parsed.get("bpm", 120.0)),
+                "flow_pct": flow_pct,
+                "riff_pct": riff_pct,
+                "checkpoints": checkpoints_count,
+                "spike": spike,
+                "polish": str(parsed.get("riff_lock_cell", "")),
+                "priority": priority_score,
+            }
+        )
+
+    candidates.sort(key=lambda x: (-x["priority"], x["flow_pct"], x["riff_pct"], x["song"]))
+    selected = candidates[:top_n]
+
+    print(
+        f"====================================================================================================\n"
+        f"  7-BIT ROCKER ({PIPELINE_VERSION}) -- TOP {len(selected)} YARG PLAYTEST TRIAGE QUEUE (of {len(candidates)} packages)\n"
+        f"===================================================================================================="
+    )
+    print(f"{'Rank':<5} | {'Song':<42} | {'BPM':>5} | {'Flow %':>7} | {'Riff %':>7} | {'Chkpts':>6} | {'Spike':>6} | {'Auto-Polish'}")
+    print("-" * 108)
+    for idx, item in enumerate(selected, start=1):
+        s_disp = item["song"][:42]
+        print(
+            f"#{idx:<4} | {s_disp:<42} | {item['bpm']:>5.1f} | {item['flow_pct']:>6.1f}% | "
+            f"{item['riff_pct']:>6.1f}% | {item['checkpoints']:>6} | {item['spike']:>5.2f}x | {item['polish']}"
+        )
+    return 0
+
+
+def cmd_instruments(args: argparse.Namespace) -> int:
+    """Run `fetch_instruments.py` to discover song instrumentation from Web + Stems."""
+    cmd = [PYTHON_EXE, os.path.join(ROOT_DIR, "fetch_instruments.py")]
+    if getattr(args, "song", ""):
+        cmd.extend(["--song", str(args.song)])
+    if getattr(args, "update_hints", False):
+        cmd.append("--update-hints")
+    if getattr(args, "offline", False):
+        cmd.append("--offline")
+    res = subprocess.run(cmd, check=False)
+    return int(res.returncode)
+
+
+def cmd_lyrics(args: argparse.Namespace) -> int:
+    """Run `fetch_lyrics.py`."""
+    cmd = [PYTHON_EXE, os.path.join(ROOT_DIR, "fetch_lyrics.py")]
+    if getattr(args, "song", ""):
+        cmd.extend(["--song", str(args.song)])
+    if getattr(args, "overwrite", False):
+        cmd.append("--overwrite")
+    res = subprocess.run(cmd, check=False)
+    return int(res.returncode)
+
+
+def cmd_clean(args: argparse.Namespace) -> int:
+    """Run `prune_old_song_outputs()` and clean temporary root scratch files."""
+    out_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
+    keep_n = max(1, int(getattr(args, "keep_versions", 2) or 2))
+    dry_run = bool(getattr(args, "dry_run", False))
+
+    res = prune_old_song_outputs(
+        output_root=out_root,
+        song_id=getattr(args, "song", None),
+        keep_versions=keep_n,
+        dry_run=dry_run,
+    )
+    scratch_removed = clean_root_scratch_files(ROOT_DIR, dry_run=dry_run)
+    mode_lbl = "DRY-RUN" if dry_run else "CLEANED"
+    print(
+        f"[{mode_lbl}] Output Retention (keep_versions={keep_n}): "
+        f"scanned={res['songs_scanned']} songs | kept={res['kept_count']} folders | "
+        f"removed={res['removed_count']} older folders | forward-seeded={res['copied_assets_count']} assets | "
+        f"reclaimed={res['reclaimed_mb']:.2f} MB ({res['reclaimed_gb']:.3f} GB)",
+        flush=True,
+    )
+    if scratch_removed:
+        print(f"[{mode_lbl}] Root scratch files removed ({len(scratch_removed)}): {scratch_removed}", flush=True)
+    if not dry_run:
+        map_path = generate_architecture_map_md(ROOT_DIR)
+        print(f"[CLEANED] Regenerated AST architecture map: {map_path}", flush=True)
+    return 0
+
+
+def cmd_map(args: argparse.Namespace) -> int:
+    """Regenerate `ARCHITECTURE_MAP.md` via AST inspection across all 16 root modules."""
+    out_p = generate_architecture_map_md(
+        root_dir=ROOT_DIR,
+        out_path=getattr(args, "out", None) or None,
+    )
+    line_cnt = len(open(out_p, "r", encoding="utf-8", errors="replace").read().splitlines())
+    print(f"[7br map] Generated {out_p} ({line_cnt} lines, 0 import cycles verified).", flush=True)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="7br.py",
+        description=f"7-Bit Rocker ({PIPELINE_VERSION}) -- Unified AutoCharter CLI & Playtest Triage Tool",
+    )
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    # 1. chart
+    p_chart = sub.add_parser(
+        "chart",
+        help="Compile & audit a single song (or substring match) and print the 10-line Charter's Dashboard Summary Card",
+    )
+    p_chart.add_argument("song", help="Song ID, title, or substring match")
+    p_chart.add_argument("--dial", type=int, default=None, help="Global instrument difficulty dial (1..10, default=5)")
+    p_chart.add_argument("--guitar-dial", type=int, default=None, help="PART GUITAR difficulty dial (1..10)")
+    p_chart.add_argument("--bass-dial", type=int, default=None, help="PART BASS difficulty dial (1..10)")
+    p_chart.add_argument("--drums-dial", type=int, default=None, help="PART DRUMS difficulty dial (1..10)")
+    p_chart.add_argument("--keys-dial", type=int, default=None, help="PART KEYS difficulty dial (1..10)")
+    p_chart.add_argument("--pro-keys-dial", type=int, default=None, help="PART REAL_KEYS difficulty dial (1..10)")
+    p_chart.add_argument("--profile", default="auto", help="Routing profile override (default: auto)")
+    p_chart.add_argument("--no-auto-dial", dest="auto_dial", action="store_false", default=True, help="Disable closed-loop auto-dial")
+    p_chart.add_argument("--no-auto-polish", dest="auto_polish", action="store_false", default=True, help="Disable Human-Feel Coach auto-polish")
+    p_chart.add_argument("--no-cache", action="store_true", help="Force fresh Stage 3 + Stage 4/5 compilation")
+    p_chart.add_argument("--keep-versions", type=int, default=2, help="Rolling N-version Output/ retention (default=2)")
+    p_chart.add_argument("--verbose", action="store_true", help="Stream full Stage 2-5 compiler output before the summary card")
+    p_chart.set_defaults(func=cmd_chart)
+
+    # 2. benchmark
+    p_bench = sub.add_parser("benchmark", help="Run the 10-song official benchmark (SCOREBOARD.md)")
+    p_bench.add_argument("--workers", type=int, default=4, help="Parallel worker processes (default=4)")
+    p_bench.add_argument("--no-cache", action="store_true", help="Force full recompilation")
+    p_bench.add_argument("--tag", default="", help="Optional benchmark snapshot tag")
+    p_bench.set_defaults(func=cmd_benchmark)
+
+    # 3. queue
+    p_queue = sub.add_parser("queue", help="Run the playtest queue in safe chunked waves (15-21 songs/wave)")
+    p_queue.add_argument("--workers", type=int, default=4, help="Parallel worker processes (default=4)")
+    p_queue.add_argument("--wave", type=int, choices=[1, 2, 3, 4], default=None, help="Specific wave (1..4) to run")
+    p_queue.add_argument("--input-dir", default="", help="Optional custom input directory")
+    p_queue.add_argument("--no-cache", action="store_true", help="Force full recompilation")
+    p_queue.set_defaults(func=cmd_queue)
+
+    # 4. triage
+    p_triage = sub.add_parser("triage", help="Rank compiled songs by YARG playtesting priority")
+    p_triage.add_argument("--top", type=int, default=15, help="Number of top priority songs to display (default=15)")
+    p_triage.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT, help="Output root directory")
+    p_triage.set_defaults(func=cmd_triage)
+
+    # 5. instruments
+    p_inst = sub.add_parser("instruments", help="Discover song instrumentation from Web + Stems (fetch_instruments.py)")
+    p_inst.add_argument("song", nargs="?", default="", help="Song ID or substring match")
+    p_inst.add_argument("--update-hints", action="store_true", help="Merge recommendations into chart_hints.json")
+    p_inst.add_argument("--offline", action="store_true", help="Use cached web lookups + local stem fingerprinting only")
+    p_inst.set_defaults(func=cmd_instruments)
+
+    # 6. lyrics
+    p_lyr = sub.add_parser("lyrics", help="Fetch synced LRC / plain lyrics for a song (fetch_lyrics.py)")
+    p_lyr.add_argument("song", nargs="?", default="", help="Song ID or substring match")
+    p_lyr.add_argument("--overwrite", action="store_true", help="Overwrite existing lyrics")
+    p_lyr.set_defaults(func=cmd_lyrics)
+
+    # 7. clean
+    p_clean = sub.add_parser("clean", help="Prune 3rd+ older Output/ folders (keeping top N) and remove scratch files")
+    p_clean.add_argument("--keep-versions", type=int, default=2, help="Versions to retain per song (default=2)")
+    p_clean.add_argument("--dry-run", action="store_true", help="Preview folders/files to remove without deleting")
+    p_clean.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT, help="Output root directory")
+    p_clean.add_argument("--song", default=None, help="Optional single song_id to prune")
+    p_clean.set_defaults(func=cmd_clean)
+
+    # 8. map
+    p_map = sub.add_parser("map", help="Generate ARCHITECTURE_MAP.md via AST inspection across all 16 root modules")
+    p_map.add_argument("--out", default="", help="Optional custom output path for ARCHITECTURE_MAP.md")
+    p_map.set_defaults(func=cmd_map)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

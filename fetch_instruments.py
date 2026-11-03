@@ -39,6 +39,8 @@ import numpy as np
 import requests
 import soundfile as sf
 
+from charting_rules_and_profiles import SongChartJob
+
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_STEMS_ROOT = os.path.join(ROOT_DIR, "stems_demucs", "htdemucs_6s")
 DEFAULT_BRIDGE_INPUT_DIR = r"G:\My Drive\AutoCharter_Bridge\Songs to Chart"

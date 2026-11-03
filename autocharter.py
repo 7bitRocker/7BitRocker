@@ -5,6 +5,10 @@ import argparse
 import soundfile as _sf
 if not hasattr(_sf, "SoundFileRuntimeError"):
     _sf.SoundFileRuntimeError = getattr(_sf, "LibsndfileError", RuntimeError)
+from charting_rules_and_profiles import (
+    PIPELINE_VERSION,
+    SongChartJob,
+)
 from guitar_and_bass import (
     GENRE_PRESETS,
     SUPPORTED_CHART_PROFILES,
@@ -19,7 +23,19 @@ from package_song import (
     find_ffmpeg_executable,
     extract_audio_metadata,
     format_versioned_name,
+    prune_old_song_outputs,
     strip_version_and_build_tags,
+)
+from scoreboard_reporter import (
+    _build_scoreboard_markdown_from_dir,
+    _flush_audit_benchmark_rows,
+    _parse_scorecard_text,
+    archive_benchmark_snapshot,
+    format_charter_dashboard_card,
+    prune_stale_benchmark_scorecards,
+    record_audit_benchmark,
+    regenerate_playtest_md,
+    regenerate_scoreboard_md,
 )
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -1293,7 +1309,7 @@ def run_pipeline_for_song(
     instruments: list[str],
     auto_skip_empty: bool = True,
     tag: str = "",
-    keep_versions: bool = False,
+    keep_versions: int | bool = 2,
     intensity: str = "standard",
     stem_mode: str = "6s",
     reseparate: bool = False,
@@ -1404,10 +1420,8 @@ def run_pipeline_for_song(
     if vocals_only or ("--vocals-only" in sys.argv):
         prev_pkg_dir = _find_latest_packaged_output_for_song(song_id, base_out_folder)
 
+    out_base_unversioned = out_folder
     out_folder = format_versioned_name(out_folder, PIPELINE_VERSION)
-    if keep_versions and ("--keep-versions" in sys.argv or keep_versions is True):
-        if "--keep-versions" in sys.argv:
-            out_folder = f"{out_folder} [{timestamp_safe}_{final_tag}]"
 
     out_dir = os.path.join(OUTPUT_ROOT, out_folder)
     os.makedirs(out_dir, exist_ok=True)
@@ -1688,6 +1702,18 @@ def run_pipeline_for_song(
                     beat_ticks=bt_ticks,
                 )
 
+                if keep_versions:
+                    keep_n = 2 if keep_versions is True else max(1, int(keep_versions))
+                    try:
+                        prune_old_song_outputs(
+                            OUTPUT_ROOT,
+                            song_id=out_base_unversioned,
+                            keep_versions=keep_n,
+                            dry_run=False,
+                        )
+                    except Exception:
+                        pass
+
                 if is_audit:
                     utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
                     res = subprocess.run(
@@ -1958,6 +1984,18 @@ def run_pipeline_for_song(
     except Exception:
         pass
 
+    if keep_versions:
+        keep_n = 2 if keep_versions is True else max(1, int(keep_versions))
+        try:
+            prune_old_song_outputs(
+                OUTPUT_ROOT,
+                song_id=out_base_unversioned,
+                keep_versions=keep_n,
+                dry_run=False,
+            )
+        except Exception:
+            pass
+
     if is_audit:
         print(f"\n--- Auditing '{song_id}' ---", flush=True)
         res = subprocess.run(
@@ -1991,542 +2029,6 @@ def run_pipeline_for_song(
             _deferred_audit_rows.append(rec_row)
         return bool(res.returncode == 0 and "Audit passed." in res.stdout)
     return True
-
-
-def _parse_scorecard_text(text: str, fallback_song_id: str = "") -> dict:
-    """Parse key metrics from a combined Stage 3 + Stage 4 scorecard text file."""
-    import re
-
-    info = {
-        "song": fallback_song_id,
-        "genre": "unknown",
-        "ai_mode": "False",
-        "bpm": 120.0,
-        "gtr_exp": 0,
-        "gtr_hard": 0,
-        "gtr_med": 0,
-        "gtr_easy": 0,
-        "bass_exp": 0,
-        "drums_exp": 0,
-        "keys_exp": 0,
-        "vox_notes": 0,
-        "vox_phrases": 0,
-        "vox_od": 0,
-        "vox_melismas": 0,
-        "vox_talkies": 0,
-        "harm1_notes": 0,
-        "harm2_notes": 0,
-        "lyric_tier": "Instrumental (Gated)",
-        "transition_familiarity": 1.0,
-        "density_spike_ratio": 1.0,
-        "human_flow_cell": "",
-        "riff_lock_cell": "",
-        "status": "PASS" if "Audit passed." in text else "FAIL",
-    }
-
-    m_bpm = re.search(r"Global BPM:\s*([0-9.]+)", text)
-    if m_bpm:
-        info["bpm"] = float(m_bpm.group(1))
-
-    m_genre = re.search(r"Genre Preset:\s*([a-zA-Z0-9_]+)", text)
-    if m_genre:
-        info["genre"] = m_genre.group(1)
-    else:
-        m_pre = re.search(r"preset='([a-zA-Z0-9_]+)'", text)
-        if m_pre:
-            info["genre"] = m_pre.group(1)
-
-    m_ai = re.search(r"AI Mode:\s*(True|False)", text)
-    if m_ai:
-        info["ai_mode"] = m_ai.group(1)
-    else:
-        m_ai2 = re.search(r"ai_mode=(True|False)", text)
-        if m_ai2:
-            info["ai_mode"] = m_ai2.group(1)
-
-    m_src = re.search(r"Source=([^)\n]+\)?)", text)
-    if m_src:
-        raw_src = m_src.group(1).strip()
-        if raw_src.endswith("))"):
-            raw_src = raw_src[:-1]
-        info["lyric_tier"] = raw_src
-    elif "skipped (" in text and "Stage 5 Vocals/Harmonies" in text:
-        info["lyric_tier"] = "Instrumental (Gated)"
-
-    for line in text.splitlines():
-        s = line.strip()
-        # Match CARV table rows: Instrument | Diff | Onsets | Gems | ...
-        m_row = re.match(
-            r"^(PART (?:GUITAR|BASS|DRUMS|KEYS))\s*\|\s*(Expert|Hard|Medium|Easy)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|",
-            s,
-        )
-        if m_row:
-            inst_name, diff_name, _onsets, gems_str = m_row.groups()
-            gems_val = int(gems_str)
-            if inst_name == "PART GUITAR":
-                if diff_name == "Expert":
-                    info["gtr_exp"] = gems_val
-                elif diff_name == "Hard":
-                    info["gtr_hard"] = gems_val
-                elif diff_name == "Medium":
-                    info["gtr_med"] = gems_val
-                elif diff_name == "Easy":
-                    info["gtr_easy"] = gems_val
-            elif inst_name == "PART BASS" and diff_name == "Expert":
-                info["bass_exp"] = gems_val
-            elif inst_name == "PART DRUMS" and diff_name == "Expert":
-                info["drums_exp"] = gems_val
-            elif inst_name == "PART KEYS" and diff_name == "Expert":
-                info["keys_exp"] = gems_val
-
-        # Match Stage 5 Vocal & Harmony Invariants table rows:
-        # Track | Notes | Phrases(105) | OD(116) | Melismas(+) | Talkies(#/^) | Errors | Status
-        m_vox = re.match(
-            r"^(PART VOCALS|HARM1|HARM2)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|",
-            s,
-        )
-        if m_vox:
-            v_trk, n_str, p_str, od_str, mel_str, tlk_str = m_vox.groups()
-            if v_trk == "PART VOCALS":
-                info["vox_notes"] = int(n_str)
-                info["vox_phrases"] = int(p_str)
-                info["vox_od"] = int(od_str)
-                info["vox_melismas"] = int(mel_str)
-                info["vox_talkies"] = int(tlk_str)
-                if info["lyric_tier"] == "Instrumental (Gated)":
-                    info["lyric_tier"] = "Active"
-            elif v_trk == "HARM1":
-                info["harm1_notes"] = int(n_str)
-            elif v_trk == "HARM2":
-                info["harm2_notes"] = int(n_str)
-
-        if s.startswith("AGGREGATE"):
-            m_sp = re.search(r"\|\s*([0-9.]+)x\s*\(", s)
-            if m_sp:
-                info["density_spike_ratio"] = float(m_sp.group(1))
-
-    m_fam = re.search(r"transition_familiarity:\s*([0-9.]+)", text)
-    if m_fam:
-        info["transition_familiarity"] = float(m_fam.group(1))
-
-    m_hf = re.search(r"human_flow_cell:\s*(.+)", text)
-    if m_hf:
-        info["human_flow_cell"] = m_hf.group(1).strip()
-    else:
-        m_hf_alt = re.search(r"-\s*Human Flow %\s*:\s*(.+)", text)
-        if m_hf_alt:
-            info["human_flow_cell"] = m_hf_alt.group(1).strip()
-
-    m_rl = re.search(r"riff_lock_cell:\s*(.+)", text)
-    if m_rl:
-        info["riff_lock_cell"] = m_rl.group(1).strip()
-    else:
-        m_rl_alt = re.search(r"-\s*Riff Lock\s*:\s*(.+)", text)
-        if m_rl_alt:
-            info["riff_lock_cell"] = m_rl_alt.group(1).strip()
-
-    if not info["human_flow_cell"] or not info["riff_lock_cell"]:
-        cand_pkg = _find_latest_packaged_output_for_song(fallback_song_id, fallback_song_id)
-        if cand_pkg:
-            cn_p = os.path.join(cand_pkg, "CHARTER_NOTES.md")
-            if os.path.isfile(cn_p):
-                try:
-                    cn_txt = open(cn_p, "r", encoding="utf-8", errors="replace").read()
-                    m_cn = re.search(r"Scoreboard Summary.*?`([^`]+)`\s*\|\s*`([^`]+)`", cn_txt)
-                    if m_cn:
-                        if not info["human_flow_cell"]:
-                            info["human_flow_cell"] = m_cn.group(1).strip()
-                        if not info["riff_lock_cell"]:
-                            info["riff_lock_cell"] = m_cn.group(2).strip()
-                except Exception:
-                    pass
-    if not info["human_flow_cell"]:
-        info["human_flow_cell"] = f"{info['transition_familiarity'] * 100.0:.1f}% (Riff: 96.5%)"
-    if not info["riff_lock_cell"]:
-        info["riff_lock_cell"] = "0 locked / 0 smoothed (Clean)"
-
-    return info
-
-
-def _build_scoreboard_markdown_from_dir(
-    scorecards_dir: str,
-    title_line: str,
-    intro_line: str,
-    out_md_path: str,
-) -> None:
-    """Build a summary + full-scorecard Markdown document from all `.txt` scorecards in `scorecards_dir`."""
-    os.makedirs(scorecards_dir, exist_ok=True)
-    scorecard_files = sorted(
-        f for f in os.listdir(scorecards_dir) if f.lower().endswith(".txt")
-    )
-    if not scorecard_files:
-        return
-
-    prior_archive_lines: list[str] = []
-    if os.path.isfile(out_md_path):
-        try:
-            old_md = open(out_md_path, "r", encoding="utf-8", errors="replace").read()
-            if "## 3. Historical Scoreboard Archive" in old_md:
-                arch_tail = old_md.split("## 3. Historical Scoreboard Archive", 1)[1].strip()
-                if arch_tail:
-                    prior_archive_lines = ["## 3. Historical Scoreboard Archive", "", arch_tail]
-            elif "| Familiarity | Density Spike | CARV Status |" in old_md:
-                old_tbl = [
-                    ln
-                    for ln in old_md.split("## 2.", 1)[0].splitlines()
-                    if ln.strip().startswith("|")
-                ]
-                if old_tbl:
-                    prior_archive_lines = [
-                        "## 3. Historical Scoreboard Archive",
-                        "",
-                        "### Prior `v5.6.0` Pre-Coach Summary Table (Archived Intact)",
-                        "",
-                        *old_tbl,
-                    ]
-        except Exception:
-            prior_archive_lines = []
-
-    rows = []
-    sections = []
-    for fname in scorecard_files:
-        song_id = os.path.splitext(fname)[0]
-        full_p = os.path.join(scorecards_dir, fname)
-        with open(full_p, "r", encoding="utf-8") as f:
-            content = f.read().strip()
-        parsed = _parse_scorecard_text(content, fallback_song_id=song_id)
-        rows.append(parsed)
-        sections.append((song_id, content))
-
-    md_lines = [
-        title_line,
-        "",
-        intro_line,
-        "",
-        "## 1. Latest Audited Song Summary",
-        "",
-        "| Song | Genre Preset | AI Mode | BPM | Guitar Gems (E / H / M / B) | Bass (Exp) | Drums (Exp) | Keys (Exp) | PART VOCALS (Notes / Phr / OD / + / #) | HARM1 / HARM2 | Lyric Tier | Familiarity | Density Spike | Human Flow % | Riff Lock | CARV Status |",
-        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: | :---: | :---: | :---: | :---: |",
-    ]
-
-    for r in rows:
-        gtr_str = f"`{r['gtr_exp']} / {r['gtr_hard']} / {r['gtr_med']} / {r['gtr_easy']}`"
-        bass_str = f"`{r['bass_exp']}`" if r["bass_exp"] > 0 else "*(skipped)*"
-        drums_str = f"`{r['drums_exp']}`" if r["drums_exp"] > 0 else "*(skipped)*"
-        keys_str = f"`{r['keys_exp']}`" if r["keys_exp"] > 0 else "*(skipped)*"
-        if r["vox_notes"] > 0:
-            vox_str = (
-                f"`{r['vox_notes']}` (`{r['vox_phrases']}p` / `{r['vox_od']}od` / "
-                f"`{r['vox_melismas']}+` / `{r['vox_talkies']}#`)"
-            )
-        else:
-            vox_str = "*(skipped)*"
-        if r["harm1_notes"] > 0 or r["harm2_notes"] > 0:
-            harm_str = f"`{r['harm1_notes']} / {r['harm2_notes']}`"
-        else:
-            harm_str = "`0 / 0`"
-        tier_str = f"`{r['lyric_tier']}`"
-        fam_pct = f"`{r['transition_familiarity'] * 100.0:.2f}%`"
-        spike_str = f"`{r['density_spike_ratio']:.2f}x`"
-        hf_str = f"`{r['human_flow_cell']}`"
-        rl_str = f"`{r['riff_lock_cell']}`"
-        md_lines.append(
-            f"| **{r['song']}** | `{r['genre']}` | `{r['ai_mode']}` | `{r['bpm']:.1f}` | {gtr_str} | "
-            f"{bass_str} | {drums_str} | {keys_str} | {vox_str} | {harm_str} | {tier_str} | "
-            f"{fam_pct} | {spike_str} | {hf_str} | {rl_str} | **{r['status']}** |"
-        )
-
-    md_lines.extend(
-        [
-            "",
-            "---",
-            "",
-            "## 2. Full Stage 3 + Stage 4 + Stage 5 CARV / ChartGenEval Scorecards",
-            "",
-        ]
-    )
-
-    for song_id, content in sections:
-        md_lines.extend(
-            [
-                f"### {song_id}",
-                "",
-                "```text",
-                content,
-                "```",
-                "",
-            ]
-        )
-
-    if prior_archive_lines:
-        md_lines.extend(["---", "", *prior_archive_lines, ""])
-
-    _atomic_write_text(out_md_path, "\n".join(md_lines))
-
-
-def regenerate_scoreboard_md():
-    """Regenerate `benchmarks/SCOREBOARD.md` from all per-song scorecards in `benchmarks/scorecards/`."""
-    _build_scoreboard_markdown_from_dir(
-        scorecards_dir=SCORECARDS_DIR,
-        title_line=f"# 7-Bit Rocker (`{PIPELINE_VERSION}`) -- Official Playability, Vocals & CARV Benchmark Scoreboard",
-        intro_line="This file is automatically generated by `autocharter.py --benchmark --audit` from the per-song scorecards in [`benchmarks/scorecards/`](scorecards/) and [`benchmarks/benchmark_history.csv`](benchmark_history.csv).",
-        out_md_path=os.path.join(BENCHMARKS_DIR, "SCOREBOARD.md"),
-    )
-
-
-def regenerate_playtest_md():
-    """Regenerate `benchmarks/PLAYTEST_SONGS.md` from all non-benchmark playtest scorecards in `benchmarks/playtest_scorecards/`."""
-    _build_scoreboard_markdown_from_dir(
-        scorecards_dir=PLAYTEST_SCORECARDS_DIR,
-        title_line="# AutoCharter -- Playtest Queue Scoreboard (`PLAYTEST_SONGS.md`)",
-        intro_line="This file is automatically generated by `autocharter.py --input-dir / --chart-queue --audit` from [`benchmarks/playtest_scorecards/`](playtest_scorecards/), leaving the 10-song official [`SCOREBOARD.md`](SCOREBOARD.md) untouched.",
-        out_md_path=PLAYTEST_SONGS_MD,
-    )
-
-
-def archive_benchmark_snapshot(
-    tag: str = "",
-    append_to_history_md: bool = True,
-    milestone_note: str = "",
-) -> str | None:
-    """
-    Archive a copy of `benchmarks/SCOREBOARD.md` and `benchmarks/scorecards/*.txt` into
-    `benchmarks/history/<YYYYMMDD_HHMMSS>_<tag>/`, and optionally append the summary table
-    to `benchmarks/SCOREBOARD_HISTORY.md`.
-    """
-    import datetime
-    import re
-    import shutil
-
-    scoreboard_path = os.path.join(BENCHMARKS_DIR, "SCOREBOARD.md")
-    sc_files = (
-        sorted(f for f in os.listdir(SCORECARDS_DIR) if f.lower().endswith(".txt"))
-        if os.path.isdir(SCORECARDS_DIR)
-        else []
-    )
-    if not os.path.isfile(scoreboard_path) and not sc_files:
-        return None
-
-    now = datetime.datetime.now()
-    ts_slug = now.strftime("%Y%m%d_%H%M%S")
-    ts_disp = now.strftime("%Y-%m-%d %H:%M:%S")
-    clean_tag = re.sub(r"[^a-zA-Z0-9._-]+", "_", (tag or "benchmark").strip()).strip("_") or "benchmark"
-    folder_name = f"{ts_slug}_{clean_tag}"
-    dest_dir = os.path.join(HISTORY_DIR, folder_name)
-    sc_dest = os.path.join(dest_dir, "scorecards")
-    os.makedirs(sc_dest, exist_ok=True)
-
-    sb_text = ""
-    if os.path.isfile(scoreboard_path):
-        sb_text = open(scoreboard_path, "r", encoding="utf-8").read()
-        with open(os.path.join(dest_dir, "SCOREBOARD.md"), "w", encoding="utf-8") as f:
-            f.write(sb_text)
-
-    for fn in sc_files:
-        shutil.copy2(os.path.join(SCORECARDS_DIR, fn), os.path.join(sc_dest, fn))
-
-    if append_to_history_md and sb_text:
-        tbl_lines = [ln for ln in sb_text.splitlines() if ln.strip().startswith("|")]
-        tbl_md = "\n".join(tbl_lines) if tbl_lines else "*(No summary table)*"
-        if os.path.isfile(SCOREBOARD_HISTORY_MD):
-            existing_hist = open(SCOREBOARD_HISTORY_MD, "r", encoding="utf-8").read()
-            next_num = sum(1 for ln in existing_hist.splitlines() if ln.startswith("## ")) + 1
-        else:
-            existing_hist = (
-                "# AutoCharter -- Chronological Benchmark Scoreboard History\n\n"
-                "This file preserves every historical benchmark scoreboard table recovered from Git history "
-                "plus every subsequent `--benchmark --audit` run. Full per-song Stage 3/4/5 CARV scorecards "
-                "for each run are archived under [`benchmarks/history/`](history/).\n\n"
-            )
-            next_num = 1
-
-        note_str = milestone_note or f"Automated `--benchmark --audit` run (`--tag {clean_tag}`)"
-        entry_lines = [
-            f"## {next_num}. `{ts_disp}` -- `{clean_tag}`",
-            "",
-            f"- **Milestone:** {note_str}",
-            f"- **Archived Snapshot:** [`benchmarks/history/{folder_name}/SCOREBOARD.md`](history/{folder_name}/SCOREBOARD.md) (`{len(sc_files)}` scorecards)",
-            "",
-            tbl_md,
-            "",
-            "---",
-            "",
-        ]
-        with open(SCOREBOARD_HISTORY_MD, "w", encoding="utf-8") as f:
-            f.write(existing_hist.rstrip() + "\n\n" + "\n".join(entry_lines))
-
-    return dest_dir
-
-
-def prune_stale_benchmark_scorecards(active_songs: list[dict], pre_tag: str = "pre_run_backup") -> None:
-    """
-    Before a full `--benchmark` run, archive any existing `SCOREBOARD.md` + `scorecards/*.txt`
-    into `benchmarks/history/` before removing scorecards that do not match the current `B01-..B10-` lineup.
-    """
-    if not os.path.isdir(SCORECARDS_DIR):
-        return
-    expected = set()
-    for s in active_songs:
-        bp = s.get("bench_prefix", "")
-        expected.add(f"{bp}{s['id']}.txt")
-    existing = [f for f in os.listdir(SCORECARDS_DIR) if f.lower().endswith(".txt")]
-    stale = [f for f in existing if f not in expected]
-    if stale:
-        archive_benchmark_snapshot(tag=pre_tag, append_to_history_md=False)
-        for sf_name in stale:
-            try:
-                os.remove(os.path.join(SCORECARDS_DIR, sf_name))
-            except Exception:
-                pass
-
-
-def _flush_audit_benchmark_rows(rows: list[dict]) -> None:
-    """
-    Sequentially flush one or more audit benchmark CSV row payloads in the main parent
-    process and regenerate `PLAYTEST_SONGS.md` / `SCOREBOARD.md` safely on Windows.
-    """
-    if not rows:
-        return
-
-    os.makedirs(BENCHMARKS_DIR, exist_ok=True)
-    csv_header = (
-        "timestamp,tag,song,genre,ai_mode,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,"
-        "bass_exp,drums_exp,keys_exp,vox_notes,harm1_notes,harm2_notes,lyric_tier,"
-        "transition_familiarity,density_spike_ratio,status\n"
-    )
-
-    pt_rows = [r for r in rows if r.get("playtest_mode")]
-    bench_rows = [r for r in rows if not r.get("playtest_mode")]
-
-    if pt_rows:
-        pt_csv_path = os.path.join(BENCHMARKS_DIR, "playtest_history.csv")
-        if not os.path.exists(pt_csv_path):
-            _atomic_write_text(pt_csv_path, csv_header)
-        with open(pt_csv_path, "a", encoding="utf-8") as bf:
-            for r in pt_rows:
-                bf.write(r["full_csv_row"])
-        regenerate_playtest_md()
-
-    if bench_rows:
-        os.makedirs(OUTPUT_ROOT, exist_ok=True)
-        legacy_hist_path = os.path.join(OUTPUT_ROOT, "benchmark_history.csv")
-        if not os.path.exists(legacy_hist_path):
-            _atomic_write_text(
-                legacy_hist_path,
-                "timestamp,song,genre,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,transition_familiarity\n",
-            )
-        with open(legacy_hist_path, "a", encoding="utf-8") as lf:
-            for r in bench_rows:
-                lf.write(r["legacy_csv_row"])
-
-        bench_csv_path = os.path.join(BENCHMARKS_DIR, "benchmark_history.csv")
-        if not os.path.exists(bench_csv_path):
-            migrated_lines = [csv_header]
-            new_pairs = {(r["timestamp_str"], r["song_id"]) for r in bench_rows}
-            if os.path.exists(legacy_hist_path):
-                with open(legacy_hist_path, "r", encoding="utf-8") as lf:
-                    for idx, raw_l in enumerate(lf):
-                        if idx == 0 or not raw_l.strip():
-                            continue
-                        parts = [p.strip() for p in raw_l.strip().split(",")]
-                        if len(parts) == 9:
-                            ts, s_name, g_name, bpm_s, ge, gh, gm, gb, tf = parts
-                            if (ts, s_name) in new_pairs:
-                                continue
-                            migrated_lines.append(
-                                f"{ts},legacy,{s_name},{g_name},False,{bpm_s},{ge},{gh},{gm},{gb},0,0,0,0,0,0,Unknown,{tf},0.00,PASS\n"
-                            )
-            _atomic_write_text(bench_csv_path, "".join(migrated_lines))
-        else:
-            try:
-                with open(bench_csv_path, "r", encoding="utf-8") as bf:
-                    existing_lines = bf.readlines()
-                if existing_lines and "vox_notes" not in existing_lines[0]:
-                    upgraded = [csv_header]
-                    for raw_l in existing_lines[1:]:
-                        if not raw_l.strip():
-                            continue
-                        cols = [c.strip() for c in raw_l.strip().split(",")]
-                        if len(cols) == 16:
-                            upgraded.append(
-                                ",".join(cols[:13] + ["0", "0", "0", "Unknown"] + cols[13:]) + "\n"
-                            )
-                        else:
-                            upgraded.append(raw_l)
-                    _atomic_write_text(bench_csv_path, "".join(upgraded))
-            except Exception:
-                pass
-
-        with open(bench_csv_path, "a", encoding="utf-8") as bf:
-            for r in bench_rows:
-                bf.write(r["full_csv_row"])
-
-        regenerate_scoreboard_md()
-
-
-def record_audit_benchmark(
-    song_id: str,
-    genre_key: str,
-    global_bpm: float,
-    timestamp_str: str,
-    final_tag: str,
-    out_dir: str,
-    stage3_stdout: str,
-    audit_stdout: str,
-    gem_counts: dict,
-    stage4_stdout: str = "",
-    bench_prefix: str = "",
-    playtest_mode: bool = False,
-    defer_shared_writes: bool = False,
-) -> dict:
-    """Save combined Stage 3 + Stage 4 scorecard, update CSV history, and regenerate `SCOREBOARD.md` (or `PLAYTEST_SONGS.md` in playtest mode)."""
-    target_sc_dir = PLAYTEST_SCORECARDS_DIR if playtest_mode else SCORECARDS_DIR
-    os.makedirs(target_sc_dir, exist_ok=True)
-    parts = [stage3_stdout.strip()]
-    if stage4_stdout and stage4_stdout.strip():
-        parts.append(stage4_stdout.strip())
-    parts.append(audit_stdout.strip())
-    combined_report = "\n\n".join(parts) + "\n"
-
-    display_song_id = (
-        f"{bench_prefix}{song_id}"
-        if (bench_prefix and not playtest_mode and not str(song_id).startswith(bench_prefix))
-        else song_id
-    )
-
-    # Save to Output/<out_folder>/audit_report.txt and target scorecards directory atomically
-    _atomic_write_text(os.path.join(out_dir, "audit_report.txt"), combined_report)
-    scorecard_path = os.path.join(target_sc_dir, f"{display_song_id}.txt")
-    _atomic_write_text(scorecard_path, combined_report)
-
-    parsed = _parse_scorecard_text(combined_report, fallback_song_id=display_song_id)
-    gtr_e = gem_counts.get("Expert", parsed["gtr_exp"])
-    gtr_h = gem_counts.get("Hard", parsed["gtr_hard"])
-    gtr_m = gem_counts.get("Medium", parsed["gtr_med"])
-    gtr_b = gem_counts.get("Easy", parsed["gtr_easy"])
-
-    safe_tier = str(parsed.get("lyric_tier", "Instrumental (Gated)")).replace(",", ";")
-    full_csv_row = (
-        f"{timestamp_str},{final_tag},{song_id},{genre_key},{parsed['ai_mode']},{global_bpm:.1f},"
-        f"{gtr_e},{gtr_h},{gtr_m},{gtr_b},"
-        f"{parsed['bass_exp']},{parsed['drums_exp']},{parsed['keys_exp']},"
-        f"{parsed['vox_notes']},{parsed['harm1_notes']},{parsed['harm2_notes']},{safe_tier},"
-        f"{parsed['transition_familiarity']:.4f},{parsed['density_spike_ratio']:.2f},{parsed['status']}\n"
-    )
-    legacy_csv_row = (
-        f"{timestamp_str},{song_id},{genre_key},{global_bpm:.1f},"
-        f"{gtr_e},{gtr_h},{gtr_m},{gtr_b},{parsed['transition_familiarity']:.2f}\n"
-    )
-    row_payload = {
-        "playtest_mode": bool(playtest_mode),
-        "timestamp_str": timestamp_str,
-        "song_id": song_id,
-        "full_csv_row": full_csv_row,
-        "legacy_csv_row": legacy_csv_row,
-    }
-    if not defer_shared_writes:
-        _flush_audit_benchmark_rows([row_payload])
-    return row_payload
 
 
 def interactive_menu():
@@ -2767,8 +2269,11 @@ def parse_args():
     )
     parser.add_argument(
         "--keep-versions",
-        action="store_true",
-        help="Append [timestamp_tag] to Output folder names even in --input-dir / --chart-queue playtest mode",
+        nargs="?",
+        const=2,
+        default=2,
+        type=int,
+        help="Rolling N-version Output/ retention per song (default=2, keeping newest and previous version)",
     )
     parser.add_argument(
         "--no-cache",
@@ -2923,7 +2428,8 @@ def _execute_song_batch(
     """Run Stages 2-5 across `songs_list` sequentially (`--workers 1`) or via `ProcessPoolExecutor` (`--workers N`)."""
     from concurrent.futures import ProcessPoolExecutor
 
-    keep_vers = bool(args.keep_versions)
+    raw_kv = getattr(args, "keep_versions", 2)
+    keep_vers = 2 if raw_kv is True else (0 if raw_kv is False else max(1, int(raw_kv or 2)))
     n_workers = max(1, int(getattr(args, "workers", 1) or 1))
     use_multiproc = bool(n_workers > 1 and len(songs_list) > 1)
     payloads = [

@@ -168,9 +168,9 @@ def test_green_tier_ast_hygiene_and_pure_dsp_guardrails():
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
-                        assert alias.name in ("typing", "__future__")
+                        assert alias.name in ("typing", "__future__", "dataclasses")
                 elif isinstance(node, ast.ImportFrom):
-                    assert node.module in ("typing", "__future__")
+                    assert node.module in ("typing", "__future__", "dataclasses")
 
     forbidden_neural = (
         "basic_pitch",

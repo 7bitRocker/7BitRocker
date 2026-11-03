@@ -18,11 +18,17 @@ if ROOT_DIR not in sys.path:
 import auditor
 import autocharter
 import human_feel_coach as hfc
-from charting_rules_and_profiles import is_legal_5lane_chord
+import package_song
+import scoreboard_reporter
+from charting_rules_and_profiles import (
+    PIPELINE_VERSION,
+    SongChartJob,
+    is_legal_5lane_chord,
+)
 
 
 def test_acyclic_13_module_import_graph():
-    """Verify `human_feel_coach.py` and all 13 core modules form a strictly acyclic DAG (0 cycles)."""
+    """Verify `human_feel_coach.py`, `scoreboard_reporter.py`, `7br.py`, and all core modules form a strictly acyclic DAG (0 cycles)."""
     core_modules = [
         "charting_rules_and_profiles",
         "human_feel_coach",
@@ -33,10 +39,13 @@ def test_acyclic_13_module_import_graph():
         "keys_and_synths",
         "guitar_and_bass",
         "fetch_lyrics",
+        "fetch_instruments",
         "vocals_and_harmonies",
         "package_song",
+        "scoreboard_reporter",
         "auditor",
         "autocharter",
+        "7br",
     ]
     mod_set = set(core_modules)
     adj: dict[str, set[str]] = {m: set() for m in core_modules}
@@ -318,8 +327,142 @@ def test_evaluate_human_feel_and_scoreboard_columns():
             out_md_path=sb_path,
         )
         new_sb = open(sb_path, "r", encoding="utf-8").read()
+        assert "Aggregate Library Health Banner" in new_sb
         assert "| Human Flow % | Riff Lock | CARV Status |" in new_sb
         assert f"`{feel_rep['human_flow_cell']}`" in new_sb
         assert "`2 locked / 1 smoothed`" in new_sb
-        assert "## 3. Historical Scoreboard Archive" in new_sb
-        assert "| **OldSong** |" in new_sb
+        assert "## 2. Per-Song Detailed Scorecards" in new_sb
+        assert "[TestSong](scorecards/TestSong.txt)" in new_sb
+        assert "## 3. Historical Scoreboard Archive" not in new_sb
+        hist_md = open(os.path.join(tmpdir, "SCOREBOARD_HISTORY.md"), "r", encoding="utf-8").read()
+        assert "| **OldSong** |" in hist_md
+
+
+def test_song_chart_job_serialization_and_chart_hints_roundtrip():
+    """Verify `SongChartJob` `.to_dict()`, `.from_chart_hints()`, and `.to_chart_hints_entry()` round-tripping."""
+    hint_entry = {
+        "profile": "acoustic_duo",
+        "drums": False,
+        "guitar": True,
+        "bass": "rhythm_split",
+        "keys": False,
+        "vocals": True,
+        "guitar_merge_other": True,
+        "synth_to_guitar": False,
+        "lyrics_guard": "strict_audio_align",
+        "guitar_dial": 6,
+        "bass_dial": 4,
+        "drums_dial": 5,
+        "keys_dial": 3,
+        "pro_keys_dial": 7,
+        "auto_polish": True,
+        "auto_dial": False,
+    }
+    job = SongChartJob.from_chart_hints("01 - Agape", hint_entry, song_path="C:/Songs/01 - Agape.mp3")
+    assert job.song_id == "01 - Agape"
+    assert job.song_path == "C:/Songs/01 - Agape.mp3"
+    assert job.tag == PIPELINE_VERSION
+    assert job.profile == "acoustic_duo"
+    assert job.drums is False
+    assert job.guitar is True
+    assert job.bass == "rhythm_split"
+    assert job.keys == "disabled"
+    assert job.vocals is True
+    assert job.guitar_merge_other is True
+    assert job.lyrics_guard == "strict_audio_align"
+    assert job.dials == {"GUITAR": 6, "BASS": 4, "DRUMS": 5, "KEYS_5LANE": 3, "PRO_KEYS_25": 7}
+    assert job.auto_polish is True
+    assert job.auto_dial is False
+    assert job.keep_versions == 2
+
+    as_dict = job.to_dict()
+    assert as_dict["dials"]["GUITAR"] == 6
+    assert as_dict["keep_versions"] == 2
+
+    exported_hint = job.to_chart_hints_entry()
+    assert exported_hint["profile"] == "acoustic_duo"
+    assert exported_hint["drums"] is False
+    assert exported_hint["bass"] == "rhythm_split"
+    assert exported_hint["keys"] is False
+    assert exported_hint["guitar_dial"] == 6
+    assert exported_hint["bass_dial"] == 4
+
+    roundtripped = SongChartJob.from_chart_hints("01 - Agape", exported_hint, song_path=job.song_path)
+    assert roundtripped == job
+
+
+def test_prune_old_song_outputs_rolling_2_version_and_donor_forward_copy():
+    """
+    Create 3 mocked version folders `(v5.5.0)`, `(v5.5.5)`, `(v5.6.0)` in a temp Output directory,
+    place donor `.ogg` (`> 10 KB`) and `album.png` in the oldest `(v5.5.0)` folder, and verify
+    `prune_old_song_outputs(..., keep_versions=2)` copies them forward into BOTH kept folders before
+    deleting only the 3rd (`(v5.5.0)`) folder.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        v550 = os.path.join(tmpdir, "03 - Broken Headlights (v5.5.0)")
+        v555 = os.path.join(tmpdir, "03 - Broken Headlights (v5.5.5)")
+        v560 = os.path.join(tmpdir, "03 - Broken Headlights (v5.6.0)")
+        for d in (v550, v555, v560):
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "notes.mid"), "wb") as f:
+                f.write(b"MThd" + b"\x00" * 64)
+            with open(os.path.join(d, "song.ogg"), "wb") as f:
+                f.write(b"OggS" + b"\x01" * 16384)
+
+        # Put drums.ogg (> 10 KB) and album.png ONLY in the oldest folder (v5.5.0)
+        with open(os.path.join(v550, "drums.ogg"), "wb") as f:
+            f.write(b"OggS" + b"\x02" * 15000)
+        with open(os.path.join(v550, "album.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 512)
+
+        res = package_song.prune_old_song_outputs(tmpdir, keep_versions=2, dry_run=False)
+        assert res["songs_scanned"] == 1
+        assert res["kept_count"] == 2
+        assert res["removed_count"] == 1
+        assert res["removed_folders"] == ["03 - Broken Headlights (v5.5.0)"]
+        assert res["reclaimed_bytes"] > 15000
+        assert not os.path.exists(v550)
+        assert os.path.isdir(v555)
+        assert os.path.isdir(v560)
+        # Verify forward-seeded donor assets exist in both kept folders
+        for kept_d in (v555, v560):
+            assert os.path.isfile(os.path.join(kept_d, "drums.ogg"))
+            assert os.path.getsize(os.path.join(kept_d, "drums.ogg")) > 10240
+            assert os.path.isfile(os.path.join(kept_d, "album.png"))
+
+
+def test_7br_cli_help_and_subcommand_routing():
+    """Verify `7br.py --help` and subcommand parser routing."""
+    import importlib.util
+    import subprocess
+
+    cli_path = os.path.join(ROOT_DIR, "7br.py")
+    assert os.path.isfile(cli_path)
+
+    res = subprocess.run(
+        [sys.executable, cli_path, "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    for subcmd in ("chart", "benchmark", "queue", "triage", "instruments", "lyrics", "clean"):
+        assert subcmd in res.stdout
+
+    spec = importlib.util.spec_from_file_location("seven_br", cli_path)
+    assert spec and spec.loader
+    seven_br = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seven_br)
+
+    parser = seven_br.build_parser()
+    parsed_chart = parser.parse_args(["chart", "Agape", "--dial", "6", "--no-auto-dial"])
+    assert parsed_chart.subcommand == "chart"
+    assert parsed_chart.song == "Agape"
+    assert parsed_chart.dial == 6
+    assert parsed_chart.auto_dial is False
+
+    waves = seven_br.slice_songs_into_waves([{"id": f"Song_{i}"} for i in range(77)], total_waves=4)
+    assert len(waves) == 4
+    assert sum(len(w) for w in waves) == 77
+    assert all(15 <= len(w) <= 21 for w in waves)
+

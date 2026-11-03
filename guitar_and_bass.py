@@ -29,6 +29,8 @@ from charting_rules_and_profiles import (
     DEFAULT_INSTRUMENT_DIAL,
     DIFFICULTY_REDUCTION_PROFILES,
     EXPERT_CHARTING_RULES,
+    PIPELINE_VERSION,
+    SongChartJob,
     clamp_instrument_dial,
     resolve_instrument_dial_params,
 )
@@ -428,7 +430,7 @@ def detect_preflight_stem_routing(
     # 1. Drums routing
     auto_drumless = False
     drums_hint = hints.get("drums", None)
-    if drums_hint is not None:
+    if drums_hint not in (None, "auto"):
         drums_enabled = bool(drums_hint)
     else:
         drums_enabled = True
@@ -480,10 +482,10 @@ def detect_preflight_stem_routing(
     if bass_hint == "rhythm_split":
         bass_enabled = True
         bass_mode = "rhythm_split"
-    elif bass_hint is False:
+    elif bass_hint in (False, "disabled"):
         bass_enabled = False
         bass_mode = "disabled"
-    elif bass_hint is True:
+    elif bass_hint in (True, "standard"):
         bass_enabled = True
         bass_mode = "standard"
     else:
@@ -531,20 +533,20 @@ def detect_preflight_stem_routing(
     # 4. Keys routing ("standard" | "two_handed_boost" | "synth_lead" | False)
     auto_synth_lead = False
     keys_hint = hints.get("keys", None)
-    if keys_hint is False:
+    if keys_hint in (False, "disabled"):
         keys_enabled = False
         keys_mode = "disabled"
     elif keys_hint in ("two_handed_boost", "synth_lead"):
         keys_enabled = True
         keys_mode = str(keys_hint)
-    elif keys_hint is True:
+    elif keys_hint in (True, "standard"):
         keys_enabled = True
         keys_mode = "standard"
     else:
         keys_enabled = None  # defer to standard ghost-piano / stem-activity gate unless synth_lead triggers
         keys_mode = "standard"
 
-    if keys_hint is not False and keys_mode != "synth_lead":
+    if keys_hint not in (False, "disabled") and keys_mode != "synth_lead":
         p_wav = os.path.join(stem_dir, "piano.wav") if stem_dir else ""
         o_wav = os.path.join(stem_dir, "other.wav") if stem_dir else ""
         g_wav = os.path.join(stem_dir, "guitar.wav") if stem_dir else ""

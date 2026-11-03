@@ -15,6 +15,13 @@ Output/
 Output_Archive/
 _local_archive/
 cache/
+benchmarks/playtest_scorecards/
+benchmarks/scorecards/
+benchmarks/scorecards_archive_v5.0/
+benchmarks/history/
+benchmarks/SCOREBOARD_HISTORY.md
+benchmarks/benchmark_history.csv
+benchmarks/playtest_history.csv
 reference/
 05 - Fresh Snow (Octave)/
 Agape/
@@ -42,8 +49,14 @@ Campus/
 # Scratch Audit / Batch Logs (Root Only)
 # ==========================================
 /full_code_audit*.txt
+/7BR_FULL_CODEBASE_AUDIT.md
 /*_output.txt
 /output*.txt
+/transcript*.jsonl
+/diag_*.py
+/trace_*.py
+*.tmp
+*.log
 
 # ==========================================
 # Python, Pytest, IDE & OS Artifacts
