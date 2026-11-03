@@ -1,0 +1,143 @@
+{
+  "_comment": "AutoCharter v5.4.4 Instrument Profiles, Pre-Flight Stem Routing & Lyric Sync Hints",
+  "_version": "v5.4.4",
+  "*Permanent*": {
+    "profile": "acoustic_duo",
+    "drums": false,
+    "guitar": true,
+    "bass": "rhythm_split",
+    "keys": false,
+    "guitar_merge_other": true
+  },
+  "*Homesick*": {
+    "profile": "piano_ballad",
+    "drums": false,
+    "guitar": false,
+    "keys": "two_handed_boost",
+    "lyrics_guard": "strict_audio_align"
+  },
+  "*Lower the Heavens*": {
+    "profile": "guitar_band_no_keys",
+    "guitar": true,
+    "keys": false,
+    "guitar_merge_other": true
+  },
+  "*Glory*": {
+    "profile": "two_handed_keys",
+    "keys": "two_handed_boost"
+  },
+  "*Just Can't Get Enough*": {
+    "profile": "synth_heavy",
+    "keys": "synth_lead",
+    "synth_to_guitar": true
+  },
+  "*MTV Unplugged*": {
+    "bass": "rhythm_split",
+    "lyrics_guard": "strict_audio_align",
+    "guitar_merge_other": true
+  },
+  "*Broken Headlights*": {
+    "profile": "acoustic_duo",
+    "drums": false,
+    "guitar": true,
+    "bass": "rhythm_split",
+    "keys": false,
+    "guitar_merge_other": true
+  },
+  "*Moonlit Sailor*": {
+    "guitar_merge_other": true,
+    "keys": "two_handed_boost",
+    "vocals": false
+  },
+  "*Footprint Of Feelings*": {
+    "guitar_merge_other": true,
+    "keys": "two_handed_boost",
+    "vocals": false
+  },
+  "*Night Stroll*": {
+    "guitar_merge_other": true,
+    "keys": "two_handed_boost",
+    "vocals": false
+  },
+  "*Earls Court*": {
+    "guitar_merge_other": true,
+    "keys": "two_handed_boost",
+    "vocals": false
+  },
+  "*Fog Is Lifting*": {
+    "guitar_merge_other": true,
+    "keys": "two_handed_boost",
+    "vocals": false
+  },
+  "*Waterfall*": {
+    "guitar_merge_other": true,
+    "keys": "two_handed_boost",
+    "vocals": false
+  },
+  "*06 - Yes*": {
+    "guitar_merge_other": true,
+    "keys": "two_handed_boost",
+    "vocals": false
+  },
+  "*Once We Were Children*": {
+    "guitar_merge_other": true,
+    "keys": "two_handed_boost",
+    "vocals": false
+  },
+  "*Lumineers*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Ho Hey*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Flowers In Your Hair*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Classy Girls*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Submarines*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Dead Sea*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Slow It Down*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Stubborn Love*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Big Parade*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Charlie Boy*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Flapper Girl*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Morning Song*": {
+    "keys": "two_handed_boost",
+    "guitar_merge_other": true
+  },
+  "*Hakuna Matata*": {
+    "profile": "two_handed_keys",
+    "keys": "two_handed_boost"
+  },
+  "*05 - Cry*": {
+    "profile": "two_handed_keys",
+    "keys": "two_handed_boost"
+  }
+}

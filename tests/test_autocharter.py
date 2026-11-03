@@ -7,14 +7,14 @@ except Exception:
     pass
 import pytest
 import pytakt as pt
-from pytakt import Pitch, NoteEvent, MetaEvent, EventList, tempo, timesig, title, trackname, M_TEXT
+from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TEXT
 
 from auditor import (
     audit_chart,
     compute_carv_scorecard,
     get_chart_gen_eval_metrics,
 )
-from tempo_and_drums import extract_beat_grid, build_dynamic_conductor, generate_overdrive_phrases
+from tempo_and_drums import extract_beat_grid, build_dynamic_conductor
 from guitar_and_bass import (
     build_5lane_track,
     auto_calibrate_onsets,
@@ -34,7 +34,7 @@ from guitar_and_bass import (
     should_merge_bass_same_pitch_sustain,
     apply_bass_pocket_and_crescendo_subdivision,
 )
-from difficulty_reducer import reduce_drum_difficulties, reduce_5lane_difficulties, reduce_keys_difficulties
+from difficulty_reducer import reduce_drum_difficulties, reduce_5lane_difficulties
 
 
 def _build_valid_test_score() -> EventList:
@@ -316,7 +316,7 @@ def test_classic_highway_invariants():
     assert strums == 0
 
     for ev in track:
-        if isinstance(ev, MetaEvent) and ev.htype == M_TEXT:
+        if isinstance(ev, MetaEvent) and getattr(ev, "mtype", None) == M_TEXT:
             assert "ld_range_shift" not in str(ev.value)
         elif isinstance(ev, NoteEvent):
             p = int(ev.n)
@@ -1109,7 +1109,7 @@ def test_v50_3way_cymbal_routing_and_measure_cohesion(tmp_path):
         DRUM_ENGINE_VERSION,
     )
 
-    assert DRUM_ENGINE_VERSION == "v5.0"
+    assert DRUM_ENGINE_VERSION == "v5.6.1"
 
     cym_candidates = {}
     snare_by_tick = {
@@ -1217,7 +1217,7 @@ def test_v50_3way_cymbal_routing_and_measure_cohesion(tmp_path):
 
     loaded_trk, loaded_cnts = load_cached_drums_from_npz(npz_path)
     assert loaded_trk is not None and loaded_cnts is not None
-    assert loaded_cnts["Drum_Engine_Version"] == "v5.0"
+    assert loaded_cnts["Drum_Engine_Version"] == "v5.6.1"
 
     # Simulate an older cache version -> load_cached_drums_from_npz must return (None, None)
     stale_trk, stale_cnts = load_cached_drums_from_npz(npz_path, required_version="v99.9")
@@ -1610,7 +1610,7 @@ def test_v52_drum_engine_upgrades():
     ]
     roll_lanes = generate_drum_roll_lanes(roll_input, max_tick=7680, tk=3, ch=10)
     assert any(int(ev.n) == int(PITCH_ROLL_1LANE) and 41 <= int(ev.v) <= 50 for ev in roll_lanes)
-    assert any(int(ev.n) == int(PITCH_ROLL_2LANE) and 41 <= int(ev.v) <= 50 for ev in roll_lanes)
+    assert not any(int(ev.n) == int(PITCH_ROLL_2LANE) for ev in roll_lanes)
 
     trk_1x = pt.EventList(
         [pt.NoteEvent(t=1920, n=PITCH_KICK, L=60, v=100, tk=3, ch=10)],
@@ -1708,9 +1708,10 @@ def test_keys_and_synths_skyline_broken_chords_and_consistency(tmp_path):
     )
     assert len(extracted) >= 1
     first_ev = extracted[0]
-    # Skyline is G5 (79); C5 (72), E5 (76), G5 (79) are within 12 semitones; left-hand C2 (36) must be filtered out!
+    # v5.5.1 Melody-First Skyline is G5 (79); left-hand C2 (36) must be filtered out and single-note default enforced!
     assert all(p >= 67 for p in first_ev.raw_pitches)
-    assert len(first_ev.raw_pitches) == 3
+    assert first_ev.melody_pitch in (72, 76, 79)
+    assert 1 <= len(first_ev.raw_pitches) <= 2
 
     # 2. Verify Phrase-Locked Pitch Hashing & 3-Lane Broken Chords
     # Construct a broken chord arpeggio:
@@ -2063,7 +2064,7 @@ def test_v5_3_green_light_guardrails():
     assert get_tempo_sustain_params(140.0) == (360, 120)
     assert get_tempo_sustain_params(175.0) == (600, 240)
 
-    # 3. Drum Roll Lane (126/127) +15-tick tail offset with velocity in 41..50
+    # 3. Drum Roll Lane (126) -15-tick tail offset before last hit with velocity in 41..50
     roll_notes = [
         pt.NoteEvent(t=1920 + i * 120, n=pt.Pitch(97), L=60, v=100, tk=3, ch=10)
         for i in range(8)
@@ -2072,7 +2073,7 @@ def test_v5_3_green_light_guardrails():
     assert len(rolls) == 1
     last_hit_start = 1920 + 7 * 120
     assert int(rolls[0].t) == 1920
-    assert int(rolls[0].t + rolls[0].L) == last_hit_start + 15
+    assert int(rolls[0].t + rolls[0].L) == last_hit_start - 15
     assert 41 <= int(rolls[0].v) <= 50
 
     # 4. 12-measure Unison OD cutoff & 8-measure Solo OD cutoff on a 24-measure score
@@ -2767,7 +2768,8 @@ def test_v5_4_green_tier_bass_upgrades():
     rec_bar2 = [e for e in rec_bass if 2 * 1920 <= int(e["tick"]) < 3 * 1920]
     assert len(rec_bar2) >= 2 and all(28 <= e["pitches"][0] <= 55 for e in rec_bar2)
 
-    # Verify PART KEYS suppresses the low MIDI 40 drone when PART BASS is active in Bar 2 while keeping >= MIDI 55 right-hand notes
+    # Verify PART KEYS preserves genuine piano energy (no destructive -95% bass pitch-class wipeout)
+    # while folding playable Pro Keys pitches cleanly into C2..C4 (MIDI 48..72)
     t2tk, tk2bpm = make_tempo_interpolators(beat_times[:25], beat_ticks[:25], 120.0)
     keys_evs_dedup = extract_playable_keys_cqt(
         y_keys=y_synth_piano,
@@ -2779,8 +2781,11 @@ def test_v5_4_green_tier_bass_upgrades():
     assert len(keys_evs_dedup) >= 1
     for kev in keys_evs_dedup:
         if 2 * 1920 <= kev.tick_start < 3 * 1920:
-            assert all(p >= 55 for p in kev.raw_pitches), (
-                f"Expected low < MIDI 55 bass pitch class to be suppressed on PART KEYS, got {kev.raw_pitches}"
+            assert all(48 <= p <= 72 for p in kev.pitches), (
+                f"Expected Pro Keys pitches folded into C2..C4 [48, 72], got {kev.pitches}"
+            )
+            assert any(p >= 55 for p in kev.raw_pitches), (
+                f"Expected >= MIDI 55 right-hand chord tones preserved, got {kev.raw_pitches}"
             )
 
 
@@ -3470,19 +3475,21 @@ def test_v5_4_3_long_drought_bass_companion_and_velvet_handoff(tmp_path, monkeyp
     assert exp_notes_by_tick[6 * bar_ticks] in (0, 1)
     assert exp_notes_by_tick[17 * bar_ticks] in (0, 1)
 
-    # D) Tier 1 Auditor Hardening Checks
-    assert aud._is_illegal_chord("PART BASS", "Expert", [0, 2]) is True
+    # D) Tier 1 Auditor Hardening Checks (v5.4.4 allows Expert Bass 2-note sustain chords with span <= 2)
+    assert aud._is_illegal_chord("PART BASS", "Expert", [0, 2]) is False
+    assert aud._is_illegal_chord("PART BASS", "Expert", [0, 4]) is True
+    assert aud._is_illegal_chord("PART BASS", "Expert", [0, 1, 2]) is True
     assert aud._is_illegal_chord("PART BASS", "Hard", [0, 1]) is True
 
     # Build minimal synthetic chart with:
-    # - 2-note Expert Bass chord, sustain tail extending past [end], Drum Fill overlapping Drum Solo (103),
+    # - Illegal wide [0, 4] Expert Bass chord, sustain tail extending past [end], Drum Fill overlapping Drum Solo (103),
     # - < 2.50s vocal note, overlapping vocal notes, and mismatched Vocal 116 Overdrive
     bad_evs = [
         pt.TempoEvent(0, 120.0, tk=0),
         pt.MetaEvent(0, pt.M_TIMESIG, b"\x04\x02\x18\x08", tk=0),
         pt.MetaEvent(0, pt.M_TRACKNAME, "PART BASS", tk=1),
         pt.NoteEvent(2880, 96, 120, 96, tk=1, ch=1),
-        pt.NoteEvent(2880, 98, 120, 96, tk=1, ch=1),  # Illegal 2-note bass chord
+        pt.NoteEvent(2880, 100, 120, 96, tk=1, ch=1),  # Illegal wide [0, 4] 2-note bass chord
         pt.NoteEvent(3600, 96, 600, 96, tk=1, ch=1),  # Tail extends to 4200 > [end]=3840
         pt.MetaEvent(0, pt.M_TRACKNAME, "PART DRUMS", tk=2),
         pt.NoteEvent(2880, 103, 480, 96, tk=2, ch=9),  # Drum Solo [2880, 3360]
@@ -3673,6 +3680,2610 @@ def test_v5_4_3_long_drought_bass_companion_and_velvet_handoff(tmp_path, monkeyp
     assert "diff_guitar = 3\n" not in ini_txt
 
 
+def test_v544_upgrades_1_through_7(tmp_path, monkeypatch, capsys):
+    """
+    Comprehensive v5.4.4 unit tests covering Upgrades 1 through 7:
+      1. `chart_hints.json` loader/merger, wildcard/profile/parts resolver, and zero-config pre-flight stem routing.
+      2. Dual-Guitar Voice Split (`extract_dual_guitar_rhythm_split`) for drumless/bassless acoustic duos.
+      3. Expert Bass Long-Sustain 2-Note Chords (`enrich_bass_long_sustain_chords` + Hard/Medium/Easy single-note reduction + CARV legality).
+      4. Split-Hand Piano LH/RH CQT recovery, Smart Overtone Guard, `synth_lead` direct `other.wav` transcription, and `PART GUITAR` mirroring.
+      5. Piano Cross-Bleed Dominance Gate, Windowed `other.wav` Guitar Rescue + Periodic Strum detection, and Sub-200 Hz Bass Rising-Edge Phase-Lock.
+      6. Version-Safe Lyric Sync Guard (`evaluate_lrclib_version_sync_guard` + Stage 5 `.lrc` desync fallback to Tier 2).
+      7. Instant MIDI-Only Re-Compilation (skipping existing `.ogg > 10 KB`, stale `.ogg` removal, `--reencode-audio`, `--profile`, `--workers`, `v5.4.4`).
+    """
+    import json
+    import sys
+    import soundfile as sf
+    import pytakt as pt
+    from pytakt.event import NoteEvent
+
+    import auditor as aud
+    import autocharter as ac
+    import bass_charter as bc
+    import fetch_lyrics as fl
+    import guitar_and_bass as gab
+    import guitar_charter as gc
+    import keys_and_synths as ks
+    import package_song as pkg
+    import vocals_and_harmonies as vh
+
+    assert ac.PIPELINE_VERSION == "v5.6.0"
+
+    # ------------------------------------------------------------------
+    # Upgrade 1: chart_hints.json loader, merger, profiles & zero-config stem ratio detection
+    # ------------------------------------------------------------------
+    root_hints_dir = tmp_path / "root_hints"
+    local_hints_dir = tmp_path / "local_input"
+    root_hints_dir.mkdir()
+    local_hints_dir.mkdir()
+    (root_hints_dir / "chart_hints.json").write_text(
+        json.dumps(
+            {
+                "*Permanent*": {"profile": "acoustic_duo", "drums": False, "bass": "rhythm_split"},
+                "*Homesick (Piano)*": {"profile": "piano_ballad", "guitar": False, "lyrics_guard": "strict_audio_align"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (local_hints_dir / "chart_hints.json").write_text(
+        json.dumps(
+            {
+                "*Lower the Heavens*": {"profile": "guitar_band_no_keys", "keys": False, "guitar_merge_other": True},
+                "*Just Can't Get Enough*": {"profile": "synth_heavy", "keys": "synth_lead", "synth_to_guitar": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    merged_hints = gab.load_chart_hints(root_dir=str(root_hints_dir), input_dir=str(local_hints_dir))
+    assert "*Permanent*" in merged_hints and "*Lower the Heavens*" in merged_hints
+
+    h_perm = gab.resolve_song_chart_hints("01 - Permanent", title="Permanent", hints_map=merged_hints)
+    assert h_perm["profile"] == "acoustic_duo"
+    assert h_perm["drums"] is False and h_perm["bass"] == "rhythm_split"
+
+    h_home = gab.resolve_song_chart_hints("23 - Homesick (Piano)", hints_map=merged_hints)
+    assert h_home["guitar"] is False and h_home["lyrics_guard"] == "strict_audio_align"
+
+    h_cli = gab.resolve_song_chart_hints(
+        "Unknown Song",
+        hints_map=merged_hints,
+        cli_profile="synth_heavy",
+        cli_parts="keys,drums",
+    )
+    assert h_cli["keys"] == "synth_lead"
+    assert h_cli["drums"] is True and h_cli["bass"] is False
+
+    # Zero-config auto-drumless (< 2.0% mix RMS, no sub-120 Hz kicks) + auto-acoustic-duo (`rhythm_split`)
+    sr_pf = 22050
+    t_pf = np.arange(sr_pf * 6, dtype=np.float32) / float(sr_pf)
+    duo_stems = tmp_path / "duo_stems"
+    duo_stems.mkdir()
+    # Polyphonic acoustic guitar (E2=82.4Hz + B3=246.9Hz + E4=329.6Hz)
+    y_ac_gtr = (
+        0.22 * np.sin(2.0 * np.pi * 82.41 * t_pf)
+        + 0.18 * np.sin(2.0 * np.pi * 246.94 * t_pf)
+        + 0.16 * np.sin(2.0 * np.pi * 329.63 * t_pf)
+    ).astype(np.float32)
+    y_tiny_clicks = (0.0015 * np.sin(2.0 * np.pi * 2400.0 * t_pf)).astype(np.float32)
+    y_zero = np.zeros_like(t_pf)
+    sf.write(str(duo_stems / "guitar.wav"), y_ac_gtr, sr_pf)
+    sf.write(str(duo_stems / "other.wav"), 0.35 * y_ac_gtr, sr_pf)
+    sf.write(str(duo_stems / "drums.wav"), y_tiny_clicks, sr_pf)
+    sf.write(str(duo_stems / "bass.wav"), y_zero, sr_pf)
+    sf.write(str(duo_stems / "piano.wav"), y_zero, sr_pf)
+    sf.write(str(duo_stems / "vocals.wav"), y_zero, sr_pf)
+    sf.write(str(duo_stems / "mix_padded.wav"), y_ac_gtr, sr_pf)
+
+    auto_route = gab.detect_preflight_stem_routing(
+        stem_dir=str(duo_stems),
+        mix_wav=str(duo_stems / "mix_padded.wav"),
+        resolved_hints=gab.resolve_song_chart_hints("Unlisted Acoustic Duo", hints_map={}),
+    )
+    assert auto_route["drums_enabled"] is False
+    assert auto_route["reclaim_drumless_transients"] is True
+    assert auto_route["bass_mode"] == "rhythm_split"
+    assert auto_route["bass_enabled"] is True
+
+    # Disabled-part re-routing checks (`piano_ballad` folds guitar into keys; `guitar_band_no_keys` folds keys into guitar)
+    route_piano = gab.detect_preflight_stem_routing(
+        stem_dir=str(duo_stems),
+        mix_wav=str(duo_stems / "mix_padded.wav"),
+        resolved_hints=h_home,
+    )
+    assert route_piano["guitar_enabled"] is False
+    assert route_piano["fold_guitar_into_keys"] is True
+
+    h_lower = gab.resolve_song_chart_hints("05 - Lower the Heavens", hints_map=merged_hints)
+    route_lower = gab.detect_preflight_stem_routing(
+        stem_dir=str(duo_stems),
+        mix_wav=str(duo_stems / "mix_padded.wav"),
+        resolved_hints=h_lower,
+    )
+    assert route_lower["keys_enabled"] is False
+    assert route_lower["fold_disabled_keys_into_guitar"] is True
+    assert route_lower["guitar_merge_other"] is True
+
+    # ------------------------------------------------------------------
+    # Upgrade 2: Dual-Guitar Voice Split (`extract_dual_guitar_rhythm_split`)
+    # ------------------------------------------------------------------
+    sr_sp = 22050
+    dur_sp = 10.0
+    n_sp = int(sr_sp * dur_sp)
+    t_sp = np.arange(n_sp, dtype=np.float32) / float(sr_sp)
+    y_split_gtr = np.zeros(n_sp, dtype=np.float32)
+    y_split_drm = np.zeros(n_sp, dtype=np.float32)
+    low_freqs = [82.41, 110.00, 98.00, 123.47]   # E2, A2, G2, B2
+    high_freqs = [329.63, 392.00, 440.00, 493.88]  # E4, G4, A4, B4
+    for step_idx, onset_s in enumerate(np.arange(2.75, 9.25, 0.50)):
+        i0 = int(onset_s * sr_sp)
+        i1 = min(n_sp, i0 + int(0.42 * sr_sp))
+        seg_t = np.arange(i1 - i0, dtype=np.float32) / float(sr_sp)
+        env = np.exp(-3.5 * seg_t)
+        f_lo = low_freqs[step_idx % len(low_freqs)]
+        f_hi = high_freqs[(step_idx + 1) % len(high_freqs)]
+        y_split_gtr[i0:i1] += env * (
+            0.35 * np.sin(2.0 * np.pi * f_lo * seg_t)
+            + 0.32 * np.sin(2.0 * np.pi * f_hi * seg_t)
+        )
+        click_len = min(i1 - i0, int(0.02 * sr_sp))
+        y_split_drm[i0 : i0 + click_len] += 0.08 * np.sin(
+            2.0 * np.pi * 2200.0 * seg_t[:click_len]
+        )
+
+    bt_sp = np.arange(0.0, dur_sp + 0.5, 0.5, dtype=np.float64)
+    bk_sp = np.arange(len(bt_sp), dtype=np.int64) * 480
+    sf.write(str(duo_stems / "split_mix.wav"), y_split_gtr, sr_sp)
+    up_evs, lo_evs, split_cqt, sp_stats = bc.extract_dual_guitar_rhythm_split(
+        y_guitar=y_split_gtr,
+        y_drums=y_split_drm,
+        mix_wav=str(duo_stems / "split_mix.wav"),
+        sr=sr_sp,
+        beat_times=bt_sp,
+        beat_ticks=bk_sp,
+        reclaim_drums_transients=True,
+    )
+    assert len(up_evs) >= 4 and len(lo_evs) >= 4
+    mean_up_p = float(np.mean([min(e["pitches"]) for e in up_evs]))
+    mean_lo_p = float(np.mean([max(e["pitches"]) for e in lo_evs]))
+    assert mean_up_p > mean_lo_p, f"Expected Upper Voice pitch ({mean_up_p}) > Lower Voice pitch ({mean_lo_p})"
+
+    # ------------------------------------------------------------------
+    # Upgrade 3: Expert Bass Long-Sustain 2-Note Chords + Hard/Med/Easy Single-Note Strip
+    # ------------------------------------------------------------------
+    assert bc.select_bass_2note_chord_shape(0, [40, 47]) == [0, 2]
+    assert bc.select_bass_2note_chord_shape(3, [43, 47]) == [3, 4]
+    # Build 8 eligible long-sustain bass notes (2 bars apart so 2-bar cooldown permits <= 25% = 2 chords)
+    # plus fast 8th-note run notes that must NEVER become chords
+    sustain_in = []
+    for bar_i in range(0, 16, 2):
+        t_b = (bar_i + 2) * 1920  # >= 3840 (> 2.50s at 120 BPM)
+        sustain_in.append(
+            {
+                "tick": t_b,
+                "tick_raw": float(t_b),
+                "pitches": [40 + (bar_i % 5)],
+                "raw_dur": 960,  # 2.0 beats >= 1.5 beats
+                "attack_rms": 0.25,
+                "sub_rms": 0.25,
+                "secondary_harmonic_ratio": 0.48 if (bar_i % 4 == 0) else 0.0,
+                "secondary_harmonic_interval": 7,
+            }
+        )
+    # Add fast 8th-note run in bar 20 (must NOT trigger chords)
+    for step8 in range(6):
+        t8 = 20 * 1920 + step8 * 240
+        sustain_in.append(
+            {
+                "tick": t8,
+                "tick_raw": float(t8),
+                "pitches": [40 + (step8 % 3)],
+                "raw_dur": 240,
+                "attack_rms": 0.30,
+                "sub_rms": 0.30,
+                "secondary_harmonic_ratio": 0.60,
+            }
+        )
+    enriched_bass, b_ch_stats = bc.enrich_bass_long_sustain_chords(
+        events=sustain_in,
+        ticks_per_beat=480,
+        rhythm_split=False,
+        cooldown_bars=2,
+        max_chord_share=0.25,
+    )
+    assert b_ch_stats["eligible_sustains"] == 8
+    assert 1 <= b_ch_stats["upgraded_chords"] <= 2
+    chord_ticks = [int(e["tick"]) for e in enriched_bass if len(e["pitches"]) == 2]
+    assert len(chord_ticks) == b_ch_stats["upgraded_chords"]
+    assert all(t < 20 * 1920 for t in chord_ticks)
+    if len(chord_ticks) == 2:
+        assert abs(chord_ticks[1] - chord_ticks[0]) >= 3840
+
+    bt_b = np.arange(0, 120, dtype=np.int64) * 480
+    bass_trk, _, _, bass_trk_stats = bc.build_bass_5lane_track(
+        enriched_bass, beat_ticks=bt_b, global_bpm=120.0, tk=1, ch=1
+    )
+    assert bass_trk_stats["chords"] >= 1
+    # Verify Hard (84-88), Medium (72-76), and Easy (60-64) have ZERO chords on PART BASS
+    for lo_p, hi_p in ((84, 88), (72, 76), (60, 64)):
+        by_t: dict[int, list[int]] = {}
+        for ev in bass_trk:
+            if isinstance(ev, NoteEvent) and lo_p <= int(ev.n) <= hi_p:
+                by_t.setdefault(int(ev.t), []).append(int(ev.n))
+        assert all(len(v) == 1 for v in by_t.values())
+
+    # Verify CARV auditor passes Expert Bass 2-note sustain chords cleanly
+    valid_bass_evs = (
+        [
+            pt.TempoEvent(0, 120.0, tk=0),
+            pt.MetaEvent(0, pt.M_TIMESIG, b"\x04\x02\x18\x08", tk=0),
+            pt.MetaEvent(0, pt.M_TRACKNAME, "PART BASS", tk=1),
+            pt.MetaEvent(0, pt.M_TRACKNAME, "EVENTS", tk=2),
+            pt.MetaEvent(56000, pt.M_TEXT, "[end]", tk=2),
+            pt.MetaEvent(0, pt.M_TRACKNAME, "BEAT", tk=3),
+            pt.NoteEvent(0, 12, 120, 96, tk=3, ch=0),
+            pt.NoteEvent(480, 13, 120, 96, tk=3, ch=0),
+        ]
+        + list(bass_trk)
+    )
+    valid_bass_score = pt.EventList(valid_bass_evs, duration=56000)
+    carv_bass = aud.compute_carv_scorecard(valid_bass_score)
+    assert carv_bass["total_illegal_chords"] == 0
+
+    # ------------------------------------------------------------------
+    # Upgrade 4: Split-Hand LH/RH Piano Recovery, Smart Overtone Guard & Synth-Lead + Guitar Mirror
+    # ------------------------------------------------------------------
+    sr_k = 22050
+    dur_k = 8.0
+    n_k = int(sr_k * dur_k)
+    t_k = np.arange(n_k, dtype=np.float32) / float(sr_k)
+    # Heavy sustained Left-Hand C2 (65.41 Hz) + G2 (98.0 Hz) chord + quiet Right-Hand attacks (C3 octave 2*C2=130.8Hz/C5=523.25Hz, E5=659.25Hz, G5=783.99Hz)
+    y_lh_heavy = np.zeros(n_k, dtype=np.float32)
+    i_lh0 = int(3.0 * sr_k)
+    y_lh_heavy[i_lh0:] = (
+        0.42 * np.sin(2.0 * np.pi * 65.41 * t_k[: n_k - i_lh0])
+        + 0.36 * np.sin(2.0 * np.pi * 98.00 * t_k[: n_k - i_lh0])
+    )
+    y_rh_other = np.zeros(n_k, dtype=np.float32)
+    for idx_rh, (t_on_rh, f_rh) in enumerate([(3.5, 523.25), (4.0, 659.25), (4.5, 783.99), (5.0, 880.00)]):
+        ir0 = int(t_on_rh * sr_k)
+        ir1 = min(n_k, ir0 + int(0.35 * sr_k))
+        st_r = np.arange(ir1 - ir0, dtype=np.float32) / float(sr_k)
+        # Put half in piano.wav (quiet) and half in other.wav (Demucs RH piano bleed)
+        tone_rh = (0.06 * np.exp(-4.0 * st_r) * np.sin(2.0 * np.pi * f_rh * st_r)).astype(np.float32)
+        if idx_rh % 2 == 0:
+            y_lh_heavy[ir0:ir1] += tone_rh
+        else:
+            y_rh_other[ir0:ir1] += 2.2 * tone_rh
+
+    bt_k = np.arange(0.0, dur_k + 0.5, 0.5, dtype=np.float64)
+    bk_k = np.arange(len(bt_k), dtype=np.int64) * 480
+    t2tk_fn, tk2bpm_fn = ks.make_tempo_interpolators(bt_k, bk_k, 120.0)
+    k_evs = ks.extract_playable_keys_cqt(
+        y_keys=y_lh_heavy,
+        sr=sr_k,
+        time_to_tick_fn=t2tk_fn,
+        tick_to_bpm_fn=tk2bpm_fn,
+        y_other=y_rh_other,
+        keys_mode="two_handed_boost",
+    )
+    all_k_pitches = [p for ev in k_evs for p in ev.raw_pitches]
+    assert any(p >= 72 for p in all_k_pitches), f"Expected RH C5+ pitches (>=72) recovered over loud LH chord, got {all_k_pitches}"
+
+    # Synth-Lead mode detection & direct `other.wav` transcription + mirror to `PART GUITAR`
+    synth_dir = tmp_path / "synth_stems"
+    synth_dir.mkdir()
+    y_synth_other = np.zeros(n_k, dtype=np.float32)
+    for st_i, on_s in enumerate(np.arange(3.0, 7.25, 0.25)):
+        is0 = int(on_s * sr_k)
+        is1 = min(n_k, is0 + int(0.18 * sr_k))
+        st_s = np.arange(is1 - is0, dtype=np.float32) / float(sr_k)
+        f0_s = [261.63, 329.63, 392.00, 523.25][st_i % 4]
+        # Staccato sawtooth-like harmonic stack (f0 + 2f0 + 3f0)
+        y_synth_other[is0:is1] += np.exp(-6.0 * st_s) * (
+            0.30 * np.sin(2.0 * np.pi * f0_s * st_s)
+            + 0.18 * np.sin(2.0 * np.pi * 2.0 * f0_s * st_s)
+            + 0.11 * np.sin(2.0 * np.pi * 3.0 * f0_s * st_s)
+        )
+    y_sil_k = np.zeros(n_k, dtype=np.float32)
+    sf.write(str(synth_dir / "piano.wav"), y_sil_k, sr_k)
+    sf.write(str(synth_dir / "guitar.wav"), y_sil_k, sr_k)
+    sf.write(str(synth_dir / "other.wav"), y_synth_other, sr_k)
+    sf.write(str(synth_dir / "mix_padded.wav"), y_synth_other, sr_k)
+
+    probe_sl = ks.detect_synth_lead_mode(
+        y_piano=y_sil_k, y_other=y_synth_other, y_guitar=y_sil_k, sr=sr_k
+    )
+    assert probe_sl["synth_lead"] is True
+
+    k_trk_sl, _, _, k_stats_sl, k_evs_sl = ks.transcribe_and_build_keys_track(
+        piano_wav=str(synth_dir / "piano.wav"),
+        beat_times=bt_k,
+        beat_ticks=bk_k,
+        global_bpm=120.0,
+        other_wav=str(synth_dir / "other.wav"),
+        guitar_wav=str(synth_dir / "guitar.wav"),
+        mix_wav=str(synth_dir / "mix_padded.wav"),
+        keys_mode="auto",
+    )
+    assert k_stats_sl["synth_lead"] is True
+    assert k_stats_sl["playable_gems"] >= 6
+
+    mir_trk, _, _, mir_stats = ks.compile_key_events_to_guitar_mirror_track(
+        key_events=k_evs_sl, beat_ticks=bk_k, global_bpm=120.0, tk=1, ch=0
+    )
+    assert mir_stats["playable_gems"] >= 6
+    assert mir_stats["mirrored_from_synth_lead"] is True
+
+    # ------------------------------------------------------------------
+    # Upgrade 5: Piano Dominance Gate, Windowed `other.wav` Guitar Rescue & Sub-200 Hz Bass Phase-Lock
+    # ------------------------------------------------------------------
+    sr_g = 22050
+    n_g = sr_g * 6
+    t_g = np.arange(n_g, dtype=np.float32) / float(sr_g)
+    # First 3s: loud piano hammer attacks + faint coinciding bleed in guitar.wav -> MUST mute
+    # Last 3s: loud independent sustained guitar -> MUST NOT mute
+    y_p_dom = np.zeros(n_g, dtype=np.float32)
+    y_g_bleed = np.zeros(n_g, dtype=np.float32)
+    for p_on in np.arange(0.25, 2.75, 0.50):
+        ip0 = int(p_on * sr_g)
+        ip1 = min(sr_g * 3, ip0 + int(0.35 * sr_g))
+        tp_s = np.arange(ip1 - ip0, dtype=np.float32) / float(sr_g)
+        hammer = np.exp(-6.0 * tp_s) * np.sin(2.0 * np.pi * 440.0 * tp_s)
+        y_p_dom[ip0:ip1] += 0.45 * hammer
+        y_g_bleed[ip0:ip1] += 0.08 * hammer
+    y_g_bleed[sr_g * 3 :] = 0.35 * np.sin(2.0 * np.pi * 329.63 * t_g[sr_g * 3 :])
+
+    dom_mask, dom_stats = gc.compute_piano_cross_bleed_dominance_mask(y_g_bleed, y_p_dom, sr=sr_g)
+    mid_frame = len(dom_mask) // 2
+    assert dom_stats["muted_windows"] >= 2
+    assert np.any(dom_mask[:mid_frame])
+    assert not np.any(dom_mask[mid_frame + 4 :])
+
+    # Windowed `other.wav` Guitar Rescue + Periodic 8th/16th Strumming detection
+    y_g_drop = np.zeros(n_g, dtype=np.float32)
+    y_o_strum = np.zeros(n_g, dtype=np.float32)
+    for st_on in np.arange(0.25, 5.75, 0.25):  # Periodic 8th-note strums at 120 BPM
+        is0 = int(st_on * sr_g)
+        is1 = min(n_g, is0 + int(0.16 * sr_g))
+        ts_s = np.arange(is1 - is0, dtype=np.float32) / float(sr_g)
+        strum_wv = np.exp(-9.0 * ts_s) * (
+            0.25 * np.sin(2.0 * np.pi * 330.0 * ts_s)
+            + 0.20 * np.sin(2.0 * np.pi * 660.0 * ts_s)
+            + 0.15 * np.sin(2.0 * np.pi * 1320.0 * ts_s)
+        )
+        y_o_strum[is0:is1] += strum_wv
+    y_rescued, strum_mask, resc_stats = gc.rescue_windowed_other_guitar_and_strums(
+        y_guitar=y_g_drop,
+        y_other=y_o_strum,
+        y_piano=np.zeros(n_g, dtype=np.float32),
+        sr=sr_g,
+    )
+    assert resc_stats["rescued_windows"] >= 1
+    assert float(np.sqrt(np.mean(y_rescued ** 2))) > 0.02
+    assert bool(np.any(strum_mask))
+
+    # Sub-200 Hz Bass Rising-Edge Foot (20% peak attack slope) Phase-Lock
+    y_warm_bass = np.zeros(sr_g * 5, dtype=np.float32)
+    true_foot_sec = 3.00
+    if0 = int(true_foot_sec * sr_g)
+    swell_len = int(0.12 * sr_g)  # Slow 120ms vintage attack ramp peaking at ~3.12s
+    ramp = np.linspace(0.0, 1.0, swell_len, dtype=np.float32) ** 2
+    sustain_tail = np.exp(-2.0 * np.arange(sr_g, dtype=np.float32) / float(sr_g))
+    env_wb = np.concatenate([ramp, sustain_tail])
+    t_wb = np.arange(len(env_wb), dtype=np.float32) / float(sr_g)
+    y_warm_bass[if0 : if0 + len(env_wb)] = 0.45 * env_wb * np.sin(2.0 * np.pi * 82.41 * t_wb)
+    late_peak_frame = int(round((true_foot_sec + 0.085) * sr_g / 512.0))
+    aligned_secs, pl_stats = bc.align_bass_onsets_to_sub200_rising_edge(
+        y_bass_raw=y_warm_bass,
+        onset_frames=np.array([late_peak_frame], dtype=np.int64),
+        sr=sr_g,
+        hop_length=512,
+    )
+    assert pl_stats["aligned_count"] == 1
+    assert pl_stats["mean_backshift_ms"] > 10.0
+    assert float(aligned_secs[0]) < (true_foot_sec + 0.055)
+
+    # ------------------------------------------------------------------
+    # Upgrade 6: Version-Safe Lyric Sync Guard (`fetch_lyrics` + Stage 5 `.lrc` -> Tier 2 fallback)
+    # ------------------------------------------------------------------
+    dg_piano, reason_piano = fl.evaluate_lrclib_version_sync_guard(
+        song_id="23 - Homesick (Piano)",
+        track_name="Homesick (Piano)",
+        unpadded_duration_sec=218.0,
+        record={"trackName": "Homesick", "duration": 215.8},  # 2.2s > 1.5s & missing 'piano' modifier
+    )
+    assert dg_piano is True and "piano" in reason_piano.lower()
+
+    dg_dur, _ = fl.evaluate_lrclib_version_sync_guard(
+        song_id="01 - Song",
+        track_name="Song",
+        unpadded_duration_sec=200.0,
+        record={"trackName": "Song", "duration": 205.5},  # 5.5s > 3.0s
+    )
+    assert dg_dur is True
+
+    dg_ok, _ = fl.evaluate_lrclib_version_sync_guard(
+        song_id="01 - Song",
+        track_name="Song",
+        unpadded_duration_sec=200.0,
+        record={"trackName": "Song", "duration": 201.0},
+    )
+    assert dg_ok is False
+
+    # Stage 5 `.lrc` desync fallback to Tier 2 alignment
+    sr_v = 22050
+    y_vox_test = np.zeros(sr_v * 12, dtype=np.float32)
+    # Vocal phrase active ONLY between 7.0s and 10.5s, whereas .lrc claims lines at 1.0s, 2.2s, 3.4s (100% silent!)
+    iv0, iv1 = int(7.0 * sr_v), int(10.5 * sr_v)
+    tv_s = np.arange(iv1 - iv0, dtype=np.float32) / float(sr_v)
+    y_vox_test[iv0:iv1] = 0.30 * np.sin(2.0 * np.pi * 261.63 * tv_s)
+    bad_lrc_path = tmp_path / "desynced.lrc"
+    bad_lrc_path.write_text(
+        "[00:01.00] First line way too early\n"
+        "[00:02.20] Second line in dead silence\n"
+        "[00:03.40] Third line also desynced\n",
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    bundle_fb = vh.parse_and_align_lyrics_file(
+        lyrics_path=str(bad_lrc_path),
+        y_formant=y_vox_test,
+        phrase_spans=[(7.0, 10.5)],
+        formatter=vh.LyricFormatter(),
+        sr=sr_v,
+        hop_length=256,
+        y_vox=y_vox_test,
+        stem_dir=str(tmp_path),
+    )
+    captured_out = capsys.readouterr().out
+    assert "⚠️ Tier 1 .lrc desync detected; falling back to Tier 2 CTC Forced Alignment via _mms_fa_emissions.npy" in captured_out
+    assert bundle_fb is not None and "Tier 2" in bundle_fb.source_tier
+    assert len(bundle_fb.lead_words) >= 3 and all(w.start_sec >= 6.5 for w in bundle_fb.lead_words)
+
+    # ------------------------------------------------------------------
+    # Upgrade 7: Instant MIDI-Only Re-Compilation (skip existing `.ogg > 10 KB` + stale removal + CLI flags)
+    # ------------------------------------------------------------------
+    u7_stems = tmp_path / "u7_stems"
+    u7_out = tmp_path / "u7_out"
+    u7_stems.mkdir()
+    u7_out.mkdir()
+    sr_u7 = 44100
+    y_u7 = np.zeros((sr_u7, 2), dtype=np.float32)
+    for w_nm in ("guitar.wav", "bass.wav", "drums.wav", "piano.wav", "vocals.wav", "other.wav"):
+        sf.write(str(u7_stems / w_nm), y_u7, sr_u7, subtype="PCM_16")
+
+    big_ogg_payload = b"OggS" + (b"\x00" * 12000)  # > 10 KB (12,004 bytes)
+    for o_nm in ("guitar.ogg", "bass.ogg", "drums.ogg", "keys.ogg", "vocals.ogg", "song.ogg"):
+        (u7_out / o_nm).write_bytes(big_ogg_payload)
+
+    ffmpeg_calls: list[list[str]] = []
+
+    def _spy_ffmpeg(cmd, check=True, **kw):
+        ffmpeg_calls.append(list(cmd))
+        with open(cmd[-1], "wb") as f_o:
+            f_o.write(b"REENCODED_" + big_ogg_payload)
+
+    monkeypatch.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")
+    monkeypatch.setattr(pkg.subprocess, "run", _spy_ffmpeg)
+
+    # Pass 1: Recompile with drums disabled (`include_drums=False`) and `reencode_audio=False`:
+    #   - MUST skip all active existing `.ogg > 10 KB` (`0` ffmpeg calls)
+    #   - MUST remove stale `drums.ogg`
+    pkg.convert_stems_to_ogg(
+        stem_dir=str(u7_stems),
+        out_dir=str(u7_out),
+        song_id="01 - Permanent",
+        include_keys=True,
+        include_vocals=True,
+        include_guitar=True,
+        include_bass=True,
+        include_drums=False,
+        reencode_audio=False,
+    )
+    assert len(ffmpeg_calls) == 0
+    assert not (u7_out / "drums.ogg").exists()
+    assert (u7_out / "guitar.ogg").read_bytes() == big_ogg_payload
+
+    # Pass 2: With `reencode_audio=True`, MUST re-encode active stems concurrently
+    pkg.convert_stems_to_ogg(
+        stem_dir=str(u7_stems),
+        out_dir=str(u7_out),
+        song_id="01 - Permanent",
+        include_keys=False,
+        include_vocals=False,
+        include_guitar=True,
+        include_bass=False,
+        include_drums=False,
+        reencode_audio=True,
+    )
+    assert len(ffmpeg_calls) == 2  # guitar.ogg + song.ogg
+    assert (u7_out / "guitar.ogg").read_bytes().startswith(b"REENCODED_")
+
+    # Verify CLI flags `--profile`, `--reencode-audio`, `--workers` on `autocharter.parse_args()`
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["autocharter.py", "--profile", "acoustic_duo", "--reencode-audio", "--workers", "3"],
+    )
+    parsed_ac = ac.parse_args()
+    assert parsed_ac.profile == "acoustic_duo"
+    assert parsed_ac.reencode_audio is True
+    assert parsed_ac.workers == 3
+
+
+def test_stage5_early_lyric_safeguards(tmp_path, monkeypatch):
+    """
+    Verify Stage 5 Early-Lyric Safeguards in `vocals_and_harmonies.py`:
+      1. Stale `_mms_fa_emissions.npy` Duration Validation Guard (`abs(npy_dur - audio_dur) > 0.15s`)
+         and zero-drift 30s chunking with 80-sample conv lookahead.
+      2. 20ms True Voiced Singing Gate + Pre-Vocal Bleed & `>= 1.0s` Instrumental-Gap CTC Blank Masking.
+      3. Word Onset Rising-Edge Snap (`> 80 ms` pre-attack tail -> snaps forward to `25%` local peak RMS).
+    """
+    import torch
+    import vocals_and_harmonies as vh
+
+    # 1. Stale `.npy` Duration Validation Guard + Drift-Free Chunking
+    sr_c = 16000
+    dur_c = 35.0  # Crosses a 30s chunk boundary -> 1750 exact 20ms frames
+    y_c = np.zeros(int(sr_c * dur_c), dtype=np.float32)
+    stem_c = tmp_path / "ctc_guard"
+    stem_c.mkdir()
+
+    # Write a stale `.npy` corresponding to 32.30s (diff = -2.70s > 0.15s)
+    stale_npy = stem_c / "_mms_fa_emissions.npy"
+    np.save(str(stale_npy), np.full((1615, 8), -3.0, dtype=np.float16))
+
+    model_calls = {"n": 0}
+
+    def _fake_w2v_model(wav_t: torch.Tensor):
+        model_calls["n"] += 1
+        n_samp = int(wav_t.shape[-1])
+        n_out = max(1, (n_samp - 400) // 320 + 1)
+        out = torch.full((1, n_out, 8), -2.5, dtype=torch.float32)
+        out[:, :, 0] = -0.1
+        return out, None
+
+    fake_dict = {"-": 0, "a": 1, "e": 2, "i": 3, "o": 4, "u": 5, "s": 6, "t": 7}
+    monkeypatch.setattr(vh, "_get_mms_fa_bundle", lambda: (_fake_w2v_model, fake_dict))
+
+    em_recomputed, _ = vh._get_or_compute_ctc_emissions(y_c, sr=sr_c, stem_dir=str(stem_c))
+    assert em_recomputed is not None
+    assert model_calls["n"] == 2  # Two 30s chunks (0..30s and 30..35s)
+    assert em_recomputed.shape == (1750, 8)  # Exact 35.00s (zero boundary frame loss!)
+
+    # Second load with fresh 35.00s `.npy` must hit cache (0 extra model calls)
+    em_cached, _ = vh._get_or_compute_ctc_emissions(y_c, sr=sr_c, stem_dir=str(stem_c))
+    assert em_cached is not None and em_cached.shape == (1750, 8)
+    assert model_calls["n"] == 2
+
+    # 2. 20ms True Voiced Singing Gate & CTC Blank Masking
+    sr_v = 22050
+    dur_v = 6.0
+    n_ctc = int(round(dur_v / vh.CTC_FRAME_SEC))  # 300 frames
+    t_v = np.arange(int(sr_v * dur_v), dtype=np.float32) / float(sr_v)
+    y_vox = np.zeros_like(t_v)
+    # 0.2..1.5s: faint high-frequency unvoiced breath/pick hiss at 5500 Hz (outside 200-3500 Hz band)
+    m_hiss = (t_v >= 0.20) & (t_v <= 1.50)
+    y_vox[m_hiss] = 0.045 * np.sin(2.0 * np.pi * 5500.0 * t_v[m_hiss])
+    # 2.00..2.90s: first true voiced singing phrase (330 Hz)
+    m_sing1 = (t_v >= 2.00) & (t_v <= 2.90)
+    y_vox[m_sing1] = 0.35 * np.sin(2.0 * np.pi * 330.0 * t_v[m_sing1])
+    # 2.90..4.30s: 1.40s (>= 1.0s) instrumental gap
+    # 4.30..5.40s: second voiced singing phrase (330 Hz)
+    m_sing2 = (t_v >= 4.30) & (t_v <= 5.40)
+    y_vox[m_sing2] = 0.35 * np.sin(2.0 * np.pi * 330.0 * t_v[m_sing2])
+
+    gate_20ms, first_voiced_sec, _ = vh.compute_true_voiced_singing_gate_20ms(
+        y_vox, sr=sr_v, n_ctc_frames=n_ctc
+    )
+    assert 1.92 <= first_voiced_sec <= 2.08
+
+    raw_em = np.full((n_ctc, 8), -1.5, dtype=np.float32)
+    masked_em, fb_mask = vh.mask_ctc_emissions_with_vocal_gate(
+        raw_em, gate_20ms, first_voiced_sec=first_voiced_sec, pre_onset_pad_sec=0.05, min_gap_sec=1.0
+    )
+    # Frames well before first_voiced_sec - 0.05s (e.g. 0.0s..1.80s -> frames 0..90) must be blank=0.0, non-blank=-10.0
+    assert np.all(masked_em[:90, 0] == 0.0)
+    assert np.all(masked_em[:90, 1:] == -10.0)
+    # Frames inside the 1.40s instrumental gap (e.g. 3.20s..4.10s -> frames 160..205) must also be masked
+    assert np.all(masked_em[160:205, 0] == 0.0)
+    assert np.all(masked_em[160:205, 1:] == -10.0)
+    # Active singing frames (e.g. 2.20s..2.70s -> frames 110..135) must remain unmasked (-1.5)
+    assert np.all(masked_em[110:135, 1] == -1.5)
+
+    # 3. Word Onset Rising-Edge Snap (> 80ms pre-attack tail -> snaps to 25% of local peak RMS)
+    frame_sec = 0.010  # 10ms RMS grid
+    rms_env = np.full(300, 0.002, dtype=np.float32)
+    # Word 'construction' assigned 1.00..1.90s by CTC, but true vocal attack rises at 1.16..1.22s (peak=0.20 at 1.24s)
+    # 25% of 0.20 = 0.05 -> crossed at 1.18s (+180ms > 80ms after 1.00s)
+    rms_env[115:125] = np.linspace(0.002, 0.200, 10, dtype=np.float32)
+    rms_env[125:185] = 0.16
+    words_in = [
+        vh.TimedWord(
+            text="construction",
+            start_sec=1.00,
+            end_sec=1.90,
+            phrase_id=0,
+            syllable_spans=[("con-", 1.00, 1.38), ("struc-", 1.40, 1.66), ("tion", 1.68, 1.90)],
+        )
+    ]
+    snapped = vh.snap_words_to_vocal_rising_edge(words_in, rms_env=rms_env, frame_sec=frame_sec)
+    assert 1.15 <= snapped[0].start_sec <= 1.20
+    assert snapped[0].syllable_spans is not None
+    assert abs(snapped[0].syllable_spans[0][1] - snapped[0].start_sec) <= 1e-6
+    assert snapped[0].syllable_spans[0][2] <= snapped[0].syllable_spans[1][1]
+    assert snapped[0].syllable_spans[1][2] <= snapped[0].syllable_spans[2][1]
+
+
+def test_v544_colab_npy_resampling_and_vocals_false_hints(tmp_path, monkeypatch):
+    """
+    Verify Final v5.4.4 Refinements:
+      1. Colab GPU `_mms_fa_emissions.npy` Time-Axis Resampling (`duration_diff <= 0.50s`
+         resamples to `expected_frames`, re-normalizes via `log_softmax`, overwrites `.npy`
+         atomically, and executes 0 CPU `MMS_FA` neural network forward passes;
+         `duration_diff > 0.50s` invalidates and recomputes).
+      2. `resolve_song_chart_hints()` matching against `artist` metadata (`*Moonlit Sailor*`,
+         `*Lumineers*`), `"vocals": false` Stage 5 skip via `_resolved_chart_hints.json`,
+         and stale `vocals.ogg` removal in `package_song.py`.
+      3. Windows `--workers N` top-level worker picklability and `defer_shared_writes`
+         parent-process CSV/Markdown aggregation.
+    """
+    import json
+    import pickle
+    import soundfile as sf
+    import pytakt as pt
+    import torch
+    import autocharter as ac
+    import guitar_and_bass as gb
+    import package_song as pkg
+    import vocals_and_harmonies as vh
+
+    # --- 1. Colab `.npy` Time-Axis Resampling (`duration_diff = 0.24s <= 0.50s`) ---
+    sr_c = 16000
+    dur_c = 35.0  # 1750 exact 20ms frames
+    y_c = np.zeros(int(sr_c * dur_c), dtype=np.float32)
+    stem_c = tmp_path / "colab_resample"
+    stem_c.mkdir()
+
+    # Simulate a pre-lookahead Colab `.npy` missing 12 frames (1738 frames = 34.76s; diff = 0.24s <= 0.50s)
+    src_frames = 1738
+    colab_logits = np.linspace(-3.0, -0.5, src_frames * 8, dtype=np.float32).reshape(src_frames, 8)
+    colab_npy = stem_c / "_mms_fa_emissions.npy"
+    np.save(str(colab_npy), colab_logits.astype(np.float16))
+
+    model_calls = {"n": 0}
+
+    def _forbid_cpu_model(wav_t: torch.Tensor):
+        model_calls["n"] += 1
+        n_out = max(1, (int(wav_t.shape[-1]) - 400) // 320 + 1)
+        return torch.full((1, n_out, 8), -2.0, dtype=torch.float32), None
+
+    fake_dict = {"-": 0, "a": 1, "e": 2, "i": 3, "o": 4, "u": 5, "s": 6, "t": 7}
+    monkeypatch.setattr(vh, "_get_mms_fa_bundle", lambda: (_forbid_cpu_model, fake_dict))
+
+    em_resampled, ret_dict = vh._get_or_compute_ctc_emissions(y_c, sr=sr_c, stem_dir=str(stem_c))
+    assert em_resampled is not None and ret_dict == fake_dict
+    assert model_calls["n"] == 0  # Zero CPU MMS_FA forward passes!
+    assert em_resampled.shape == (1750, 8)
+    # Every row must be a valid log-probability distribution (`sum(exp(log_p)) == 1.0`)
+    prob_sums = np.sum(np.exp(em_resampled), axis=1)
+    assert np.allclose(prob_sums, 1.0, atol=1e-4)
+    # Persisted `.npy` on disk must now match `expected_frames` (1750)
+    persisted = np.load(str(colab_npy))
+    assert persisted.shape == (1750, 8)
+
+    # --- 2. Artist Wildcard Matching & `"vocals": false` Routing ---
+    hints_map = gb.load_chart_hints(root_dir=ac.ROOT_DIR)
+    # Match purely via `artist="Moonlit Sailor"` even with an unknown track title/ID
+    ms_hints = gb.resolve_song_chart_hints(
+        song_id="99 - Unlisted Instrumental",
+        title="Unlisted Instrumental",
+        artist="Moonlit Sailor",
+        hints_map=hints_map,
+    )
+    assert "*Moonlit Sailor*" in ms_hints["matched_patterns"]
+    assert ms_hints.get("vocals") is False
+    assert ms_hints.get("keys") == "two_handed_boost"
+    assert ms_hints.get("guitar_merge_other") is True
+
+    lum_hints = gb.resolve_song_chart_hints(
+        song_id="99 - Bonus Folk Track",
+        title="Bonus Folk Track",
+        artist="The Lumineers",
+        hints_map=hints_map,
+    )
+    assert "*Lumineers*" in lum_hints["matched_patterns"]
+    assert lum_hints.get("keys") == "two_handed_boost"
+    assert lum_hints.get("guitar_merge_other") is True
+    assert lum_hints.get("vocals") is not False
+
+    # Verify `_resolved_chart_hints.json` with `"vocals": false` skips Stage 5 & deletes stale `vocals.ogg`
+    inst_stems = tmp_path / "ms_stems"
+    inst_out = tmp_path / "ms_out"
+    inst_stems.mkdir()
+    inst_out.mkdir()
+    sr_w = 22050
+    y_short = 0.05 * np.sin(2.0 * np.pi * 220.0 * (np.arange(sr_w * 4, dtype=np.float32) / sr_w))
+    for s_nm in ("drums", "bass", "guitar", "piano", "other", "vocals"):
+        sf.write(str(inst_stems / f"{s_nm}.wav"), y_short, sr_w)
+    # Even if a stray `.txt` lyrics file and stale `vocals.ogg` exist, `"vocals": false` must suppress both
+    (inst_stems / "lyrics.txt").write_text("Hello world\nSecond line\n", encoding="utf-8")
+    routing_ms = gb.detect_preflight_stem_routing(str(inst_stems), resolved_hints=ms_hints)
+    assert routing_ms["vocals_enabled"] is False
+    (inst_stems / "_resolved_chart_hints.json").write_text(json.dumps(routing_ms), encoding="utf-8")
+
+    # Build minimal Track 0 + PART GUITAR score and run `build_drum_fills_events_and_beat`
+    beat_times = np.arange(0, 9, dtype=np.float64) * 0.5
+    beat_ticks = np.arange(0, 9, dtype=np.int64) * 480
+    cond = gb.build_dynamic_conductor(beat_times, 120.0, "Moonlit Test", [("PART GUITAR", 1, 1)])
+    gtr_ev = pt.EventList([pt.NoteEvent(2880, 96, 120, v=96, tk=1, ch=1)], duration=3840)
+    final_sc, summary = pkg.build_drum_fills_events_and_beat(
+        cond & gtr_ev,
+        beat_times,
+        beat_ticks,
+        stem_dir=str(inst_stems),
+        global_bpm=120.0,
+        song_title="Moonlit Test",
+        force_instrumental=False,  # Must still be forced instrumental by `_resolved_chart_hints.json`!
+    )
+    assert "PART VOCALS" not in summary["active_tracks"]
+    assert summary["vocal_summary"]["active"] is False
+
+    stale_vox_ogg = inst_out / "vocals.ogg"
+    stale_vox_ogg.write_bytes(b"OggS" + b"\x00" * 16384)
+    for keep_ogg in ("guitar.ogg", "song.ogg"):
+        (inst_out / keep_ogg).write_bytes(b"OggS" + b"\x00" * 16384)
+    pkg.convert_stems_to_ogg(
+        stem_dir=str(inst_stems),
+        out_dir=str(inst_out),
+        song_id="99 - Unlisted Instrumental",
+        include_keys=False,
+        include_vocals=routing_ms["vocals_enabled"],
+        include_guitar=True,
+        include_bass=False,
+        include_drums=False,
+        reencode_audio=False,
+    )
+    assert not stale_vox_ogg.exists()
+    assert (inst_out / "guitar.ogg").exists()
+    assert (inst_out / "song.ogg").exists()
+
+    # --- 3. Windows `--workers N` Picklability & Parent-Process Aggregation ---
+    sample_payload = {
+        "song": {"id": "01 - Permanent", "stem_dir": str(inst_stems)},
+        "genre_arg": "auto",
+        "insts": ["guitar", "bass", "drums", "keys"],
+        "auto_skip_empty": True,
+        "tag": "v544",
+        "keep_versions": False,
+        "intensity": "standard",
+        "stem_mode": "6s",
+        "reseparate": False,
+        "ai_mode": "auto",
+        "force_keys": False,
+        "no_vocals": False,
+        "refresh_drums": False,
+        "refresh_grid": False,
+        "vocals_only": False,
+        "use_whisper": False,
+        "lyrics_path": "",
+        "playtest_mode": True,
+        "profile": "",
+        "parts_override": None,
+        "custom_input_dir": "",
+        "reencode_audio": False,
+        "audit": True,
+        "no_cache": False,
+        "defer_shared_writes": True,
+    }
+    assert pickle.loads(pickle.dumps(ac._run_song_worker)) is ac._run_song_worker
+    assert pickle.loads(pickle.dumps(sample_payload))["defer_shared_writes"] is True
+
+    fake_bench_dir = tmp_path / "benchmarks_mp"
+    fake_sc_dir = fake_bench_dir / "playtest_scorecards"
+    fake_md = fake_bench_dir / "PLAYTEST_SONGS.md"
+    monkeypatch.setattr(ac, "BENCHMARKS_DIR", str(fake_bench_dir))
+    monkeypatch.setattr(ac, "PLAYTEST_SCORECARDS_DIR", str(fake_sc_dir))
+    monkeypatch.setattr(ac, "PLAYTEST_SONGS_MD", str(fake_md))
+
+    row_p = ac.record_audit_benchmark(
+        song_id="Moonlit Test",
+        genre_key="keys_indie",
+        global_bpm=120.0,
+        timestamp_str="2026-10-30 12:55",
+        final_tag="mp_test",
+        out_dir=str(inst_out),
+        stage3_stdout="Global BPM: 120.0 | Genre Preset: keys_indie",
+        audit_stdout="Audit passed.",
+        gem_counts={"Expert": 250, "Hard": 180, "Medium": 120, "Easy": 80},
+        playtest_mode=True,
+        defer_shared_writes=True,
+    )
+    # Child worker (`defer_shared_writes=True`) writes isolated scorecard, NOT shared CSV/Markdown
+    assert (fake_sc_dir / "Moonlit Test.txt").is_file()
+    assert not (fake_bench_dir / "playtest_history.csv").exists()
+    assert not fake_md.exists()
+
+    # Main parent process flushes aggregated rows once
+    ac._flush_audit_benchmark_rows([row_p])
+    assert (fake_bench_dir / "playtest_history.csv").is_file()
+    assert fake_md.is_file()
+    assert "Moonlit Test" in fake_md.read_text(encoding="utf-8")
+
+
+def test_v544_harm1_ensemble_pitched_to_talkie_phrase_gap_guard():
+    """
+    Regression test for `05 - Could This Be Love_`:
+    1. When HARM2 call-and-response pitched notes bridge a HARM1 pitched -> talkie ('#') gap
+       across a `MAX_ENSEMBLE_PHRASE_TICKS` split boundary, `build_phrase_markers_and_overdrive`
+       must detect the HARM1-specific pitched-to-talkie transition (not masked by HARM2 in `all_tubes`)
+       and enforce a >= 120-tick MIDI 105 phrase gap (or merge phrases) so `audit_vocal_tracks` passes.
+    2. When a short 30-tick pitched note sits < 120 ticks before a talkie phrase such that tail-clamping
+       cannot open 120 ticks without violating `GRID_64TH`, the two phrases merge cleanly with 0 CARV errors.
+    """
+    import pytakt as pt
+    import vocals_and_harmonies as vh
+    import auditor
+
+    # Case 1: Exact `05 - Could This Be Love_` HARM1/HARM2 call-and-response layout around tick 149280
+    lead_tubes = [
+        vh.VocalNoteTube("Could", 64, 149.31, 149.61, phrase_id=10, unpitched=False, start_tick=149310, end_tick=149610),
+        vh.VocalNoteTube("love", 64, 153.24, 153.72, phrase_id=10, unpitched=False, start_tick=153240, end_tick=153720),
+        vh.VocalNoteTube("For#", 60, 155.52, 155.61, phrase_id=12, unpitched=True, start_tick=155520, end_tick=155610),
+        vh.VocalNoteTube("real", 64, 156.00, 160.50, phrase_id=12, unpitched=False, start_tick=156000, end_tick=160500),
+    ]
+    harm2_tubes = [
+        vh.VocalNoteTube("This#", 60, 153.75, 154.17, phrase_id=10, unpitched=True, start_tick=153750, end_tick=154170),
+        vh.VocalNoteTube("could", 63, 154.32, 154.74, phrase_id=10, unpitched=False, start_tick=154320, end_tick=154740),
+        vh.VocalNoteTube("be", 63, 154.77, 155.16, phrase_id=11, unpitched=False, start_tick=154770, end_tick=155160),
+        vh.VocalNoteTube("love", 61, 155.19, 155.49, phrase_id=11, unpitched=False, start_tick=155190, end_tick=155490),
+    ]
+
+    solo_phrases = vh.build_phrase_markers_and_overdrive(lead_tubes, max_end_tick=170000)
+    vox_trk = vh.build_pytakt_vocal_track("PART VOCALS", 5, 4, lead_tubes, solo_phrases, include_overdrive=True)
+
+    ensemble_phrases = vh.build_phrase_markers_and_overdrive(
+        lead_tubes, extra_harmony_tubes=harm2_tubes, max_end_tick=170000
+    )
+    h1_trk = vh.build_pytakt_vocal_track("HARM1", 6, 5, lead_tubes, ensemble_phrases, include_overdrive=True)
+    h2_trk = vh.build_pytakt_vocal_track("HARM2", 7, 6, harm2_tubes, ensemble_phrases, include_overdrive=False)
+
+    score = pt.EventList()
+    for trk in (vox_trk, h1_trk, h2_trk):
+        for ev in trk:
+            score.append(ev)
+    assert auditor.audit_vocal_tracks(score) == []
+
+    # Case 2: Unclampable 30-tick pitched note sitting 30 ticks before a talkie phrase -> merges cleanly
+    tight_tubes = [
+        vh.VocalNoteTube("Sing", 64, 10.00, 10.45, phrase_id=1, unpitched=False, start_tick=10000, end_tick=10450),
+        vh.VocalNoteTube("it", 65, 10.48, 10.51, phrase_id=1, unpitched=False, start_tick=10480, end_tick=10510),
+        vh.VocalNoteTube("Now#", 60, 10.54, 11.10, phrase_id=2, unpitched=True, start_tick=10540, end_tick=11100),
+    ]
+    tight_phrases = vh.build_phrase_markers_and_overdrive(tight_tubes, max_end_tick=20000)
+    tight_trk = vh.build_pytakt_vocal_track("PART VOCALS", 5, 4, tight_tubes, tight_phrases, include_overdrive=True)
+    assert auditor.audit_vocal_tracks(tight_trk) == []
+
+
+def test_v550_complete_rbn_c3_overhaul(tmp_path):
+    """
+    Comprehensive v5.5.0 RBN / C3 Overhaul Verification Suite across Parts 1-5:
+      - Part 1: Harmonix Pro-Keys-First Piano (`PART REAL_KEYS_X/H/M/E` + `PART KEYS_ANIM_RH/LH` -> `PART KEYS`),
+                Active Left-Hand Handoff, Viterbi 10-white-key viewports (`0,2,4,5,7,9`), Skyline+Centroid 22-state
+                5-Lane compiler, polyphonic ghost-piano protection, and `diff_keys_real` in `song.ini`.
+      - Part 2: Pro Drum Ergonomics (`DRUM_ENGINE_VERSION == "v5.5"`, off-beat 16th & downbeat quarter cymbal gates,
+                1x vs 2x kick pacing, ride-context tom contrast, `126`-only `-15`t rolls, `[mix 0..3 drums0]`, `24..51` anims).
+      - Part 3: Guitar destination-root chord pickups & palm-mute root collapse, Bass 4-bar register re-anchoring,
+                `126` (`-15`t) vs `127` (`+15`t) at `v=45`, `103` early solo clamp, `40..59` fretboard anims, and
+                Master Band Unison & Overdrive Coordinator (`PART KEYS == PART REAL_KEYS_X`).
+      - Part 4: Unified RBN/C3 Multi-Difficulty Reducer (zero note stretching, Easy Drums 2-hand vs 0 kick+hand,
+                strict 5-Lane color consistency).
+      - Part 5: `< 90 BPM` 15-tick vocal grid, `MIDI 83` ceiling, `MIDI 105` 15-30t buffer + strong-beat snap,
+                whole-word talkies (`cow-# ard-^ ice#`), RBN Lyric Formatter (`A.M.`, `=`, `'ve`/`n't`/`'d`,
+                `All right`, `Whoa`, `Yeah`), block-harmony exact start+end lock, and `%` + `MIDI 0` Range Shift.
+    """
+    import soundfile as sf
+    import auditor as aud
+    import autocharter as ac
+    import bass_charter as bc
+    import difficulty_reducer as dr
+    import guitar_and_bass as gab
+    import guitar_charter as gc
+    import keys_and_synths as ks
+    import package_song as pkg
+    import tempo_and_drums as td
+    import vocals_and_harmonies as vh
+
+    assert ac.PIPELINE_VERSION == "v5.6.0"
+    assert td.DRUM_ENGINE_VERSION == "v5.6.1"
+
+    # ==================================================================
+    # PART 1: Harmonix Pro-Keys-First Piano & Skyline 5-Lane Compiler
+    # ==================================================================
+    # 1A. Polyphonic piano chord stack must NOT be flagged as ghost guitar bleed solely from onset_coincidence >= 0.55
+    sr_p = 11025
+    t_p = np.arange(sr_p * 8, dtype=np.float32) / float(sr_p)
+    env_p = np.zeros_like(t_p)
+    for hit_s in np.arange(0.5, 7.5, 0.5):
+        m_h = (t_p >= hit_s) & (t_p < hit_s + 0.42)
+        env_p[m_h] = np.exp(-3.0 * (t_p[m_h] - hit_s))
+    y_gtr_hits = (0.20 * env_p * np.sin(2.0 * np.pi * 261.63 * t_p)).astype(np.float32)
+    # Polyphonic C-major triad stack (C4 + E4 + G4) in piano.wav coinciding with guitar attacks
+    y_pno_triad = (
+        0.055
+        * env_p
+        * (
+            np.sin(2.0 * np.pi * 261.63 * t_p)
+            + 0.92 * np.sin(2.0 * np.pi * 329.63 * t_p)
+            + 0.88 * np.sin(2.0 * np.pi * 392.00 * t_p)
+        )
+    ).astype(np.float32)
+    poly_info = {
+        "stem_mode": "6s",
+        "guitar": {"rms": 0.110, "active": True, "active_bar_ratio": 0.85, "hi_pluck_ratio": 0.60},
+        "piano": {"rms": 0.032, "active": True, "active_bar_ratio": 0.80},
+    }
+    res_poly = gab.detect_ghost_piano_bleed("", poly_info, y_guitar=y_gtr_hits, y_piano=y_pno_triad, sr=sr_p)
+    assert res_poly["has_polyphonic_chords"] is True
+    assert res_poly["is_ghost_piano"] is False
+
+    # 1C. Smart Left-Hand Handoff (v5.5.1: ONLY after >= 1 full measure = 1920 ticks of RH >= MIDI 52 silence!)
+    # Synthesize short RH C5 (523.25 Hz, MIDI 72) at 3.0s (tick 2880), LH ostinato during < 1920t (3.5..4.5s -> skipped),
+    # and LH C3 (130.81 Hz, MIDI 48) after >= 1920t of RH silence (5.0s = tick 4800, 5.5s = tick 5280 -> charted!)
+    bt_pk = np.arange(0, 49, dtype=np.int64) * 480  # 12 bars = 23040 ticks
+    btm_pk = bt_pk.astype(np.float64) / 480.0 * 0.5
+    t2tk_pk, tk2bpm_pk = ks.make_tempo_interpolators(btm_pk, bt_pk, 120.0)
+
+    sr_ho = 22050
+    n_ho = sr_ho * 7
+    y_ho_piano = np.zeros(n_ho, dtype=np.float32)
+    i_rh0 = int(3.0 * sr_ho)
+    i_rh1 = int(3.38 * sr_ho)
+    t_rh_seg = np.arange(i_rh1 - i_rh0, dtype=np.float32) / float(sr_ho)
+    y_ho_piano[i_rh0:i_rh1] += 0.35 * np.exp(-5.0 * t_rh_seg) * np.sin(2.0 * np.pi * 523.25 * t_rh_seg)
+    for t_lh_s, f_lh in ((3.5, 130.81), (4.0, 98.00), (4.5, 110.00), (5.0, 130.81), (5.5, 146.83)):
+        il0 = int(t_lh_s * sr_ho)
+        il1 = min(n_ho, il0 + int(0.35 * sr_ho))
+        t_lh_seg = np.arange(il1 - il0, dtype=np.float32) / float(sr_ho)
+        y_ho_piano[il0:il1] += 0.32 * np.exp(-4.5 * t_lh_seg) * np.sin(2.0 * np.pi * f_lh * t_lh_seg)
+
+    handoff_cqt_evs = ks.extract_playable_keys_cqt(
+        y_keys=y_ho_piano,
+        sr=sr_ho,
+        time_to_tick_fn=t2tk_pk,
+        tick_to_bpm_fn=tk2bpm_pk,
+        keys_mode="two_handed_boost",
+    )
+    assert len(handoff_cqt_evs) >= 2
+    assert any(ev.is_lh_handoff for ev in handoff_cqt_evs)
+    # Verify NO LH bass interleaving occurred during < 1920 ticks after RH onset at tick 2880!
+    assert all((not ev.is_lh_handoff) or ev.tick_start >= 4800 for ev in handoff_cqt_evs)
+    assert all(all(48 <= p <= 72 for p in ev.pitches) for ev in handoff_cqt_evs)
+
+    arranged_pk = [
+        ks.KeyEvent(tick_start=3840, tick_end=5640, pitches=[72], raw_pitches=[48, 72], lh_pitches=[48], rh_anim_pitches=[72], attack_rms=0.95),
+        ks.KeyEvent(tick_start=4320, tick_end=4740, pitches=[67], raw_pitches=[55], lh_pitches=[55], is_lh_handoff=True, is_lh_filler=True, attack_rms=0.80),
+        ks.KeyEvent(tick_start=4800, tick_end=5220, pitches=[69], raw_pitches=[57], lh_pitches=[57], is_lh_handoff=True, is_lh_filler=True, attack_rms=0.82),
+        ks.KeyEvent(tick_start=5280, tick_end=5700, pitches=[67], raw_pitches=[55], lh_pitches=[55], is_lh_handoff=True, is_lh_filler=True, attack_rms=0.80),
+        # Ascending melody with lower chord tone added on final chord (Skyline 64 -> 65 -> 67 with low 55)
+        ks.KeyEvent(tick_start=5760, tick_end=6120, pitches=[64], raw_pitches=[64], rh_anim_pitches=[64], attack_rms=0.88),
+        ks.KeyEvent(tick_start=6240, tick_end=6600, pitches=[65], raw_pitches=[65], rh_anim_pitches=[65], attack_rms=0.90),
+        ks.KeyEvent(tick_start=6720, tick_end=7440, pitches=[55, 67], raw_pitches=[55, 67], lh_pitches=[55], rh_anim_pitches=[67], attack_rms=0.98),
+        # White-key ascending glissando (>= 480 ticks, 5 consecutive 16th white keys: 60,62,64,65,67)
+        ks.KeyEvent(tick_start=7680, tick_end=7740, pitches=[60], raw_pitches=[60], rh_anim_pitches=[60], attack_rms=0.85),
+        ks.KeyEvent(tick_start=7800, tick_end=7860, pitches=[62], raw_pitches=[62], rh_anim_pitches=[62], attack_rms=0.85),
+        ks.KeyEvent(tick_start=7920, tick_end=7980, pitches=[64], raw_pitches=[64], rh_anim_pitches=[64], attack_rms=0.85),
+        ks.KeyEvent(tick_start=8040, tick_end=8100, pitches=[65], raw_pitches=[65], rh_anim_pitches=[65], attack_rms=0.85),
+        ks.KeyEvent(tick_start=8160, tick_end=8400, pitches=[67], raw_pitches=[67], rh_anim_pitches=[67], attack_rms=0.88),
+    ]
+    shifts_vit = ks.schedule_pro_keys_viewports_viterbi(arranged_pk, trans_cost=40.0)
+    assert shifts_vit[0][0] == 0 and all(vp in (0, 2, 4, 5, 7, 9) for (_, vp) in shifts_vit)
+
+    keys_5l_trk, _, _, keys_5l_stats = ks.compile_key_events_to_5lane_track(
+        arranged_pk, beat_ticks=bt_pk, global_bpm=120.0, tick_to_bpm_fn=tk2bpm_pk, tk=4, ch=3
+    )
+    # Verify Skyline-driven 5-lane contour: 64 (5760) -> 65 (6240) -> [55, 67] (6720) ascends in top lane!
+    exp_k_by_t: dict[int, list[int]] = {}
+    for ev in keys_5l_trk:
+        if isinstance(ev, pt.NoteEvent) and 96 <= int(ev.n) <= 100:
+            exp_k_by_t.setdefault(int(ev.t), []).append(int(ev.n) - 96)
+    assert max(exp_k_by_t[6720]) >= max(exp_k_by_t[6240]) >= max(exp_k_by_t[5760])
+
+    od_5l = [(int(ev.t), int(ev.t + ev.L)) for ev in keys_5l_trk if isinstance(ev, pt.NoteEvent) and int(ev.n) == 116]
+    pro_map, pro_stats = ks.build_pro_keys_tracks(
+        arranged_pk,
+        beat_ticks=bt_pk,
+        global_bpm=120.0,
+        tick_to_bpm_fn=tk2bpm_pk,
+        overdrive_spans=od_5l,
+        solo_spans=[(5760, 8640)],
+        ch=3,
+    )
+    assert set(pro_map.keys()) == {
+        "PART REAL_KEYS_X",
+        "PART REAL_KEYS_H",
+        "PART REAL_KEYS_M",
+        "PART REAL_KEYS_E",
+        "PART KEYS_ANIM_RH",
+        "PART KEYS_ANIM_LH",
+    }
+    # Verify Glissando (126) on PART REAL_KEYS_X leaves first note at 7680 uncovered (starts at 7800)
+    gliss_evs = [ev for ev in pro_map["PART REAL_KEYS_X"] if isinstance(ev, pt.NoteEvent) and int(ev.n) == 126]
+    assert len(gliss_evs) == 1 and int(gliss_evs[0].t) == 7800
+
+    # Assemble full score with PART KEYS + PART REAL_KEYS_* + PART KEYS_ANIM_* and verify CARV + Pro Keys audit PASS
+    pk_headers = [
+        ("PART KEYS", 4, 3),
+        ("PART REAL_KEYS_X", 5, 3),
+        ("PART REAL_KEYS_H", 6, 3),
+        ("PART REAL_KEYS_M", 7, 3),
+        ("PART REAL_KEYS_E", 8, 3),
+        ("PART KEYS_ANIM_RH", 9, 3),
+        ("PART KEYS_ANIM_LH", 10, 3),
+    ]
+    cond_pk = td.build_dynamic_conductor(btm_pk, 120.0, "Pro Keys v5.5 Test", pk_headers)
+    merged_pk_evs = list(cond_pk) + list(keys_5l_trk)
+    for tk_i, nm_pk in enumerate(
+        (
+            "PART REAL_KEYS_X",
+            "PART REAL_KEYS_H",
+            "PART REAL_KEYS_M",
+            "PART REAL_KEYS_E",
+            "PART KEYS_ANIM_RH",
+            "PART KEYS_ANIM_LH",
+        ),
+        start=5,
+    ):
+        for ev in pro_map[nm_pk]:
+            ev_c = ev.copy()
+            ev_c.tk = tk_i
+            merged_pk_evs.append(ev_c)
+    raw_pk_score = pt.EventList(merged_pk_evs, duration=int(bt_pk[-1]))
+    final_pk_score, pk_pkg_sum = pkg.build_drum_fills_events_and_beat(raw_pk_score, btm_pk, bt_pk)
+    assert "PART REAL_KEYS_X" in pk_pkg_sum["active_tracks"]
+    pk_rep = aud.compute_carv_scorecard(final_pk_score)
+    assert pk_rep["pro_keys_errors"] == []
+    assert pk_rep["all_ok"] is True
+
+    ini_dir = tmp_path / "pk_ini"
+    ini_dir.mkdir()
+    ini_file, _ = pkg.write_song_ini(
+        str(ini_dir),
+        song_length_ms=24000,
+        name="Pro Keys Test",
+        artist="7-Bit",
+        album="v5.5",
+        genre="Rock",
+        year="2026",
+        active_tracks=pk_pkg_sum["active_tracks"],
+    )
+    ini_txt = open(ini_file, encoding="utf-8").read()
+    assert "diff_keys = 3" in ini_txt and "diff_keys_real = 3" in ini_txt
+
+    # ==================================================================
+    # PART 2: Pro Drum Ergonomics, Mix Headers & Avatar Animations
+    # ==================================================================
+    # Off-beat 16th cymbal gate (< 0.65 * measure_8th_cymbal_median dropped) & >= 2.2x quarter-note preservation
+    cym_cands = {
+        # Bar 2: 8th-note hi-hats (0.12) + faint off-beat 16th sizzle (0.04 < 0.65 * 0.12) -> off-beat 16th dropped!
+        3840: {"rms_ride": 0.02, "rms_hat": 0.10, "peak_rms": 0.12, "post_80ms_rms": 0.02, "tail_ratio": 0.16},
+        3960: {"rms_ride": 0.01, "rms_hat": 0.03, "peak_rms": 0.04, "post_80ms_rms": 0.01, "tail_ratio": 0.15},
+        4080: {"rms_ride": 0.02, "rms_hat": 0.10, "peak_rms": 0.12, "post_80ms_rms": 0.02, "tail_ratio": 0.16},
+        4320: {"rms_ride": 0.02, "rms_hat": 0.10, "peak_rms": 0.12, "post_80ms_rms": 0.02, "tail_ratio": 0.16},
+        4560: {"rms_ride": 0.02, "rms_hat": 0.10, "peak_rms": 0.12, "post_80ms_rms": 0.02, "tail_ratio": 0.16},
+        # Bar 3: Loud quarter-note downbeats (0.25 >= 2.2 * 0.08) -> faint in-between 8ths (0.08) suppressed!
+        5760: {"rms_ride": 0.04, "rms_hat": 0.21, "peak_rms": 0.25, "post_80ms_rms": 0.04, "tail_ratio": 0.18},
+        6000: {"rms_ride": 0.01, "rms_hat": 0.07, "peak_rms": 0.08, "post_80ms_rms": 0.01, "tail_ratio": 0.15},
+        6240: {"rms_ride": 0.04, "rms_hat": 0.21, "peak_rms": 0.25, "post_80ms_rms": 0.04, "tail_ratio": 0.18},
+        6480: {"rms_ride": 0.01, "rms_hat": 0.07, "peak_rms": 0.08, "post_80ms_rms": 0.01, "tail_ratio": 0.15},
+        6720: {"rms_ride": 0.04, "rms_hat": 0.21, "peak_rms": 0.25, "post_80ms_rms": 0.04, "tail_ratio": 0.18},
+        6960: {"rms_ride": 0.01, "rms_hat": 0.07, "peak_rms": 0.08, "post_80ms_rms": 0.01, "tail_ratio": 0.15},
+        7200: {"rms_ride": 0.04, "rms_hat": 0.21, "peak_rms": 0.25, "post_80ms_rms": 0.04, "tail_ratio": 0.18},
+    }
+    cym_out = td.classify_3way_cymbals(cym_cands, tom_tick_set=set(), kick_tick_set={3840, 5760}, snare_by_tick={})
+    assert 3960 not in cym_out["hihat_ticks"]
+    assert all(t not in cym_out["hihat_ticks"] for t in (6000, 6480, 6960))
+    assert all(t in cym_out["hihat_ticks"] for t in (5760, 6240, 6720, 7200))
+
+    # 1x Kick Pacing at 128 BPM (4-hit 16th burst thinned to 8ths + kicks inside rapid tom fill stripped)
+    kicks_2x = [3840, 3960, 4080, 4200, 5760, 5880]
+    tom_fill = {5760, 5880, 6000, 6120}
+    kicks_1x, n_k_dropped = td.pace_single_pedal_kicks(kicks_2x, global_bpm=128.0, tom_tick_set=tom_fill)
+    assert n_k_dropped >= 4
+    assert 3960 not in kicks_1x and 4200 not in kicks_1x
+    assert 5760 not in kicks_1x and 5880 not in kicks_1x
+
+    # Mix headers & drummer avatar animations
+    mix_hdrs = td.build_drum_mix_text_events(tk=3, ch=10)
+    assert [(int(e.t), str(e.value)) for e in mix_hdrs] == [
+        (0, "[mix 0 drums0]"),
+        (120, "[mix 1 drums0]"),
+        (240, "[mix 2 drums0]"),
+        (360, "[mix 3 drums0]"),
+    ]
+    sample_exp_drums = [
+        pt.NoteEvent(3840, pt.Pitch(96), 60, 100, tk=3, ch=10),
+        pt.NoteEvent(3840, pt.Pitch(100), 60, 100, tk=3, ch=10),
+        pt.NoteEvent(4320, pt.Pitch(97), 60, 100, tk=3, ch=10),
+        pt.NoteEvent(4800, pt.Pitch(98), 60, 100, tk=3, ch=10),
+        pt.NoteEvent(5280, pt.Pitch(99), 60, 100, tk=3, ch=10),
+        pt.NoteEvent(5280, pt.Pitch(111), 60, 100, tk=3, ch=10),
+    ]
+    d_anims = td.generate_drum_avatar_animations(sample_exp_drums, tk=3, ch=10)
+    assert len(d_anims) >= 5 and all(24 <= int(e.n) <= 51 and int(e.n) != 33 for e in d_anims)
+
+    # ==================================================================
+    # PART 3 & PART 4: Guitar Pickups, Bass Re-Anchor, Lanes, Coordinator & Reducer
+    # ==================================================================
+    # Destination-root chord pickup (3600 -> 3840 chord) + tremolo (126, -15t) + trill (127, +15t) + anims (40..59)
+    gtr_evs = [
+        {"tick": 3600, "pitches": [62], "raw_dur": 120, "attack_rms": 0.9},
+        {"tick": 3840, "pitches": [55, 62], "raw_dur": 480, "attack_rms": 1.1},
+        # Palm-mute 8th chugs collapsed to single root
+        {"tick": 5760, "pitches": [52, 59], "raw_dur": 120, "attack_rms": 0.8, "is_palm_mute": True},
+        {"tick": 6000, "pitches": [52, 59], "raw_dur": 120, "attack_rms": 0.8, "is_palm_mute": True},
+    ]
+    # Add 8-note single-lane 16th tremolo at 7680..8520 (2 full beats)
+    for i_trm in range(8):
+        gtr_evs.append({"tick": 7680 + i_trm * 120, "pitches": [64], "raw_dur": 60, "attack_rms": 0.95})
+    # Add 8-note alternating trill at 9600..10440 (2 full beats)
+    for i_trl in range(8):
+        gtr_evs.append(
+            {
+                "tick": 9600 + i_trl * 120,
+                "pitches": [67 if i_trl % 2 == 0 else 69],
+                "raw_dur": 60,
+                "attack_rms": 0.95,
+                "is_trill": True,
+            }
+        )
+    bt_gb = np.arange(0, 129, dtype=np.int64) * 480  # 32 bars = 61440 ticks
+    gtr_trk, _, _, _ = gc.build_guitar_5lane_track(gtr_evs, beat_ticks=bt_gb, global_bpm=120.0, tk=1, ch=1)
+    gtr_exp_by_t: dict[int, list[int]] = {}
+    for ev in gtr_trk:
+        if isinstance(ev, pt.NoteEvent) and 96 <= int(ev.n) <= 100:
+            gtr_exp_by_t.setdefault(int(ev.t), []).append(int(ev.n) - 96)
+    # Pickup at 3600 aligns to lowest fret of destination chord at 3840
+    assert len(gtr_exp_by_t[3840]) == 2
+    assert gtr_exp_by_t[3600] == [min(gtr_exp_by_t[3840])]
+    # Palm-mute chugs at 5760, 6000 collapsed to single root note
+    assert len(gtr_exp_by_t[5760]) == 1 and len(gtr_exp_by_t[6000]) == 1
+    # Tremolo 126 ends at 8520 - 15 = 8505 (v=45); Trill 127 ends at 10440 + 15 = 10455 (v=45)
+    trm_126 = [ev for ev in gtr_trk if isinstance(ev, pt.NoteEvent) and int(ev.n) == 126]
+    trl_127 = [ev for ev in gtr_trk if isinstance(ev, pt.NoteEvent) and int(ev.n) == 127]
+    fret_anims = [ev for ev in gtr_trk if isinstance(ev, pt.NoteEvent) and 40 <= int(ev.n) <= 59]
+    assert len(trm_126) == 1 and int(trm_126[0].t + trm_126[0].L) == 8520 - 15 and int(trm_126[0].v) == 45
+    assert len(trl_127) == 1 and int(trl_127[0].t + trl_127[0].L) == 10440 + 15 and int(trl_127[0].v) == 45
+    assert len(fret_anims) >= 2
+
+    # Master Band Unison & Overdrive Coordinator (32 measures: Unisons < bar 20, Solos < bar 24, KEYS == REAL_KEYS_X)
+    dense_gtr_evs = [
+        {"tick": m * 1920 + b * 480, "pitches": [52 + (b % 3) * 2], "raw_dur": 240, "attack_rms": 0.9}
+        for m in range(2, 28)
+        for b in range(4)
+    ]
+    dense_bass_evs = [
+        {"tick": m * 1920 + b * 480, "pitches": [40 + (b % 3) * 2], "raw_dur": 240, "attack_rms": 0.9}
+        for m in range(2, 28)
+        for b in range(4)
+    ]
+    dense_key_evs = [
+        ks.KeyEvent(tick_start=m * 1920 + b * 480, tick_end=m * 1920 + b * 480 + 360, pitches=[60 + (b % 3) * 2], raw_pitches=[60 + (b % 3) * 2], attack_rms=0.9)
+        for m in range(2, 28)
+        for b in range(4)
+    ]
+    g_t, _, _, _ = gc.build_guitar_5lane_track(dense_gtr_evs, beat_ticks=bt_gb, global_bpm=120.0, tk=1, ch=1)
+    b_t, _, _, _ = bc.build_bass_5lane_track(dense_bass_evs, beat_ticks=bt_gb, global_bpm=120.0, tk=2, ch=2)
+    k_t, _, _, _ = ks.compile_key_events_to_5lane_track(dense_key_evs, beat_ticks=bt_gb, global_bpm=120.0, tk=4, ch=3)
+    pk_t_map, _ = ks.build_pro_keys_tracks(dense_key_evs, beat_ticks=bt_gb, global_bpm=120.0, ch=3)
+    d_exp = [
+        pt.NoteEvent(m * 1920 + b * 480, pt.Pitch(96 if b % 2 == 0 else 97), 60, 100, tk=3, ch=10)
+        for m in range(2, 28)
+        for b in range(4)
+    ]
+    d_red, _ = dr.reduce_drum_difficulties(d_exp, tk=3, ch=10, global_bpm=120.0)
+    d_t = pt.EventList(d_exp + d_red, duration=int(bt_gb[-1]))
+
+    coord_tracks, coord_stats = gab.coordinate_band_overdrive_and_unisons(
+        {"guitar": g_t, "bass": b_t, "drums": d_t, "keys": k_t},
+        beat_ticks=bt_gb,
+        pro_keys_tracks=pk_t_map,
+    )
+    assert len(coord_stats["unison_bars"]) >= 1
+    assert all(m < 32 - 12 for m in coord_stats["unison_bars"])
+    # Solo OD bars across instruments must be pairwise disjoint
+    solo_sets = [set(v) for v in coord_stats["solo_bars_by_inst"].values()]
+    for idx_a in range(len(solo_sets)):
+        for idx_b in range(idx_a + 1, len(solo_sets)):
+            assert solo_sets[idx_a].isdisjoint(solo_sets[idx_b])
+    # PART KEYS and PART REAL_KEYS_X MIDI 116 must match 100%
+    od_k5 = {(int(e.t), int(e.L)) for e in coord_tracks["keys"] if isinstance(e, pt.NoteEvent) and int(e.n) == 116}
+    od_rkx = {(int(e.t), int(e.L)) for e in pk_t_map["PART REAL_KEYS_X"] if isinstance(e, pt.NoteEvent) and int(e.n) == 116}
+    assert od_k5 == od_rkx and len(od_k5) >= 2
+
+    # Part 4: Verify lower difficulties NEVER stretch preceding notes longer than Expert duration,
+    # and Easy Drums allows 2-Hand Snare+Cymbal in loud chorus bars with 0 Kick+Hand pairs
+    short_exp_in = [
+        {"tick": 3840, "lanes": [0], "L": 60, "raw_dur": 960, "pitches": [52], "is_hopo": False},
+        {"tick": 3960, "lanes": [1], "L": 60, "raw_dur": 60, "pitches": [55], "is_hopo": True},
+        {"tick": 4800, "lanes": [2], "L": 480, "raw_dur": 600, "pitches": [57], "is_hopo": False},
+    ]
+    red_no_stretch, _ = dr.reduce_5lane_difficulties(
+        short_exp_in, min_sustain_ticks=360, sustain_gap_ticks=120, tk=1, ch=1, global_bpm=120.0
+    )
+    for ev in red_no_stretch:
+        if isinstance(ev, pt.NoteEvent) and int(ev.t) == 3840 and 60 <= int(ev.n) <= 88:
+            assert int(ev.L) <= 60, f"Lower difficulty stretched note at 3840 to L={ev.L} (> Expert L=60)"
+
+    loud_chorus_drums = []
+    for step_d in range(8):
+        td_cur = 3840 + step_d * 240
+        loud_chorus_drums.append(pt.NoteEvent(td_cur, pt.Pitch(100 if step_d == 0 else 98), 60, 100, tk=3, ch=10))
+        if step_d % 2 == 0:
+            loud_chorus_drums.append(pt.NoteEvent(td_cur, pt.Pitch(96), 60, 100, tk=3, ch=10))
+        else:
+            loud_chorus_drums.append(pt.NoteEvent(td_cur, pt.Pitch(97), 60, 100, tk=3, ch=10))
+    red_chorus_d, _ = dr.reduce_drum_difficulties(loud_chorus_drums, tk=3, ch=10, global_bpm=120.0)
+    easy_d_by_t: dict[int, list[int]] = {}
+    for ev in red_chorus_d:
+        if isinstance(ev, pt.NoteEvent) and 60 <= int(ev.n) <= 64:
+            easy_d_by_t.setdefault(int(ev.t), []).append(int(ev.n) - 60)
+    assert all(not (0 in lns and len(lns) > 1) for lns in easy_d_by_t.values())
+
+    # ==================================================================
+    # PART 5: RBN / C3 Vocal, Harmony & Lyric Polish
+    # ==================================================================
+    fmt = vh.LyricFormatter()
+    norm_line = fmt.normalize_lyric_line('Alright, "Woah" at 3 A.M. — Yea! well-known shouldn\'t should\'ve it\'d')
+    assert "All right" in norm_line
+    assert "Whoa" in norm_line
+    assert "A.M." in norm_line
+    assert "Yeah!" in norm_line
+    assert "," not in norm_line and '"' not in norm_line and "\u2014" not in norm_line
+    # Compound hyphens -> '=' and contraction hyphenation before n't / 've / 'd
+    assert fmt.clean_and_syllabify_word("well-known", is_phrase_start=True) == ["Well=", "known"]
+    assert fmt.syllabify_word("shouldn't") == ["should-", "n't"]
+    assert fmt.syllabify_word("should've") == ["should-", "'ve"]
+    assert fmt.syllabify_word("it'd") == ["it-", "'d"]
+
+    # Whole-word talkie consistency: hyphens strictly BEFORE `#` / `^` (`cow-#`, `ard-^`, `ice#`)
+    wt_tubes = [
+        vh.VocalNoteTube("cow-#", 60, 4.0, 4.2, start_tick=3840, end_tick=4020, unpitched=True, phrase_id=0),
+        vh.VocalNoteTube("ard-", 62, 4.25, 4.45, start_tick=4080, end_tick=4260, unpitched=False, phrase_id=0),
+        vh.VocalNoteTube("ice^", 60, 4.5, 4.8, start_tick=4320, end_tick=4560, unpitched=True, phrase_id=0),
+        vh.VocalNoteTube("extra", 62, 5.0, 5.3, start_tick=4800, end_tick=5100, unpitched=False, phrase_id=0),
+    ]
+    vh.enforce_word_talkie_consistency(wt_tubes)
+    assert all(t.unpitched for t in wt_tubes[:3])
+    assert wt_tubes[0].lyric == "cow-#"
+    assert wt_tubes[1].lyric in ("ard-#", "ard-^")
+    assert wt_tubes[2].lyric == "ice^"
+    assert all(t.lyric.index("-") < max(t.lyric.find("#"), t.lyric.find("^")) for t in wt_tubes[:2])
+
+    # `< 90 BPM` 15-tick vocal grid vs `>= 90 BPM` 30-tick vocal grid & strict MIDI 83 ceiling
+    assert vh._vocal_grid_ticks_for_bpm(76.0) == 15
+    assert vh._vocal_grid_ticks_for_bpm(120.0) == 30
+
+    # Vocal Range Shift (`%` + `MIDI 0` in inter-phrase gap on > 26st shift) + 15-30t MIDI 105 tube buffers
+    rs_tubes = [
+        vh.VocalNoteTube("low", 44, 4.0, 4.5, start_tick=3840, end_tick=4320, unpitched=False, phrase_id=1),
+        vh.VocalNoteTube("verse", 46, 4.6, 5.1, start_tick=4410, end_tick=4890, unpitched=False, phrase_id=1),
+        vh.VocalNoteTube("high", 76, 8.0, 8.5, start_tick=7680, end_tick=8160, unpitched=False, phrase_id=2),
+        vh.VocalNoteTube("soar", 79, 8.6, 9.1, start_tick=8250, end_tick=8730, unpitched=False, phrase_id=2),
+    ]
+    vh.apply_phrase_lyric_capitalization(rs_tubes)
+    assert rs_tubes[0].lyric == "Low" and rs_tubes[2].lyric == "High"
+    rs_phrases = vh.build_phrase_markers_and_overdrive(rs_tubes, max_end_tick=15360)
+    assert len(rs_phrases) == 2
+    assert rs_phrases[0].range_shift_after is True
+    # MIDI 105 start/end buffers (> 0 ticks before first tube & after last tube)
+    assert rs_phrases[0].start_tick <= 3840 - 15
+    assert rs_phrases[0].end_tick >= 4890 + 15
+
+    rs_trk = vh.build_pytakt_vocal_track("PART VOCALS", 1, 4, rs_tubes, rs_phrases, include_overdrive=True)
+    midi0_evs = [ev for ev in rs_trk if isinstance(ev, pt.NoteEvent) and int(ev.n) == 0]
+    lyr_vals = [
+        (ev.value.decode("utf-8", "ignore") if isinstance(ev.value, bytes) else str(ev.value))
+        for ev in rs_trk
+        if isinstance(ev, pt.MetaEvent) and getattr(ev, "mtype", None) == pt.M_LYRIC
+    ]
+    assert len(midi0_evs) == 1
+    assert any("%" in lv for lv in lyr_vals)
+    rs_score = pt.Tracks([pt.EventList(duration=15360), rs_trk])
+    assert aud.audit_vocal_tracks(rs_score) == []
+
+
+def test_v551_melody_first_piano_charter():
+    """
+    Verify 7-Bit Rocker v5.5.1 Melody-First Piano Charter across all 5 surgical fixes:
+      1. `auto_calibrate_keys_onsets` caps target active density at `1.35 - 2.15` onsets/sec with
+         `delta >= 0.14` (`standard`) / `>= 0.125` (`two_handed_boost`, never `< 0.12`, `wait >= 3`),
+         8th-note default quantization + strict 16th-note gate, and measure-level `other.wav` gating
+         (`piano_bar_rms >= 0.25 * median_active_piano_rms`).
+      2. Harmonic-Sieve fundamental scoring in `MIDI 48..79` (`C3-G5`) rejecting `+12/+19` overtones
+         and `MIDI 80..107`, Viterbi melodic continuity (`<= 7` st bonus, `0.55x` penalty on `> 12` st
+         leaps unless `>= 2.0x` stronger), and `>= 1920`-tick RH-silence LH bass guard.
+      3. `map_pro_to_5lane_keys` driven strictly by un-folded `melody_pitch` (`raw_pitches[-1]`),
+         completely decoupled from Pro Keys (`PART REAL_KEYS_X`) octave-fudging (`ev.pitches`).
+      4. `>= 85%` single notes, `<= 15%` comfortable `1-2`/`1-3` dyads (`% 480 == 0`, `>= 960`t cooldown,
+         `0` wide `[0,3],[1,4],[0,4]` dyads), and `<= 5` compact `[0,1,2],[1,2,3],[2,3,4]` triads (`0` wide triads).
+    """
+    import autocharter as ac
+    import auditor as aud
+    import keys_and_synths as ks
+    import librosa
+
+    assert ac.PIPELINE_VERSION == "v5.6.0"
+
+    # 1. Verify `auto_calibrate_keys_onsets` delta floors and [1.35, 2.15] target cap
+    sr = 22050
+    hop = 512
+    n_fr = int(round(14.0 * sr / hop))
+    sparse_env = np.zeros(n_fr, dtype=np.float64)
+    for f_i in range(130, n_fr - 20, 45):  # ~1.0/sec sparse spikes + tiny pedal noise ripples
+        sparse_env[f_i] = 1.0
+    rng = np.random.default_rng(551)
+    sparse_env += 0.128 * rng.uniform(0.0, 1.0, size=n_fr)
+    act_mask = np.ones(n_fr, dtype=bool)
+
+    _, d_std, info_std = ks.auto_calibrate_keys_onsets(
+        sparse_env, sr=sr, hop_length=hop, active_frame_mask=act_mask, keys_mode="standard", base_delta=0.08, wait=1
+    )
+    _, d_bst, info_bst = ks.auto_calibrate_keys_onsets(
+        sparse_env, sr=sr, hop_length=hop, active_frame_mask=act_mask, keys_mode="two_handed_boost", base_delta=0.08, wait=1
+    )
+    assert d_std >= 0.14 and info_std["target_range"] == (1.35, 2.15)
+    assert d_bst >= 0.125 and d_bst >= 0.12 and info_bst["target_range"] == (1.35, 2.15)
+
+    # Verify measure-level `other.wav` gating during piano rests on full-band tracks
+    bt_sec = np.arange(0, 25, dtype=np.float64) * 0.5  # 120 BPM, 12s = 6 measures
+    bt_tks = np.arange(0, 25, dtype=np.int64) * 480
+    t2tk, tk2bpm = ks.make_tempo_interpolators(bt_sec, bt_tks, 120.0)
+    n_s = int(12.0 * sr)
+    t_arr = np.arange(n_s, dtype=np.float32) / float(sr)
+    y_pno_active_first = np.zeros(n_s, dtype=np.float32)
+    # Piano active in measures 0..2 (0..6s), completely silent in measures 3..5 (6..12s)
+    m_first = t_arr < 6.0
+    y_pno_active_first[m_first] = 0.25 * np.sin(2.0 * np.pi * 440.0 * t_arr[m_first])
+    # Loud synth/cymbal wash in other.wav during piano-rest measures 3..5 (6..12s)
+    y_oth_wash = (0.30 * np.sin(2.0 * np.pi * 587.33 * t_arr)).astype(np.float32)
+    y_comp, _, _ = ks.reconstruct_keys_waveform_time_domain(
+        y_piano=y_pno_active_first,
+        y_other=y_oth_wash,
+        sr=sr,
+        fold_guitar_into_keys=False,
+        is_synth_lead=False,
+        time_to_tick_fn=t2tk,
+    )
+    rest_rms = float(np.sqrt(np.mean(y_comp[int(6.5 * sr) : int(11.5 * sr)] ** 2)))
+    assert rest_rms < 1e-3, f"Expected other.wav gated out during piano rest measures, got rms={rest_rms}"
+
+    # 2. Verify Harmonic-Sieve overtone rejection + Viterbi octave-jump suppression
+    atk_spec = np.zeros(72, dtype=np.float64)
+    dS_vec = np.zeros(72, dtype=np.float64)
+    # Fundamental C4 (MIDI 60 -> bin 24) with strong +12 (bin 36) and +19 (bin 43) partials + high overtone bin 48 (MIDI 84)
+    atk_spec[24] = 1.00
+    atk_spec[36] = 0.65
+    atk_spec[43] = 0.45
+    atk_spec[48] = 1.40
+    dS_vec[24] = 9.0
+    dS_vec[36] = 6.5
+    dS_vec[43] = 5.0
+    dS_vec[48] = 11.0
+    sieve = ks.compute_harmonic_sieve_salience(atk_spec, dS_vec, min_bin=16, max_bin=43, rh_ref=1.0, lh_ref=1.0)
+    assert int(np.argmax(sieve)) == 24  # C4 fundamental beats +12/+19 partials
+    assert float(np.max(sieve[44:])) == 0.0  # MIDI 80..107 strictly zero
+
+    # Viterbi continuity: 64 -> (65 @ 0.86 vs erratic +14st leap 78 @ 1.00, < 2.0x stronger) -> must pick 65!
+    s0 = np.zeros(72, dtype=np.float64)
+    s0[64 - 36] = 1.0
+    s1 = np.zeros(72, dtype=np.float64)
+    s1[65 - 36] = 0.86
+    s1[78 - 36] = 1.00
+    vit_p = ks.track_piano_melody_viterbi(
+        [
+            {"raw_tick": 3840.0, "min_bin": 16, "max_bin": 43, "sieve_sal": s0},
+            {"raw_tick": 4080.0, "min_bin": 16, "max_bin": 43, "sieve_sal": s1},
+        ]
+    )
+    assert vit_p == [64, 65]
+
+    # 3. Verify 5-Lane `PART KEYS` contour is 100% decoupled from Pro Keys octave-fudging!
+    # Unfolded melody ascends monotonically: 60 -> 62 -> 64 -> 65 -> 67 (single phrase),
+    # while Pro Keys `pitches` has a fake downward octave fudge (72 -> 62) in the middle!
+    decoupled_evs = [
+        ks.KeyEvent(tick_start=3840, tick_end=4200, pitches=[72], raw_pitches=[60], melody_pitch=60),
+        ks.KeyEvent(tick_start=4320, tick_end=4680, pitches=[62], raw_pitches=[62], melody_pitch=62),
+        ks.KeyEvent(tick_start=4800, tick_end=5160, pitches=[64], raw_pitches=[64], melody_pitch=64),
+        ks.KeyEvent(tick_start=5280, tick_end=5640, pitches=[65], raw_pitches=[65], melody_pitch=65),
+        ks.KeyEvent(tick_start=5760, tick_end=6120, pitches=[55], raw_pitches=[67], melody_pitch=67),
+    ]
+    ks.map_pro_to_5lane_keys(decoupled_evs)
+    mapped_5l = [ev.lanes_5[0] for ev in decoupled_evs]
+    assert mapped_5l == [0, 1, 2, 3, 4], f"Expected clean ascending 0..4 contour ignoring Pro Keys octave fudge, got {mapped_5l}"
+
+    # 4. Verify >= 85% single notes, >= 960t chord cooldown, 0 wide chords on dense block-chord audio
+    dur_dense = 20.0
+    bt_d_sec = np.arange(0.0, dur_dense + 0.5, 0.5, dtype=np.float64)
+    bt_d_tks = np.arange(len(bt_d_sec), dtype=np.int64) * 480
+    t2tk_d, tk2bpm_d = ks.make_tempo_interpolators(bt_d_sec, bt_d_tks, 120.0)
+    n_d = int(dur_dense * sr)
+    y_dense = np.zeros(n_d, dtype=np.float32)
+    mel_notes = [60, 62, 64, 65, 67, 69, 71, 72, 71, 69, 67, 65, 64, 62]
+    # Synthesize 16th-note block triads + LH bass every 0.125s from 3.0s to 18.5s (trying to trigger a 16th chord wall!)
+    for idx_hit, hit_sec in enumerate(np.arange(3.0, 18.5, 0.125)):
+        i0 = int(hit_sec * sr)
+        i1 = min(n_d, i0 + int(0.11 * sr))
+        tv = np.arange(i1 - i0, dtype=np.float32) / float(sr)
+        mp = mel_notes[idx_hit % len(mel_notes)]
+        amp_scale = 1.35 if (idx_hit % 8 == 0) else 0.75
+        env_h = (amp_scale * np.exp(-8.0 * tv)).astype(np.float32)
+        for p_tone in (40, mp - 7, mp - 4, mp):
+            y_dense[i0:i1] += 0.18 * env_h * np.sin(2.0 * np.pi * float(librosa.midi_to_hz(p_tone)) * tv).astype(np.float32)
+
+    evs_clean = ks.extract_playable_keys_cqt(
+        y_keys=y_dense,
+        sr=sr,
+        time_to_tick_fn=t2tk_d,
+        tick_to_bpm_fn=tk2bpm_d,
+        keys_mode="two_handed_boost",
+    )
+    assert len(evs_clean) >= 12
+    trk_clean, _, _, st_clean = ks.compile_key_events_to_5lane_track(
+        evs_clean, beat_ticks=bt_d_tks, global_bpm=120.0, tick_to_bpm_fn=tk2bpm_d, tk=4, ch=3
+    )
+    assert st_clean["single_note_ratio"] >= 0.85, f"Expected >= 85% single notes, got {st_clean['single_note_ratio']}"
+    assert st_clean["triads"] <= 5
+    # Verify >= 960t chord cooldown and zero forbidden wide dyads/triads
+    chord_evs = [ev for ev in evs_clean if len(ev.lanes_5) >= 2]
+    for ci in range(1, len(chord_evs)):
+        assert (chord_evs[ci].tick_start - chord_evs[ci - 1].tick_start) >= 960
+    for cev in chord_evs:
+        assert cev.tick_start % 480 == 0
+        if len(cev.lanes_5) == 2:
+            assert tuple(cev.lanes_5) in {
+                (0, 1),
+                (1, 2),
+                (2, 3),
+                (3, 4),
+                (0, 2),
+                (1, 3),
+                (2, 4),
+                (0, 3),
+                (1, 4),
+            }
+        elif len(cev.lanes_5) == 3:
+            assert tuple(cev.lanes_5) in {
+                (0, 1, 2),
+                (1, 2, 3),
+                (2, 3, 4),
+                (0, 1, 3),
+                (0, 2, 3),
+                (1, 2, 4),
+                (1, 3, 4),
+            }
+
+    # Verify CARV + Pro Keys audit PASS
+    cond_d = pt.EventList([pt.MetaEvent(t=0, mtype=pt.M_TRACKNAME, value="CONDUCTOR", tk=0)], duration=int(bt_d_tks[-1]))
+    hdr_k = pt.EventList([pt.MetaEvent(t=0, mtype=pt.M_TRACKNAME, value="PART KEYS", tk=4)], duration=int(bt_d_tks[-1]))
+    pro_trks = st_clean["pro_keys_tracks"]
+    pro_summaries, pro_errs = aud.audit_pro_keys_tracks(
+        pt.Tracks(
+            [
+                cond_d,
+                pt.EventList(
+                    [pt.MetaEvent(t=0, mtype=pt.M_TRACKNAME, value="PART KEYS", tk=4)] + list(trk_clean),
+                    duration=int(bt_d_tks[-1]),
+                ),
+            ]
+            + [
+                pt.EventList(
+                    [pt.MetaEvent(t=0, mtype=pt.M_TRACKNAME, value=nm, tk=5 + idx_nm)]
+                    + [pt.NoteEvent(t=int(e.t), n=e.n, L=int(e.L), v=int(e.v), tk=5 + idx_nm, ch=3) for e in pro_trks[nm] if isinstance(e, pt.NoteEvent)],
+                    duration=int(bt_d_tks[-1]),
+                )
+                for idx_nm, nm in enumerate(
+                    ("PART REAL_KEYS_X", "PART REAL_KEYS_H", "PART REAL_KEYS_M", "PART REAL_KEYS_E", "PART KEYS_ANIM_RH", "PART KEYS_ANIM_LH")
+                )
+            ]
+        )
+    )
+    assert len(pro_summaries) == 6 and pro_errs == []
+
+
+def test_transkun_piano_midi_loader_and_chart_compile(tmp_path):
+    """
+    Verify v5.5.2 Expert-Faithful Transkun Piano Compiler:
+      - Filters ultra-low-velocity ghost bleed (`velocity < 22`),
+      - Auto-aligns `.lead_in_pad_sec` (`+0.0s` for padded stems vs `+.lead_in_pad_sec` for unpadded MIDI),
+      - Preserves ALL real onset clusters including interleaved Left-Hand (`< MIDI 52`) strikes,
+      - Extracts Two-Handed Pitch-Class Voicings (single notes, 2-note dyads, 3-note triads),
+      - Enforces RBN/C3 Expert chord playability guards (16th-note triad -> dyad step-down on changing
+        chords vs repeated-chord triad preservation),
+      - Enforces 25-state RBN 5-Lane Chord Consistency & Figures 2/7 Chord Motion,
+      - Properly reduces Expert triads/dyads down to Hard (no `[0,x,4]`, thinned consecutive triads),
+        Medium (0 triads, comfortable `1-2`/`1-3` dyads, `>= 480`t chord spacing), and Easy (0 chords,
+        `>= 960`t spacing), passing CARV + `audit_pro_keys_tracks`.
+    """
+    import auditor as aud
+    import difficulty_reducer as dr
+    import keys_and_synths as ks
+    import mido
+    import pytakt as pt
+    import tempo_and_drums as td
+    import package_song as pkg
+    import auditor as aud
+    import pytakt as pt
+    import soundfile as sf
+
+    sr = 22050
+    dur_sec = 16.0
+    t_arr = np.arange(int(sr * dur_sec), dtype=np.float32) / float(sr)
+    y_pad = np.zeros_like(t_arr)
+
+    # Padded stem with 2.0s leading silence (first piano hit at 3.0s, beats every 0.5s at 120 BPM)
+    note_specs_unpadded = [
+        # (unpadded_start_s, dur_s, pitch, vel) -> with +2.0s pad aligns to 3.0s, 3.5s, 4.0s, ...
+        (1.000, 0.45, 48, 52),  # 3.0s downbeat 2-hand triad: C3 (LH) + E4 + G4 (RH, rolled 30 ms) + ghost vel=15
+        (1.015, 0.45, 64, 58),
+        (1.030, 0.45, 67, 64),
+        (1.010, 0.30, 79, 15),  # ghost bleed (< 22) -> must be ignored!
+        (1.500, 0.40, 69, 60),  # 3.5s RH A4
+        (2.000, 0.40, 71, 62),  # 4.0s RH B4
+        (2.250, 0.20, 43, 45),  # 4.25s interleaved LH bass strike -> MUST be preserved in v5.5.2!
+        (2.500, 0.45, 72, 66),  # 4.5s RH C5
+        # RH rests while LH plays solo bass pulse at 6.0s & 6.5s
+        (4.000, 0.45, 48, 56),  # 6.0s LH C3
+        (4.500, 0.45, 50, 58),  # 6.5s LH D3
+        (5.000, 0.80, 60, 55),  # 7.0s RH C4 + E4 dyad
+        (5.012, 0.80, 64, 63),
+        (6.000, 0.45, 48, 54),  # 8.0s exact repeat of 3.0s triad (48, 64, 67) -> must lock identical 5-lane chord!
+        (6.010, 0.45, 64, 60),
+        (6.020, 0.45, 67, 65),
+        # 9.0s (tick 8640): repeated 16th-note triad stab (9.0s -> 9.125s same chord, then 9.25s different note)
+        # 9.000s (dt=120t to identical chord at 9.125s) -> stays 3-note triad!
+        # 9.125s (dt=120t to DIFFERENT pitch 72 at 9.250s) -> steps down to 2-note dyad!
+        (7.000, 0.10, 60, 60),
+        (7.005, 0.10, 64, 62),
+        (7.010, 0.10, 67, 64),
+        (7.125, 0.10, 60, 60),
+        (7.130, 0.10, 64, 62),
+        (7.135, 0.10, 67, 64),
+        (7.250, 0.45, 72, 68),
+        # 10.0s & 10.5s: wide 2-octave triad (36, 55, 76) + consecutive triad (60, 64, 67) for Hard/Medium reduction test
+        (8.000, 0.45, 36, 58),
+        (8.010, 0.45, 55, 60),
+        (8.020, 0.45, 76, 66),
+        (8.500, 0.45, 60, 58),
+        (8.510, 0.45, 64, 60),
+        (8.520, 0.45, 67, 64),
+    ]
+
+    # Synthesize matching padded piano.wav impulses at (unpadded_start + 2.0s)
+    pad_val = 2.000
+    for u_st, u_dur, p_m, v_m in note_specs_unpadded:
+        if v_m < 22:
+            continue
+        s0 = int(round((u_st + pad_val) * sr))
+        s1 = min(len(y_pad), int(round((u_st + pad_val + u_dur) * sr)))
+        if s1 > s0:
+            env = np.exp(-4.0 * np.linspace(0.0, u_dur, s1 - s0, dtype=np.float32))
+            freq = float(440.0 * (2.0 ** ((p_m - 69) / 12.0)))
+            y_pad[s0:s1] += (0.25 * env * np.sin(2.0 * np.pi * freq * t_arr[s0:s1])).astype(np.float32)
+
+    stem_dir = tmp_path / "tk_song"
+    stem_dir.mkdir()
+    piano_wav = stem_dir / "piano.wav"
+    sf.write(str(piano_wav), y_pad, sr)
+    (stem_dir / ".lead_in_pad_sec").write_text(f"{pad_val:.4f}\n", encoding="utf-8")
+
+    # Write unpadded Transkun piano.mid at 120 BPM (960 TPB)
+    mf = mido.MidiFile(type=1, ticks_per_beat=960)
+    t0 = mido.MidiTrack()
+    t0.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(120.0), time=0))
+    mf.tracks.append(t0)
+    t1 = mido.MidiTrack()
+    raw_ev = []
+    for u_st, u_dur, p_m, v_m in note_specs_unpadded:
+        tk_on = int(round(u_st * 2.0 * 960))
+        tk_off = int(round((u_st + u_dur) * 2.0 * 960))
+        raw_ev.append((tk_on, "note_on", p_m, v_m))
+        raw_ev.append((tk_off, "note_off", p_m, 0))
+    raw_ev.sort(key=lambda x: (x[0], 0 if x[1] == "note_off" else 1))
+    prev_tk = 0
+    for tk_cur, m_tp, p_m, v_m in raw_ev:
+        t1.append(mido.Message(m_tp, note=p_m, velocity=v_m, time=tk_cur - prev_tk))
+        prev_tk = tk_cur
+    mf.tracks.append(t1)
+    mid_path = stem_dir / "piano.mid"
+    mf.save(str(mid_path))
+
+    beat_times = np.arange(0.0, dur_sec + 0.5, 0.5, dtype=np.float64)
+    beat_ticks = np.arange(len(beat_times), dtype=np.int64) * 480
+
+    trk5, _hopos, _fstrums, stats, evs = ks.transcribe_and_build_keys_track(
+        piano_wav=str(piano_wav),
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        global_bpm=120.0,
+        tk=4,
+        ch=3,
+    )
+    assert stats["transkun"] is not None
+    assert abs(float(stats["transkun"]["offset_sec"]) - pad_val) < 0.01
+
+    mel_pitches = [ev.melody_pitch for ev in evs]
+    # Ghost pitch 79 (vel=15 < 22) must never appear
+    assert 79 not in mel_pitches
+    # Interleaved LH strike 43 at 4.25s + solo LH strikes 48, 50 MUST all be preserved!
+    assert 43 in mel_pitches and 48 in mel_pitches and 50 in mel_pitches
+    assert stats["transkun"]["lh_handoffs"] == 3
+
+    ev_by_tick = {int(ev.tick_start): ev for ev in evs}
+    # 3.0s (tick 2880) & 8.0s (tick 7680): 3-note triads with identical 5-lane voicing
+    assert len(ev_by_tick[2880].lanes_5) == 3
+    assert len(ev_by_tick[7680].lanes_5) == 3
+    assert tuple(ev_by_tick[2880].lanes_5) == tuple(ev_by_tick[7680].lanes_5)
+    # 7.0s (tick 6720): 2-note dyad
+    assert len(ev_by_tick[6720].lanes_5) == 2
+    # v5.5.5 softer Expert piano triad pacing: 9.0s (tick 8640) has <480t clearance to new chord at 8880 -> 2-note dyad!
+    assert len(ev_by_tick[8640].lanes_5) == 2
+    assert len(ev_by_tick[8760].lanes_5) == 2
+
+    # Verify RBN Figures 2 & 7 ascending dyad motion (`G+R -> G+Y -> R+Y -> R+B -> Y+B`)
+    fig2_evs = [
+        ks.KeyEvent(tick_start=3840, tick_end=4200, pitches=[60, 63], raw_pitches=[60, 63], melody_pitch=63),
+        ks.KeyEvent(tick_start=4320, tick_end=4680, pitches=[60, 67], raw_pitches=[60, 67], melody_pitch=67),
+        ks.KeyEvent(tick_start=4800, tick_end=5160, pitches=[63, 67], raw_pitches=[63, 67], melody_pitch=67),
+        ks.KeyEvent(tick_start=5280, tick_end=5640, pitches=[63, 70], raw_pitches=[63, 70], melody_pitch=70),
+        ks.KeyEvent(tick_start=5760, tick_end=6120, pitches=[67, 70], raw_pitches=[67, 70], melody_pitch=70),
+    ]
+    ks.map_pro_to_5lane_keys(fig2_evs)
+    fig2_means = [float(np.mean(ev.lanes_5)) for ev in fig2_evs]
+    assert all(fig2_means[i] > fig2_means[i - 1] for i in range(1, len(fig2_means))), f"Expected strictly ascending dyad motion, got {[ev.lanes_5 for ev in fig2_evs]}"
+
+    # Verify Hard / Medium / Easy 5-Lane Keys reduction rules directly on compiled `trk5`
+    full_5lane = trk5
+    by_diff = {"E": {}, "H": {}, "M": {}, "B": {}}
+    for ne in full_5lane:
+        if not isinstance(ne, pt.NoteEvent):
+            continue
+        p = int(ne.n)
+        if 96 <= p <= 100:
+            by_diff["E"].setdefault(int(ne.t), []).append(p - 96)
+        elif 84 <= p <= 88:
+            by_diff["H"].setdefault(int(ne.t), []).append(p - 84)
+        elif 72 <= p <= 76:
+            by_diff["M"].setdefault(int(ne.t), []).append(p - 72)
+        elif 60 <= p <= 64:
+            by_diff["B"].setdefault(int(ne.t), []).append(p - 60)
+
+    # Hard: zero wide [0, x, 4] and zero outer-finger [1, 3, 4] / [2, 3, 4] 3-note triads
+    for t_h, ls_h in by_diff["H"].items():
+        s_h = sorted(set(ls_h))
+        assert not (len(s_h) == 3 and s_h[0] == 0 and s_h[-1] == 4), f"Hard wide 1-5 triad forbidden at tick {t_h}: {s_h}"
+        assert tuple(s_h) not in ((1, 3, 4), (2, 3, 4)), f"Hard outer-finger triad forbidden at tick {t_h}: {s_h}"
+    # Medium: zero 3-note triads, Finger 1-2-3 (G/R/Y = 0..2) dyads ONLY (0 Blue/Orange chords), >= 960t chord spacing
+    med_chord_ticks = []
+    for t_m, ls_m in sorted(by_diff["M"].items()):
+        s_m = sorted(set(ls_m))
+        assert len(s_m) <= 2, f"Medium triad forbidden at tick {t_m}: {s_m}"
+        if len(s_m) == 2:
+            assert all(l in (0, 1, 2) for l in s_m), f"Medium B/O chord forbidden at tick {t_m}: {s_m}"
+            med_chord_ticks.append(t_m)
+    for idx_mc in range(1, len(med_chord_ticks)):
+        assert (med_chord_ticks[idx_mc] - med_chord_ticks[idx_mc - 1]) >= 960
+    # Easy: single notes only, >= 480t spacing
+    easy_ticks = sorted(by_diff["B"].keys())
+    for t_b in easy_ticks:
+        assert len(set(by_diff["B"][t_b])) == 1
+    for idx_eb in range(1, len(easy_ticks)):
+        assert (easy_ticks[idx_eb] - easy_ticks[idx_eb - 1]) >= 480
+
+    pro_trks = stats["pro_keys_tracks"]
+    cond = pt.EventList([pt.MetaEvent(t=0, mtype=pt.M_TRACKNAME, value="CONDUCTOR", tk=0)], duration=int(beat_ticks[-1]))
+    pro_summaries, pro_errs = aud.audit_pro_keys_tracks(
+        pt.Tracks(
+            [
+                cond,
+                pt.EventList(
+                    [pt.MetaEvent(t=0, mtype=pt.M_TRACKNAME, value="PART KEYS", tk=4)] + list(full_5lane),
+                    duration=int(beat_ticks[-1]),
+                ),
+            ]
+            + [
+                pt.EventList(
+                    [pt.MetaEvent(t=0, mtype=pt.M_TRACKNAME, value=nm, tk=5 + idx_nm)]
+                    + [pt.NoteEvent(t=int(e.t), n=e.n, L=int(e.L), v=int(e.v), tk=5 + idx_nm, ch=3) for e in pro_trks[nm] if isinstance(e, pt.NoteEvent)],
+                    duration=int(beat_ticks[-1]),
+                )
+                for idx_nm, nm in enumerate(
+                    ("PART REAL_KEYS_X", "PART REAL_KEYS_H", "PART REAL_KEYS_M", "PART REAL_KEYS_E", "PART KEYS_ANIM_RH", "PART KEYS_ANIM_LH")
+                )
+            ]
+        )
+    )
+    assert len(pro_summaries) == 6 and pro_errs == []
+
+
+def test_v553_biomechanical_rhythm_preserving_keys_reduction():
+    """
+    v5.5.3 regression suite verifying biomechanical & rhythm-preserving piano difficulty reduction
+    across 5-Lane PART KEYS and 25-Key Pro Keys (PART REAL_KEYS_M / PART REAL_KEYS_E):
+      1. Moderate rubato/syncopated ballad (~1.2 NPS at 178 BPM) retains >= 94% onsets on Hard and
+         >= 85% onsets on Medium (no wipeout of +120/+240/+360 syncopations or +160/+320 triplets),
+         and Easy retains >= 1 playable note in 100% of active Expert measures.
+      2. Hard converts all [0, x, 4], [1, 3, 4], [2, 3, 4] triads, caps compact triads at <= 45% of Expert,
+         collapses <240t back-to-back dyads, and shifts [3, 4] (B+O) inward to [2, 3] (Y+B).
+      3. Medium has 0 triads, 0 Blue/Orange chords (100% of Medium dyads use Fingers 1-2-3 = {0, 1, 2}
+         only on tick % 480 == 0 with >= 960t cooldown), and reserves Orange (4) for isolated climax single notes.
+      4. Easy has 0 chords and places >= 90% of single-note gems on Fingers 1-2-3 (G=0, R=1, Y=2).
+      5. PART REAL_KEYS_M preserves 8th/triplet/quarter melodic rhythm with <=7st downbeat dyads (>=960t cooldown)
+         and PART REAL_KEYS_E covers active piano measures with 0 CARV / Pro Keys audit errors.
+    """
+    import auditor as aud
+    import autocharter as ac
+    import difficulty_reducer as dr
+    import keys_and_synths as ks
+    import package_song as pkg
+    import pytakt as pt
+    import tempo_and_drums as td
+
+    assert ac.PIPELINE_VERSION == "v5.6.0"
+
+    # Build a 32-active-measure rubato piano ballad at 178.0 BPM starting at bar 5 (tick 9600 >= 2.50s)
+    bpm = 178.0
+    n_beats = 40 * 4
+    beat_times = np.arange(n_beats + 1, dtype=np.float64) * (60.0 / bpm)
+    beat_ticks = np.arange(n_beats + 1, dtype=np.int64) * 480
+
+    resolved_evs: list[dict] = []
+    key_evs: list[ks.KeyEvent] = []
+    triad_shapes = [
+        ([0, 2, 4], [52, 60, 67]),
+        ([1, 3, 4], [55, 62, 69]),
+        ([2, 3, 4], [57, 64, 71]),
+        ([0, 1, 2], [48, 55, 60]),
+        ([0, 1, 3], [50, 57, 65]),
+    ]
+
+    for bar_i in range(5, 37):
+        base_t = bar_i * 1920
+        if bar_i % 3 == 0:
+            # Downbeat triad + syncopated +1080 (+120 off-quarter!) melody note
+            lanes_t, pitches_t = triad_shapes[(bar_i // 3) % len(triad_shapes)]
+            t1, t2 = base_t, base_t + 1080
+            resolved_evs.append({"tick": t1, "lanes": list(lanes_t), "L": 900, "raw_dur": 960, "pitches": list(pitches_t), "melody_pitch": pitches_t[-1], "attack_rms": 0.9})
+            resolved_evs.append({"tick": t2, "lanes": [3], "L": 660, "raw_dur": 720, "pitches": [64], "melody_pitch": 64, "attack_rms": 0.75})
+            key_evs.append(ks.KeyEvent(tick_start=t1, tick_end=t1 + 960, pitches=[p for p in pitches_t], raw_pitches=list(pitches_t), melody_pitch=pitches_t[-1], lanes_5=list(lanes_t), attack_rms=0.9))
+            key_evs.append(ks.KeyEvent(tick_start=t2, tick_end=t2 + 720, pitches=[64], raw_pitches=[64], melody_pitch=64, lanes_5=[3], attack_rms=0.75))
+        elif bar_i % 3 == 1:
+            # Outer-finger [3, 4] dyad on beat 1 + quarter-triplet / 8th melodic motion (+720, +1040, +1360)
+            pts = [
+                (base_t, [3, 4], [62, 67], 600),
+                (base_t + 720, [1], [60], 240),
+                (base_t + 1040, [2], [62], 240),
+                (base_t + 1360, [3], [65], 420),
+            ]
+            for tk_p, ln_p, pi_p, dur_p in pts:
+                resolved_evs.append({"tick": tk_p, "lanes": list(ln_p), "L": max(60, dur_p - 120), "raw_dur": dur_p, "pitches": list(pi_p), "melody_pitch": pi_p[-1], "attack_rms": 0.8})
+                key_evs.append(ks.KeyEvent(tick_start=tk_p, tick_end=tk_p + dur_p, pitches=list(pi_p), raw_pitches=list(pi_p), melody_pitch=pi_p[-1], lanes_5=list(ln_p), attack_rms=0.8))
+        else:
+            # Syncopated +360 lead-in + +960 dyad + +1440 climax single note (plus one 4-note 16th burst in bar 14)
+            if bar_i == 14:
+                burst = [
+                    (base_t, [0], [60], 60),
+                    (base_t + 120, [1], [62], 60),
+                    (base_t + 240, [2], [64], 60),
+                    (base_t + 360, [3], [65], 60),
+                    (base_t + 480, [4], [67], 960),
+                ]
+                for tk_p, ln_p, pi_p, dur_p in burst:
+                    resolved_evs.append({"tick": tk_p, "lanes": list(ln_p), "L": dur_p, "raw_dur": dur_p, "pitches": list(pi_p), "melody_pitch": pi_p[-1], "attack_rms": 0.85})
+                    key_evs.append(ks.KeyEvent(tick_start=tk_p, tick_end=tk_p + max(120, dur_p), pitches=list(pi_p), raw_pitches=list(pi_p), melody_pitch=pi_p[-1], lanes_5=list(ln_p), attack_rms=0.85))
+            else:
+                pts2 = [
+                    (base_t + 360, [0], [57], 480),
+                    (base_t + 960, [2, 4], [60, 67], 360),
+                    (base_t + 1440, [4], [71], 360),
+                ]
+                for tk_p, ln_p, pi_p, dur_p in pts2:
+                    resolved_evs.append({"tick": tk_p, "lanes": list(ln_p), "L": max(60, dur_p - 120), "raw_dur": dur_p, "pitches": list(pi_p), "melody_pitch": pi_p[-1], "attack_rms": 0.82})
+                    key_evs.append(ks.KeyEvent(tick_start=tk_p, tick_end=tk_p + dur_p, pitches=list(pi_p), raw_pitches=list(pi_p), melody_pitch=pi_p[-1], lanes_5=list(ln_p), attack_rms=0.82))
+
+    red_evs, counts = dr.reduce_keys_difficulties(resolved_evs, global_bpm=bpm, tk=4, ch=3)
+    n_exp = len(resolved_evs)
+    exp_triads = sum(1 for e in resolved_evs if len(e["lanes"]) >= 3)
+    active_exp_bars = {int(e["tick"]) // 1920 for e in resolved_evs}
+
+    by_d: dict[str, dict[int, list[int]]] = {"H": {}, "M": {}, "B": {}}
+    for ne in red_evs:
+        p = int(ne.n)
+        if 84 <= p <= 88:
+            by_d["H"].setdefault(int(ne.t), []).append(p - 84)
+        elif 72 <= p <= 76:
+            by_d["M"].setdefault(int(ne.t), []).append(p - 72)
+        elif 60 <= p <= 64:
+            by_d["B"].setdefault(int(ne.t), []).append(p - 60)
+
+    # 1. Rhythm-Preserving Onset Retention
+    assert counts["Hard"]["onsets"] >= int(round(0.94 * n_exp)), f"Hard dropped too many ballad onsets: {counts['Hard']['onsets']}/{n_exp}"
+    assert counts["Hard"]["onsets"] < n_exp, "Hard should thin the 4-note 16th burst at 178 BPM"
+    assert counts["Medium"]["onsets"] >= int(round(0.85 * n_exp)), f"Medium left dead air: {counts['Medium']['onsets']}/{n_exp}"
+    easy_bars = {t // 1920 for t in by_d["B"].keys()}
+    assert easy_bars == active_exp_bars, f"Easy left blank active piano measures: missing {sorted(active_exp_bars - easy_bars)}"
+
+    # 2. Hard Biomechanics: 0 [0,x,4] / [1,3,4] / [2,3,4] triads, <=45% triads kept, 0 [3,4] Ring+Pinky dyads
+    assert counts["Hard"]["triads"] <= int(np.ceil(0.45 * exp_triads))
+    for t_h, ls_h in by_d["H"].items():
+        sh = sorted(set(ls_h))
+        if len(sh) == 3:
+            assert not (sh[0] == 0 and sh[-1] == 4)
+            assert tuple(sh) not in ((1, 3, 4), (2, 3, 4))
+        elif len(sh) == 2:
+            assert sh != [3, 4], f"Hard failed to shift [3, 4] (B+O) dyad inward at tick {t_h}"
+
+    # 3. Medium Biomechanics: 0 triads, 100% G/R/Y (0..2) dyads on strong beats >=960t apart, isolated climax Orange
+    med_dyad_t = []
+    med_orange_single = 0
+    for t_m, ls_m in sorted(by_d["M"].items()):
+        sm = sorted(set(ls_m))
+        assert len(sm) <= 2
+        if len(sm) == 2:
+            assert (t_m % 480) == 0
+            assert all(l in (0, 1, 2) for l in sm), f"Medium emitted illegal B/O chord {sm} at tick {t_m}"
+            med_dyad_t.append(t_m)
+        elif sm == [4]:
+            med_orange_single += 1
+    assert 1 <= len(med_dyad_t) <= int(len(by_d["M"]) * 0.25)
+    for i_md in range(1, len(med_dyad_t)):
+        assert (med_dyad_t[i_md] - med_dyad_t[i_md - 1]) >= 960
+    assert 1 <= med_orange_single <= 4
+
+    # 4. Easy Biomechanics: 100% single notes, >=90% on Fingers 1-2-3 (G=0, R=1, Y=2), all 5 Expert colors represented
+    easy_gems = [ls_b[0] for _, ls_b in sorted(by_d["B"].items())]
+    assert all(len(set(ls_b)) == 1 for ls_b in by_d["B"].values())
+    gry_ratio = sum(1 for l in easy_gems if l in (0, 1, 2)) / float(len(easy_gems))
+    assert gry_ratio >= 0.90, f"Expected >=90% Easy gems on Fingers 1-2-3 (G/R/Y), got {gry_ratio:.1%}"
+    assert set(easy_gems) == {0, 1, 2, 3, 4}
+
+    # 5. Full 5-Lane + 25-Key Pro Keys Compile & CARV Audit Verification
+    trk5, _, _, stats5 = ks.compile_key_events_to_5lane_track(
+        key_evs, beat_ticks=beat_ticks, global_bpm=bpm, tick_to_bpm_fn=lambda _t: bpm, tk=4, ch=3
+    )
+    pro_map = stats5["pro_keys_tracks"]
+    rkm_notes = [e for e in pro_map["PART REAL_KEYS_M"] if isinstance(e, pt.NoteEvent) and 48 <= int(e.n) <= 72]
+    rke_notes = [e for e in pro_map["PART REAL_KEYS_E"] if isinstance(e, pt.NoteEvent) and 48 <= int(e.n) <= 72]
+    rkm_ticks = sorted({int(e.t) for e in rkm_notes})
+    rke_bars = {int(e.t) // 1920 for e in rke_notes}
+    assert len(rkm_ticks) >= int(round(0.85 * n_exp))
+    assert rke_bars == active_exp_bars
+
+    headers = [
+        ("PART KEYS", 4, 3),
+        ("PART REAL_KEYS_X", 5, 3),
+        ("PART REAL_KEYS_H", 6, 3),
+        ("PART REAL_KEYS_M", 7, 3),
+        ("PART REAL_KEYS_E", 8, 3),
+        ("PART KEYS_ANIM_RH", 9, 3),
+        ("PART KEYS_ANIM_LH", 10, 3),
+    ]
+    cond = td.build_dynamic_conductor(beat_times, bpm, "v5.5.3 Biomechanical Piano Test", headers)
+    merged = list(cond) + list(trk5)
+    for tk_i, nm in enumerate(
+        ("PART REAL_KEYS_X", "PART REAL_KEYS_H", "PART REAL_KEYS_M", "PART REAL_KEYS_E", "PART KEYS_ANIM_RH", "PART KEYS_ANIM_LH"),
+        start=5,
+    ):
+        for ev in pro_map[nm]:
+            ev_c = ev.copy()
+            ev_c.tk = tk_i
+            merged.append(ev_c)
+    raw_score = pt.EventList(merged, duration=int(beat_ticks[-1]))
+    final_score, _ = pkg.build_drum_fills_events_and_beat(raw_score, beat_times, beat_ticks)
+    rep = aud.compute_carv_scorecard(final_score)
+    assert rep["pro_keys_errors"] == []
+    assert rep["all_ok"] is True
+
+
+def test_v554_hybrid_drums_from_midi(tmp_path):
+    """
+    Verify `build_hybrid_drums_from_midi` (MIDI Framework + DSP Audio Gate + RBN/C3 Rules):
+      - Auto-aligns lead-in pad offset (`+0.0s` padded vs `+lead_in_pad_sec` unpadded).
+      - Strips `MIDI 44` foot-chicks in active measures, low-velocity/inaudible ghost hits,
+        and sub-16th buzz rebounds (`dt < 45 ms`).
+      - Maps GM Toms (`48 -> 45 -> 41`) to Pro Toms (`98+110`, `99+111`, `100+112`), routes
+        accented `MIDI 46` Open Hi-Hat barks & `51` Ride with Measure-Level Right-Hand Cohesion,
+        caps simultaneous hand hits to `<= 2`, and passes 100% CARV/Magma audit across 1x & 2x tracks.
+    """
+    import mido
+    import pytakt as pt
+    import tempo_and_drums as td
+    import package_song as pkg
+    import auditor as aud
+
+    sr = 44100
+    bpm = 120.0
+    beat_sec = 0.5
+    pad_sec = 1.50
+    dur_sec = 14.0
+    n_samples = int(dur_sec * sr)
+    t_axis = np.arange(n_samples, dtype=np.float32) / float(sr)
+    y = np.zeros(n_samples, dtype=np.float32)
+    rng = np.random.default_rng(42)
+
+    def _add_hit(t0: float, kind: str, amp: float = 0.65) -> None:
+        i0 = int(round(t0 * sr))
+        if i0 < 0 or i0 >= n_samples - int(0.25 * sr):
+            return
+        if kind == "kick":
+            ln = int(0.11 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            sig = amp * np.sin(2.0 * np.pi * 68.0 * tt) * np.exp(-tt / 0.032)
+        elif kind == "snare":
+            ln = int(0.13 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            noise = rng.standard_normal(ln).astype(np.float32)
+            sig = amp * (0.55 * np.sin(2.0 * np.pi * 205.0 * tt) + 0.45 * noise) * np.exp(-tt / 0.038)
+        elif kind.startswith("tom_"):
+            freq = 330.0 if kind == "tom_hi" else (245.0 if kind == "tom_mid" else 165.0)
+            ln = int(0.16 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            sig = amp * np.sin(2.0 * np.pi * freq * tt) * np.exp(-tt / 0.065)
+        elif kind == "hat_closed":
+            ln = int(0.06 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            noise = rng.standard_normal(ln).astype(np.float32)
+            sig = amp * 0.45 * noise * np.sin(2.0 * np.pi * 8200.0 * tt) * np.exp(-tt / 0.015)
+        elif kind == "hat_open":
+            ln = int(0.22 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            noise = rng.standard_normal(ln).astype(np.float32)
+            sig = amp * 0.62 * noise * (0.45 * np.sin(2.0 * np.pi * 3600.0 * tt) + 0.55 * np.sin(2.0 * np.pi * 7800.0 * tt)) * np.exp(-tt / 0.095)
+        elif kind == "ride":
+            ln = int(0.24 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            noise = rng.standard_normal(ln).astype(np.float32)
+            sig = amp * 0.55 * (0.70 * np.sin(2.0 * np.pi * 3400.0 * tt) + 0.30 * noise * np.sin(2.0 * np.pi * 7200.0 * tt)) * np.exp(-tt / 0.115)
+        else:  # crash
+            ln = int(0.32 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            noise = rng.standard_normal(ln).astype(np.float32)
+            sig = amp * 0.95 * noise * (0.50 * np.sin(2.0 * np.pi * 3500.0 * tt) + 0.50 * np.sin(2.0 * np.pi * 8000.0 * tt)) * np.exp(-tt / 0.160)
+        y[i0 : i0 + len(sig)] += sig
+
+    del t_axis
+    n_beats = int(dur_sec / beat_sec) + 1
+    beat_times = np.arange(n_beats, dtype=np.float64) * beat_sec
+    beat_ticks = np.arange(n_beats, dtype=np.int64) * 480
+
+    # Author unpadded MIDI events (starting at unpadded 1.50s -> padded 3.00s = Bar 1 Beat 2, >= 2.60s rule)
+    # Bar 2 (padded 4.0s..6.0s): Kick+Crash on 4.0s, Closed Hats + Snare + Open-Hat bark on 5.75s, plus MIDI 44 foot-chick & buzz rebound
+    # Bar 3 (padded 6.0s..8.0s): Ride measure (MIDI 51) + Kick/Snare
+    # Bar 4 (padded 8.0s..10.0s): Descending Pro Tom fill (MIDI 48 -> 45 -> 41)
+    unpadded_events = []  # (unpadded_sec, gm_pitch, vel)
+
+    def _queue(padded_t: float, gm_p: int, vel: int, audio_kind: str | None, amp: float = 0.65) -> None:
+        if audio_kind is not None:
+            _add_hit(padded_t, audio_kind, amp=amp)
+        unpadded_events.append((padded_t - pad_sec, gm_p, vel))
+
+    # Bar 2 (padded 4.0s..6.0s)
+    _queue(4.00, 36, 105, "kick", 0.75)
+    _queue(4.00, 49, 115, "crash", 0.95)
+    # Impossible 3-hand stack on 4.00s: add closed hat + snare at 4.00s -> must be capped to <= 2 hands!
+    _queue(4.00, 38, 100, "snare", 0.70)
+    _queue(4.00, 42, 95, None)
+    _queue(4.25, 44, 80, "hat_closed", 0.25)  # Pedal hat foot-chick in active bar -> must be stripped!
+    _queue(4.50, 38, 100, "snare", 0.70)
+    _queue(4.50, 42, 96, "hat_closed", 0.55)
+    _queue(4.52, 38, 90, None)                # Sub-16th buzz duplicate (+20 ms) -> must coalesce!
+    _queue(4.625, 38, 28, None)               # Low-velocity ghost snare (v=28) in silence -> must strip!
+    _queue(5.00, 36, 100, "kick", 0.72)
+    _queue(5.00, 42, 96, "hat_closed", 0.55)
+    _queue(5.50, 38, 102, "snare", 0.72)
+    _queue(5.75, 46, 108, "hat_open", 0.75)   # Accented Open Hi-Hat bark -> Blue (99)
+
+    # Bar 3 (padded 6.0s..8.0s): Ride measure (51)
+    for b_off in (0.0, 0.5, 1.0, 1.5):
+        _queue(6.00 + b_off, 51, 98, "ride", 0.62)
+    _queue(6.00, 36, 102, "kick", 0.74)
+    _queue(6.50, 38, 102, "snare", 0.72)
+    _queue(7.00, 36, 102, "kick", 0.74)
+    _queue(7.50, 38, 102, "snare", 0.72)
+
+    # Bar 4 (padded 8.0s..10.0s): Descending High -> Mid -> Low Pro Tom fill (48 -> 45 -> 41)
+    _queue(8.00, 48, 105, "tom_hi", 0.75)
+    _queue(8.50, 45, 105, "tom_mid", 0.75)
+    _queue(9.00, 41, 105, "tom_lo", 0.75)
+    _queue(10.00, 36, 108, "kick", 0.78)
+    _queue(10.00, 49, 118, "crash", 0.95)
+
+    # Write unpadded GM Drum MIDI
+    mid_p = str(tmp_path / "unpadded_drums.mid")
+    mf = mido.MidiFile(type=1, ticks_per_beat=480)
+    t0_trk = mido.MidiTrack()
+    t0_trk.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
+    mf.tracks.append(t0_trk)
+    t1_trk = mido.MidiTrack()
+    midi_msgs = []
+    for ts_u, gp, gv in unpadded_events:
+        tk_u = max(0, int(round(ts_u / beat_sec * 480)))
+        midi_msgs.append((tk_u, "note_on", gp, gv))
+        midi_msgs.append((tk_u + 60, "note_off", gp, 0))
+    midi_msgs.sort(key=lambda x: (x[0], 0 if x[1] == "note_off" else 1, x[2]))
+    prev_t = 0
+    for tk_u, mtyp, gp, gv in midi_msgs:
+        t1_trk.append(mido.Message(mtyp, channel=9, note=gp, velocity=gv, time=tk_u - prev_t))
+        prev_t = tk_u
+    mf.tracks.append(t1_trk)
+    mf.save(mid_p)
+
+    drums_trk, counts = td.build_hybrid_drums_from_midi(
+        midi_path=mid_p,
+        y=y,
+        sr=sr,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        mix_wav=None,
+        lead_in_pad_sec=pad_sec,
+        tk=1,
+        ch=10,
+    )
+
+    # 1. Lead-in offset auto-detected as +1.50s (unpadded MIDI -> padded audio)
+    assert abs(counts["Lead_In_Offset_Sec"] - pad_sec) < 1e-3
+    assert counts["Pedal_Hat_Dropped"] >= 1
+    assert counts["Buzz_Coalesced"] >= 1
+    assert counts["Velocity_Dropped"] >= 1
+    assert counts["Open_Hat_Blue_Accents"] >= 1
+    assert counts["Tom_Y"] >= 1 and counts["Tom_B"] >= 1 and counts["Tom_G"] >= 1
+
+    # 2. Strict 2-hand physical cap on every Expert tick
+    hand_by_tick: dict[int, list[int]] = {}
+    for ev in drums_trk:
+        if isinstance(ev, pt.NoteEvent) and 97 <= int(ev.n) <= 100:
+            hand_by_tick.setdefault(int(ev.t), []).append(int(ev.n))
+    assert all(len(p_list) <= 2 for p_list in hand_by_tick.values())
+
+    # 3. Full CARV/Magma audit across PART DRUMS and PART DRUMS_2X
+    drums_2x = td.build_drums_2x_track(drums_trk, counts, tk=2, ch=10, always_emit=True)
+    headers = [("PART DRUMS", 1, 10), ("PART DRUMS_2X", 2, 10)]
+    cond = td.build_dynamic_conductor(beat_times, bpm, "Hybrid Drums Test", headers)
+    raw_score = pt.EventList(list(cond) + list(drums_trk) + list(drums_2x), duration=int(beat_ticks[-1]))
+    final_score, _ = pkg.build_drum_fills_events_and_beat(raw_score, beat_times, beat_ticks)
+    rep = aud.compute_carv_scorecard(final_score)
+    assert rep["all_ok"] is True
+
+    # 4. Off-phase (+120t) cached beat-grid guard at >140 BPM (e.g. 162 BPM half-time doubled grids):
+    #    Medium must align to the dominant quarter-note phase (120/600/1080/1560) and never collapse below Easy.
+    import difficulty_reducer as dr
+
+    phased_exp: list[pt.NoteEvent] = []
+    for bar_i in range(2, 10):
+        b0 = bar_i * 1920 + 120
+        for step_8 in range(8):
+            tk_p = b0 + step_8 * 240
+            phased_exp.append(pt.NoteEvent(t=tk_p, n=pt.Pitch(98), L=60, v=96, tk=1, ch=10))
+            if step_8 in (0, 4):
+                phased_exp.append(pt.NoteEvent(t=tk_p, n=pt.Pitch(96), L=60, v=96, tk=1, ch=10))
+            elif step_8 in (2, 6):
+                phased_exp.append(pt.NoteEvent(t=tk_p, n=pt.Pitch(97), L=60, v=96, tk=1, ch=10))
+    _, phased_diff = dr.reduce_drum_difficulties(phased_exp, global_bpm=162.0, tk=1, ch=10)
+    assert phased_diff["Hard"]["gems"] > phased_diff["Medium"]["gems"] >= phased_diff["Easy"]["gems"] > 0
+
+
+def test_v555_auto_drumscript_and_ergonomic_dial_down(tmp_path):
+    """
+    v5.5.5 regression suite verifying:
+      1. Automatic DrumScript discovery & caching (`load_or_run_drumscript_midi`) + `detect_multiband_drums` Hybrid default.
+      2. ~15% Hybrid Drum ergonomic dial-down (`1x` right-foot >=480t recovery after 8th kick pair at >=125 BPM while
+         keeping 100% of rapid kicks in `Kick_Ticks_2X`, off-beat 16th hi-hat stripping within <=240t of Snare, and
+         240t post-crash right-hand reset at >=110 BPM).
+      3. v5.5.5 Expert Piano triad pacing (triads strictly on `tick % 480 == 0` with `>= 480t` clearance and `>= 960t` cooldown).
+    """
+    import mido
+    import pytakt as pt
+    import soundfile as sf
+    import tempo_and_drums as td
+    import keys_and_synths as ks
+
+    sr = 44100
+    bpm = 132.0
+    beat_sec = 60.0 / bpm
+    dur_sec = 10.0
+    n_samples = int(dur_sec * sr)
+    y = np.zeros(n_samples, dtype=np.float32)
+    rng = np.random.default_rng(555)
+
+    def _hit(tk_val: int, kind: str, amp: float = 0.72) -> float:
+        t0 = float(tk_val) / 480.0 * beat_sec
+        i0 = int(round(t0 * sr))
+        if 0 <= i0 < n_samples - int(0.22 * sr):
+            if kind == "kick":
+                ln = int(0.10 * sr)
+                tt = np.arange(ln, dtype=np.float32) / float(sr)
+                sig = amp * np.sin(2.0 * np.pi * 65.0 * tt) * np.exp(-tt / 0.030)
+            elif kind == "snare":
+                ln = int(0.12 * sr)
+                tt = np.arange(ln, dtype=np.float32) / float(sr)
+                sig = amp * (0.5 * np.sin(2.0 * np.pi * 210.0 * tt) + 0.5 * rng.standard_normal(ln).astype(np.float32)) * np.exp(-tt / 0.035)
+            elif kind == "crash":
+                ln = int(0.25 * sr)
+                tt = np.arange(ln, dtype=np.float32) / float(sr)
+                sig = amp * rng.standard_normal(ln).astype(np.float32) * np.sin(2.0 * np.pi * 5200.0 * tt) * np.exp(-tt / 0.14)
+            else:
+                ln = int(0.06 * sr)
+                tt = np.arange(ln, dtype=np.float32) / float(sr)
+                sig = amp * 0.50 * rng.standard_normal(ln).astype(np.float32) * np.sin(2.0 * np.pi * 8000.0 * tt) * np.exp(-tt / 0.015)
+            y[i0 : i0 + len(sig)] += sig
+        return t0
+
+    n_beats = int(dur_sec / beat_sec) + 1
+    beat_times = np.arange(n_beats, dtype=np.float64) * beat_sec
+    beat_ticks = np.arange(n_beats, dtype=np.int64) * 480
+
+    # Bar 4 (tick 7680 >= 2.60s at 132 BPM):
+    # - Crash + Kick at 7680, followed by Yellow Hat at 7680+240 (must be suppressed by 240t post-crash reset at >=110 BPM!)
+    # - 3 consecutive 8th kicks at 7680, 7920, 8160 -> 8160 must be dropped on 1x (480t recovery) while preserved in 2X!
+    # - Snare backbeat at 8640 with off-beat 16th hat at 8520 (within <=240t of Snare -> stripped!)
+    b4 = 4 * 1920  # 7680
+    gm_notes = []
+    for tk_k in (b4, b4 + 240, b4 + 480):
+        _hit(tk_k, "kick", 0.78)
+        gm_notes.append((tk_k, 36, 108))
+    _hit(b4, "crash", 0.95)
+    gm_notes.append((b4, 49, 116))
+    for off_8 in (240, 480, 720, 960, 1200, 1440, 1680):
+        _hit(b4 + off_8, "hat", 0.65)
+        gm_notes.append((b4 + off_8, 42, 98))
+    _hit(b4 + 960, "snare", 0.76)
+    gm_notes.append((b4 + 960, 38, 106))
+    # Off-beat 16th hi-hat 120t before Snare backbeat
+    _hit(b4 + 840, "hat", 0.55)
+    gm_notes.append((b4 + 840, 42, 90))
+
+    stem_dir = tmp_path / "stems" / "09 - Test Hybrid Song"
+    ext_out = tmp_path / "drum_outputs"
+    stem_dir.mkdir(parents=True)
+    ext_out.mkdir(parents=True)
+    sf.write(str(stem_dir / "drums.wav"), y, sr)
+
+    ext_mid_path = ext_out / "09_test_hybrid_song_drums.mid"
+    mf = mido.MidiFile(type=1, ticks_per_beat=480)
+    tr0 = mido.MidiTrack()
+    tr0.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
+    mf.tracks.append(tr0)
+    tr1 = mido.MidiTrack()
+    ev_m = []
+    for tk_g, gp, gv in gm_notes:
+        ev_m.append((tk_g, "note_on", gp, gv))
+        ev_m.append((tk_g + 60, "note_off", gp, 0))
+    ev_m.sort(key=lambda x: (x[0], 0 if x[1] == "note_off" else 1, x[2]))
+    pt_prev = 0
+    for tk_g, mtyp, gp, gv in ev_m:
+        tr1.append(mido.Message(mtyp, channel=9, note=gp, velocity=gv, time=tk_g - pt_prev))
+        pt_prev = tk_g
+    mf.tracks.append(tr1)
+    mf.save(str(ext_mid_path))
+
+    # 1. Verify load_or_run_drumscript_midi finds slug match & caches _drumscript_drums.mid
+    cached_mid = td.load_or_run_drumscript_midi(
+        stem_dir=str(stem_dir),
+        drums_wav=str(stem_dir / "drums.wav"),
+        run_if_missing=False,
+        drumscript_outputs_dir=str(ext_out),
+        bridge_stems_root=str(tmp_path / "no_bridge"),
+    )
+    assert cached_mid is not None and cached_mid.endswith("_drumscript_drums.mid")
+    assert (stem_dir / "_drumscript_drums.mid").is_file()
+
+    # 2. Verify detect_multiband_drums automatically routes through Hybrid engine and applies ~15% dial-down
+    drums_trk, d_counts = td.detect_multiband_drums(
+        y=y,
+        sr=sr,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        stem_dir=str(stem_dir),
+        auto_run_drumscript=False,
+    )
+    assert d_counts.get("Hybrid_Mode") is True
+    exp_by_t: dict[int, set[int]] = {}
+    for ne in drums_trk:
+        if isinstance(ne, pt.NoteEvent) and 96 <= int(ne.n) <= 100:
+            exp_by_t.setdefault(int(ne.t), set()).add(int(ne.n))
+
+    # 3rd consecutive 8th kick (b4 + 480) dropped on 1x for right-foot recovery, preserved in Kick_Ticks_2X!
+    assert 96 in exp_by_t.get(b4, set()) and 96 in exp_by_t.get(b4 + 240, set())
+    assert 96 not in exp_by_t.get(b4 + 480, set())
+    assert (b4 + 480) in set(d_counts.get("Kick_Ticks_2X", []))
+
+    # 240t post-crash right-hand reset at 132 BPM (>=110 BPM): Yellow Hat at b4 + 240 suppressed!
+    assert 98 not in exp_by_t.get(b4 + 240, set())
+    # Off-beat 16th Hi-Hat at b4 + 840 (120t before Snare at b4 + 960) stripped!
+    assert 98 not in exp_by_t.get(b4 + 840, set())
+
+    # 3. Verify v5.5.5 Expert Piano Triad Pacing
+    pm = tmp_path / "triad_pacing.mid"
+    mf_p = mido.MidiFile(type=1, ticks_per_beat=480)
+    tp0 = mido.MidiTrack()
+    tp0.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(120.0), time=0))
+    mf_p.tracks.append(tp0)
+    tp1 = mido.MidiTrack()
+    # Triads at: 2880 (strong beat, >=480t clearance -> TRIAD), 3360 (only 480t after 2880 < 960t cooldown -> DYAD),
+    # 3600 (off-beat 8th -> DYAD), 4320 (>=960t after 2880 & >=480t clearance -> TRIAD)
+    p_evs = []
+    for tk_p, chord_p in ((2880, (60, 64, 67)), (3360, (62, 65, 69)), (3600, (64, 67, 71)), (4320, (60, 65, 69))):
+        for cp in chord_p:
+            p_evs.append((tk_p, "note_on", cp, 90))
+            p_evs.append((tk_p + 200, "note_off", cp, 0))
+    p_evs.sort(key=lambda x: (x[0], 0 if x[1] == "note_off" else 1, x[2]))
+    pt_p = 0
+    for tk_p, mt, cp, cv in p_evs:
+        tp1.append(mido.Message(mt, channel=0, note=cp, velocity=cv, time=tk_p - pt_p))
+        pt_p = tk_p
+    mf_p.tracks.append(tp1)
+    mf_p.save(str(pm))
+
+    bt_120 = np.arange(25, dtype=np.float64) * 0.5
+    bk_120 = np.arange(25, dtype=np.int64) * 480
+    t2tk, tk2bpm = ks.make_tempo_interpolators(bt_120, bk_120, 120.0)
+    kevs, _ = ks.load_transkun_midi_events(str(pm), t2tk, tk2bpm, pad_sec=0.0)
+    ks.map_pro_to_5lane_keys(kevs)
+    by_tk_p = {int(e.tick_start): e for e in kevs}
+    assert len(by_tk_p[2880].lanes_5) == 3
+    assert len(by_tk_p[3360].lanes_5) == 2
+    assert len(by_tk_p[3600].lanes_5) == 2
+    assert len(by_tk_p[4320].lanes_5) == 3
+
+
+def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkeypatch):
+    """
+    Verify v5.5.5 Rollout Polish:
+      1. `(v5.5.5)` output folder & `song.ini` title tagging (`format_versioned_name`, `strip_version_and_build_tags`, `write_song_ini`).
+      2. Instant `.ogg` (> 10 KB) and `album.png` seeding from un-suffixed `Output/<song_id>` into `Output/<song_id> (v5.5.5)` with 0 FFmpeg calls.
+      3. `reduce_drum_difficulties` `Medium >= int(1.15 * Easy)` monotonicity guard on mixed-phase loud-chorus drum grooves.
+    """
+    import soundfile as sf
+    import autocharter as ac
+    import package_song as pkg
+    import difficulty_reducer as dr
+
+    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.0"
+
+    # 1. Version formatting & subtitle-preserving tag stripping
+    assert pkg.format_versioned_name("05 - Cry", "v5.6.0") == "05 - Cry (v5.6.0)"
+    assert pkg.format_versioned_name("05 - Cry (v5.6.0)", "v5.6.0") == "05 - Cry (v5.6.0)"
+    assert pkg.strip_version_and_build_tags("23 - Homesick (Piano) (v5.6.0)") == "23 - Homesick (Piano)"
+    assert (
+        pkg.strip_version_and_build_tags("06 - Song [Instrumental Version] (v5.6.0)")
+        == "06 - Song [Instrumental Version]"
+    )
+    assert (
+        pkg.strip_version_and_build_tags("B02- Fairy [Cover] [20261029_1857_v5.4.3]")
+        == "B02- Fairy [Cover]"
+    )
+
+    # 2. Instant .ogg + album.png seeding from un-suffixed base folder + versioned song.ini `name = ... (v5.5.5)`
+    sr = 22050
+    rng = np.random.default_rng(42)
+    t_arr = np.linspace(0.0, 4.0, int(4.0 * sr), dtype=np.float32)
+    sig = np.column_stack(
+        [
+            0.20 * np.sin(2.0 * np.pi * 220.0 * t_arr) + 0.08 * rng.standard_normal(len(t_arr), dtype=np.float32),
+            0.20 * np.sin(2.0 * np.pi * 330.0 * t_arr) + 0.08 * rng.standard_normal(len(t_arr), dtype=np.float32),
+        ]
+    ).astype(np.float32)
+    stem_dir = tmp_path / "stems" / "05 - Cry"
+    stem_dir.mkdir(parents=True)
+    for w_fn in ("drums.wav", "bass.wav", "guitar.wav", "piano.wav", "vocals.wav", "other.wav"):
+        sf.write(str(stem_dir / w_fn), sig, sr, subtype="PCM_16")
+
+    out_root = tmp_path / "Output"
+    donor_dir = out_root / "05 - Cry"
+    donor_dir.mkdir(parents=True)
+    for o_fn in ("drums.ogg", "bass.ogg", "guitar.ogg", "keys.ogg", "vocals.ogg", "song.ogg"):
+        sf.write(str(donor_dir / o_fn), sig, sr, format="OGG", subtype="VORBIS")
+        assert (donor_dir / o_fn).stat().st_size > 10240
+    (donor_dir / "album.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"A" * 2048)
+
+    ffmpeg_invocations: list[list[str]] = []
+
+    def _forbid_ffmpeg(cmd, *a, **kw):
+        ffmpeg_invocations.append(list(cmd))
+        raise AssertionError(f"FFmpeg should not be called when donor .ogg/album.png exist: {cmd}")
+
+    monkeypatch.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")
+    monkeypatch.setattr(pkg.subprocess, "run", _forbid_ffmpeg)
+
+    ver_dir = out_root / "05 - Cry (v5.6.0)"
+    dur_ms = pkg.convert_stems_to_ogg(
+        stem_dir=str(stem_dir),
+        out_dir=str(ver_dir),
+        song_id="05 - Cry",
+        include_keys=True,
+        include_vocals=True,
+        include_guitar=True,
+        include_bass=True,
+        include_drums=True,
+        reencode_audio=False,
+    )
+    assert dur_ms == 4000
+    assert ffmpeg_invocations == []
+    for o_fn in ("drums.ogg", "bass.ogg", "guitar.ogg", "keys.ogg", "vocals.ogg", "song.ogg"):
+        assert (ver_dir / o_fn).is_file() and (ver_dir / o_fn).stat().st_size > 10240
+
+    seeded_png = pkg.export_album_art(
+        audio_path=None,
+        out_dir=str(ver_dir),
+        album_dir=None,
+        song_id="05 - Cry",
+    )
+    assert seeded_png is not None and os.path.isfile(seeded_png)
+    assert ffmpeg_invocations == []
+
+    ini_p, _ = pkg.write_song_ini(
+        out_dir=str(ver_dir),
+        song_length_ms=dur_ms,
+        name="Cry",
+        artist="Benson Boone",
+        album="Fireworks & Rollerblades",
+        genre="Pop",
+        year="2024",
+        timestamp="2026-10-31 18:00",
+        tag="keys_indie",
+    )
+    ini_txt = open(ini_p, "r", encoding="utf-8").read()
+    assert "name = Cry (v5.6.0)\n" in ini_txt
+
+    # 3. Verify `Hard > Medium >= int(1.15 * Easy)` Drum Monotonicity Guard on mixed-phase loud-chorus drums (~65% mod 240 == 120)
+    mixed_exp: list[pt.NoteEvent] = []
+    # 6 bars on standard grid (12 ticks) + 6 loud chorus bars shifted by +120t (24 ticks -> 66.7% < 75% phase switch)
+    for m in range(2, 8):
+        b0 = m * 1920
+        mixed_exp.append(pt.NoteEvent(b0, pt.Pitch(96), 60, 100, tk=3, ch=10))
+        mixed_exp.append(pt.NoteEvent(b0 + 960, pt.Pitch(97), 60, 100, tk=3, ch=10))
+    for m in range(8, 14):
+        b0 = m * 1920
+        # Crash at +120t makes bar loud on Easy (2-hand Snare+Cymbal) while off standard `t % 480 == 0` grid!
+        mixed_exp.append(pt.NoteEvent(b0 + 120, pt.Pitch(96), 60, 100, tk=3, ch=10))
+        mixed_exp.append(pt.NoteEvent(b0 + 120, pt.Pitch(100), 60, 100, tk=3, ch=10))
+        mixed_exp.append(pt.NoteEvent(b0 + 360, pt.Pitch(99), 60, 100, tk=3, ch=10))
+        mixed_exp.append(pt.NoteEvent(b0 + 600, pt.Pitch(97), 60, 100, tk=3, ch=10))
+        mixed_exp.append(pt.NoteEvent(b0 + 600, pt.Pitch(99), 60, 100, tk=3, ch=10))
+        mixed_exp.append(pt.NoteEvent(b0 + 1080, pt.Pitch(96), 60, 100, tk=3, ch=10))
+        mixed_exp.append(pt.NoteEvent(b0 + 1080, pt.Pitch(99), 60, 100, tk=3, ch=10))
+        mixed_exp.append(pt.NoteEvent(b0 + 1560, pt.Pitch(97), 60, 100, tk=3, ch=10))
+        mixed_exp.append(pt.NoteEvent(b0 + 1560, pt.Pitch(99), 60, 100, tk=3, ch=10))
+
+    red_evs, d_cnts = dr.reduce_drum_difficulties(mixed_exp, tk=3, ch=10, global_bpm=108.0)
+    assert d_cnts["Hard"]["gems"] > d_cnts["Medium"]["gems"]
+    assert d_cnts["Medium"]["gems"] >= int(1.15 * d_cnts["Easy"]["gems"])
+    assert d_cnts["Medium"]["gems"] > d_cnts["Easy"]["gems"] > 0
+    # Verify 0 3-limb hits on Medium and 0 Kick+Hand pairs on Easy
+    med_by_t: dict[int, list[int]] = {}
+    easy_by_t: dict[int, list[int]] = {}
+    for ev in red_evs:
+        p = int(ev.n)
+        if 72 <= p <= 76:
+            med_by_t.setdefault(int(ev.t), []).append(p - 72)
+        elif 60 <= p <= 64:
+            easy_by_t.setdefault(int(ev.t), []).append(p - 60)
+    assert all(len(v) <= 2 for v in med_by_t.values())
+    assert all(not (0 in v and len(v) > 1) for v in easy_by_t.values())
+
+
+def test_v555_offphase_5lane_retention_kick_pacing_and_realtime_keys_chords(tmp_path):
+    """
+    Verify v5.5.5 Surgical Playability & Retention Fixes:
+      1. `reduce_5lane_difficulties`: off-phase (`+120t`) & syncopated Guitar/Bass charts retain >=48% of Hard
+         (and >=1.35x Easy, < Hard) on Medium and >=28% of Hard on Easy without note collapse.
+      2. `pace_single_pedal_kicks`: preserves isolated 8th kicks and 2-hit 8th rock kick pairs (including `+120t`
+         phase-shifted grids), thins 3+ consecutive 8th kick chains at >=135 BPM, strips `dt <= 120` double-kick
+         bursts at >=105 BPM, and enforces `len(Kick_1X) >= int(0.65 * len(non_16th_Kick_2X))`.
+      3. `detect_ghost_piano_bleed`: gates faint AI guitar bleed (`piano_rms < 0.0045` with `ai_mode=True`, even
+         in `multistem` folders like B10).
+      4. `load_transkun_midi_events`: enforces real-time (`ms`) chord clearance (`dt_to_next_ms >= 220 ms`, and
+         `ms_since_last_chord >= 320 ms` at `>= 150 BPM`) so 190 BPM charts mix ~55-70% single notes and ~30-45% chords.
+    """
+    import mido
+    import difficulty_reducer as dr
+    import tempo_and_drums as td
+    import guitar_and_bass as gab
+    import keys_and_synths as ks
+
+    # 1. Off-phase (+120t) Guitar & Bass charts must NOT collapse on Medium/Easy
+    offphase_gtr = []
+    for bar in range(2, 26):
+        b0 = bar * 1920 + 120
+        for step in range(8):
+            offphase_gtr.append(
+                {
+                    "tick": b0 + step * 240,
+                    "lanes": [0, 2] if step in (0, 4) else [step % 5],
+                    "L": 60,
+                    "raw_dur": 120,
+                    "is_hopo": (step % 2 == 1),
+                    "local_bpm": 130.0,
+                }
+            )
+    _, g_cnts = dr.reduce_5lane_difficulties(
+        offphase_gtr,
+        min_sustain_ticks=360,
+        sustain_gap_ticks=120,
+        tk=1,
+        ch=1,
+        global_bpm=130.0,
+    )
+    h_on = g_cnts["Hard"]["onsets"]
+    m_on = g_cnts["Medium"]["onsets"]
+    e_on = g_cnts["Easy"]["onsets"]
+    assert len(offphase_gtr) > h_on > m_on > e_on
+    assert e_on >= int(0.28 * h_on)
+    assert m_on >= max(int(0.48 * h_on), int(1.35 * e_on))
+
+    # Syncopated mixed-offset acoustic riff (non-uniform offsets 120, 360, 720, 1320)
+    sync_bass = []
+    for bar in range(2, 22):
+        b0 = bar * 1920
+        for off_t, ln in ((120, 0), (360, 1), (840, 2), (1320, 3), (1680, 1)):
+            sync_bass.append(
+                {
+                    "tick": b0 + off_t,
+                    "lanes": [ln],
+                    "L": 60,
+                    "raw_dur": 240,
+                    "is_hopo": False,
+                    "local_bpm": 96.0,
+                }
+            )
+    _, b_cnts = dr.reduce_5lane_difficulties(
+        sync_bass,
+        min_sustain_ticks=360,
+        sustain_gap_ticks=120,
+        tk=2,
+        ch=2,
+        is_bass=True,
+        global_bpm=96.0,
+    )
+    bh, bm, be = b_cnts["Hard"]["onsets"], b_cnts["Medium"]["onsets"], b_cnts["Easy"]["onsets"]
+    assert len(sync_bass) >= bh > bm > be
+    assert be >= int(0.28 * bh)
+    assert bm >= max(int(0.48 * bh), int(1.35 * be))
+
+    # 2. Balanced Single-Foot Kick Pacing on +120t phase-shifted rock groove at 144 BPM
+    # Bar 2: 2-hit 8th rock pair (3960, 4200) + isolated kick (4920) -> ALL 3 kept!
+    # Bar 3: 3-hit 8th chain (5880, 6120, 6360) -> 6360 dropped (2 of 3 kept)!
+    # Bar 4: 2-hit 16th double-kick burst (7800, 7920) -> thinned to 1 kick!
+    raw_kicks_2x = [3960, 4200, 4920, 5880, 6120, 6360, 7800, 7920]
+    paced_1x, _ = td.pace_single_pedal_kicks(raw_kicks_2x, tom_tick_set=set(), global_bpm=144.0)
+    assert 3960 in paced_1x and 4200 in paced_1x and 4920 in paced_1x
+    assert 5880 in paced_1x and 6120 in paced_1x and 6360 not in paced_1x
+    assert len([k for k in paced_1x if k in (7800, 7920)]) == 1
+    assert len(paced_1x) >= int(0.65 * 7)  # 7 non-16th kicks -> >= 4 (actual = 6)
+
+    # 3. AI-mode faint piano bleed gate (< 0.0045 RMS in multistem mode, e.g. B10)
+    b10_like_info = {
+        "stem_mode": "multistem",
+        "ai_profile": {"ai_mode": True},
+        "guitar": {"rms": 0.0370, "active": True, "active_bar_ratio": 0.90, "hi_pluck_ratio": 2.07},
+        "piano": {"rms": 0.0038, "active": True, "active_bar_ratio": 0.54},
+        "other": {"rms": 0.0030, "active": True, "active_bar_ratio": 0.40},
+    }
+    gh_b10 = gab.detect_ghost_piano_bleed("", b10_like_info)
+    assert gh_b10["is_ghost_piano"] is True
+
+    # 4. High-BPM (190 BPM) Real-Time (ms) Piano Chord Clearance
+    pm_190 = tmp_path / "fast_190_piano.mid"
+    mf_fast = mido.MidiFile(type=1, ticks_per_beat=480)
+    tf0 = mido.MidiTrack()
+    tf0.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(190.0), time=0))
+    mf_fast.tracks.append(tf0)
+    tf1 = mido.MidiTrack()
+    ev_f = []
+    # Start at tick 9600 (>= 3.15s at 190 BPM):
+    # - 8 quarter-note chords (dt = 480t = 315.8 ms < 320 ms -> alternates chord/single = 4 chords + 4 singles)
+    # - 4 eighth-note chords (dt = 240t = 157.9 ms < 220 ms -> collapses to singles)
+    t_cur = 9600
+    for step_q in range(8):
+        for cp in (55, 64, 67) if (step_q % 2 == 0) else (57, 65, 69):
+            ev_f.append((t_cur, "note_on", cp, 88))
+            ev_f.append((t_cur + 180, "note_off", cp, 0))
+        t_cur += 480
+    for step_e in range(4):
+        for cp in (60, 67):
+            ev_f.append((t_cur, "note_on", cp, 86))
+            ev_f.append((t_cur + 100, "note_off", cp, 0))
+        t_cur += 240
+    ev_f.sort(key=lambda x: (x[0], 0 if x[1] == "note_off" else 1, x[2]))
+    pt_f = 0
+    for tk_f, mt_f, cp_f, cv_f in ev_f:
+        tf1.append(mido.Message(mt_f, channel=0, note=cp_f, velocity=cv_f, time=tk_f - pt_f))
+        pt_f = tk_f
+    mf_fast.tracks.append(tf1)
+    mf_fast.save(str(pm_190))
+
+    bt_190 = np.arange(60, dtype=np.float64) * (60.0 / 190.0)
+    bk_190 = np.arange(60, dtype=np.int64) * 480
+    t2tk_190, tk2bpm_190 = ks.make_tempo_interpolators(bt_190, bk_190, 190.0)
+    kevs_190, _ = ks.load_transkun_midi_events(str(pm_190), t2tk_190, tk2bpm_190, pad_sec=0.0)
+    ks.map_pro_to_5lane_keys(kevs_190)
+    n_tot_190 = len(kevs_190)
+    n_chords_190 = sum(1 for e in kevs_190 if len(e.lanes_5) >= 2)
+    chord_ratio_190 = n_chords_190 / float(max(n_tot_190, 1))
+    assert 0.25 <= chord_ratio_190 <= 0.50
+
+
+def test_v561_fetch_instruments_and_solo_intro_and_duet_safeguards(tmp_path):
+    """
+    Verify v5.6.1 Playtest Safeguards:
+      1. `fetch_instruments.py` offline stem fingerprinting & `recommend_chart_hints_from_discovery()`
+         for dual-guitar / bassless acoustic duets (`"bass": "rhythm_split"`).
+      2. `tempo_and_drums.is_onset_audible()` unmasked solo-stem intro allowance (rescuing opening
+         solo guitar notes >= 2.50s when the stem dominates >= 45% of mix energy).
+      3. `guitar_and_bass.detect_preflight_stem_routing()` automatic `rhythm_split` detection when
+         `bass.wav` has high-frequency guitar bleed (`b_rms = 0.0086 < 0.012`) but near-zero
+         sub-180 Hz fundamental (`sub180_p95 < 0.0045`).
+    """
+    import soundfile as sf
+    import fetch_instruments as fi
+    import guitar_and_bass as gab
+    import tempo_and_drums as td
+
+    # 1. Solo-stem intro audibility gate (05 - Lower the Heavens pattern at t=2.72s)
+    sr_a = 22050
+    mix_rms = np.full(400, 0.039, dtype=np.float32)
+    band_rms = np.full(400, 0.038, dtype=np.float32)
+    # mix_floor * 1.15 = 0.0412 * 1.15 = 0.0474 > 0.039, but band_rms (0.038) >= 0.45 * mix_rms (0.039)
+    assert td.is_onset_audible(
+        t_sec=2.72,
+        sr=sr_a,
+        mix_rms=mix_rms,
+        mix_floor=0.0412,
+        band_rms=band_rms,
+        band_floor=0.0258,
+    ) is True
+    # Before 2.50s must still be strictly rejected
+    assert td.is_onset_audible(
+        t_sec=2.40,
+        sr=sr_a,
+        mix_rms=mix_rms,
+        mix_floor=0.0412,
+        band_rms=band_rms,
+        band_floor=0.0258,
+    ) is False
+
+    # 2. Dual-guitar / bassless duet stem fingerprint & pre-flight routing (03 - Broken Headlights pattern)
+    stem_d = tmp_path / "duet_stems"
+    stem_d.mkdir()
+    sr_w = 11025
+    t_w = np.arange(sr_w * 4, dtype=np.float32) / float(sr_w)
+    # Stereo guitar with L/R decorrelation and both low (140 Hz) and high (440 Hz) energy
+    y_g_l = 0.14 * np.sin(2.0 * np.pi * 140.0 * t_w) + 0.12 * np.sin(2.0 * np.pi * 440.0 * t_w)
+    y_g_r = 0.14 * np.sin(2.0 * np.pi * 140.0 * t_w) + 0.12 * np.cos(2.0 * np.pi * 660.0 * t_w)
+    sf.write(str(stem_d / "guitar.wav"), np.column_stack([y_g_l, y_g_r]), sr_w)
+    # Bass stem has only > 300 Hz guitar bleed (rms ~ 0.0086) and near-zero sub-180 Hz energy
+    y_b_bleed = 0.012 * np.sin(2.0 * np.pi * 380.0 * t_w)
+    sf.write(str(stem_d / "bass.wav"), y_b_bleed, sr_w)
+    for quiet_nm in ("drums", "piano", "other", "vocals"):
+        sf.write(str(stem_d / f"{quiet_nm}.wav"), np.zeros_like(t_w), sr_w)
+
+    fp = fi.analyze_stem_instrument_fingerprint(str(stem_d))
+    assert fp["is_dual_guitar_or_bassless_duo"] is True
+    assert fp["bass_sub180_p95"] < 0.0025
+    assert fp["guitar_stereo_decorr"] > 0.05
+
+    rec_res = fi.recommend_chart_hints_from_discovery(
+        song_id="03 - Broken Headlights",
+        local_meta={"artist": "The Milk Carton Kids", "title": "Broken Headlights", "genre": "Folk"},
+        itunes_info={"ok": False},
+        mb_info={"ok": False},
+        stem_fp=fp,
+    )
+    assert rec_res["recommended_hints"].get("bass") == "rhythm_split"
+
+    routing_duet = gab.detect_preflight_stem_routing(str(stem_d), resolved_hints={})
+    assert routing_duet["bass_mode"] == "rhythm_split"
+    assert routing_duet["auto_acoustic_duo"] is True
 
 
 

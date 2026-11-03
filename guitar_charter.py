@@ -8,10 +8,35 @@ and zero circular dependencies (does not import `bass_charter` or `guitar_and_ba
 import os
 from typing import Callable
 import numpy as np
+import soundfile as _sf
+if not hasattr(_sf, "SoundFileRuntimeError"):
+    _sf.SoundFileRuntimeError = getattr(_sf, "LibsndfileError", RuntimeError)  # type: ignore[attr-defined]
 import librosa
 from scipy.signal import butter, sosfiltfilt
-from pytakt import Pitch, NoteEvent, EventList
+from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TEXT
 
+from charting_rules_and_profiles import (
+    DEFAULT_INSTRUMENT_DIAL,
+    DEFAULT_VELOCITY,
+    EXPERT_CHARTING_RULES,
+    FORBIDDEN_GO_3NOTE_CHORDS,
+    HARD_LANE_VELOCITY,
+    HARD_MIN_FIRST_GEM_SEC,
+    TICKS_16TH,
+    TICKS_24TH_TRIPLET,
+    TICKS_32ND,
+    TICKS_8TH,
+    TICKS_BAR_4_4,
+    TICKS_DOTTED_8TH,
+    TICKS_HALF,
+    TICKS_QUARTER,
+    TICKS_TRIPLET_16TH,
+    TPQN,
+    clamp_instrument_dial,
+    get_guitar_sustain_gap_ticks,
+    get_guitar_sustain_min_ticks,
+    resolve_instrument_dial_params,
+)
 from tempo_and_drums import (
     DEFAULT_MIX_WAV,
     load_full_mix_audibility_gate,
@@ -22,6 +47,7 @@ from difficulty_reducer import (
     reduce_5lane_difficulties,
     compute_cat_sustain_duration,
 )
+from human_feel_coach import apply_auto_polish_pass
 
 # ==========================================
 # DEFAULT CONSTANTS & PATHS (RB3 CUSTOMS SPEC)
@@ -33,26 +59,310 @@ DRUMS_SR = 44100
 HOP_LENGTH = 512
 BINS_PER_OCTAVE = 12
 
-TICKS_PER_BEAT = 480
-TICKS_PER_MEASURE = 1920           # 4 beats * 480 ticks
-SECTION_WINDOW_TICKS = 4 * 1920    # 4-measure phrase window (7680 ticks) so banjo & guitar phrases map across all 5 lanes
-GRID_24TH = 80                     # 1/24th-note ternary shuffle subdivision (80 ticks)
-GRID_16TH = 120                    # 16th-note binary quantization grid (120 ticks)
-GRID_12TH = 160                    # 1/12th-note ternary shuffle triplet grid (160 ticks)
-GRID_8TH = 240                     # 8th-note grid (240 ticks)
-GRID_4TH = 480                     # Quarter-note grid (480 ticks)
-GRID_HALF = 960                    # Half-note grid (960 ticks)
-TAP_GATE_TICKS = 60                # 32nd-note tap gem (between 30 and 120 ticks)
-FIRST_GEM_MIN_SEC = 2.60           # No playable gems before 2.50s (+0.10s quantization margin)
+TICKS_PER_BEAT = TPQN
+TICKS_PER_MEASURE = TICKS_BAR_4_4  # 4 beats * 480 ticks
+SECTION_WINDOW_TICKS = 4 * TICKS_BAR_4_4  # 4-measure phrase window (7680 ticks) so banjo & guitar phrases map across all 5 lanes
+GRID_24TH = TICKS_24TH_TRIPLET     # 1/24th-note ternary shuffle subdivision (80 ticks)
+GRID_16TH = TICKS_16TH             # 16th-note binary quantization grid (120 ticks)
+GRID_12TH = TICKS_TRIPLET_16TH     # 1/12th-note ternary shuffle triplet grid (160 ticks)
+GRID_8TH = TICKS_8TH               # 8th-note grid (240 ticks)
+GRID_4TH = TICKS_QUARTER           # Quarter-note grid (480 ticks)
+GRID_HALF = TICKS_HALF             # Half-note grid (960 ticks)
+TAP_GATE_TICKS = TICKS_32ND        # 32nd-note tap gem (between 30 and 120 ticks)
+FIRST_GEM_MIN_SEC = round(HARD_MIN_FIRST_GEM_SEC + 0.10, 2)  # No playable gems before 2.50s (+0.10s quantization margin)
 NOTE_VELOCITY = 100
-FREEFORM_LANE_VELOCITY = 50        # v=50 so Trill (127) and Strum (126) apply to Expert & Hard
+FREEFORM_LANE_VELOCITY = HARD_LANE_VELOCITY  # v=45 (41..50) so Trill (127) and Strum (126) apply to Expert & Hard
 
 EXPERT_PITCHES = [Pitch(96), Pitch(97), Pitch(98), Pitch(99), Pitch(100)]
 PITCH_FORCE_HOPO = Pitch(101)
 PITCH_FORCE_STRUM = Pitch(102)
+PITCH_SOLO = Pitch(103)
 PITCH_OVERDRIVE = Pitch(116)
 PITCH_STRUM_LANE = Pitch(126)
 PITCH_TRILL_LANE = Pitch(127)
+
+
+def map_pitch_to_fretboard_anim(pitches: list[int] | tuple[int, ...], is_bass: bool = False) -> int:
+    """
+    Map detected MIDI pitch(es) onto the RB3 Left-Hand Fretboard Animation range
+    (`MIDI 40..59`, `E1..B2` representing Frets 1..12+).
+    """
+    if not pitches:
+        return 44
+    p_low = float(min(int(p) for p in pitches))
+    if is_bass:
+        norm = (p_low - 28.0) / 30.0
+    else:
+        norm = (p_low - 40.0) / 36.0
+    return int(np.clip(round(40.0 + norm * 19.0), 40, 59))
+
+
+def generate_fretboard_anim_and_handmaps(
+    resolved_events: list[dict],
+    max_tick: int,
+    tk: int,
+    ch: int,
+    is_bass: bool = False,
+) -> list:
+    """
+    Emit RB3 Left-Hand Fretboard Animation notes (`MIDI 40..59`) for each event
+    plus `[map HandMap_Default]` (and `[map StrumMap_Default]` on Bass) after bar 3 (`>= 5760` ticks).
+    """
+    out: list = []
+    if not resolved_events:
+        return out
+
+    first_ev_t = int(resolved_events[0]["tick"])
+    min_map_tick = 3 * TICKS_PER_MEASURE  # 5760 ticks (after bar 3)
+    if max_tick <= 0 or max_tick > min_map_tick:
+        map_tick = max(min_map_tick, first_ev_t)
+        if max_tick > min_map_tick and map_tick >= max_tick:
+            map_tick = min_map_tick
+        out.append(MetaEvent(t=int(map_tick), mtype=M_TEXT, value="[map HandMap_Default]", tk=tk))
+        if is_bass:
+            out.append(MetaEvent(t=int(map_tick), mtype=M_TEXT, value="[map StrumMap_Default]", tk=tk))
+
+    n_res = len(resolved_events)
+    for idx_r, rev in enumerate(resolved_events):
+        t_ev = int(rev["tick"])
+        if max_tick > 0 and t_ev >= max_tick:
+            continue
+        p_list = rev.get("pitches") or [40 if is_bass else 52]
+        anim_n = map_pitch_to_fretboard_anim(p_list, is_bass=is_bass)
+        base_L = max(30, int(rev.get("L", TAP_GATE_TICKS)))
+        if idx_r + 1 < n_res:
+            dt_nxt = int(resolved_events[idx_r + 1]["tick"]) - t_ev
+            anim_L = max(30, min(base_L, max(30, dt_nxt - 15)))
+            if anim_L >= dt_nxt and dt_nxt > 1:
+                anim_L = max(1, dt_nxt - 1)
+        else:
+            anim_L = base_L
+        if max_tick > 0 and (t_ev + anim_L) > max_tick:
+            anim_L = max(1, max_tick - t_ev)
+        out.append(
+            NoteEvent(
+                t=t_ev,
+                n=Pitch(anim_n),
+                L=int(anim_L),
+                v=96,
+                tk=tk,
+                ch=ch,
+            )
+        )
+    return out
+
+
+def generate_5lane_trill_and_tremolo_lanes(
+    resolved_events: list[dict],
+    max_tick: int,
+    tk: int,
+    ch: int,
+    allow_tremolo: bool = True,
+    vel: int = FREEFORM_LANE_VELOCITY,
+) -> tuple[list[NoteEvent], int, int]:
+    """
+    Emit RB3 Free-Form Tremolo/Strum (`MIDI 126`) and Trill (`MIDI 127`) lanes with velocity `45`:
+      - `MIDI 126` (Tremolo): >= 7 consecutive fast (`dt <= 120` ticks) hits on identical lane(s),
+        ending strictly BEFORE the final note (`last_note_tick - 15`) so exiting never drops combo.
+      - `MIDI 127` (Trill): >= 7 consecutive fast (`dt <= 120`, or `dt <= 160` if `is_trill`) single-note
+        hits alternating strictly between 2 distinct lanes (`A <-> B`), extending to `last_note_tick + 15`.
+    """
+    lane_events: list[NoteEvent] = []
+    trill_count = 0
+    strum_count = 0
+    n_ev = len(resolved_events)
+    if n_ev < 7:
+        return lane_events, 0, 0
+
+    occupied_ranges: list[tuple[int, int]] = []
+
+    # 1. Trill Lanes (MIDI 127): strict 2-lane single-note alternation
+    i = 0
+    while i < n_ev - 1:
+        if len(resolved_events[i]["lanes"]) != 1:
+            i += 1
+            continue
+        lane_a = int(resolved_events[i]["lanes"][0])
+        j = i + 1
+        if len(resolved_events[j]["lanes"]) != 1:
+            i += 1
+            continue
+        lane_b = int(resolved_events[j]["lanes"][0])
+        dt0 = int(resolved_events[j]["tick"]) - int(resolved_events[i]["tick"])
+        max_dt0 = GRID_12TH if (resolved_events[i].get("is_trill") and resolved_events[j].get("is_trill")) else GRID_16TH
+        if lane_a == lane_b or dt0 <= 0 or dt0 > max_dt0:
+            i += 1
+            continue
+        j += 1
+        while j < n_ev:
+            if len(resolved_events[j]["lanes"]) != 1:
+                break
+            dt_step = int(resolved_events[j]["tick"]) - int(resolved_events[j - 1]["tick"])
+            max_dt_s = GRID_12TH if (resolved_events[j].get("is_trill") and resolved_events[j - 1].get("is_trill")) else GRID_16TH
+            expected_lane = lane_a if ((j - i) % 2 == 0) else lane_b
+            if dt_step <= 0 or dt_step > max_dt_s or int(resolved_events[j]["lanes"][0]) != expected_lane:
+                break
+            j += 1
+        run_len = j - i
+        if run_len >= 7:
+            t_first = int(resolved_events[i]["tick"])
+            t_last = int(resolved_events[j - 1]["tick"])
+            t_end = t_last + 15
+            if max_tick > 0:
+                t_end = min(int(max_tick), t_end)
+            if t_end - t_first >= GRID_4TH:
+                lane_events.append(
+                    NoteEvent(
+                        t=t_first,
+                        n=PITCH_TRILL_LANE,
+                        L=int(t_end - t_first),
+                        v=int(vel),
+                        tk=tk,
+                        ch=ch,
+                    )
+                )
+                occupied_ranges.append((t_first, t_end))
+                trill_count += 1
+            i = j
+        else:
+            i += 1
+
+    # 2. Tremolo / Strum Lanes (MIDI 126): rapid repeated hits on identical lane(s)
+    if allow_tremolo:
+        i = 0
+        while i < n_ev - 1:
+            target_lanes = list(resolved_events[i]["lanes"])
+            j = i + 1
+            while j < n_ev:
+                dt_step = int(resolved_events[j]["tick"]) - int(resolved_events[j - 1]["tick"])
+                if dt_step <= 0 or dt_step > GRID_16TH or list(resolved_events[j]["lanes"]) != target_lanes:
+                    break
+                j += 1
+            run_len = j - i
+            if run_len >= 7:
+                t_first = int(resolved_events[i]["tick"])
+                t_last = int(resolved_events[j - 1]["tick"])
+                t_end = t_last - 15
+                if max_tick > 0:
+                    t_end = min(int(max_tick) - 15, t_end)
+                overlaps_trill = any(not (t_end <= r0 or t_first >= r1) for r0, r1 in occupied_ranges)
+                if not overlaps_trill and (t_end - t_first) >= GRID_8TH:
+                    lane_events.append(
+                        NoteEvent(
+                            t=t_first,
+                            n=PITCH_STRUM_LANE,
+                            L=int(t_end - t_first),
+                            v=int(vel),
+                            tk=tk,
+                            ch=ch,
+                        )
+                    )
+                    strum_count += 1
+                i = j
+            else:
+                i += 1
+
+    return lane_events, trill_count, strum_count
+
+
+def generate_5lane_solo_markers(
+    resolved_events: list[dict],
+    max_tick: int,
+    tk: int,
+    ch: int,
+    solo_pitch: Pitch = PITCH_SOLO,
+) -> tuple[list[NoteEvent], int]:
+    """
+    Emit Solo markers (`MIDI 103`), terminating any solo near the end of the song at least
+    2 measures (`3840` ticks) prior to `max_tick` so the solo bonus banner has time to display.
+    """
+    if not resolved_events:
+        return [], 0
+
+    safe_end_cap = (int(max_tick) - 2 * TICKS_PER_MEASURE) if int(max_tick) > 2 * TICKS_PER_MEASURE else int(max_tick)
+    spans: list[tuple[int, int, bool]] = []
+
+    # 1. Explicit `is_solo=True` spans
+    explicit_evs = [ev for ev in resolved_events if bool(ev.get("is_solo", False))]
+    if explicit_evs:
+        cur_s = int(explicit_evs[0]["tick"])
+        cur_e = cur_s + max(TAP_GATE_TICKS, int(explicit_evs[0].get("L", TAP_GATE_TICKS)))
+        for ev in explicit_evs[1:]:
+            t_ev = int(ev["tick"])
+            e_ev = t_ev + max(TAP_GATE_TICKS, int(ev.get("L", TAP_GATE_TICKS)))
+            if t_ev - cur_e <= 2 * TICKS_PER_MEASURE:
+                cur_e = max(cur_e, e_ev)
+            else:
+                spans.append((cur_s, cur_e, True))
+                cur_s, cur_e = t_ev, e_ev
+        spans.append((cur_s, cur_e, True))
+
+    # 2. High-density lead solo measures (>= 4 consecutive bars with >= 10 onsets/bar and >= 80% single notes)
+    by_bar: dict[int, list[dict]] = {}
+    for ev in resolved_events:
+        by_bar.setdefault(int(ev["tick"]) // TICKS_PER_MEASURE, []).append(ev)
+
+    qualifying_bars = sorted(
+        b_idx
+        for b_idx, b_evs in by_bar.items()
+        if len(b_evs) >= 10 and (sum(1 for e in b_evs if len(e["lanes"]) == 1) / float(len(b_evs))) >= 0.80
+    )
+    if qualifying_bars:
+        run_b = [qualifying_bars[0]]
+        for b_idx in qualifying_bars[1:]:
+            if b_idx <= run_b[-1] + 1:
+                run_b.append(b_idx)
+            else:
+                if len(run_b) >= 4:
+                    first_ev = by_bar[run_b[0]][0]
+                    last_ev = by_bar[run_b[-1]][-1]
+                    spans.append(
+                        (
+                            int(first_ev["tick"]),
+                            int(last_ev["tick"]) + max(TAP_GATE_TICKS, int(last_ev.get("L", TAP_GATE_TICKS))),
+                            False,
+                        )
+                    )
+                run_b = [b_idx]
+        if len(run_b) >= 4:
+            first_ev = by_bar[run_b[0]][0]
+            last_ev = by_bar[run_b[-1]][-1]
+            spans.append(
+                (
+                    int(first_ev["tick"]),
+                    int(last_ev["tick"]) + max(TAP_GATE_TICKS, int(last_ev.get("L", TAP_GATE_TICKS))),
+                    False,
+                )
+            )
+
+    if not spans:
+        return [], 0
+
+    spans.sort(key=lambda x: (x[0], x[1]))
+    merged_spans: list[tuple[int, int, bool]] = [spans[0]]
+    for s0, s1, is_exp in spans[1:]:
+        p0, p1, p_exp = merged_spans[-1]
+        if s0 <= p1 + TICKS_PER_MEASURE:
+            merged_spans[-1] = (p0, max(p1, s1), p_exp or is_exp)
+        else:
+            merged_spans.append((s0, s1, is_exp))
+
+    solo_notes: list[NoteEvent] = []
+    for s0, s1, is_exp in merged_spans:
+        clamped_end = min(int(s1), int(safe_end_cap)) if int(max_tick) > 0 else int(s1)
+        min_len = GRID_4TH if is_exp else TICKS_PER_MEASURE
+        if clamped_end - int(s0) >= min_len:
+            solo_notes.append(
+                NoteEvent(
+                    t=int(s0),
+                    n=solo_pitch,
+                    L=int(clamped_end - int(s0)),
+                    v=NOTE_VELOCITY,
+                    tk=tk,
+                    ch=ch,
+                )
+            )
+    return solo_notes, len(solo_notes)
 
 
 def bandpass_filter(y: np.ndarray, sr: int, low_hz: float, high_hz: float) -> np.ndarray:
@@ -69,20 +379,197 @@ def highpass_filter(y: np.ndarray, sr: int, cutoff_hz: float) -> np.ndarray:
 
 def get_tempo_sustain_params(global_bpm: float) -> tuple[int, int]:
     """
-    Compute tempo-scaled (min_sustain_ticks, sustain_gap_ticks) per RB3 Customs rules:
+    Compute tempo-scaled (min_sustain_ticks, sustain_gap_ticks) per RB3 Customs rules
+    (`EXPERT_CHARTING_RULES["GUITAR"]`):
       - 40–70 BPM:    min_sustain = 240 (1/8 note),  sustain_gap = 60  (1/32 note)
       - 71–99.9 BPM:  min_sustain = 240 (1/8 note),  sustain_gap = 120 (1/16 note)
       - 100–160 BPM:  min_sustain = 360 (3/16 note), sustain_gap = 120 (1/16 note)
       - 161–300 BPM:  min_sustain = 600 (5/16 note), sustain_gap = 240 (1/8 note)
     """
-    if global_bpm <= 70.0:
-        return 240, 60
-    elif global_bpm < 100.0:
-        return 240, 120
-    elif global_bpm <= 160.0:
-        return 360, 120
+    gap_t = get_guitar_sustain_gap_ticks(global_bpm, difficulty="EXPERT", instrument="GUITAR")
+    if float(global_bpm) < 100.0:
+        min_s = TICKS_8TH
+    elif float(global_bpm) <= 160.0:
+        min_s = TICKS_DOTTED_8TH
     else:
-        return 600, 240
+        min_s = get_guitar_sustain_min_ticks(global_bpm, instrument="GUITAR")
+    return int(min_s), int(gap_t)
+
+
+def sanitize_guitar_chord_lanes(
+    lanes: list[int] | tuple[int, ...],
+    is_bass: bool = False,
+) -> list[int]:
+    """
+    Enforce `EXPERT_CHARTING_RULES["GUITAR"]` / `["BASS"]` chord legality invariants:
+      - Clamp all lanes into `0..4`, deduplicate, and sort ascending.
+      - Never allow 4-note or 5-note chords.
+      - On `PART GUITAR`, when `forbid_go_3note_chords` is True, strictly ban `G-R-O` `(0,1,4)`,
+        `G-Y-O` `(0,2,4)`, and `G-B-O` `(0,3,4)`, mapping them to legal 3-note voicings
+        (`(0,1,3)`, `(0,2,3)`, `(1,3,4)`).
+      - On `PART BASS`, cap chord size at `max_chord_notes` (`2`) and avoid `1-5` `(0,4)` spans.
+    """
+    uniq = sorted({int(np.clip(int(x), 0, 4)) for x in lanes})
+    if not uniq:
+        return [0]
+    if is_bass:
+        max_n = int(EXPERT_CHARTING_RULES["BASS"].get("max_chord_notes", 2))
+        if len(uniq) > max_n:
+            uniq = uniq[:max_n]
+        if uniq == [0, 4]:
+            return [0, 3]
+        return uniq
+
+    max_g = int(EXPERT_CHARTING_RULES["GUITAR"].get("max_chord_notes", 3))
+    if len(uniq) > max_g:
+        uniq = [uniq[0], uniq[1], uniq[-1]]
+    if len(uniq) == 3 and bool(EXPERT_CHARTING_RULES["GUITAR"].get("forbid_go_3note_chords", True)):
+        tup = (uniq[0], uniq[1], uniq[2])
+        if tup in FORBIDDEN_GO_3NOTE_CHORDS:
+            if tup == (0, 1, 4):
+                return [0, 1, 3]
+            if tup == (0, 2, 4):
+                return [0, 2, 3]
+            return [1, 3, 4]
+    return uniq
+
+
+def apply_discrete_pitch_bend_leading_16ths(
+    events: list[dict],
+    pre_resolved_lanes: list[list[int]],
+) -> tuple[list[dict], list[list[int]]]:
+    """
+    Enforce `EXPERT_CHARTING_RULES["GUITAR"]["pitch_bend_leading_16th"]`:
+      When an event carries discrete pitch-bend metadata (`is_pitch_bend=True` or
+      `bend_semitones >= 1`) on a single-note target fret `lane > 0` with unoccupied
+      16th-note lead-in clearance (`t_cur - 120`), insert a leading 16th note 1 fret
+      lower (`lane - 1`) at `t_cur - 120` and mark the target bent note with
+      `_force_bend_hopo = True` so it receives Forced HOPO (`MIDI 101`).
+    """
+    if not bool(EXPERT_CHARTING_RULES["GUITAR"].get("pitch_bend_leading_16th", True)):
+        return events, pre_resolved_lanes
+    if not events or len(events) != len(pre_resolved_lanes):
+        return events, pre_resolved_lanes
+
+    out_evs: list[dict] = []
+    out_lanes: list[list[int]] = []
+    for idx, (ev, lanes) in enumerate(zip(events, pre_resolved_lanes)):
+        is_bend = bool(ev.get("is_pitch_bend", False)) or int(ev.get("bend_semitones", 0)) >= 1
+        t_cur = int(ev["tick"])
+        if is_bend and len(lanes) == 1 and int(lanes[0]) > 0 and t_cur >= GRID_16TH:
+            t_lead = t_cur - GRID_16TH
+            prev_end = -999999
+            if out_evs:
+                prev_t = int(out_evs[-1]["tick"])
+                prev_end = prev_t + max(TAP_GATE_TICKS, int(out_evs[-1].get("raw_dur", TAP_GATE_TICKS)))
+            if not out_evs or (int(out_evs[-1]["tick"]) <= t_lead - GRID_16TH and prev_end <= t_lead):
+                base_p = min(int(p) for p in ev.get("pitches", [60]))
+                bend_st = max(1, int(ev.get("bend_semitones", 1)))
+                lead_p = max(24, base_p - bend_st)
+                lead_ev = dict(
+                    ev,
+                    tick=int(t_lead),
+                    pitches=[lead_p],
+                    _orig_pitches=[lead_p],
+                    raw_dur=int(TAP_GATE_TICKS),
+                    is_pitch_bend=False,
+                    bend_semitones=0,
+                    _is_bend_lead_16th=True,
+                )
+                out_evs.append(lead_ev)
+                out_lanes.append([int(lanes[0]) - 1])
+                ev_target = dict(ev, _force_bend_hopo=True)
+                out_evs.append(ev_target)
+                out_lanes.append(list(lanes))
+                continue
+        out_evs.append(ev)
+        out_lanes.append(list(lanes))
+    return out_evs, out_lanes
+
+
+def _detect_discrete_cqt_string_bend(
+    cqt_mag: np.ndarray,
+    b0: int,
+    f_on: int,
+    f_end: int,
+) -> tuple[bool, int]:
+    """
+    Detect discrete audible string bends on single-note sustains (`>= 6` frames where the
+    dominant CQT bin glides monotonically upward by `1..2` semitones after the attack frame).
+    Returns `(is_pitch_bend, bend_semitones)`.
+    """
+    n_bins, n_frames = cqt_mag.shape
+    f_start = max(0, int(f_on))
+    f_stop = min(n_frames, int(f_end) + 1)
+    if (f_stop - f_start) < 6 or b0 < 0 or (b0 + 1) >= n_bins:
+        return False, 0
+
+    lo_b = max(0, b0 - 1)
+    hi_b = min(n_bins, b0 + 3)
+    base_rel = b0 - lo_b
+    sub = cqt_mag[lo_b:hi_b, f_start:f_stop]
+    if sub.size == 0:
+        return False, 0
+
+    m0 = float(sub[base_rel, 0])
+    if m0 <= 1e-6 or int(np.argmax(sub[:, 0])) != base_rel:
+        return False, 0
+
+    act_offsets: list[int] = [0]
+    bent_ratios: list[float] = []
+    for k in range(1, sub.shape[1]):
+        col = sub[:, k]
+        pk_idx = int(np.argmax(col))
+        pk_val = float(col[pk_idx])
+        if pk_val < 0.25 * m0:
+            break
+        rel_st = pk_idx - base_rel
+        act_offsets.append(rel_st)
+        if rel_st in (1, 2):
+            bent_ratios.append(pk_val / max(float(col[base_rel]), 1e-9))
+
+    if len(act_offsets) < 6:
+        return False, 0
+    if any(act_offsets[k] < act_offsets[k - 1] for k in range(1, len(act_offsets))):
+        return False, 0
+    peak_st = int(act_offsets[-1])
+    if peak_st not in (1, 2):
+        return False, 0
+    if sum(1 for st in act_offsets if st >= 1) < 2:
+        return False, 0
+    if not bent_ratios or max(bent_ratios) < 1.12:
+        return False, 0
+    return True, peak_st
+
+
+def enforce_chord_alignment_and_zero_overlaps(note_events: list) -> list:
+    """
+    Enforce `EXPERT_CHARTING_RULES["GUITAR"]` / `["BASS"]` MIDI note geometry across EMHX:
+      - `require_identical_chord_start_end_ticks`: All playable gems (and Forced HOPO / Strum
+        markers) sharing an onset tick `t` within the same difficulty band MUST have identical
+        start and end ticks (`L = min(L)` across the chord slice).
+      - `allow_overlapping_gems == False`: Zero overlapping notes within any difficulty band;
+        any tail extending into or past the next onset tick `t_next` is truncated cleanly before `t_next`.
+    """
+    diff_bands = ((96, 102), (84, 90), (72, 78), (60, 66))
+    for lo_p, hi_p in diff_bands:
+        by_tick: dict[int, list] = {}
+        for ev in note_events:
+            if isinstance(ev, NoteEvent) and lo_p <= int(ev.n) <= hi_p:
+                by_tick.setdefault(int(ev.t), []).append(ev)
+        if not by_tick:
+            continue
+        sorted_ticks = sorted(by_tick.keys())
+        for idx_t, t_cur in enumerate(sorted_ticks):
+            grp = by_tick[t_cur]
+            shared_L = min(max(30, int(e.L)) for e in grp)
+            if idx_t + 1 < len(sorted_ticks):
+                dt_next = sorted_ticks[idx_t + 1] - t_cur
+                if shared_L >= dt_next:
+                    shared_L = max(30, dt_next - 15) if dt_next >= 45 else max(1, dt_next - 1)
+            for e in grp:
+                e.L = int(shared_L)
+    return note_events
 
 
 def harmonic_sieve(mag_slice: np.ndarray) -> np.ndarray:
@@ -659,28 +1146,29 @@ def select_rb3_chord_shape(
         iv2 = uniq_p[2] - uniq_p[1]
         is_pure_power_oct = (len(uniq_p) == 3 and iv1 == 7 and iv2 == 5)
         is_rich_triad_or_7th = (not is_pure_power_oct) and (
-            len(uniq_p) >= 4
+            len({p % 12 for p in uniq_p}) >= 3
+            or len(uniq_p) >= 4
             or ds in (6, 8, 10, 11)
             or (iv1 in (3, 4) and iv2 in (3, 4))
         )
         if is_rich_triad_or_7th:
             if iv1 in (3, 4) and (uniq_p[2] - uniq_p[0]) >= 8 and r_prior == 0:
-                return [0, 1, 3]  # GBR
+                return sanitize_guitar_chord_lanes([0, 1, 3], is_bass=False)  # GBR
             if r_prior <= 0:
-                return [0, 1, 2]  # GRY
+                return sanitize_guitar_chord_lanes([0, 1, 2], is_bass=False)  # GRY
             if r_prior == 1:
-                return [1, 2, 3]  # RYB
-            return [2, 3, 4]      # YBO
+                return sanitize_guitar_chord_lanes([1, 2, 3], is_bass=False)  # RYB
+            return sanitize_guitar_chord_lanes([2, 3, 4], is_bass=False)      # YBO
 
     # 2-note interval-proportional dyad voicings
     if ds <= 5 or (dt_from_prev <= GRID_16TH and ds < 10):
         r = int(np.clip(r_prior, 0, 3))
-        return [r, r + 1]  # 1-2: GR, RY, YB, BO
+        return sanitize_guitar_chord_lanes([r, r + 1], is_bass=False)  # 1-2: GR, RY, YB, BO
     if ds <= 9:
         r = int(np.clip(r_prior, 0, 2))
-        return [r, r + 2]  # 1-3: GY, RB, YO
+        return sanitize_guitar_chord_lanes([r, r + 2], is_bass=False)  # 1-3: GY, RB, YO
     r = int(np.clip(r_prior, 0, 1))
-    return [r, r + 3]      # 1-4: GB, RO
+    return sanitize_guitar_chord_lanes([r, r + 3], is_bass=False)      # 1-4: GB, RO
 
 
 def resolve_isolated_16th_pairs(events: list[dict]) -> list[dict]:
@@ -710,6 +1198,8 @@ def resolve_isolated_16th_pairs(events: list[dict]) -> list[dict]:
         is_protected_trill = (
             evs[i - 1].get("is_trill", False)
             or evs[i].get("is_trill", False)
+            or evs[i - 1].get("is_periodic_strum", False)
+            or evs[i].get("is_periodic_strum", False)
             or (evs[i - 1].get("is_banjo_or_trill", False) and evs[i].get("is_banjo_or_trill", False))
         )
         if dt == GRID_16TH and not is_protected_trill:
@@ -807,6 +1297,7 @@ def apply_magnetic_grid_gravity(
         if (q_t % GRID_8TH == GRID_16TH) and not (
             ev.get("is_banjo_or_trill", False)
             or ev.get("is_trill", False)
+            or ev.get("is_periodic_strum", False)
             or (_preserve_legacy_legato and ev.get("is_legato_shift", False))
         ):
             nearest_8th = int(round(ev["tick_raw"] / GRID_8TH) * GRID_8TH)
@@ -838,6 +1329,7 @@ def auto_calibrate_onsets(
     mix_floor: float = 0.0,
     sub_rms_180: np.ndarray | None = None,
     guitar_target_nps: float | None = None,
+    dial: int = DEFAULT_INSTRUMENT_DIAL,
 ) -> tuple[np.ndarray, float, dict]:
     """
     100% offline, local CPU Auto-Calibrating Stem Profiler:
@@ -1002,6 +1494,23 @@ def auto_calibrate_onsets(
         else:
             target_nps = 2.95 * intensity_scale
 
+    dial_clamped = clamp_instrument_dial(dial)
+    lo, hi = 0.025, 0.350
+    if dial_clamped != DEFAULT_INSTRUMENT_DIAL:
+        dial_inst = (
+            "BASS"
+            if role_lower in ("bass", "_ai_bass_ref")
+            else ("KEYS_5LANE" if role_lower == "keys" else "GUITAR")
+        )
+        nps_scale_dial = float(resolve_instrument_dial_params(dial_inst, dial_clamped)["nps_scale"])
+        min_nps *= nps_scale_dial
+        max_nps *= nps_scale_dial
+        target_nps *= nps_scale_dial
+        if nps_scale_dial > 1.0:
+            lo = max(0.012, 0.025 / nps_scale_dial)
+        elif nps_scale_dial < 1.0:
+            hi = min(0.550, 0.350 / nps_scale_dial)
+
     def _passes_bass_sub_gate(frame_idx: int) -> bool:
         if role_lower != "bass" or sub_ref_arr is None or rest_gate_sub_floor <= 0.0:
             return True
@@ -1009,8 +1518,7 @@ def auto_calibrate_onsets(
         w1 = min(len(sub_ref_arr), int(frame_idx) + 3)
         return float(np.max(sub_ref_arr[w0:w1])) >= rest_gate_sub_floor
 
-    # 5. 10-step binary search on delta in [0.025, 0.35]
-    lo, hi = 0.025, 0.350
+    # 5. 10-step binary search on delta in [lo, hi]
     best_delta = 0.5 * (lo + hi)
     best_frames = np.array([], dtype=np.int64)
     best_nps = 0.0
@@ -1200,6 +1708,236 @@ def route_lead_dominance(
     return merged
 
 
+def compute_piano_cross_bleed_dominance_mask(
+    y_guitar: np.ndarray,
+    y_piano: np.ndarray | None,
+    sr: int = CQT_SR,
+    hop_length: int = HOP_LENGTH,
+    win_sec: float = 0.5,
+    dominance_ratio: float = 2.2,
+) -> tuple[np.ndarray, dict]:
+    """
+    Upgrade 5.1 (v5.4.4): Piano Cross-Bleed Dominance Gate for `PART GUITAR`.
+    In each `0.5s` window, compares `piano.wav` RMS and onset correlation against `guitar.wav`.
+    If `piano_rms >= 2.2 * guitar_rms` (+7 dB) and `guitar.wav` onsets coincide with `piano.wav`
+    hammer attacks without independent mid-band guitar sustain, mutes `PART GUITAR` for that window.
+    """
+    yg = np.asarray(y_guitar, dtype=np.float32)
+    n_est = max(1, 1 + len(yg) // hop_length)
+    if y_piano is None or y_piano.size < 512 or yg.size < 512:
+        return np.zeros(n_est, dtype=bool), {"muted_windows": 0, "total_windows": 0, "muted_ratio": 0.0}
+
+    yp = np.asarray(y_piano, dtype=np.float32)
+    min_len = min(len(yg), len(yp))
+    yg_mid = bandpass_filter(yg[:min_len], sr, 180.0, 3200.0)
+    yp_mid = bandpass_filter(yp[:min_len], sr, 180.0, 3200.0)
+
+    rms_g = librosa.feature.rms(y=yg_mid, hop_length=hop_length)[0]
+    rms_p = librosa.feature.rms(y=yp_mid, hop_length=hop_length)[0]
+    n_f = min(len(rms_g), len(rms_p))
+    if n_f <= 0:
+        return np.zeros(n_est, dtype=bool), {"muted_windows": 0, "total_windows": 0, "muted_ratio": 0.0}
+
+    oenv_g = librosa.onset.onset_strength(y=yg_mid, sr=sr, hop_length=hop_length)[:n_f]
+    oenv_p = librosa.onset.onset_strength(y=yp_mid, sr=sr, hop_length=hop_length)[:n_f]
+    rms_g = rms_g[:n_f]
+    rms_p = rms_p[:n_f]
+
+    win_f = max(4, int(round(float(win_sec) * float(sr) / float(hop_length))))
+    muted_mask = np.zeros(n_f, dtype=bool)
+    muted_wins = 0
+    total_wins = 0
+
+    p_act = rms_p[rms_p > 1e-4]
+    p_floor = max(0.0020, 0.08 * float(np.percentile(p_act, 90))) if p_act.size > 0 else 0.0020
+
+    for f0 in range(0, n_f, win_f):
+        f1 = min(n_f, f0 + win_f)
+        if f1 - f0 < 2:
+            continue
+        total_wins += 1
+        g_w = float(np.sqrt(np.mean(rms_g[f0:f1] ** 2)))
+        p_w = float(np.sqrt(np.mean(rms_p[f0:f1] ** 2)))
+        if p_w < p_floor or p_w < float(dominance_ratio) * max(g_w, 1e-7):
+            continue
+
+        og = oenv_g[f0:f1].astype(np.float64)
+        op = oenv_p[f0:f1].astype(np.float64)
+        # Allow +/- 1 frame tolerance via 3-tap smoothing before onset correlation
+        op_wide = np.convolve(op, np.array([0.35, 1.0, 0.35], dtype=np.float64), mode="same")
+        denom = float(np.linalg.norm(og) * np.linalg.norm(op_wide))
+        onset_corr = float(np.dot(og, op_wide) / denom) if denom > 1e-9 else 1.0
+
+        # Check whether guitar has independent mid-band sustain during piano inter-attack decay frames
+        op_med = float(np.median(op))
+        decay_sel = op <= max(op_med, 1e-6)
+        if np.any(decay_sel):
+            g_decay = float(np.mean(rms_g[f0:f1][decay_sel]))
+            p_decay = float(np.mean(rms_p[f0:f1][decay_sel]))
+        else:
+            g_decay, p_decay = g_w, p_w
+        lacks_indep_sustain = g_decay < 0.55 * max(p_decay, 1e-7)
+
+        if lacks_indep_sustain and (onset_corr >= 0.38 or g_w < 0.0045 or p_w >= 3.2 * max(g_w, 1e-7)):
+            muted_mask[f0:f1] = True
+            muted_wins += 1
+
+    if len(muted_mask) < n_est:
+        muted_mask = np.pad(muted_mask, (0, n_est - len(muted_mask)), mode="edge")
+    muted_ratio = float(muted_wins) / float(max(1, total_wins))
+    return muted_mask, {
+        "muted_windows": muted_wins,
+        "total_windows": total_wins,
+        "muted_ratio": round(muted_ratio, 4),
+    }
+
+
+def rescue_windowed_other_guitar_and_strums(
+    y_guitar: np.ndarray,
+    y_other: np.ndarray | None,
+    y_piano: np.ndarray | None = None,
+    sr: int = CQT_SR,
+    hop_length: int = HOP_LENGTH,
+    win_sec: float = 2.0,
+    force_merge_other: bool = False,
+    beat_times: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict]:
+    """
+    Upgrade 5.2 (v5.4.4): Windowed `other.wav` Guitar Rescue & Periodic Acoustic Strum Detector.
+      1. In each `2.0s` window, if `guitar.wav` RMS drops low (or `other.wav` carries substantial
+         co-active `180–3200 Hz` harmonic/strumming energy) and `piano_rms < other_rms`
+         (or `force_merge_other=True`), dynamically blends `other.wav` (`180–3200 Hz`) into guitar.
+      2. Detects rhythmic 8th/16th-note periodicity in the onset envelope (typical of fast acoustic
+         strumming) and returns `periodic_strum_mask` so pick attacks & 16th strums are preserved.
+    """
+    yg = np.asarray(y_guitar, dtype=np.float32).copy()
+    n_est = max(1, 1 + len(yg) // hop_length)
+    win_f = max(8, int(round(float(win_sec) * float(sr) / float(hop_length))))
+    rescued_wins = 0
+    total_wins = 0
+
+    if y_other is not None and y_other.size >= 512 and yg.size >= 512:
+        yo = np.asarray(y_other, dtype=np.float32)
+        min_l = min(len(yg), len(yo))
+        yg_band = bandpass_filter(yg[:min_l], sr, 180.0, 3200.0)
+        yo_band = bandpass_filter(yo[:min_l], sr, 180.0, 3200.0)
+        rms_g = librosa.feature.rms(y=yg_band, hop_length=hop_length)[0]
+        rms_o = librosa.feature.rms(y=yo_band, hop_length=hop_length)[0]
+        n_f = min(len(rms_g), len(rms_o))
+
+        if y_piano is not None and y_piano.size >= 512:
+            yp_l = min(min_l, len(y_piano))
+            yp_band = bandpass_filter(np.asarray(y_piano[:yp_l], dtype=np.float32), sr, 180.0, 3200.0)
+            rms_p = librosa.feature.rms(y=yp_band, hop_length=hop_length)[0]
+            if len(rms_p) < n_f:
+                rms_p = np.pad(rms_p, (0, n_f - len(rms_p)))
+            else:
+                rms_p = rms_p[:n_f]
+        else:
+            rms_p = np.zeros(n_f, dtype=np.float32)
+
+        g_pos = rms_g[rms_g > 1e-4]
+        g_p80 = float(np.percentile(g_pos, 80)) if g_pos.size > 0 else 0.01
+        o_pos = rms_o[rms_o > 1e-4]
+        o_floor = max(0.0018, 0.10 * float(np.percentile(o_pos, 85))) if o_pos.size > 0 else 0.0018
+
+        frame_weights = np.zeros(n_f, dtype=np.float32)
+        for f0 in range(0, n_f, win_f):
+            f1 = min(n_f, f0 + win_f)
+            if f1 - f0 < 3:
+                continue
+            total_wins += 1
+            gw = float(np.sqrt(np.mean(rms_g[f0:f1] ** 2)))
+            ow = float(np.sqrt(np.mean(rms_o[f0:f1] ** 2)))
+            pw = float(np.sqrt(np.mean(rms_p[f0:f1] ** 2)))
+            if ow < o_floor:
+                continue
+            piano_allows = force_merge_other or (pw < ow)
+            if not piano_allows:
+                continue
+
+            if force_merge_other:
+                w_val = 0.85 if gw < 0.45 * g_p80 else 0.55
+            elif gw < 0.45 * g_p80 and ow >= 0.45 * max(gw, 1e-6):
+                w_val = 0.85
+            elif gw < 0.75 * g_p80 and ow >= 0.75 * max(gw, 1e-6):
+                w_val = 0.60
+            else:
+                w_val = 0.0
+
+            if w_val > 0.0:
+                frame_weights[f0:f1] = float(w_val)
+                rescued_wins += 1
+
+        if rescued_wins > 0:
+            ramp_f = max(3, int(round(0.20 * float(sr) / float(hop_length))))
+            smooth_w = np.convolve(
+                frame_weights, np.ones(ramp_f, dtype=np.float32) / float(ramp_f), mode="same"
+            )
+            samp_w = np.repeat(smooth_w, hop_length)[:min_l]
+            if len(samp_w) < min_l:
+                samp_w = np.pad(samp_w, (0, min_l - len(samp_w)), mode="edge")
+            yg[:min_l] = yg[:min_l] + samp_w * yo_band[:min_l]
+
+    # Detect rhythmic 8th/16th-note periodicity in the pick/strumming envelope (320 - 4500 Hz)
+    periodic_strum_mask = np.zeros(n_est, dtype=bool)
+    strum_wins = 0
+    if yg.size >= 1024:
+        y_strum_band = bandpass_filter(yg, sr, 320.0, 4500.0)
+        strum_oenv = librosa.onset.onset_strength(y=y_strum_band, sr=sr, hop_length=hop_length)
+        strum_rms = librosa.feature.rms(y=y_strum_band, hop_length=hop_length)[0]
+        nf_s = min(len(strum_oenv), len(strum_rms))
+        act_sr = strum_rms[strum_rms > 1e-4]
+        sr_floor = max(0.0015, 0.18 * float(np.percentile(act_sr, 75))) if act_sr.size > 0 else 0.0015
+
+        if beat_times is not None and len(beat_times) >= 4:
+            beat_sec = float(np.clip(np.median(np.diff(beat_times)), 0.22, 1.40))
+        else:
+            beat_sec = 0.50
+        beat_frames = float(beat_sec) * float(sr) / float(hop_length)
+        lag_8 = max(3, int(round(0.50 * beat_frames)))
+        lag_16 = max(2, int(round(0.25 * beat_frames)))
+        cand_lags = sorted(
+            {
+                max(2, lag_16 - 1),
+                lag_16,
+                lag_16 + 1,
+                max(3, lag_8 - 1),
+                lag_8,
+                lag_8 + 1,
+            }
+        )
+
+        for f0 in range(0, nf_s, win_f):
+            f1 = min(nf_s, f0 + win_f)
+            if (f1 - f0) <= max(cand_lags) + 4:
+                continue
+            if float(np.mean(strum_rms[f0:f1])) < sr_floor:
+                continue
+            seg = strum_oenv[f0:f1].astype(np.float64)
+            seg_zm = seg - float(np.mean(seg))
+            var = float(np.dot(seg_zm, seg_zm))
+            if var <= 1e-8:
+                continue
+            best_ac = 0.0
+            for lg in cand_lags:
+                if lg < len(seg_zm) - 3:
+                    a = seg_zm[:-lg]
+                    b = seg_zm[lg:]
+                    dn = float(np.linalg.norm(a) * np.linalg.norm(b))
+                    if dn > 1e-9:
+                        best_ac = max(best_ac, float(np.dot(a, b) / dn))
+            if best_ac >= 0.27:
+                periodic_strum_mask[f0: min(n_est, f1)] = True
+                strum_wins += 1
+
+    return yg, periodic_strum_mask, {
+        "rescued_windows": rescued_wins,
+        "total_windows": total_wins,
+        "periodic_strum_windows": strum_wins,
+    }
+
+
 def _extract_symbolic_hook_candidates(
     y_guitar_raw: np.ndarray,
     sr: int,
@@ -1212,6 +1950,8 @@ def _extract_symbolic_hook_candidates(
     mix_rms: np.ndarray | None,
     mix_floor: float,
     ai_mode: bool = False,
+    allow_piano_hooks: bool = True,
+    piano_muted_mask: np.ndarray | None = None,
 ) -> tuple[list[dict], int]:
     """
     Independently extract candidate melodic hook note events (150-3200 Hz) from `piano.wav`
@@ -1233,11 +1973,16 @@ def _extract_symbolic_hook_candidates(
     n_bins = midi_max - midi_min + 1
     fmin = float(librosa.midi_to_hz(midi_min))
 
-    crest_pairs = (
+    raw_crest_pairs = (
         [(piano_path, 1.60), (other_path, 1.60)]
         if ai_mode
         else [(piano_path, 2.10), (other_path, 2.35)]
     )
+    crest_pairs = [
+        (hp, mc)
+        for hp, mc in raw_crest_pairs
+        if allow_piano_hooks or (hp != piano_path)
+    ]
     hook_delta = 0.085 if ai_mode else 0.135
     sal_mult = 0.85 if ai_mode else 1.35
     min_h_rms = 0.0008 if ai_mode else 0.003
@@ -1292,6 +2037,10 @@ def _extract_symbolic_hook_candidates(
                 idx_f = j_f
             else:
                 idx_f += 1
+
+        if piano_muted_mask is not None and len(piano_muted_mask) > 0:
+            pm_n = min(n_frames, len(piano_muted_mask))
+            hook_frame_mask[:pm_n] &= ~piano_muted_mask[:pm_n]
 
         if not np.any(hook_frame_mask):
             continue
@@ -1763,6 +2512,12 @@ def enforce_riff_consistency(
                     working_notes = [ev for idx_n, ev in enumerate(working_notes) if idx_n not in drop_note_indices]
 
     working_notes.sort(key=lambda e: int(e["tick"]))
+    if beat_times is not None and len(beat_times) >= 2:
+        for _ev_b in working_notes:
+            _b_idx = int(np.clip(int(_ev_b.get("tick", 0)) // max(1, int(ticks_per_beat)), 0, len(beat_times) - 2))
+            _dt_b = float(beat_times[_b_idx + 1] - beat_times[_b_idx])
+            if _dt_b > 1e-4:
+                _ev_b["local_bpm"] = float(np.clip(60.0 / _dt_b, 40.0, 300.0))
     return working_notes
 
 
@@ -3017,6 +3772,12 @@ def extract_guitar_cqt_notes(
     ghost_detector_fn: Callable[[str], dict] | None = None,
     acoustic_bleed_detector_fn: Callable[[str], dict] | None = None,
     _legacy_ai_bass_ref: bool = False,
+    guitar_merge_other: bool = False,
+    fold_disabled_keys: bool = False,
+    reclaim_drumless_transients: bool = False,
+    piano_dominance_gate: bool = True,
+    out_rescued_audio: dict | None = None,
+    guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
 ) -> list[dict]:
     """
     Extract CQT note events with:
@@ -3064,18 +3825,79 @@ def extract_guitar_cqt_notes(
             except Exception:
                 yv_hygiene = None
 
-    # 0. Reclaim "Ghost Piano" High-Register Lead Guitar Bleed (v4.7) & Acoustic Thumb-Bass Bleed (v5.2)
+    # 0. Reclaim "Ghost Piano" High-Register Lead Guitar Bleed (v4.7), Acoustic Thumb-Bass Bleed (v5.2),
+    #    & v5.4.4 Piano Cross-Bleed Dominance Gate + Windowed `other.wav` Guitar Rescue
     y_ghost_piano_raw = None
+    piano_muted_mask = None
+    periodic_strum_mask = None
+    y_piano_probe = None
+    y_other_probe = None
     if role_name == "guitar":
         cand_piano_file = blend_piano_path or os.path.join(stem_dir_abs, "piano.wav")
+        cand_other_file = other_hook_path or banjo_other_path or os.path.join(stem_dir_abs, "other.wav")
+        if cand_piano_file and os.path.exists(cand_piano_file):
+            try:
+                y_piano_probe, _ = librosa.load(cand_piano_file, sr=CQT_SR, mono=True)
+            except Exception:
+                y_piano_probe = None
+        if cand_other_file and os.path.exists(cand_other_file):
+            try:
+                y_other_probe, _ = librosa.load(cand_other_file, sr=CQT_SR, mono=True)
+            except Exception:
+                y_other_probe = None
+
         if not reclaim_ghost_piano and cand_piano_file and os.path.exists(cand_piano_file):
             gp_check = ghost_detector_fn(stem_dir_abs) if ghost_detector_fn is not None else {}
             reclaim_ghost_piano = bool(gp_check.get("is_ghost_piano", False))
-        if reclaim_ghost_piano and cand_piano_file and os.path.exists(cand_piano_file):
-            y_ghost_piano_raw, _ = librosa.load(cand_piano_file, sr=CQT_SR, mono=True)
+
+        if fold_disabled_keys:
+            # Upgrade 1.3: keys == False (e.g. guitar_band_no_keys) -> fold piano.wav (>= 180 Hz) + other.wav into guitar
+            if y_piano_probe is not None and y_piano_probe.size > 512:
+                y_p_hp = highpass_filter(y_piano_probe, sr, 180.0)
+                min_gp = min(len(y_raw), len(y_p_hp))
+                if min_gp > 0:
+                    y_raw[:min_gp] = y_raw[:min_gp] + 0.75 * y_p_hp[:min_gp]
+                y_ghost_piano_raw = y_piano_probe
+            piano_dominance_gate = False
+        elif reclaim_ghost_piano and y_piano_probe is not None:
+            y_ghost_piano_raw = y_piano_probe
             min_gp = min(len(y_raw), len(y_ghost_piano_raw))
             if min_gp > 0:
                 y_raw[:min_gp] = y_raw[:min_gp] + y_ghost_piano_raw[:min_gp]
+        elif piano_dominance_gate and y_piano_probe is not None:
+            # Upgrade 5.1: Piano Cross-Bleed Dominance Gate (0.5s windows where piano_rms >= 2.2 * guitar_rms)
+            piano_muted_mask, pdom_stats = compute_piano_cross_bleed_dominance_mask(
+                y_raw, y_piano_probe, sr=sr, hop_length=HOP_LENGTH, win_sec=0.5, dominance_ratio=2.2
+            )
+            if pdom_stats["muted_windows"] > 0:
+                print(
+                    f"  [PianoDominanceGate] PART GUITAR: muted {pdom_stats['muted_windows']}/"
+                    f"{pdom_stats['total_windows']} 0.5s solo-piano windows",
+                    flush=True,
+                )
+            if pdom_stats["muted_ratio"] >= 0.90:
+                raw_gtr_rms = float(np.sqrt(np.mean(y_raw ** 2))) if y_raw.size > 0 else 0.0
+                if raw_gtr_rms < 0.012:
+                    return []
+
+        # Upgrade 5.2: Windowed 2.0s other.wav Guitar Rescue & Periodic Acoustic Strum Detection
+        y_raw, periodic_strum_mask, rescue_stats = rescue_windowed_other_guitar_and_strums(
+            y_raw,
+            y_other_probe,
+            y_piano=(None if (reclaim_ghost_piano or fold_disabled_keys) else y_piano_probe),
+            sr=sr,
+            hop_length=HOP_LENGTH,
+            win_sec=2.0,
+            force_merge_other=bool(guitar_merge_other or fold_disabled_keys),
+            beat_times=beat_times,
+        )
+        if rescue_stats["rescued_windows"] > 0 or rescue_stats["periodic_strum_windows"] > 0:
+            print(
+                f"  [GuitarRescue] PART GUITAR: blended other.wav in "
+                f"{rescue_stats['rescued_windows']}/{rescue_stats['total_windows']} 2.0s windows; "
+                f"periodic_strum_windows={rescue_stats['periodic_strum_windows']}",
+                flush=True,
+            )
 
         cand_bass_file = os.path.join(stem_dir_abs, "bass.wav")
         if not reclaim_thumb_bass and cand_bass_file and os.path.exists(cand_bass_file):
@@ -3086,6 +3908,10 @@ def extract_guitar_cqt_notes(
             min_tb = min(len(y_raw), len(y_thumb_bass_raw))
             if min_tb > 0:
                 y_raw[:min_tb] = y_raw[:min_tb] + 0.35 * y_thumb_bass_raw[:min_tb]
+
+        if out_rescued_audio is not None:
+            out_rescued_audio["y_guitar_composite"] = y_raw.copy()
+            out_rescued_audio["sr"] = sr
 
     raw_rms_med = float(np.median(np.abs(y_raw)))
     y = librosa.util.normalize(y_raw)
@@ -3150,6 +3976,52 @@ def extract_guitar_cqt_notes(
     else:
         rms = librosa.feature.rms(y=y, hop_length=HOP_LENGTH)[0]
         onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP_LENGTH)
+        if role_name == "guitar":
+            # Upgrade 1.2: Reclaim high-frequency pick/body transients from drums.wav when drums == False
+            if reclaim_drumless_transients:
+                drums_pick_path = os.path.join(stem_dir_abs, "drums.wav")
+                if os.path.exists(drums_pick_path):
+                    try:
+                        yd_pick, _ = librosa.load(drums_pick_path, sr=sr, mono=True)
+                        if yd_pick.size > 512:
+                            yd_hp = highpass_filter(yd_pick[: len(y_raw)], sr, 800.0)
+                            if float(np.max(np.abs(yd_hp))) > 1e-5:
+                                d_oenv = librosa.onset.onset_strength(
+                                    y=librosa.util.normalize(yd_hp), sr=sr, hop_length=HOP_LENGTH
+                                )
+                                n_d = min(len(onset_env), len(d_oenv))
+                                o_p90 = float(np.percentile(onset_env[onset_env > 0], 90)) if np.any(onset_env > 0) else 1.0
+                                d_p90 = float(np.percentile(d_oenv[d_oenv > 0], 90)) if np.any(d_oenv > 0) else 1.0
+                                onset_env[:n_d] += 0.28 * (o_p90 / max(d_p90, 1e-6)) * d_oenv[:n_d]
+                    except Exception:
+                        pass
+
+            # Upgrade 5.2: Spectral-flatness hi-hat bleed penalty, relaxed during periodic acoustic strumming windows
+            if y.size > 512:
+                spec_flat = librosa.feature.spectral_flatness(y=y, hop_length=HOP_LENGTH)[0]
+                nf_fl = min(len(onset_env), len(spec_flat))
+                for f_fl in range(nf_fl):
+                    is_pstrum = bool(
+                        periodic_strum_mask is not None
+                        and f_fl < len(periodic_strum_mask)
+                        and periodic_strum_mask[f_fl]
+                    )
+                    fl_v = float(spec_flat[f_fl])
+                    if is_pstrum:
+                        # Relax hi-hat/flatness penalty during periodic strumming so acoustic pick attacks survive
+                        if fl_v > 0.56:
+                            onset_env[f_fl] *= 0.88
+                        else:
+                            onset_env[f_fl] *= 1.15
+                    elif fl_v > 0.34:
+                        onset_env[f_fl] *= 0.58
+
+            # Upgrade 5.1: Mute solo-piano cross-bleed windows BEFORE onset calibration
+            if piano_muted_mask is not None and np.any(piano_muted_mask):
+                n_pm = min(len(onset_env), len(rms), len(piano_muted_mask))
+                pm_slice = piano_muted_mask[:n_pm]
+                onset_env[:n_pm][pm_slice] = 0.0
+                rms[:n_pm][pm_slice] = 0.0
 
     # 3. Bass Kick-Bleed Suppression (40 - 110 Hz kick envelope from drums.wav + +/-1 frame sub-bass CQT de-bleed)
     kick_env_norm = None
@@ -3302,6 +4174,8 @@ def extract_guitar_cqt_notes(
                     rms[f0:f1] *= boost
                     ai_boosted_mask[f0:f1] = True
 
+    g_dial_clamped = clamp_instrument_dial(guitar_dial)
+    g_dial_params = resolve_instrument_dial_params("GUITAR", g_dial_clamped)
     onset_frames, calibrated_delta, profile_info = auto_calibrate_onsets(
         onset_env=onset_env,
         sr=sr,
@@ -3313,6 +4187,7 @@ def extract_guitar_cqt_notes(
         rms=rms,
         mix_rms=mix_rms,
         mix_floor=mix_floor,
+        dial=(g_dial_clamped if (role_name == "guitar" and not _legacy_ai_bass_ref) else DEFAULT_INSTRUMENT_DIAL),
     )
     stem_floor = profile_info["stem_floor"]
 
@@ -3353,6 +4228,104 @@ def extract_guitar_cqt_notes(
                     if is_onset_audible(t_fb, sr, mix_rms, mix_floor, rms, stem_floor):
                         merged_onsets.append(fb_i)
             onset_frames = np.array(sorted(set(merged_onsets)), dtype=np.int64)
+
+    # Upgrade 5.2: Preserve fast 8th/16th rhythmic acoustic strumming picks inside periodic_strum_mask
+    if (
+        role_name == "guitar"
+        and periodic_strum_mask is not None
+        and np.any(periodic_strum_mask)
+        and len(onset_env) > 0
+    ):
+        n_env_p = len(onset_env)
+        oenv_max_p = float(np.max(onset_env))
+        oenv_norm_p = (onset_env / oenv_max_p) if oenv_max_p > 0 else onset_env
+        strum_cand_frames = librosa.onset.onset_detect(
+            onset_envelope=oenv_norm_p,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+            backtrack=False,
+            delta=max(0.025, float(calibrated_delta) * 0.78),
+            wait=2,
+            units="frames",
+        )
+        merged_strum_onsets = [int(f) for f in onset_frames]
+        for fs in strum_cand_frames:
+            fs_i = int(np.clip(fs, 0, n_env_p - 1))
+            in_pstrum = fs_i < len(periodic_strum_mask) and bool(periodic_strum_mask[fs_i])
+            in_pmute = (
+                piano_muted_mask is not None
+                and fs_i < len(piano_muted_mask)
+                and bool(piano_muted_mask[fs_i])
+            )
+            if in_pstrum and not in_pmute and not any(abs(fs_i - ex_f) <= 2 for ex_f in merged_strum_onsets):
+                t_fs = float(librosa.frames_to_time(fs_i, sr=sr, hop_length=HOP_LENGTH))
+                if is_onset_audible(t_fs, sr, mix_rms, mix_floor, rms, stem_floor * 0.85):
+                    merged_strum_onsets.append(fs_i)
+        onset_frames = np.array(sorted(set(merged_strum_onsets)), dtype=np.int64)
+
+    # Upgrade 5.6.1: Local Intro & Dynamic Melodic Pluck Rescue on PART GUITAR
+    # Prevents descending/arpeggiated 8th-note plucks in opening/melodic bars from being starved
+    # when global `calibrated_delta` is anchored to louder climax sections or when a ringing pedal
+    # string keeps the onset envelope trough elevated between consecutive 8th-note plucks.
+    if role_name == "guitar" and len(onset_env) > 0 and cqt_mag.shape[1] > 4:
+        n_env_m = len(onset_env)
+        oenv_max_m = float(np.max(onset_env))
+        oenv_norm_m = (onset_env / oenv_max_m) if oenv_max_m > 0 else onset_env
+        intro_limit_sec = (
+            float(beat_times[min(64, len(beat_times) - 1)])
+            if (beat_times is not None and len(beat_times) >= 5)
+            else 35.0
+        )
+        melodic_cand_frames = librosa.onset.onset_detect(
+            onset_envelope=oenv_norm_m,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+            backtrack=False,
+            delta=max(0.035, float(calibrated_delta) * 0.48),
+            wait=2,
+            units="frames",
+        )
+        merged_mel_onsets = [int(f) for f in onset_frames]
+        num_cqt_m = cqt_mag.shape[1]
+        for fm in melodic_cand_frames:
+            fm_i = int(np.clip(fm, 0, min(n_env_m - 1, num_cqt_m - 1)))
+            if any(abs(fm_i - ex_f) <= 2 for ex_f in merged_mel_onsets):
+                continue
+            in_pmute_m = (
+                piano_muted_mask is not None
+                and fm_i < len(piano_muted_mask)
+                and bool(piano_muted_mask[fm_i])
+            )
+            if in_pmute_m:
+                continue
+            t_fm = float(librosa.frames_to_time(fm_i, sr=sr, hop_length=HOP_LENGTH))
+            if t_fm > intro_limit_sec and not (
+                periodic_strum_mask is not None
+                and fm_i < len(periodic_strum_mask)
+                and bool(periodic_strum_mask[fm_i])
+            ):
+                continue
+            if not is_onset_audible(t_fm, sr, mix_rms, mix_floor, rms, stem_floor * 0.85):
+                continue
+            # Require a distinct fresh CQT pluck on a pitch different from the ringing pre-onset peak
+            sl_cur = np.mean(cqt_mag[:, fm_i : min(num_cqt_m, fm_i + 4)], axis=1)
+            sl_pre = np.mean(cqt_mag[:, max(0, fm_i - 3) : max(1, fm_i)], axis=1)
+            sv_cur = harmonic_sieve(sl_cur)
+            sv_pre = harmonic_sieve(sl_pre)
+            fr_cur = harmonic_sieve(np.maximum(sv_cur - 0.85 * sv_pre, 0.0))
+            if float(np.max(sv_cur)) > 1e-6 and float(np.max(fr_cur)) >= 0.45 * float(np.max(sv_cur)):
+                merged_mel_onsets.append(fm_i)
+        onset_frames = np.array(sorted(set(merged_mel_onsets)), dtype=np.int64)
+
+    if role_name == "guitar" and piano_muted_mask is not None and len(onset_frames) > 0:
+        onset_frames = np.array(
+            [
+                int(f)
+                for f in onset_frames
+                if not bool(piano_muted_mask[min(int(f), len(piano_muted_mask) - 1)])
+            ],
+            dtype=np.int64,
+        )
 
     # Strategy 2: Vocal-Bleed Cross-Gate during boosted vocal-heavy measures
     if ai_mode and role_name == "guitar" and rms_v_mid is not None and len(onset_frames) > 0:
@@ -3509,6 +4482,8 @@ def extract_guitar_cqt_notes(
     prev_banjo_sieved = np.zeros(n_bins, dtype=np.float64)
     prev_banjo_bin = -1
     prev_banjo_frame = -999
+    prev_chosen_bin = -1
+    prev_chosen_frame = -999
     prev_valid_f_on = -1
     prev_valid_peak_rms = 0.0
 
@@ -3587,6 +4562,61 @@ def extract_guitar_cqt_notes(
         else:
             primary_bin = int(np.argmax(sieved))
             primary_val = float(sieved[primary_bin])
+            pre_sieved: np.ndarray | None = None
+            # Upgrade 5.6.1: Fresh-Pluck Melodic Voice Tracking over Ringing Pedal Strings
+            # When a lower pedal string (or previous harmonic bin) rings continuously into a new pluck,
+            # static argmax(sieved) pins onto the ringing pedal instead of the freshly plucked melody note.
+            if role_name == "guitar" and f_on >= 3:
+                pre_slice = np.mean(cqt_mag[:, max(0, f_on - 3) : max(1, f_on)], axis=1).copy()
+                if lo_clip > 0:
+                    pre_slice[:lo_clip] = 0.0
+                if hi_clip < n_bins:
+                    pre_slice[hi_clip:] = 0.0
+                pre_sieved = harmonic_sieve(pre_slice)
+                if n_bins > 24:
+                    pre_sieved[24:] = np.where(
+                        pre_slice[24:] <= 0.50 * pre_slice[:-24],
+                        0.0,
+                        np.maximum(pre_sieved[24:] - 0.25 * pre_slice[:-24], 0.0),
+                    )
+                if pre_sieved[primary_bin] >= 0.42 * max(primary_val, 1e-8):
+                    fresh_pluck = np.maximum(sieved - 0.88 * pre_sieved, 0.0)
+                    fresh_sieved = harmonic_sieve(fresh_pluck)
+                    if n_bins > 24:
+                        fresh_sieved[24:] = np.where(
+                            fresh_pluck[24:] <= 0.50 * fresh_pluck[:-24],
+                            0.0,
+                            np.maximum(fresh_sieved[24:] - 0.25 * fresh_pluck[:-24], 0.0),
+                        )
+                    pre_max = float(np.max(pre_sieved)) if len(pre_sieved) else 0.0
+                    if pre_max > 1e-8:
+                        for b_r in range(n_bins):
+                            if (
+                                pre_sieved[b_r] >= 0.45 * pre_max
+                                and pre_sieved[b_r] >= 0.42 * max(float(sieved[b_r]), 1e-8)
+                            ):
+                                for nb in (b_r - 1, b_r + 1):
+                                    if 0 <= nb < n_bins and fresh_sieved[nb] < 0.70 * float(sieved[b_r]):
+                                        fresh_sieved[nb] *= 0.25
+                    b_fr = int(np.argmax(fresh_sieved))
+                    is_same_root_reattack = bool(
+                        prev_chosen_bin >= 0
+                        and abs(primary_bin - prev_chosen_bin) <= 1
+                        and (f_on - prev_chosen_frame) <= 14
+                        and float(sieved[primary_bin]) >= 0.90 * float(pre_sieved[primary_bin])
+                    )
+                    req_fresh_ratio = 0.90 if is_same_root_reattack else 0.50
+                    req_sieved_ratio = 0.65 if is_same_root_reattack else 0.28
+                    if (
+                        abs(b_fr - primary_bin) >= 2
+                        and float(sieved[b_fr]) >= 1.15 * float(pre_sieved[b_fr])
+                        and float(fresh_sieved[b_fr]) >= req_fresh_ratio * max(float(fresh_sieved[primary_bin]), 1e-8)
+                        and float(sieved[b_fr]) >= req_sieved_ratio * max(primary_val, 1e-8)
+                    ):
+                        primary_bin = b_fr
+                        primary_val = float(sieved[primary_bin])
+            prev_chosen_bin = primary_bin
+            prev_chosen_frame = f_on
             # Guide lead contour during plateau/climax with upper-register ghost piano CQT peaks when active
             if (
                 cqt_ghost_piano is not None
@@ -3610,22 +4640,38 @@ def extract_guitar_cqt_notes(
         pitches = [primary_midi]
 
         # Only allow chords when NOT in an active monophonic banjo picking phrase
+        eff_max_chord_notes = int(max_chord_notes)
+        if role_name == "guitar" and g_dial_clamped != DEFAULT_INSTRUMENT_DIAL:
+            if not bool(g_dial_params["allow_triads"]):
+                eff_max_chord_notes = min(eff_max_chord_notes, 2)
+            elif g_dial_clamped >= 6 and polyphonic_chords:
+                eff_max_chord_notes = max(eff_max_chord_notes, 3)
+
         if polyphonic_chords and not is_banjo_active:
             # Subtract decaying sustain from previous frame so ringing strings don't trigger false chord walls
-            fresh_attack = np.maximum(sieved - 0.55 * prev_sieved_slice, 0.0)
+            ringing_ref = (
+                np.maximum(0.55 * prev_sieved_slice, 0.78 * pre_sieved)
+                if (not bass_emphasis and pre_sieved is not None)
+                else (0.55 * prev_sieved_slice)
+            )
+            fresh_attack = np.maximum(sieved - ringing_ref, 0.0)
             bin_indices = np.arange(n_bins)
-            valid_mask = np.abs(bin_indices - primary_bin) >= 3
+            overtone_diff = bin_indices - primary_bin
+            valid_mask = (np.abs(overtone_diff) >= 3) & (~np.isin(overtone_diff, [12, 19, 24, 27, 28]))
             if np.any(valid_mask):
                 masked_vals = np.where(valid_mask, fresh_attack, -1.0)
                 sec_bin = int(np.argmax(masked_vals))
                 sec_val = float(masked_vals[sec_bin])
-                # Stricter 0.74 chord threshold on Guitar (0.68 on Keys) to eliminate false chord walls
-                chord_thresh = 0.68 if max_chord_notes >= 3 else 0.74
+                # Stricter 0.74 chord threshold on Guitar at dial=5 (scaled by guitar_dial when dial != 5)
+                if role_name == "guitar" and g_dial_clamped != DEFAULT_INSTRUMENT_DIAL:
+                    chord_thresh = float(g_dial_params["cqt_chord_thresh"])
+                else:
+                    chord_thresh = 0.68 if max_chord_notes >= 3 else 0.74
                 if sec_val >= chord_thresh * float(max(fresh_attack[primary_bin], primary_val * 0.70)):
                     sec_midi = midi_min + sec_bin
                     pitches = sorted([primary_midi, sec_midi])
 
-                    if max_chord_notes >= 3:
+                    if eff_max_chord_notes >= 3:
                         triad_mask = (
                             (np.abs(bin_indices - primary_bin) >= 3)
                             & (np.abs(bin_indices - sec_bin) >= 3)
@@ -3644,7 +4690,7 @@ def extract_guitar_cqt_notes(
         t_rel_sec = float(librosa.frames_to_time(f_rel, sr=sr, hop_length=HOP_LENGTH))
 
         if role_name == "guitar":
-            pitches = sorted(set(int(np.clip(int(p), 36, 88)) for p in pitches))[: int(max_chord_notes)]
+            pitches = sorted(set(int(np.clip(int(p), 36, 88)) for p in pitches))[: int(eff_max_chord_notes)]
             if not pitches:
                 pitches = [int(np.clip(primary_midi, 36, 88))]
 
@@ -3718,6 +4764,14 @@ def extract_guitar_cqt_notes(
         prev_valid_f_on = f_on
         prev_valid_peak_rms = float(peak_rms)
 
+        is_bend_ev = False
+        bend_st_ev = 0
+        if role_name == "guitar" and (not is_banjo_active) and len(pitches) == 1 and (f_rel - f_on) >= 6:
+            b0_cand = int(np.clip(int(pitches[0]) - midi_min, 0, n_bins - 1))
+            is_bend_ev, bend_st_ev = _detect_discrete_cqt_string_bend(cqt_mag, b0_cand, f_on, f_rel)
+            if is_bend_ev and bend_st_ev >= 1:
+                pitches = [int(np.clip(int(pitches[0]) + int(bend_st_ev), 36, 88))]
+
         pitch_amp_map = {
             int(p_m): float(mag_slice[int(np.clip(int(p_m) - midi_min, 0, n_bins - 1))])
             for p_m in pitches
@@ -3735,7 +4789,14 @@ def extract_guitar_cqt_notes(
                 "sub_rms": sub_r_val,
                 "pluck_ratio": plk_r_val,
                 "is_banjo_or_trill": is_banjo_active,
+                "is_periodic_strum": bool(
+                    periodic_strum_mask is not None
+                    and f_on < len(periodic_strum_mask)
+                    and periodic_strum_mask[f_on]
+                ),
                 "is_trill": False,
+                "is_pitch_bend": bool(is_bend_ev),
+                "bend_semitones": int(bend_st_ev),
                 "hopo_threshold_ticks": hopo_thresh_ev,
                 "local_bpm": loc_bpm_ev,
                 "has_sharp_flux": has_sharp_flux_ev,
@@ -3876,14 +4937,45 @@ def extract_guitar_cqt_notes(
         for tmp_k in ("_cqt_start_sec", "_cqt_end_sec", "_cqt_pitch_amps", "_cqt_flux_pk", "_cqt_sec_med_flux"):
             ev.pop(tmp_k, None)
 
-    # Dedicated Trill / Alternating Note Detector (v4.7): tag rapid alternating pitch patterns BEFORE
-    # 1-semitone pitch-shimmer hysteresis or sub-beat sustain merging can flatten them!
-    raw_events = detect_and_tag_trill_sequences(raw_events)
+    # Dual-Guitar Rhythm vs. Overdub Voice-Continuity Lock (prevents A -> B -> A ping-pong on 8th/quarter chugs)
+    if role_name == "guitar" and not bass_emphasis and len(raw_events) >= 3:
+        for _pass_vc in range(2):
+            for idx_vc in range(1, len(raw_events) - 1):
+                ev_cur = raw_events[idx_vc]
+                if ev_cur.get("is_trill", False) or ev_cur.get("is_banjo_or_trill", False):
+                    continue
+                ev_prev = raw_events[idx_vc - 1]
+                ev_next = raw_events[idx_vc + 1]
+                dt_prev = int(ev_cur["tick"]) - int(ev_prev["tick"])
+                dt_next = int(ev_next["tick"]) - int(ev_cur["tick"])
+                if not (0 < dt_prev <= 480 and 0 < dt_next <= 480):
+                    continue
+                p_prev = int(min(ev_prev["pitches"]))
+                p_cur = int(min(ev_cur["pitches"]))
+                p_next = int(min(ev_next["pitches"]))
+                if p_prev != p_next or p_cur == p_prev:
+                    continue
+                # Preserve genuine 16th-note (dt <= 160) whole-step/minor-third trills
+                if dt_prev <= 160 and dt_next <= 160 and 2 <= abs(p_cur - p_prev) <= 4:
+                    continue
+                s_vec = ev_cur.get("_sieved_vec")
+                if s_vec is not None:
+                    b_prev = p_prev - midi_min
+                    b_cur = p_cur - midi_min
+                    if 0 <= b_prev < len(s_vec) and 0 <= b_cur < len(s_vec):
+                        req_r = 0.35 if abs(p_cur - p_prev) <= 2 else 0.48
+                        if float(s_vec[b_prev]) >= req_r * max(float(s_vec[b_cur]), 1e-12):
+                            ev_cur["pitches"] = list(ev_prev["pitches"])
 
-    # AI Codec Pitch-Shimmer Hysteresis (Guitar/Keys only; disabled on Bass so 1-semitone bass steps stay distinct):
-    if ai_mode and not bass_emphasis:
+    # Dedicated Trill / Alternating Note Detector (v4.7): tag rapid (<= 160-tick) alternating pitch patterns BEFORE
+    # 1-semitone pitch-shimmer hysteresis or sub-beat sustain merging can flatten them!
+    raw_events = detect_and_tag_trill_sequences(raw_events, max_dt_ticks=160)
+
+    # CQT 1-Semitone Pitch-Shimmer Hysteresis (Guitar/Keys only; disabled on Bass so 1-semitone bass steps stay distinct):
+    if not bass_emphasis:
         prev_single_bin = -1
         prev_single_tick = -999999
+        hyst_ratio = 0.82 if ai_mode else 0.78
         for ev in raw_events:
             s_vec = ev.pop("_sieved_vec", None)
             if ev.get("is_trill", False) or ev.get("is_banjo_or_trill", False):
@@ -3899,7 +4991,7 @@ def extract_guitar_cqt_notes(
                 ):
                     prev_e = float(s_vec[prev_single_bin]) if 0 <= prev_single_bin < len(s_vec) else 0.0
                     cur_e = float(s_vec[cur_bin]) if 0 <= cur_bin < len(s_vec) else 0.0
-                    if prev_e >= 0.82 * max(cur_e, 1e-12):
+                    if prev_e >= hyst_ratio * max(cur_e, 1e-12):
                         cur_bin = prev_single_bin
                         ev["pitches"] = [midi_min + cur_bin]
                 prev_single_bin = cur_bin
@@ -3934,6 +5026,8 @@ def extract_guitar_cqt_notes(
             mix_rms,
             mix_floor,
             ai_mode=ai_mode,
+            allow_piano_hooks=bool(reclaim_ghost_piano or fold_disabled_keys),
+            piano_muted_mask=piano_muted_mask,
         )
         if hook_candidates:
             before_cnt = len(raw_events)
@@ -3944,6 +5038,26 @@ def extract_guitar_cqt_notes(
                 ticks_per_beat=TICKS_PER_BEAT,
                 salience_ratio=(1.10 if ai_mode else 1.35),
             )
+            # Strip isolated 1-note hook interjections sandwiched tightly inside a steady guitar rhythm chug
+            if len(raw_events) >= 3:
+                cleaned_routed: list[dict] = [raw_events[0]]
+                for idx_h in range(1, len(raw_events) - 1):
+                    ev_h = raw_events[idx_h]
+                    ev_p = cleaned_routed[-1]
+                    ev_n = raw_events[idx_h + 1]
+                    if (
+                        ev_h.get("is_hook", False)
+                        and not ev_p.get("is_hook", False)
+                        and not ev_n.get("is_hook", False)
+                        and 0 < (int(ev_h["tick"]) - int(ev_p["tick"])) <= 360
+                        and 0 < (int(ev_n["tick"]) - int(ev_h["tick"])) <= 360
+                        and abs(int(min(ev_p["pitches"])) - int(min(ev_n["pitches"]))) <= 2
+                        and abs(int(min(ev_h["pitches"])) - int(min(ev_p["pitches"]))) >= 2
+                    ):
+                        continue
+                    cleaned_routed.append(ev_h)
+                cleaned_routed.append(raw_events[-1])
+                raw_events = cleaned_routed
             spliced_cnt = max(0, len(raw_events) - before_cnt)
             print(
                 f"  [LeadRouter] PART GUITAR: symbolically spliced {spliced_cnt} melodic hook notes "
@@ -3969,6 +5083,7 @@ def extract_guitar_cqt_notes(
                 ev.get("is_trill", False)
                 or ev.get("is_banjo_or_trill", False)
                 or ev.get("is_legato_shift", False)
+                or ev.get("is_pitch_bend", False)
             )
 
             # Sub-Beat Sustain Protection & Kick-Bleed Merger on PART BASS (v4.8):
@@ -4005,7 +5120,11 @@ def extract_guitar_cqt_notes(
 
             if dt == GRID_16TH and not is_protected_trill:
                 consecutive_16ths += 1
-                if consecutive_16ths >= 2 and ev.get("attack_rms", 1.0) < 0.6 * prev_ev.get("attack_rms", 1.0):
+                min_16th_ratio = 0.26 if ev.get("is_periodic_strum", False) else 0.60
+                if (
+                    consecutive_16ths >= 2
+                    and ev.get("attack_rms", 1.0) < min_16th_ratio * prev_ev.get("attack_rms", 1.0)
+                ):
                     consecutive_16ths = 0
                     continue
             else:
@@ -4042,7 +5161,7 @@ def extract_guitar_cqt_notes(
                 by_tick[t] = ev
 
     deduped_events = [by_tick[t] for t in sorted(by_tick.keys())]
-    deduped_events = detect_and_tag_trill_sequences(deduped_events)
+    deduped_events = detect_and_tag_trill_sequences(deduped_events, max_dt_ticks=160)
     deduped_events = resolve_isolated_16th_pairs(deduped_events)
     deduped_events = enforce_riff_consistency(
         deduped_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role=role_name
@@ -4120,6 +5239,13 @@ def extract_guitar_cqt_notes(
                 flush=True,
             )
 
+    if beat_times is not None and len(beat_times) >= 2:
+        for _ev_b in deduped_events:
+            _b_idx = int(np.clip(int(_ev_b.get("tick", 0)) // TICKS_PER_BEAT, 0, len(beat_times) - 2))
+            _dt_b = float(beat_times[_b_idx + 1] - beat_times[_b_idx])
+            if _dt_b > 1e-4:
+                _ev_b["local_bpm"] = float(np.clip(60.0 / _dt_b, 40.0, 300.0))
+
     return deduped_events
 
 
@@ -4170,6 +5296,8 @@ def build_guitar_5lane_track(
     tk: int,
     ch: int,
     medium_mode: str = "quarter",
+    guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
+    auto_polish: bool = False,
 ):
     """
     Build 5-lane PART GUITAR / PART BASS track with upgraded playability:
@@ -4177,6 +5305,11 @@ def build_guitar_5lane_track(
       - Smooth Fret Jump Clamping & 1-semitone hysteresis deadband
       - Old-School Capped HOPO Trips (max 3 consecutive HOPOs before a fresh strum)
     """
+    g_dial_clamped = clamp_instrument_dial(guitar_dial)
+    g_dial_params = resolve_instrument_dial_params("GUITAR", g_dial_clamped)
+    allow_guitar_triads = bool(g_dial_params["allow_triads"])
+    triad_cooldown_ticks = int(g_dial_params["triad_cooldown_ticks"])
+    triad_beat_mod = int(g_dial_params["triad_beat_mod"])
     min_sustain_ticks, sustain_gap_ticks = get_tempo_sustain_params(global_bpm)
     is_bass_track = False
     if events:
@@ -4281,28 +5414,52 @@ def build_guitar_5lane_track(
                 and int(ev.get("rel_offset", 99)) <= 5
             )
 
+            p_low_cur = min(orig_pitches[i])
+            p_high_cur = max(orig_pitches[i])
+            upper_is_moving_melody = bool(
+                p_high_cur > p_low_cur
+                and (
+                    (
+                        i > 0
+                        and p_low_cur == min(orig_pitches[i - 1])
+                        and p_high_cur != max(orig_pitches[i - 1])
+                    )
+                    or (
+                        i + 1 < len(events)
+                        and p_low_cur == min(orig_pitches[i + 1])
+                        and p_high_cur != max(orig_pitches[i + 1])
+                    )
+                )
+            )
+            collapse_single_pitch = p_high_cur if upper_is_moving_melody else p_low_cur
+
             if not is_climax_chord and is_banjo_or_trill:
-                ev["pitches"] = [max(orig_pitches[i])]
+                ev["pitches"] = [p_high_cur]
                 collapsed_chord_count += 1
             elif not is_climax_chord and is_explicit_pm:
-                ev["pitches"] = [min(orig_pitches[i])]
+                ev["pitches"] = [p_low_cur]
                 ev["_collapse_mode"] = "palm_mute"
                 ev["_active_chord_idx"] = last_kept_chord_idx
                 collapsed_chord_count += 1
                 palm_mute_collapsed_count += 1
             elif not is_climax_chord and is_fast_16th_transition:
-                ev["pitches"] = [min(orig_pitches[i])]
+                ev["pitches"] = [collapse_single_pitch]
+                if next_is_chord and dt_next <= GRID_16TH and not upper_is_moving_melody:
+                    ev["_collapse_mode"] = "pickup"
+                    ev["_pickup_target_idx"] = i + 1
+                    pickup_collapsed_count += 1
                 collapsed_chord_count += 1
             elif not is_climax_chord and is_pickup_strum:
-                ev["pitches"] = [min(orig_pitches[i])]
-                ev["_collapse_mode"] = "pickup"
-                ev["_pickup_target_idx"] = i + 1
+                ev["pitches"] = [collapse_single_pitch]
+                if not upper_is_moving_melody:
+                    ev["_collapse_mode"] = "pickup"
+                    ev["_pickup_target_idx"] = i + 1
+                    pickup_collapsed_count += 1
                 collapsed_chord_count += 1
-                pickup_collapsed_count += 1
             elif not is_climax_chord and (is_changing_fast_chord or is_rapidly_damped):
-                ev["pitches"] = [min(orig_pitches[i])]
+                ev["pitches"] = [collapse_single_pitch if not is_rapidly_damped else p_low_cur]
                 collapsed_chord_count += 1
-                if is_rapidly_damped:
+                if is_rapidly_damped and not upper_is_moving_melody:
                     ev["_collapse_mode"] = "palm_mute"
                     ev["_active_chord_idx"] = last_kept_chord_idx
                     palm_mute_collapsed_count += 1
@@ -4570,7 +5727,7 @@ def build_guitar_5lane_track(
                     phrase_lane_owner.setdefault((pid, ln), pv)
 
             for idx_e, ev in enumerate(events):
-                if ev.get("is_trill", False) or len(ev["pitches"]) != 1:
+                if ev.get("is_trill", False) or len(ev["pitches"]) != 1 or is_locked_mask[idx_e]:
                     continue
                 pid = guitar_phrase_ids[idx_e]
                 pv = int(ev["pitches"][0])
@@ -4630,7 +5787,13 @@ def build_guitar_5lane_track(
 
     # Pre-resolve 5-fret lanes for all events (RB3-Safe Chord Voicing Matrix + Palm-Mute/Pickup target-chord root alignment)
     pre_resolved_lanes: list[list[int]] = []
-    phrase_chord_mem: dict[tuple[int, tuple[int, ...]], list[int]] = {}
+    phrase_chord_mem: dict[tuple[int, tuple[int, ...], bool], list[int]] = {}
+    med_attack_rms = (
+        float(np.median([float(e.get("attack_rms", 0.5)) for e in events]))
+        if events
+        else 0.5
+    )
+    last_triad_tick = -999999
     for i, note in enumerate(events):
         t_cur = int(note["tick"])
         dt_prev_ev = (t_cur - int(events[i - 1]["tick"])) if i > 0 else 999999
@@ -4641,20 +5804,37 @@ def build_guitar_5lane_track(
         else:
             p_sig = tuple(sorted(set(int(p) for p in pitches)))
             pid = guitar_phrase_ids[i] if not is_bass_track else -1
-            if not is_bass_track and (pid, p_sig) in phrase_chord_mem and dt_prev_ev > GRID_16TH:
-                c_lanes = list(phrase_chord_mem[(pid, p_sig)])
+            allow_downbeat_triad = bool(
+                (not is_bass_track)
+                and allow_guitar_triads
+                and len(p_sig) >= 3
+                and (t_cur % triad_beat_mod == 0)
+                and ((t_cur - last_triad_tick) >= triad_cooldown_ticks)
+                and (
+                    med_attack_rms <= 0.0
+                    or float(note.get("attack_rms", med_attack_rms)) >= 0.85 * med_attack_rms
+                )
+            )
+            mem_key = (pid, p_sig, allow_downbeat_triad)
+            if not is_bass_track and mem_key in phrase_chord_mem and dt_prev_ev > GRID_16TH:
+                c_lanes = sanitize_guitar_chord_lanes(phrase_chord_mem[mem_key], is_bass=is_bass_track)
             else:
-                c_lanes = select_rb3_chord_shape(
-                    pitches,
-                    root_prior_lane=s_lane,
-                    dt_from_prev=dt_prev_ev,
-                    allow_triads=False,
+                c_lanes = sanitize_guitar_chord_lanes(
+                    select_rb3_chord_shape(
+                        pitches,
+                        root_prior_lane=s_lane,
+                        dt_from_prev=dt_prev_ev,
+                        allow_triads=allow_downbeat_triad,
+                    ),
+                    is_bass=is_bass_track,
                 )
                 if not is_bass_track and dt_prev_ev > GRID_16TH:
-                    phrase_chord_mem[(pid, p_sig)] = list(c_lanes)
+                    phrase_chord_mem[mem_key] = list(c_lanes)
+            if len(c_lanes) == 3:
+                last_triad_tick = t_cur
             pre_resolved_lanes.append(c_lanes)
 
-    # Snap collapsed palm-mute and pick-up single notes onto the lowest fret of their active or upcoming target chord
+    # Snap collapsed palm-mute and pick-up single notes onto the lowest fret (`lanes[0]`) of their active or upcoming target chord
     for i, note in enumerate(events):
         c_mode = note.pop("_collapse_mode", None)
         act_idx = note.pop("_active_chord_idx", None)
@@ -4672,16 +5852,62 @@ def build_guitar_5lane_track(
                 act_idx is not None
                 and 0 <= act_idx < len(pre_resolved_lanes)
                 and len(pre_resolved_lanes[act_idx]) > 1
-                and (int(note["tick"]) - int(events[act_idx]["tick"])) <= TICKS_PER_MEASURE
+                and (int(note["tick"]) - int(events[act_idx]["tick"])) <= SECTION_WINDOW_TICKS
             ):
                 target_chord_lanes = pre_resolved_lanes[act_idx]
             else:
-                for k_c in range(i + 1, min(len(events), i + 5)):
-                    if len(pre_resolved_lanes[k_c]) > 1 and (int(events[k_c]["tick"]) - int(note["tick"])) <= GRID_4TH:
-                        target_chord_lanes = pre_resolved_lanes[k_c]
-                        break
+                best_dist = SECTION_WINDOW_TICKS + 1
+                t_i = int(note["tick"])
+                for k_c in range(len(events)):
+                    if len(pre_resolved_lanes[k_c]) > 1:
+                        d_c = abs(int(events[k_c]["tick"]) - t_i)
+                        if d_c <= SECTION_WINDOW_TICKS and d_c < best_dist:
+                            best_dist = d_c
+                            target_chord_lanes = pre_resolved_lanes[k_c]
+                if target_chord_lanes is None and len(orig_pitches[i]) > 1:
+                    target_chord_lanes = select_rb3_chord_shape(
+                        orig_pitches[i],
+                        root_prior_lane=int(pre_resolved_lanes[i][0]),
+                        dt_from_prev=GRID_4TH,
+                        allow_triads=False,
+                    )
         if target_chord_lanes:
-            pre_resolved_lanes[i] = [int(min(target_chord_lanes))]
+            pre_resolved_lanes[i] = [int(target_chord_lanes[0])]
+
+    # Part 3.1: Destination-Root Chord Pickup Notes (`palm_mute_and_pickup_to_single_root`):
+    # When an 8th or 16th-note pickup (dt <= 240) immediately precedes a chord change to a
+    # different chord voicing (next_lanes != cur_lanes), align/collapse pickup to [next_lanes[0]].
+    pm_pickup_rule = bool(EXPERT_CHARTING_RULES["GUITAR"].get("palm_mute_and_pickup_to_single_root", True))
+    if not is_bass_track and pm_pickup_rule:
+        for i in range(len(events) - 1):
+            dt_next_ev = int(events[i + 1]["tick"]) - int(events[i]["tick"])
+            if 0 < dt_next_ev <= GRID_8TH and len(pre_resolved_lanes[i + 1]) > 1:
+                if len(pre_resolved_lanes[i]) > 1 and pre_resolved_lanes[i + 1] != pre_resolved_lanes[i]:
+                    pre_resolved_lanes[i] = [int(pre_resolved_lanes[i + 1][0])]
+                    collapsed_chord_count += 1
+                    pickup_collapsed_count += 1
+                elif (
+                    len(pre_resolved_lanes[i]) == 1
+                    and (int(events[i]["tick"]) % GRID_4TH != 0)
+                    and ("locked_lane" not in events[i])
+                    and (not is_locked_mask[i])
+                ):
+                    pre_resolved_lanes[i] = [int(pre_resolved_lanes[i + 1][0])]
+
+    # Sanitize every pre-resolved chord slice against `forbid_go_3note_chords` and preserve pre-collapse pitches
+    for idx_orig, ev_orig in enumerate(events):
+        if idx_orig < len(orig_pitches):
+            ev_orig.setdefault("_orig_pitches", list(orig_pitches[idx_orig]))
+    pre_resolved_lanes = [
+        sanitize_guitar_chord_lanes(ln_list, is_bass=is_bass_track)
+        for ln_list in pre_resolved_lanes
+    ]
+
+    # Discrete pitch bends (`pitch_bend_leading_16th`): leading 16th note 1 fret lower + Forced HOPO
+    if not is_bass_track:
+        events, pre_resolved_lanes = apply_discrete_pitch_bend_leading_16ths(
+            events, pre_resolved_lanes
+        )
 
     note_events = []
     resolved_events = []
@@ -4739,6 +5965,7 @@ def build_guitar_5lane_track(
         cur_env_trough = float(note.get("env_trough_ratio", 0.0))
         cur_attack_rms = float(note.get("attack_rms", 1.0))
         is_legato_bass = bool(is_bass_track and note.get("is_legato_shift", False))
+        force_bend_hopo = bool(note.get("_force_bend_hopo", False))
 
         if i > 0:
             dt = t_cur - prev_tick
@@ -4754,7 +5981,21 @@ def build_guitar_5lane_track(
                 or note.get("is_pocket_repluck", False)
             )
 
-            if is_chord or same_lane or dt <= 0 or dt > GRID_8TH:
+            if force_bend_hopo and not is_chord and not same_lane and dt > 0:
+                is_hopo = True
+                consec_hopos += 1
+                note_events.append(
+                    NoteEvent(
+                        t=t_cur,
+                        n=PITCH_FORCE_HOPO,
+                        L=final_L,
+                        v=NOTE_VELOCITY,
+                        tk=tk,
+                        ch=ch,
+                    )
+                )
+                hopo_count += 1
+            elif is_chord or same_lane or dt <= 0 or dt > GRID_8TH:
                 is_hopo = False
                 consec_hopos = 0
             elif dt <= hopo_thresh:
@@ -4876,6 +6117,8 @@ def build_guitar_5lane_track(
                 "is_trill": bool(note.get("is_trill", False)),
                 "is_banjo": note.get("is_banjo_or_trill", False),
                 "is_hook": note.get("is_hook", False),
+                "is_solo": bool(note.get("is_solo", False)),
+                "pitches": list(note.get("_orig_pitches", note["pitches"])),
                 "riff_cluster_id": note.get("riff_cluster_id"),
             }
         )
@@ -4886,6 +6129,70 @@ def build_guitar_5lane_track(
         prev_attack_rms = cur_attack_rms
         prev_was_hopo = is_hopo
 
+    max_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
+    freeform_evs, trill_count, strum_lane_count = generate_5lane_trill_and_tremolo_lanes(
+        resolved_events,
+        max_tick=max_tick,
+        tk=tk,
+        ch=ch,
+        allow_tremolo=True,
+        vel=FREEFORM_LANE_VELOCITY,
+    )
+    guitar_polish_log = {
+        "instrument": "GUITAR",
+        "locked_windows_count": 0,
+        "snapped_notes_count": 0,
+        "smoothed_notes_count": 0,
+        "details": [],
+    }
+    if auto_polish and resolved_events:
+        prot_r = [(int(fe.t), int(fe.t + fe.L)) for fe in freeform_evs]
+        resolved_events, guitar_polish_log = apply_auto_polish_pass(
+            resolved_events,
+            tempo_bpm=global_bpm,
+            total_ticks=max_tick,
+            instrument="GUITAR",
+            protected_ranges=prot_r,
+        )
+        if guitar_polish_log["locked_windows_count"] > 0 or guitar_polish_log["smoothed_notes_count"] > 0:
+            rebuilt_note_evs = []
+            hopo_count = 0
+            force_strum_count = 0
+            playable_gem_count = 0
+            single_note_count = 0
+            chord_count = 0
+            for idx_r, rev in enumerate(resolved_events):
+                clean_l = sanitize_guitar_chord_lanes(rev["lanes"], is_bass=is_bass_track)
+                rev["lanes"] = clean_l
+                t_r = int(rev["tick"])
+                dur_r = int(rev["L"])
+                if len(clean_l) > 1 or (idx_r > 0 and clean_l == resolved_events[idx_r - 1]["lanes"]):
+                    rev["is_hopo"] = False
+                    rev["is_force_strum"] = False
+                elif idx_r > 0 and (t_r - int(resolved_events[idx_r - 1]["tick"])) <= int(rev.get("hopo_threshold_ticks", 160)):
+                    if not rev.get("is_hopo", False) and not rev.get("is_force_strum", False):
+                        rev["is_force_strum"] = True
+                if rev.get("is_hopo", False):
+                    rebuilt_note_evs.append(
+                        NoteEvent(t=t_r, n=PITCH_FORCE_HOPO, L=dur_r, v=NOTE_VELOCITY, tk=tk, ch=ch)
+                    )
+                    hopo_count += 1
+                elif rev.get("is_force_strum", False):
+                    rebuilt_note_evs.append(
+                        NoteEvent(t=t_r, n=PITCH_FORCE_STRUM, L=dur_r, v=NOTE_VELOCITY, tk=tk, ch=ch)
+                    )
+                    force_strum_count += 1
+                for ln_r in clean_l:
+                    rebuilt_note_evs.append(
+                        NoteEvent(t=t_r, n=EXPERT_PITCHES[int(ln_r)], L=dur_r, v=NOTE_VELOCITY, tk=tk, ch=ch)
+                    )
+                playable_gem_count += len(clean_l)
+                if len(clean_l) == 1:
+                    single_note_count += 1
+                else:
+                    chord_count += 1
+            note_events = rebuilt_note_evs
+
     reduced_events, diff_counts = reduce_5lane_difficulties(
         resolved_events,
         min_sustain_ticks=min_sustain_ticks,
@@ -4894,20 +6201,31 @@ def build_guitar_5lane_track(
         ch=ch,
         medium_mode=medium_mode,
         global_bpm=global_bpm,
+        dial=g_dial_clamped,
     )
     note_events.extend(reduced_events)
+    if not bool(EXPERT_CHARTING_RULES["GUITAR"].get("allow_overlapping_gems", False)):
+        enforce_chord_alignment_and_zero_overlaps(note_events)
 
-    max_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
     od_events, od_count = generate_overdrive_phrases(
         [ev["tick"] for ev in resolved_events], max_tick=max_tick, tk=tk, ch=ch
     )
     note_events.extend(od_events)
+    note_events.extend(freeform_evs)
 
-    # Old-school mode: trills and fast picking are played as charted HOPO trips without RB3 free-form roll boxes (126/127)
-    trill_count = 0
-    strum_lane_count = 0
+    solo_evs, solo_count = generate_5lane_solo_markers(
+        resolved_events, max_tick=max_tick, tk=tk, ch=ch
+    )
+    note_events.extend(solo_evs)
 
-    note_events.sort(key=lambda e: (e.t, int(getattr(e, 'n', 0))))
+    anim_evs = generate_fretboard_anim_and_handmaps(
+        resolved_events, max_tick=max_tick, tk=tk, ch=ch, is_bass=is_bass_track
+    )
+    note_events.extend(anim_evs)
+
+    note_events.sort(
+        key=lambda e: (int(e.t), 0 if isinstance(e, MetaEvent) else 1, int(getattr(e, "n", 0)))
+    )
     track_score = EventList(note_events, duration=max_tick)
 
     stats = {
@@ -4925,12 +6243,14 @@ def build_guitar_5lane_track(
         "hopo_count": hopo_count,
         "force_strum_count": force_strum_count,
         "overdrive_phrases": od_count,
+        "solo_sections": solo_count,
         "trill_lanes": trill_count,
         "strum_lanes": strum_lane_count,
         "min_sustain_ticks": min_sustain_ticks,
         "sustain_gap_ticks": sustain_gap_ticks,
         "section_count": bass_seg_count if is_bass_track else len(section_quantiles),
         "difficulties": diff_counts,
+        "polish_summary": guitar_polish_log,
     }
     return track_score, hopo_count, force_strum_count, stats
 
