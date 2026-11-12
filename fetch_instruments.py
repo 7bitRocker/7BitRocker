@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-7-Bit Rocker (v5.6.0): Web + Stem Instrument & Routing Discovery Tool (`fetch_instruments.py`)
+7-Bit Rocker (v5.6.2): Web + Stem Instrument & Routing Discovery Tool (`fetch_instruments.py`)
 
 Combines:
   1. Fast-Fail Web Metadata Lookup (MusicBrainz Recording/Instrument Relations + iTunes Search API
@@ -50,7 +50,7 @@ CACHE_DIR = os.path.join(ROOT_DIR, "cache")
 INSTRUMENT_CACHE_PATH = os.path.join(CACHE_DIR, "instrument_lookup_cache.json")
 CHART_HINTS_PATH = os.path.join(ROOT_DIR, "chart_hints.json")
 
-USER_AGENT = "AutoCharter-7BitRocker/5.6.0 (https://github.com/AutoCharter)"
+USER_AGENT = "AutoCharter-7BitRocker/5.6.2 (https://github.com/AutoCharter)"
 FAST_API_TIMEOUT = (3.5, 4.0)
 AUDIO_EXTS = (".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus")
 
@@ -189,8 +189,10 @@ def load_instrument_lookup_cache(cache_path: str = INSTRUMENT_CACHE_PATH) -> dic
 
 
 def save_instrument_lookup_cache(cache: dict[str, dict[str, Any]], cache_path: str = INSTRUMENT_CACHE_PATH) -> None:
+    import uuid
+
     os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
-    tmp_path = cache_path + ".tmp"
+    tmp_path = f"{cache_path}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(cache, f, indent=2, ensure_ascii=False)
     os.replace(tmp_path, cache_path)
@@ -675,7 +677,9 @@ def update_chart_hints_file(
             updated_keys.append(target_k)
 
     if updated_keys:
-        tmp_p = hints_path + ".tmp"
+        import uuid
+
+        tmp_p = f"{hints_path}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
         with open(tmp_p, "w", encoding="utf-8") as f:
             json.dump(hints_data, f, indent=2, ensure_ascii=False)
             f.write("\n")

@@ -1,6 +1,6 @@
 {
-  "_comment": "AutoCharter v5.4.4 Instrument Profiles, Pre-Flight Stem Routing & Lyric Sync Hints",
-  "_version": "v5.4.4",
+  "_comment": "AutoCharter v5.6.2 Instrument Profiles, Pre-Flight Stem Routing & Lyric Sync Hints",
+  "_version": "v5.6.2",
   "*Permanent*": {
     "profile": "acoustic_duo",
     "drums": false,
@@ -45,9 +45,56 @@
     "guitar_merge_other": true
   },
   "*Moonlit Sailor*": {
+    "profile": "guitar_band_no_keys",
+    "guitar": true,
+    "bass": "standard",
+    "drums": true,
+    "keys": false,
+    "keys_enabled": false,
+    "fold_disabled_keys_into_guitar": true,
     "guitar_merge_other": true,
-    "keys": "two_handed_boost",
-    "vocals": false
+    "vocals": false,
+    "active_insts": ["guitar", "bass", "drums"],
+    "benchmark_exempt": true
+  },
+  "*So Close to Life*": {
+    "profile": "guitar_band_no_keys",
+    "guitar": true,
+    "bass": "standard",
+    "drums": true,
+    "keys": false,
+    "keys_enabled": false,
+    "fold_disabled_keys_into_guitar": true,
+    "guitar_merge_other": true,
+    "vocals": false,
+    "active_insts": ["guitar", "bass", "drums"],
+    "benchmark_exempt": true
+  },
+  "*Sunbeams*": {
+    "profile": "guitar_band_no_keys",
+    "guitar": true,
+    "bass": "standard",
+    "drums": true,
+    "keys": false,
+    "keys_enabled": false,
+    "fold_disabled_keys_into_guitar": true,
+    "guitar_merge_other": true,
+    "vocals": false,
+    "active_insts": ["guitar", "bass", "drums"],
+    "benchmark_exempt": true
+  },
+  "*Fresh Snow*": {
+    "profile": "guitar_band_no_keys",
+    "guitar": true,
+    "bass": "standard",
+    "drums": true,
+    "keys": false,
+    "keys_enabled": false,
+    "fold_disabled_keys_into_guitar": true,
+    "guitar_merge_other": true,
+    "vocals": false,
+    "active_insts": ["guitar", "bass", "drums"],
+    "benchmark_exempt": true
   },
   "*Footprint Of Feelings*": {
     "guitar_merge_other": true,

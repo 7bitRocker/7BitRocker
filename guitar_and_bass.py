@@ -14,6 +14,7 @@ with strictly acyclic imports.
 """
 
 import os
+import re
 import time
 import json
 import fnmatch
@@ -285,6 +286,7 @@ def resolve_song_chart_hints(
     cli_drums_dial: int | None = None,
     cli_keys_dial: int | None = None,
     cli_pro_keys_dial: int | None = None,
+    is_benchmark: bool = False,
 ) -> dict:
     """
     Upgrade 1.1:
@@ -297,26 +299,48 @@ def resolve_song_chart_hints(
     """
     matched_keys: list[str] = []
     combined_raw: dict = {}
+    song_or_title_cands = [c for c in (song_id, title) if c and str(c).strip()]
     candidates = [c for c in (song_id, title, artist) if c and str(c).strip()]
+    eff_is_benchmark = bool(
+        is_benchmark
+        or any(re.match(r"^b\d{1,2}-\s+", str(c).strip(), flags=re.IGNORECASE) for c in song_or_title_cands)
+    )
 
     if isinstance(hints_map, dict) and candidates:
-        matching_items: list[tuple[int, int, str, dict]] = []
+        matching_items: list[tuple[int, int, int, int, str, dict]] = []
         for idx_ord, (pat, cfg) in enumerate(hints_map.items()):
             if not isinstance(cfg, dict):
+                continue
+            if eff_is_benchmark and bool(cfg.get("benchmark_exempt", False)):
                 continue
             if any(_pattern_matches_candidate(pat, c) for c in candidates):
                 clean_len = len(str(pat).replace("*", "").replace("?", "").strip())
                 is_exact = int(any(str(pat).strip().lower() == str(c).strip().lower() for c in candidates))
-                matching_items.append((is_exact, clean_len, pat, cfg))
-        # Apply broader wildcards first and more specific song hints last
-        matching_items.sort(key=lambda x: (x[0], x[1]))
-        for _, _, pat, cfg in matching_items:
+                matched_track = int(any(_pattern_matches_candidate(pat, c) for c in song_or_title_cands))
+                matching_items.append((is_exact, matched_track, clean_len, idx_ord, pat, cfg))
+        # Apply broader artist/album wildcards first and track-specific song hints last
+        matching_items.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+        for _, _, _, _, pat, cfg in matching_items:
             matched_keys.append(pat)
-            if "profile" in cfg and str(cfg["profile"]).strip() in CHART_PROFILES:
-                prof_name = str(cfg["profile"]).strip()
-                combined_raw = {**combined_raw, **CHART_PROFILES[prof_name], **cfg, "profile": prof_name}
+            cfg_clean = {k: v for k, v in cfg.items() if k != "benchmark_exempt"}
+            keys_override = cfg_clean.get("keys")
+            reenables_keys = keys_override not in (None, False, "disabled") or (cfg_clean.get("keys_enabled") is True)
+            if reenables_keys:
+                combined_raw.pop("keys_enabled", None)
+                combined_raw.pop("fold_disabled_keys_into_guitar", None)
+                if "profile" not in cfg_clean and combined_raw.get("profile") == "guitar_band_no_keys":
+                    combined_raw["profile"] = (
+                        "two_handed_keys" if keys_override == "two_handed_boost" else "full_band"
+                    )
+                if "active_insts" not in cfg_clean and isinstance(combined_raw.get("active_insts"), list):
+                    prev_ai = list(combined_raw["active_insts"])
+                    if "keys" not in prev_ai:
+                        combined_raw["active_insts"] = prev_ai + ["keys"]
+            if "profile" in cfg_clean and str(cfg_clean["profile"]).strip() in CHART_PROFILES:
+                prof_name = str(cfg_clean["profile"]).strip()
+                combined_raw = {**combined_raw, **CHART_PROFILES[prof_name], **cfg_clean, "profile": prof_name}
             else:
-                combined_raw = {**combined_raw, **cfg}
+                combined_raw = {**combined_raw, **cfg_clean}
 
     resolved: dict = {"profile": str(combined_raw.get("profile", "full_band")).strip() or "full_band"}
     base_prof = CHART_PROFILES.get(resolved["profile"], {})
@@ -328,6 +352,14 @@ def resolve_song_chart_hints(
         if p_clean in CHART_PROFILES:
             resolved["profile"] = p_clean
             resolved.update(CHART_PROFILES[p_clean])
+
+    if resolved.get("keys_enabled") is False or resolved.get("keys") in (False, "disabled"):
+        resolved["keys"] = False
+        resolved["keys_enabled"] = False
+    if resolved.get("profile") == "guitar_band_no_keys" or resolved.get("keys") is False:
+        resolved.setdefault("fold_disabled_keys_into_guitar", True)
+        resolved.setdefault("guitar_merge_other", True)
+        resolved.setdefault("active_insts", ["guitar", "bass", "drums"])
 
     if cli_parts is not None and str(cli_parts).strip() != "":
         tokens = [
@@ -344,6 +376,8 @@ def resolve_song_chart_hints(
                         resolved[p_nm] = True
                 else:
                     resolved[p_nm] = False
+            resolved["keys_enabled"] = bool(resolved.get("keys")) if resolved.get("keys") is False else resolved.get("keys_enabled")
+            resolved["active_insts"] = [p_nm for p_nm in ("guitar", "bass", "drums", "keys") if resolved.get(p_nm) is not False and p_nm in tokens]
         if "vocals" in tokens:
             resolved["vocals"] = True
         elif any(t in ("no_vocals", "no-vocals", "instrumental") for t in tokens):
@@ -533,7 +567,9 @@ def detect_preflight_stem_routing(
     # 4. Keys routing ("standard" | "two_handed_boost" | "synth_lead" | False)
     auto_synth_lead = False
     keys_hint = hints.get("keys", None)
-    if keys_hint in (False, "disabled"):
+    if keys_hint is None and "keys_enabled" in hints:
+        keys_hint = hints.get("keys_enabled")
+    if keys_hint in (False, "disabled") or hints.get("keys_enabled") is False:
         keys_enabled = False
         keys_mode = "disabled"
     elif keys_hint in ("two_handed_boost", "synth_lead"):
@@ -546,7 +582,7 @@ def detect_preflight_stem_routing(
         keys_enabled = None  # defer to standard ghost-piano / stem-activity gate unless synth_lead triggers
         keys_mode = "standard"
 
-    if keys_hint not in (False, "disabled") and keys_mode != "synth_lead":
+    if keys_hint not in (False, "disabled") and hints.get("keys_enabled") is not False and keys_mode != "synth_lead":
         p_wav = os.path.join(stem_dir, "piano.wav") if stem_dir else ""
         o_wav = os.path.join(stem_dir, "other.wav") if stem_dir else ""
         g_wav = os.path.join(stem_dir, "guitar.wav") if stem_dir else ""
@@ -572,14 +608,31 @@ def detect_preflight_stem_routing(
                     pass
 
     fold_guitar_into_keys = bool(not guitar_enabled)
-    fold_disabled_keys_into_guitar = bool(keys_enabled is False)
+    fold_disabled_keys_into_guitar = bool(
+        keys_enabled is False or hints.get("fold_disabled_keys_into_guitar", False)
+    )
     guitar_merge_other = bool(hints.get("guitar_merge_other", False) or fold_disabled_keys_into_guitar)
     synth_to_guitar = bool(hints.get("synth_to_guitar", False))
     lyrics_guard = str(hints.get("lyrics_guard", "") or "").strip()
+    hint_active_insts = hints.get("active_insts")
+    if isinstance(hint_active_insts, list) and hint_active_insts:
+        resolved_active_insts = [str(x).strip().lower() for x in hint_active_insts if str(x).strip()]
+    else:
+        resolved_active_insts = [
+            inst_nm
+            for inst_nm, en_flag in (
+                ("guitar", guitar_enabled),
+                ("bass", bass_enabled),
+                ("drums", drums_enabled),
+                ("keys", keys_enabled is not False),
+            )
+            if en_flag
+        ]
 
     return {
         "profile": str(hints.get("profile", "full_band")),
         "matched_patterns": list(hints.get("matched_patterns", [])),
+        "active_insts": resolved_active_insts,
         "drums_enabled": drums_enabled,
         "auto_drumless": auto_drumless,
         "reclaim_drumless_transients": reclaim_drumless_transients,
@@ -1870,6 +1923,12 @@ def parse_args():
         help="Enable closed-loop single-step instrument dial calibration (Phantom Grind / Missing Hooks / Bass Blandness)",
     )
     parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        default=False,
+        help="Benchmark mode: exempt benchmark_exempt chart_hints.json entries so official B01..B10 baselines remain isolated",
+    )
+    parser.add_argument(
         "--show",
         action="store_true",
         help="Open Pytakt Piano Roll viewer after writing MIDI",
@@ -2196,6 +2255,11 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         input_dir=getattr(args, "input_dir", "") or None,
         extra_hints_path=getattr(args, "hints_json", "") or None,
     )
+    midi_out_parent = os.path.basename(os.path.dirname(os.path.abspath(getattr(args, "midi_out", "") or "")))
+    stage3_is_benchmark = bool(
+        getattr(args, "benchmark", False)
+        or re.match(r"^b\d{1,2}-\s+", midi_out_parent, flags=re.IGNORECASE)
+    )
     resolved_hints = resolve_song_chart_hints(
         song_id=song_id_hint,
         title=args.title,
@@ -2209,6 +2273,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         cli_drums_dial=getattr(args, "drums_dial", None),
         cli_keys_dial=getattr(args, "keys_dial", None),
         cli_pro_keys_dial=getattr(args, "pro_keys_dial", None),
+        is_benchmark=stage3_is_benchmark,
     )
     g_dial = int(resolved_hints["guitar_dial"])
     b_dial = int(resolved_hints["bass_dial"])

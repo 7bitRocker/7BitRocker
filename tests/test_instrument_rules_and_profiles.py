@@ -1185,7 +1185,7 @@ def test_instrument_dial_resolution_precedence_and_bit_for_bit_baseline(tmp_path
         + [NoteEvent(3840, Pitch(96), 60, 96, tk=td.DRUMS_TRACK, ch=td.DRUMS_CHANNEL)],
         duration=int(bt_ticks[-1]),
     )
-    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.0"
+    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.2"
     assert td.DRUM_ENGINE_VERSION == "v5.6.1"
 
     td.save_drums_to_grid_npz(

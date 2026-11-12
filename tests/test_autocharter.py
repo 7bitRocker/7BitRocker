@@ -3707,7 +3707,7 @@ def test_v544_upgrades_1_through_7(tmp_path, monkeypatch, capsys):
     import package_song as pkg
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v5.6.0"
+    assert ac.PIPELINE_VERSION == "v5.6.2"
 
     # ------------------------------------------------------------------
     # Upgrade 1: chart_hints.json loader, merger, profiles & zero-config stem ratio detection
@@ -4383,8 +4383,12 @@ def test_v544_colab_npy_resampling_and_vocals_false_hints(tmp_path, monkeypatch)
     )
     assert "*Moonlit Sailor*" in ms_hints["matched_patterns"]
     assert ms_hints.get("vocals") is False
-    assert ms_hints.get("keys") == "two_handed_boost"
+    assert ms_hints.get("keys") is False
+    assert ms_hints.get("keys_enabled") is False
+    assert ms_hints.get("profile") == "guitar_band_no_keys"
+    assert ms_hints.get("fold_disabled_keys_into_guitar") is True
     assert ms_hints.get("guitar_merge_other") is True
+    assert ms_hints.get("active_insts") == ["guitar", "bass", "drums"]
 
     lum_hints = gb.resolve_song_chart_hints(
         song_id="99 - Bonus Folk Track",
@@ -4594,7 +4598,7 @@ def test_v550_complete_rbn_c3_overhaul(tmp_path):
     import tempo_and_drums as td
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v5.6.0"
+    assert ac.PIPELINE_VERSION == "v5.6.2"
     assert td.DRUM_ENGINE_VERSION == "v5.6.1"
 
     # ==================================================================
@@ -5013,7 +5017,7 @@ def test_v551_melody_first_piano_charter():
     import keys_and_synths as ks
     import librosa
 
-    assert ac.PIPELINE_VERSION == "v5.6.0"
+    assert ac.PIPELINE_VERSION == "v5.6.2"
 
     # 1. Verify `auto_calibrate_keys_onsets` delta floors and [1.35, 2.15] target cap
     sr = 22050
@@ -5429,7 +5433,7 @@ def test_v553_biomechanical_rhythm_preserving_keys_reduction():
     import pytakt as pt
     import tempo_and_drums as td
 
-    assert ac.PIPELINE_VERSION == "v5.6.0"
+    assert ac.PIPELINE_VERSION == "v5.6.2"
 
     # Build a 32-active-measure rubato piano ballad at 178.0 BPM starting at bar 5 (tick 9600 >= 2.50s)
     bpm = 178.0
@@ -5948,14 +5952,14 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     import package_song as pkg
     import difficulty_reducer as dr
 
-    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.0"
+    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.2"
 
     # 1. Version formatting & subtitle-preserving tag stripping
-    assert pkg.format_versioned_name("05 - Cry", "v5.6.0") == "05 - Cry (v5.6.0)"
-    assert pkg.format_versioned_name("05 - Cry (v5.6.0)", "v5.6.0") == "05 - Cry (v5.6.0)"
-    assert pkg.strip_version_and_build_tags("23 - Homesick (Piano) (v5.6.0)") == "23 - Homesick (Piano)"
+    assert pkg.format_versioned_name("05 - Cry", "v5.6.2") == "05 - Cry (v5.6.2)"
+    assert pkg.format_versioned_name("05 - Cry (v5.6.2)", "v5.6.2") == "05 - Cry (v5.6.2)"
+    assert pkg.strip_version_and_build_tags("23 - Homesick (Piano) (v5.6.2)") == "23 - Homesick (Piano)"
     assert (
-        pkg.strip_version_and_build_tags("06 - Song [Instrumental Version] (v5.6.0)")
+        pkg.strip_version_and_build_tags("06 - Song [Instrumental Version] (v5.6.2)")
         == "06 - Song [Instrumental Version]"
     )
     assert (
@@ -5995,7 +5999,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     monkeypatch.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")
     monkeypatch.setattr(pkg.subprocess, "run", _forbid_ffmpeg)
 
-    ver_dir = out_root / "05 - Cry (v5.6.0)"
+    ver_dir = out_root / "05 - Cry (v5.6.2)"
     dur_ms = pkg.convert_stems_to_ogg(
         stem_dir=str(stem_dir),
         out_dir=str(ver_dir),
@@ -6033,7 +6037,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
         tag="keys_indie",
     )
     ini_txt = open(ini_p, "r", encoding="utf-8").read()
-    assert "name = Cry (v5.6.0)\n" in ini_txt
+    assert "name = Cry (v5.6.2)\n" in ini_txt
 
     # 3. Verify `Hard > Medium >= int(1.15 * Easy)` Drum Monotonicity Guard on mixed-phase loud-chorus drums (~65% mod 240 == 120)
     mixed_exp: list[pt.NoteEvent] = []
@@ -6284,6 +6288,232 @@ def test_v561_fetch_instruments_and_solo_intro_and_duet_safeguards(tmp_path):
     routing_duet = gab.detect_preflight_stem_routing(str(stem_d), resolved_hints={})
     assert routing_duet["bass_mode"] == "rhythm_split"
     assert routing_duet["auto_acoustic_duo"] is True
+
+
+def test_v562_audit_fixes_and_cli_enhancements(tmp_path, monkeypatch):
+    """
+    Verify v5.6.2 comprehensive audit & improvement roadmap fixes:
+      1. `P0-1`: `keys_and_synths.compile_key_events_to_5lane_track` preserves `KeyEvent.lane_ends_5`
+         sustains after `apply_auto_polish_pass` removes/merges micro-stutters.
+      2. `P0-2` & `P0-3`: `prune_old_song_outputs` never resurrects disabled `keys.ogg` / `vocals.ogg`
+         when `song.ini` has `diff_keys = -1` / `diff_vocals = -1`, and `_ogg_matches_ref_wav` rejects
+         corrupted `b"OggS..."` payloads.
+      3. `P0-5`: `resolve_song_chart_hints` exempts `B04- 05 - Fresh Snow` (`is_benchmark=True`) from
+         `"benchmark_exempt": true` wildcards while keeping normal `"05 - Fresh Snow"` keyless, and
+         orders artist wildcards (`*Moonlit Sailor*`) before track overrides (`*Waterfall*`).
+      4. `P1-1`, `P1-3`, `P1-5` & `P2-3`: `[7br_padded:true]` `.lrc` tag prevents double lead-in shifts,
+         `build_pytakt_vocal_track("HARM2", ...)` strips empty `MIDI 105` phrases (`audit_vocal_tracks`
+         enforces non-empty `HARM2` `105` phrases), and `write_song_ini` matches `auditor` tiers 100%.
+      5. `P2-1` & CLI: `discover_songs` namespaces colliding multi-album track names, and `7br.py diff`
+         + `7br.py doctor` succeed cleanly.
+    """
+    import importlib
+    import pytakt as pt
+    import soundfile as sf
+    import auditor as aud
+    import autocharter as ac
+    import guitar_and_bass as gab
+    import keys_and_synths as ks
+    import package_song as pkg
+    import vocals_and_harmonies as vh
+
+    cli_7br = importlib.import_module("7br")
+
+    # 1. P0-1: Keys sustain index preservation across auto_polish micro-stutter removal
+    kevs = [
+        ks.KeyEvent(tick_start=2880, tick_end=2910, pitches=[60], raw_pitches=[60], lanes_5=[0], lane_ends_5={0: 2910}),
+        ks.KeyEvent(tick_start=2915, tick_end=2945, pitches=[62], raw_pitches=[62], lanes_5=[1], lane_ends_5={1: 2945}),
+        ks.KeyEvent(
+            tick_start=3360,
+            tick_end=4320,
+            pitches=[64, 67],
+            raw_pitches=[64, 67],
+            lanes_5=[2, 3],
+            lane_ends_5={2: 4320, 3: 4320},
+        ),
+    ]
+    k_trk, _k_gems, _k_od, k_sum = ks.compile_key_events_to_5lane_track(
+        kevs,
+        beat_ticks=np.arange(0, 13, dtype=np.int64) * 480,
+        global_bpm=120.0,
+        tk=4,
+        ch=3,
+        auto_polish=True,
+    )
+    sustained_t3360 = [
+        int(round(ev.L))
+        for ev in k_trk
+        if hasattr(ev, "n") and hasattr(ev, "L") and 96 <= int(ev.n) <= 100 and int(round(ev.t)) == 3360
+    ]
+    assert sustained_t3360 and max(sustained_t3360) >= 600, (
+        f"Expected downstream KeyEvent sustain preserved after auto_polish, got {sustained_t3360}"
+    )
+    assert k_sum["sustain_events"] >= 1
+
+    # 2. P0-2 & P0-3: prune_old_song_outputs respects diff_keys=-1 / diff_vocals=-1 & _ogg_matches_ref_wav checks OggS
+    out_root = tmp_path / "OutputRetention"
+    old_d = out_root / "Test Song [20260101_1200_v1]"
+    mid_d = out_root / "Test Song [20260201_1200_v2]"
+    new_d = out_root / "Test Song (v5.6.0)"
+    for idx_d, d_p in enumerate((old_d, mid_d, new_d)):
+        d_p.mkdir(parents=True)
+        sc_min = pt.EventList()
+        sc_min.append(pt.TempoEvent(0, 120.0, tk=0))
+        sc_min.append(pt.MetaEvent(3840, pt.M_EOT, b"", tk=0))
+        sc_min.append(pt.MetaEvent(0, pt.M_TRACKNAME, "PART GUITAR", tk=1))
+        sc_min.append(pt.NoteEvent(t=2880, n=96, L=120 + idx_d * 240, v=96, tk=1, ch=1))
+        sc_min.append(pt.MetaEvent(3840, pt.M_EOT, b"", tk=1))
+        sc_min.writesmf(str(d_p / "notes.mid"))
+        os.utime(d_p / "notes.mid", (1700000000 + idx_d * 1000, 1700000000 + idx_d * 1000))
+    (old_d / "guitar.ogg").write_bytes(b"X" * 16000)
+    (old_d / "keys.ogg").write_bytes(b"X" * 16000)
+    (old_d / "vocals.ogg").write_bytes(b"X" * 16000)
+    (new_d / "keys.ogg").write_bytes(b"X" * 16000)  # stale resurrected file that must be cleaned!
+    for d_kept in (mid_d, new_d):
+        (d_kept / "song.ini").write_text(
+            "[song]\nname = Test Song\ndiff_guitar = 3\ndiff_keys = -1\ndiff_vocals = -1\n",
+            encoding="utf-8",
+        )
+    prune_res = pkg.prune_old_song_outputs(str(out_root), keep_versions=2, dry_run=False)
+    assert prune_res["removed_count"] == 1
+    assert (new_d / "guitar.ogg").is_file()
+    assert not (new_d / "keys.ogg").exists()
+    assert not (new_d / "vocals.ogg").exists()
+
+    corrupt_stems = tmp_path / "corrupt_stems"
+    corrupt_out = tmp_path / "corrupt_out"
+    corrupt_stems.mkdir()
+    corrupt_out.mkdir()
+    for w_fn in ("guitar.wav", "other.wav"):
+        sf.write(str(corrupt_stems / w_fn), np.zeros(22050 * 4, dtype=np.float32), 22050)
+    (corrupt_out / "guitar.ogg").write_bytes(
+        b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x01\x1e\x01vorbis" + b"\xff" * 16000
+    )
+    (corrupt_out / "song.ogg").write_bytes(b"CORRUPT_PAYLOAD_" * 1024)
+    reencoded_targets: list[str] = []
+
+    def _spy_corrupt_reencode(cmd, check=True, **kw):
+        reencoded_targets.append(os.path.basename(cmd[-1]))
+        with open(cmd[-1], "wb") as _fo:
+            _fo.write(b"OggS" + b"\x00" * 16000)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")
+        mp.setattr(pkg.subprocess, "run", _spy_corrupt_reencode)
+        pkg.convert_stems_to_ogg(
+            stem_dir=str(corrupt_stems),
+            out_dir=str(corrupt_out),
+            song_id="Corrupt Test",
+            include_keys=False,
+            include_vocals=False,
+            include_guitar=True,
+            include_bass=False,
+            include_drums=False,
+            reencode_audio=False,
+        )
+    assert sorted(reencoded_targets) == ["guitar.ogg", "song.ogg"]
+
+    # 3. P0-5: Benchmark wildcard isolation & specificity ordering
+    hints_map = gab.load_chart_hints(root_dir=ac.ROOT_DIR)
+    h_bench = gab.resolve_song_chart_hints(
+        song_id="05 - Fresh Snow",
+        title="B04- Fresh Snow",
+        hints_map=hints_map,
+        artist="Moonlit Sailor",
+        is_benchmark=True,
+    )
+    assert h_bench.get("keys") is not False
+    assert h_bench.get("keys_enabled") is not False
+
+    h_normal = gab.resolve_song_chart_hints(
+        song_id="05 - Fresh Snow",
+        title="Fresh Snow",
+        hints_map=hints_map,
+        artist="Moonlit Sailor",
+        is_benchmark=False,
+    )
+    assert h_normal.get("keys") is False
+    assert "keys" not in h_normal["active_insts"]
+    assert h_normal.get("fold_disabled_keys_into_guitar") is True
+
+    h_waterfall = gab.resolve_song_chart_hints(
+        song_id="03 - Waterfall",
+        title="Waterfall",
+        hints_map=hints_map,
+        artist="Moonlit Sailor",
+        is_benchmark=False,
+    )
+    assert "keys" in h_waterfall.get("active_insts", ["keys"])
+    assert h_waterfall.get("keys") == "two_handed_boost"
+
+    # 4. P1-1 & P1-3: [7br_padded:true] tag + HARM2 empty phrase stripping & auditor enforcement
+    pad_stem_dir = tmp_path / "padded_vox"
+    pad_stem_dir.mkdir()
+    (pad_stem_dir / ".lead_in_pad_sec").write_text("2.5000\n", encoding="utf-8")
+    lrc_padded = pad_stem_dir / "lyrics.lrc"
+    lrc_padded.write_text("[7br_padded:true]\n[00:10.00]Hello world\n[00:12.00]\n", encoding="utf-8")
+    y_dummy_vox = np.zeros(22050 * 20, dtype=np.float32)
+    t_vox = np.arange(len(y_dummy_vox), dtype=np.float32) / 22050.0
+    y_dummy_vox[(t_vox >= 9.8) & (t_vox <= 12.2)] = 0.25 * np.sin(2.0 * np.pi * 261.63 * t_vox[(t_vox >= 9.8) & (t_vox <= 12.2)])
+    parsed_lrc = vh.parse_and_align_lyrics_file(
+        str(lrc_padded),
+        y_dummy_vox,
+        [(9.8, 12.2)],
+        vh.LyricFormatter(),
+        sr=22050,
+        y_vox=y_dummy_vox,
+        stem_dir=str(pad_stem_dir),
+    )
+    assert parsed_lrc is not None and parsed_lrc.lead_words
+    assert abs(parsed_lrc.lead_words[0].start_sec - 10.0) < 0.35, (
+        f"Expected [7br_padded:true] to suppress +2.50s double shift, got {parsed_lrc.lead_words[0].start_sec}"
+    )
+
+    ph_spans = [
+        vh.VocalPhraseSpan(phrase_id=0, start_tick=2880, end_tick=3840, start_sec=3.0, end_sec=4.0),
+        vh.VocalPhraseSpan(phrase_id=1, start_tick=4800, end_tick=5760, start_sec=5.0, end_sec=6.0),
+    ]
+    vox_tubes = [
+        vh.VocalNoteTube(lyric="Sing", midi_pitch=60, start_sec=3.06, end_sec=3.31, start_tick=2940, end_tick=3180, phrase_id=0),
+        vh.VocalNoteTube(lyric="Solo", midi_pitch=62, start_sec=5.06, end_sec=5.31, start_tick=4860, end_tick=5100, phrase_id=1),
+    ]
+    h2_tubes = [
+        vh.VocalNoteTube(lyric="Sing", midi_pitch=64, start_sec=3.06, end_sec=3.31, start_tick=2940, end_tick=3180, phrase_id=0),
+    ]
+    vox_trk = vh.build_pytakt_vocal_track("PART VOCALS", 7, 5, vox_tubes, ph_spans)
+    h1_trk = vh.build_pytakt_vocal_track("HARM1", 8, 6, vox_tubes, ph_spans)
+    h2_trk = vh.build_pytakt_vocal_track("HARM2", 9, 7, h2_tubes, ph_spans, include_overdrive=False)
+    h1_105 = [ev for ev in h1_trk if hasattr(ev, "n") and int(ev.n) == 105]
+    h2_105 = [ev for ev in h2_trk if hasattr(ev, "n") and int(ev.n) == 105]
+    assert len(h1_105) == 2
+    assert len(h2_105) == 1, f"Expected HARM2 to omit empty phrase 2 MIDI 105 marker, got {len(h2_105)}"
+
+    sc_vox = pt.EventList()
+    t0 = pt.EventList()
+    t0.append(pt.TempoEvent(0, 120.0, tk=0))
+    t0.append(pt.MetaEvent(6720, pt.M_EOT, b"", tk=0))
+    sc_vox.extend(t0)
+    sc_vox.extend(vox_trk)
+    sc_vox.extend(h1_trk)
+    sc_vox.extend(h2_trk)
+    vox_iss = aud.audit_vocal_tracks(sc_vox)
+    assert vox_iss == [], f"Expected clean vocal audit, got {vox_iss}"
+
+    # 5. P2-1: Multi-album song_id collision namespacing + 7br.py doctor & diff
+    songs_root = tmp_path / "SongsRoot"
+    alb_a = songs_root / "ArtistA" / "AlbumOne"
+    alb_b = songs_root / "ArtistB" / "AlbumTwo"
+    alb_a.mkdir(parents=True)
+    alb_b.mkdir(parents=True)
+    sf.write(str(alb_a / "01 - Intro.wav"), np.zeros(8000, dtype=np.float32), 8000)
+    sf.write(str(alb_b / "01 - Intro.wav"), np.zeros(8000, dtype=np.float32), 8000)
+    disc_multi = ac.discover_songs(test_songs_dir=str(songs_root), only_in_test_dir=True)
+    assert len(disc_multi) == 2
+    assert len({s["id"] for s in disc_multi}) == 2
+
+    assert cli_7br.main(["doctor"]) == 0
+    assert cli_7br.main(["diff", "--a", str(mid_d), "--b", str(new_d)]) == 0
+
 
 
 

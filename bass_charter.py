@@ -38,6 +38,7 @@ from charting_rules_and_profiles import (
     EXPERT_CHARTING_RULES,
     HARD_LANE_VELOCITY,
     clamp_instrument_dial,
+    get_guitar_sustain_gap_ticks,
     resolve_instrument_dial_params,
 )
 from human_feel_coach import apply_auto_polish_pass
@@ -226,6 +227,7 @@ def compute_dual_band_bass_envelopes(
     y_pluck_raw = bandpass_filter(y_raw, sr, 250.0, 1200.0) if y_raw.size > 256 else np.zeros_like(y_raw)
 
     rms_sub_180_raw = librosa.feature.rms(y=y_sub_180_raw, hop_length=HOP_LENGTH)[0]
+    rms_sub_180_fast = librosa.feature.rms(y=y_sub_180_raw, frame_length=HOP_LENGTH, hop_length=HOP_LENGTH)[0]
     p95_sub_180_raw = float(np.percentile(rms_sub_180_raw, 95)) if rms_sub_180_raw.size > 0 else 0.0
     sub_stem_active = bool(p95_sub_180_raw >= 0.0020)
 
@@ -245,9 +247,11 @@ def compute_dual_band_bass_envelopes(
         len(rms_sub),
         len(rms_pluck),
         len(rms_sub_180_raw),
+        len(rms_sub_180_fast),
     )
     rms_sub = rms_sub[:n_f]
     rms_sub_180_raw = rms_sub_180_raw[:n_f]
+    rms_sub_180_fast = rms_sub_180_fast[:n_f]
     rms_pluck = rms_pluck[:n_f]
     onset_sub = onset_sub[:n_f]
     onset_pluck = onset_pluck[:n_f]
@@ -317,6 +321,9 @@ def compute_dual_band_bass_envelopes(
     osub_act_vals = onset_sub[gate_mask & (onset_sub > 1e-6)]
     osub_med = float(np.median(osub_act_vals)) if osub_act_vals.size > 0 else 1e-4
 
+    act_180_fast = rms_sub_180_fast[gate_mask & (rms_sub_180_fast > 1e-5)]
+    med_180_fast = float(np.median(act_180_fast)) if act_180_fast.size > 0 else median_active_sub_180_raw
+
     for f_i in range(n_f):
         if not gate_mask[f_i]:
             continue
@@ -335,8 +342,8 @@ def compute_dual_band_bass_envelopes(
         s_tr1 = max(s_tr0 + 1, f_i)
         s_at0 = f_i
         s_at1 = min(n_f, f_i + 3)
-        s_pk = float(np.max(rms_sub_180_raw[s_at0:s_at1]))
-        s_val = max(float(np.min(rms_sub_180_raw[s_tr0:s_tr1])), 0.22 * median_active_sub_180_raw, 1e-6)
+        s_pk = float(np.max(rms_sub_180_fast[s_at0:s_at1]))
+        s_val = max(float(np.min(rms_sub_180_fast[s_tr0:s_tr1])), 0.22 * med_180_fast, 1e-6)
         sub_pluck_valley_ratio[f_i] = s_pk / s_val
 
     return {
@@ -344,6 +351,7 @@ def compute_dual_band_bass_envelopes(
         "y_pluck": y_pluck,
         "rms_sub": rms_sub,
         "rms_sub_180_raw": rms_sub_180_raw,
+        "rms_sub_180_fast": rms_sub_180_fast,
         "rms_pluck": rms_pluck,
         "onset_sub": onset_sub,
         "onset_pluck": onset_pluck,
@@ -379,8 +387,13 @@ def should_merge_bass_same_pitch_sustain(
         return False
 
     dt_sec = float(dt) * float(med_sec_per_tick)
-    pluck_ratio = float(cur_ev.get("sub_pluck_ratio", cur_ev.get("pluck_ratio", 1.0)))
-    if dt >= GRID_8TH and pluck_ratio >= 1.18:
+    if "sub_pluck_ratio" in cur_ev:
+        pluck_ratio = float(cur_ev["sub_pluck_ratio"])
+        req_8th_pluck = 1.35
+    else:
+        pluck_ratio = float(cur_ev.get("pluck_ratio", 1.0))
+        req_8th_pluck = 1.18
+    if dt >= GRID_8TH and pluck_ratio >= req_8th_pluck:
         return False
 
     p_cur = int(p_cur_list[0])
@@ -454,12 +467,15 @@ def detect_legato_bass_pitch_shifts(
         for b_i in range(n_f):
             v_b = float(sieved_u[b_i])
             h2_u = float(col[b_i + 12]) if (b_i + 12 < len(col)) else 0.0
-            if v_b > 1e-7 and float(col[b_i]) >= 0.18 * h2_u:
-                v_b += 0.68 * h2_u
+            if v_b > 1e-7 and float(col[b_i]) >= 0.16 * h2_u:
+                v_b += 0.72 * h2_u
                 if b_i + 19 < len(col):
                     v_b += 0.30 * float(col[b_i + 19])
             sal_mat[b_i, rel_i] = v_b
-        dom_bins[rel_i] = int(np.argmax(sal_mat[:, rel_i]))
+        dom_b = int(np.argmax(sal_mat[:, rel_i]))
+        if dom_b >= 12 and float(col[dom_b - 12]) >= 0.16 * float(col[dom_b]):
+            dom_b -= 12
+        dom_bins[rel_i] = dom_b
 
     legato_events: list[dict] = []
     active_bin = int(cur_bin)
@@ -471,8 +487,12 @@ def detect_legato_bass_pitch_shifts(
     rel_idx = 2
     while rel_idx <= n_frames - min_hold_frames:
         cand_bin = int(dom_bins[rel_idx])
-        if 2 <= abs(cand_bin - active_bin) <= 12 and all(
-            int(dom_bins[rel_idx + k_h]) == cand_bin for k_h in range(1, min_hold_frames)
+        bin_step = abs(cand_bin - active_bin)
+        if (
+            2 <= bin_step <= 12
+            and (bin_step % 12) != 0
+            and cand_bin <= min(n_f - 1, 32)
+            and all(int(dom_bins[rel_idx + k_h]) == cand_bin for k_h in range(1, min_hold_frames))
         ):
             f_abs = f_start + rel_idx
             if len(rms_sub) > 0:
@@ -505,7 +525,7 @@ def detect_legato_bass_pitch_shifts(
                     else 0.0
                 )
                 is_false_octave_ring = False
-                if cand_bin == active_bin + 12 and 0 <= active_bin < cqt_mag.shape[0]:
+                if 0 <= active_bin < cqt_mag.shape[0]:
                     init_fund = float(
                         np.mean(
                             cqt_mag[
@@ -522,10 +542,10 @@ def detect_legato_bass_pitch_shifts(
                             ]
                         )
                     )
-                    if cur_fund >= 0.40 * max(init_fund, 1e-7):
+                    if cur_fund >= 0.58 * max(init_fund, 1e-7):
                         is_false_octave_ring = True
 
-                if not is_false_octave_ring and cand_sal > 1e-7 and cand_sal >= 1.25 * prev_sal:
+                if not is_false_octave_ring and cand_sal > 1e-7 and cand_sal >= 1.18 * prev_sal:
                     raw_t_sec = float(librosa.frames_to_time(f_abs, sr=sr, hop_length=HOP_LENGTH))
                     if is_onset_audible(raw_t_sec, sr, mix_rms, mix_floor, rms_sub, stem_floor):
                         t_shift_sec = max(FIRST_GEM_MIN_SEC, raw_t_sec - 0.022)
@@ -714,7 +734,7 @@ def apply_bass_pocket_and_crescendo_subdivision(
     rms_sub_180_raw: np.ndarray | None = None,
     sub_pluck_valley_ratio: np.ndarray | None = None,
     median_active_sub_180_raw: float = 0.0,
-    repluck_ratio_thresh: float = 1.35,
+    repluck_ratio_thresh: float = 1.22,
 ) -> tuple[list[dict], dict]:
     """
     Authentic Pocket Sustain Re-Plucking Engine (v5.4.2):
@@ -848,14 +868,30 @@ def apply_bass_pocket_and_crescendo_subdivision(
                 and all(abs(cand_t - ex_t) >= GRID_8TH for ex_t in by_tick.keys())
             ):
                 loc_sub, reartic_ratio = _local_sub_energy_and_reartic(cand_t, ev)
-                if loc_sub >= max(0.45 * med_act_sub, 0.35 * p90_sub) and reartic_ratio >= float(repluck_ratio_thresh):
+                eff_repluck_thresh = (
+                    max(1.35, float(repluck_ratio_thresh))
+                    if (rms_sub_180_raw is not None and len(rms_sub_180_raw) > 0)
+                    else float(repluck_ratio_thresh)
+                )
+                valley_dip_ok = True
+                if rms_sub_180_raw is not None and len(rms_sub_180_raw) > 0:
+                    f_prev = _tick_to_frame(last_trig, len(rms_sub_180_raw))
+                    f_cand = _tick_to_frame(cand_t, len(rms_sub_180_raw))
+                    if f_cand > f_prev + 1:
+                        seg_180 = rms_sub_180_raw[f_prev : min(len(rms_sub_180_raw), f_cand + 1)]
+                        min_val_180 = float(np.min(seg_180))
+                        med_val_180 = float(np.median(seg_180))
+                        prev_pk_180 = float(np.max(rms_sub_180_raw[f_prev : min(len(rms_sub_180_raw), f_prev + 3)]))
+                        if min_val_180 >= 0.82 * max(med_val_180, 1e-6) or min_val_180 > 0.78 * max(prev_pk_180, 1e-6):
+                            valley_dip_ok = False
+                if valley_dip_ok and loc_sub >= max(0.38 * med_act_sub, 0.28 * p90_sub) and reartic_ratio >= eff_repluck_thresh:
                     p_slot = _bass_pitch_at_tick(cand_t, p_root)
                     p_root = p_slot
                     by_tick[cand_t] = {
                         "tick": cand_t,
                         "tick_raw": float(cand_t),
                         "pitches": [p_slot],
-                        "raw_dur": GRID_8TH,
+                        "raw_dur": max(GRID_8TH, span_end - cand_t),
                         "rel_offset": 4,
                         "strength": float(ev.get("strength", 1.0)),
                         "attack_rms": loc_sub,
@@ -2121,7 +2157,10 @@ def integrate_long_drought_bass_companion(
                         * (1.25 if is_on_beat else 1.0)
                         * (0.70 if is_hook_src else 1.0)
                     )
-                    raw_d = max(TAP_GATE_TICKS, min(int(gev.get("raw_dur", GRID_8TH)), GRID_HALF))
+                    raw_g_dur = int(gev.get("raw_dur", GRID_4TH))
+                    if is_on_beat and raw_g_dur >= GRID_8TH:
+                        raw_g_dur = max(raw_g_dur, GRID_HALF)
+                    raw_d = max(TAP_GATE_TICKS, min(raw_g_dur, TICKS_PER_MEASURE))
                     cand = {
                         "tick": q_t,
                         "tick_raw": float(q_t),
@@ -2373,13 +2412,14 @@ def extract_bass_f0_notes(
 
     rms = dual_bass["rms_sub"].copy()
     rms_sub_180_raw = dual_bass["rms_sub_180_raw"].copy()
+    rms_sub_180_fast = dual_bass.get("rms_sub_180_fast", rms_sub_180_raw).copy()
     onset_env = dual_bass["onset_blended"].copy()
     pluck_valley_ratio = dual_bass["pluck_valley_ratio"]
     sub_pluck_valley_ratio = dual_bass["sub_pluck_valley_ratio"]
     median_active_sub_180_raw = float(dual_bass["median_active_sub_180_raw"])
 
     y_cqt_source = (
-        librosa.util.normalize(bandpass_filter(y_raw, sr, 35.0, 900.0))
+        librosa.util.normalize(bandpass_filter(y_raw, sr, 35.0, 420.0))
         if float(np.max(np.abs(y_raw))) > 1e-6
         else y_raw
     )
@@ -2488,6 +2528,73 @@ def extract_bass_f0_notes(
     stem_floor = float(profile_info["stem_floor"])
     rest_gate_180 = float(profile_info.get("rest_gate_sub_floor", 0.18 * median_active_sub_180_raw))
 
+    # 8th-Note Bass Groove Pluck Rescue: recover genuine sub-180Hz-backed 8th-note bass plucks
+    # that were clipped by auto_calibrate_onsets's 1.65 NPS ceiling, while preserving long power bass sustains
+    song_dur_b = float(len(y_raw)) / float(max(1, sr))
+    if song_dur_b >= 25.0 and len(onset_env) > 0:
+        o_max_b = float(np.max(onset_env))
+        o_norm_b = (onset_env / o_max_b) if o_max_b > 0 else onset_env
+        groove_cands = librosa.onset.onset_detect(
+            onset_envelope=o_norm_b,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+            backtrack=False,
+            delta=max(0.038, float(_calibrated_delta) * 0.68),
+            wait=4,
+            units="frames",
+        )
+        merged_b_frames = sorted(int(f) for f in onset_frames)
+        n_env_b = len(onset_env)
+        req_sub_groove = max(rest_gate_180, 0.50 * median_active_sub_180_raw)
+        for fb in groove_cands:
+            fb_i = int(np.clip(fb, 0, n_env_b - 1))
+            if any(abs(fb_i - ex_f) <= 3 for ex_f in merged_b_frames):
+                continue
+            t_fb = float(librosa.frames_to_time(fb_i, sr=sr, hop_length=HOP_LENGTH))
+            if not is_onset_audible(t_fb, sr, mix_rms, mix_floor, rms, stem_floor):
+                continue
+            s_w0 = max(0, fb_i - 1)
+            s_w1 = min(len(rms_sub_180_raw), fb_i + 3)
+            loc_s180 = float(np.max(rms_sub_180_raw[s_w0:s_w1])) if len(rms_sub_180_raw) > 0 else 0.0
+            if loc_s180 < req_sub_groove:
+                continue
+            # Require a genuine rhythmic valley (<= 0.65 * prev_peak_sub_180 on fast sub-180Hz RMS) so continuous power bass sustains are never chopped
+            sp_r = (
+                float(np.max(sub_pluck_valley_ratio[max(0, fb_i - 1) : min(len(sub_pluck_valley_ratio), fb_i + 2)]))
+                if len(sub_pluck_valley_ratio) > 0
+                else 1.0
+            )
+            pl_r = (
+                float(np.max(pluck_valley_ratio[max(0, fb_i - 1) : min(len(pluck_valley_ratio), fb_i + 2)]))
+                if len(pluck_valley_ratio) > 0
+                else 1.0
+            )
+            prev_f_list = [ex_f for ex_f in merged_b_frames if ex_f < fb_i]
+            if prev_f_list and len(rms_sub_180_fast) > 0:
+                prev_f = prev_f_list[-1]
+                if (fb_i - prev_f) <= 26:
+                    prev_pk_s180 = float(
+                        np.max(rms_sub_180_fast[max(0, prev_f - 1) : min(len(rms_sub_180_fast), prev_f + 3)])
+                    )
+                    seg_v180 = rms_sub_180_fast[prev_f : min(len(rms_sub_180_fast), fb_i + 1)]
+                    val_s180 = float(np.min(seg_v180)) if seg_v180.size > 0 else 0.0
+                    med_s180 = float(np.median(seg_v180)) if seg_v180.size > 0 else 0.0
+                    if (
+                        val_s180 > 0.76 * max(prev_pk_s180, 1e-6)
+                        or val_s180 >= 0.84 * max(med_s180, 1e-6)
+                    ) and sp_r < 1.32:
+                        continue
+            if sp_r >= 1.15 and pl_r >= 1.38:
+                merged_b_frames.append(fb_i)
+                merged_b_frames.sort()
+        if len(merged_b_frames) > len(onset_frames):
+            print(
+                f"  [BassGrooveRescue] PART BASS: rescued +{len(merged_b_frames) - len(onset_frames)} "
+                f"sub-180Hz-backed 8th-note bass plucks ({len(onset_frames)} -> {len(merged_b_frames)} onsets)",
+                flush=True,
+            )
+            onset_frames = np.array(sorted(set(merged_b_frames)), dtype=np.int64)
+
     onset_frames, debleed_stats = suppress_bass_kick_and_guitar_bleed(
         onset_frames=onset_frames,
         y_bass_raw=y_raw,
@@ -2558,23 +2665,44 @@ def extract_bass_f0_notes(
 
         f_win_end = min(f_on_i + 4, f_next)
         mag_slice = np.mean(cqt_mag[:, f_on_i:f_win_end], axis=1)
+        sieved_slice = harmonic_sieve(mag_slice)
 
         salience = np.zeros(n_fund_bins, dtype=np.float64)
         for b_idx in range(n_fund_bins):
-            val_b = float(mag_slice[b_idx])
-            if b_idx + 12 < len(mag_slice):
-                val_b += 0.68 * float(mag_slice[b_idx + 12])
-            if b_idx + 19 < len(mag_slice):
-                val_b += 0.30 * float(mag_slice[b_idx + 19])
+            val_b = float(sieved_slice[b_idx])
+            h2_val = float(mag_slice[b_idx + 12]) if (b_idx + 12 < len(mag_slice)) else 0.0
+            if val_b > 1e-7 and float(mag_slice[b_idx]) >= 0.14 * h2_val:
+                val_b += 0.75 * h2_val
+                if b_idx + 19 < len(mag_slice):
+                    val_b += 0.30 * float(mag_slice[b_idx + 19])
             salience[b_idx] = val_b
 
         primary_bin = int(np.argmax(salience))
+        # Sub-octave fundamental lock: fold guitar-register / 2nd-harmonic peaks (E2+, bin >= 12)
+        # down to the sub-octave bass string (E1..G2, bin 0..15) when sub-octave energy is active
+        if primary_bin >= 12 and float(mag_slice[primary_bin - 12]) >= 0.14 * float(mag_slice[primary_bin]):
+            primary_bin -= 12
+        elif primary_bin >= 15 and n_fund_bins >= 15:
+            best_low_b = int(np.argmax(salience[:15]))
+            if float(salience[best_low_b]) >= 0.55 * float(salience[primary_bin]):
+                primary_bin = best_low_b
         primary_val = float(salience[primary_bin])
         if primary_val <= 1e-8:
             continue
 
         primary_midi = midi_min + primary_bin
         peak_rms, f_rel = measure_rms_attack_and_release(rms, f_on_i, f_next)
+        # Extend f_rel through full sub-180 Hz power bass sustain tail (ignoring 1-frame string-beating dips)
+        if song_dur_b >= 25.0 and len(rms_sub_180_raw) > 0 and f_next > f_on_i + 2:
+            s180_seg = rms_sub_180_raw[f_on_i : min(len(rms_sub_180_raw), f_next)]
+            if s180_seg.size >= 3:
+                s180_hold_floor = max(rest_gate_180 * 0.90, 0.22 * sub_180_val)
+                f_rel_180 = f_next
+                for k_s in range(2, len(s180_seg) - 1):
+                    if float(s180_seg[k_s]) < s180_hold_floor and float(s180_seg[k_s + 1]) < s180_hold_floor:
+                        f_rel_180 = f_on_i + k_s
+                        break
+                f_rel = max(f_rel, min(f_next, f_rel_180))
         rel_offset = int(f_rel - f_on_i)
         t_rel_sec = float(librosa.frames_to_time(f_rel, sr=sr, hop_length=HOP_LENGTH))
 
@@ -2584,12 +2712,12 @@ def extract_bass_f0_notes(
         raw_dur = max(TAP_GATE_TICKS, int(round(tick_rel_raw - tick_on_raw)))
 
         plk_r_val = (
-            float(pluck_valley_ratio[min(f_on_i, len(pluck_valley_ratio) - 1)])
+            float(np.max(pluck_valley_ratio[max(0, f_on_i - 1) : min(len(pluck_valley_ratio), f_on_i + 2)]))
             if len(pluck_valley_ratio) > 0
             else 1.0
         )
         sub_plk_val = (
-            float(sub_pluck_valley_ratio[min(f_on_i, len(sub_pluck_valley_ratio) - 1)])
+            float(np.max(sub_pluck_valley_ratio[max(0, f_on_i - 1) : min(len(sub_pluck_valley_ratio), f_on_i + 2)]))
             if len(sub_pluck_valley_ratio) > 0
             else plk_r_val
         )
@@ -2671,6 +2799,16 @@ def extract_bass_f0_notes(
     if not raw_events:
         return []
 
+    raw_events.sort(key=lambda e: int(e["tick"]))
+    # Octave-flip continuity stabilizer: prevent steady bass root pedals from ping-ponging +12 semitones
+    for i_oct in range(len(raw_events)):
+        p_cur = int(raw_events[i_oct]["pitches"][0])
+        if p_cur >= 40:
+            p_prev = int(raw_events[i_oct - 1]["pitches"][0]) if i_oct > 0 else p_cur
+            p_next = int(raw_events[i_oct + 1]["pitches"][0]) if (i_oct + 1) < len(raw_events) else p_cur
+            if (p_cur - 12) == p_prev or (p_cur - 12) == p_next:
+                raw_events[i_oct]["pitches"] = [p_cur - 12]
+
     # Standard rhythm cleanup with zero `is_legato_shift` exemptions
     raw_events = detect_and_tag_trill_sequences(raw_events)
     raw_events = apply_magnetic_grid_gravity(raw_events, is_bass=True, ai_mode=ai_mode)
@@ -2689,7 +2827,31 @@ def extract_bass_f0_notes(
             prev_ev = thinned_events[-1]
             dt = int(ev["tick"]) - int(prev_ev["tick"])
 
-            if should_merge_bass_same_pitch_sustain(prev_ev, ev, med_sec_per_tick=med_sec_per_tick):
+            is_flat_power_sustain = False
+            if (
+                song_dur_b >= 25.0
+                and len(rms_sub_180_fast) > 0
+                and beat_times is not None
+                and beat_ticks is not None
+                and len(beat_times) >= 2
+                and 0 < dt < GRID_4TH
+                and len(prev_ev.get("pitches", [])) == 1
+                and len(ev.get("pitches", [])) == 1
+                and int(prev_ev["pitches"][0]) == int(ev["pitches"][0])
+                and float(ev.get("sub_pluck_ratio", 1.0)) < 1.35
+            ):
+                t0_p = float(np.interp(int(prev_ev["tick"]), beat_ticks, beat_times))
+                t1_c = float(np.interp(int(ev["tick"]), beat_ticks, beat_times))
+                fp0 = int(np.clip(librosa.time_to_frames(t0_p, sr=sr, hop_length=HOP_LENGTH), 0, len(rms_sub_180_fast) - 1))
+                fc1 = int(np.clip(librosa.time_to_frames(t1_c, sr=sr, hop_length=HOP_LENGTH), 0, len(rms_sub_180_fast) - 1))
+                if fc1 > fp0 + 1:
+                    seg_ps = rms_sub_180_fast[fp0 : min(len(rms_sub_180_fast), fc1 + 1)]
+                    min_ps = float(np.min(seg_ps))
+                    med_ps = float(np.median(seg_ps))
+                    if med_ps >= rest_gate_180 and (min_ps / max(med_ps, 1e-6)) >= 0.72:
+                        is_flat_power_sustain = True
+
+            if is_flat_power_sustain or should_merge_bass_same_pitch_sustain(prev_ev, ev, med_sec_per_tick=med_sec_per_tick):
                 merged_end = max(
                     int(prev_ev["tick"]) + int(prev_ev["raw_dur"]),
                     int(ev["tick"]) + int(ev["raw_dur"]),
@@ -2746,7 +2908,7 @@ def extract_bass_f0_notes(
         beat_times=beat_times,
         beat_ticks=beat_ticks,
         ticks_per_beat=TICKS_PER_BEAT,
-        rms_sub_180_raw=rms_sub_180_raw,
+        rms_sub_180_raw=rms_sub_180_fast,
         sub_pluck_valley_ratio=sub_pluck_valley_ratio,
         median_active_sub_180_raw=median_active_sub_180_raw,
         repluck_ratio_thresh=float(b_dial_params["repluck_ratio_thresh"]),
@@ -2768,6 +2930,42 @@ def extract_bass_f0_notes(
     deduped_events = enforce_riff_consistency(
         deduped_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role="bass"
     )
+    if (
+        song_dur_b >= 25.0
+        and len(rms_sub_180_raw) > 0
+        and beat_times is not None
+        and beat_ticks is not None
+        and len(beat_times) >= 2
+    ):
+        for idx_tb, ev_tb in enumerate(deduped_events):
+            t_cur_tb = int(ev_tb["tick"])
+            dt_nxt_tb = (
+                int(deduped_events[idx_tb + 1]["tick"]) - t_cur_tb
+                if (idx_tb + 1 < len(deduped_events))
+                else max(int(ev_tb.get("raw_dur", GRID_4TH)), GRID_HALF)
+            )
+            if dt_nxt_tb >= GRID_4TH:
+                t0_tb = float(np.interp(t_cur_tb, beat_ticks, beat_times))
+                t1_tb = float(np.interp(t_cur_tb + dt_nxt_tb, beat_ticks, beat_times))
+                f0_tb = int(np.clip(librosa.time_to_frames(t0_tb, sr=sr, hop_length=HOP_LENGTH), 0, len(rms_sub_180_raw) - 1))
+                f1_tb = int(np.clip(librosa.time_to_frames(t1_tb, sr=sr, hop_length=HOP_LENGTH), 0, len(rms_sub_180_raw) - 1))
+                if f1_tb > f0_tb + 2:
+                    seg_tb = rms_sub_180_raw[f0_tb : min(len(rms_sub_180_raw), f1_tb + 1)]
+                    pk_tb = float(np.max(seg_tb[: min(4, len(seg_tb))]))
+                    hold_fl = max(rest_gate_180 * 0.85, 0.20 * pk_tb)
+                    f_end_tb = f1_tb
+                    for k_tb in range(2, len(seg_tb) - 1):
+                        if float(seg_tb[k_tb]) < hold_fl and float(seg_tb[k_tb + 1]) < hold_fl:
+                            f_end_tb = f0_tb + k_tb
+                            break
+                    held_frac = float(f_end_tb - f0_tb) / float(max(1, f1_tb - f0_tb))
+                    gap_tb = get_guitar_sustain_gap_ticks(float(ev_tb.get("local_bpm", 120.0)), "Expert", "bass")
+                    if held_frac >= 0.72 or (f1_tb - f_end_tb) <= 2:
+                        ev_tb["raw_dur"] = max(int(ev_tb.get("raw_dur", TAP_GATE_TICKS)), dt_nxt_tb - gap_tb)
+                    else:
+                        t_end_tb = float(librosa.frames_to_time(f_end_tb, sr=sr, hop_length=HOP_LENGTH))
+                        tk_end_tb = int(round(float(np.interp(t_end_tb, beat_times, beat_ticks)) - float(t_cur_tb)))
+                        ev_tb["raw_dur"] = max(int(ev_tb.get("raw_dur", TAP_GATE_TICKS)), min(dt_nxt_tb - gap_tb, tk_end_tb))
     for ev_tb in deduped_events:
         ev_tb["is_true_bass"] = True
     return deduped_events

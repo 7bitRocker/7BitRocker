@@ -479,7 +479,7 @@ def main():
         help="Overwrite existing .lrc/.txt sidecar files if already present",
     )
     args = parser.parse_args()
-    from autocharter import KNOWN_METADATA, discover_songs, match_songs_query
+    from package_song import KNOWN_METADATA, discover_songs, match_songs_query
 
     if args.benchmark:
         songs = discover_songs(test_songs_dir=BENCHMARK_SONGS_DIR, only_in_test_dir=True)

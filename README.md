@@ -1,16 +1,16 @@
-# 7-Bit Rocker (`AutoCharter v5.3.2`)
+# 7-Bit Rocker (`AutoCharter v5.6.2`)
 
 **Playability-First Automated Rhythm-Game Charting Pipeline for Rock Band 3 Customs (Magma/CARV), YARG, and Clone Hero**
 
 7-Bit Rocker (`AutoCharter`) transforms full-mix songs or multi-stem folders into ergonomic, human-playable, 4-difficulty multi-instrument rhythm-game packages (`notes.mid` at `480` PPQN, multi-track `.ogg` stems, cover art `album.png`, and `song.ini`).
 
-Unlike naive 1-to-1 acoustic MIDI transcribers, AutoCharter enforces **Rock Band 3 / RBN 2.0 / C3 / CARV authoring invariants** end-to-end: zero-drift dynamic tempo maps, universal `2.70s` first-gem clearance, stateful Viterbi 5-lane fretboard path planning, 3-Way Pro Cymbals (`Hi-Hat` / `Ride` / `Crash`) + Pro Toms, CQT upper-register `PART KEYS` arbitrage, offline `MMS_FA` CTC forced-aligned `PART VOCALS` + `HARM1`/`HARM2`, and deterministic Hard/Medium/Easy CAT difficulty reductions.
+Unlike naive 1-to-1 acoustic MIDI transcribers, AutoCharter enforces **Rock Band 3 / RBN 2.0 / C3 / CARV authoring invariants** end-to-end: zero-drift dynamic tempo maps, universal `2.70s` first-gem clearance, stateful Viterbi 5-lane fretboard path planning, 3-Way Pro Cymbals (`Hi-Hat` / `Ride` / `Crash`) + Pro Toms, 25-key Pro Keys + 5-lane `PART KEYS`, offline `MMS_FA` CTC forced-aligned `PART VOCALS` + `HARM1`/`HARM2`, closed-loop Human-Feel Auto-Polish & Auto-Dial calibration, and deterministic Hard/Medium/Easy CAT difficulty reductions.
 
 ---
 
-## Key Highlights (`v5.3.2`)
+## Key Highlights (`v5.6.2`)
 
-* **100% CARV / Magma Pass Rate:** Validated across the [10-Song Multi-Genre Official Benchmark Suite](benchmarks/SCOREBOARD.md) (`10/10 PASS`) and [20-Song Playtest Queue](benchmarks/PLAYTEST_SONGS.md) (`20/20 PASS`), plus `35/35` deterministic `pytest` invariant tests.
+* **100% CARV / Magma Pass Rate:** Validated across the [10-Song Multi-Genre Official Benchmark Suite](benchmarks/SCOREBOARD.md) (`10/10 PASS`) and [Playtest Library](benchmarks/PLAYTEST_SONGS.md) (`100% PASS`), plus comprehensive deterministic `pytest` invariant tests.
 * **Full Band + Harmonies (`EMHX`):**
   * `PART GUITAR` & `PART BASS` — Stateful Viterbi 5-lane pitch-to-fret solver, chord-voicing validator (zero forbidden `G+O` triads), tempo-scaled sustain gaps, pocket bass re-plucking, and HOPO/strum markers (`101`/`102`).
   * `PART DRUMS` — 3-Way Pro Cymbals (`98` Yellow Hi-Hat, `99` Blue Ride, `100` Green Crash), exact-tick Pro Tom markers (`110–112`), measure-level right-hand cohesion, snare-wire de-bleed filtering, and non-overlapping Drum Fill lanes (`120–124`).

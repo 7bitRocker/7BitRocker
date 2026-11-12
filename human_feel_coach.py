@@ -1,5 +1,5 @@
 """
-Stage 3.5 / 4.5 -- Human-Feel Coach & Closed-Loop Auto-Polish (`v5.6.0`).
+Stage 3.5 / 4.5 -- Human-Feel Coach & Closed-Loop Auto-Polish (`v5.6.2`).
 
 Provides:
   1. `lock_repeating_riffs`: Pre-reducer 4-bar phrase Riff-Locking that snaps drifted
@@ -47,6 +47,7 @@ from charting_rules_and_profiles import (
     DEFAULT_INSTRUMENT_DIAL,
     DEFAULT_VELOCITY,
     EXPERT_CHARTING_RULES,
+    PIPELINE_VERSION,
     PRO_KEYS_VALID_WHITE_KEY_SHIFTS,
     TICKS_16TH,
     TICKS_32ND,
@@ -451,12 +452,17 @@ def lock_repeating_riffs(
         ((max_ev_tick // WINDOW_4BAR_TICKS) + 1) * WINDOW_4BAR_TICKS,
     )
 
-    # Evaluate phase 0 (0, 7680, 15360, ...) and, if the first onset starts on a count-in offset bar,
-    # also evaluate phase-aligned 4-bar windows so 2-bar RB3 count-ins align with 4-bar song phrases.
+    # Evaluate all 4 bar phases (`0..3 * TICKS_BAR_4_4`), prioritizing phase 0 and `first_bar % 4` on ties
+    # so repeating 4-bar choruses preceded by 2-bar count-ins or odd-bar intros/bridges lock reliably.
     first_bar = int(slices[0]["tick"]) // TICKS_BAR_4_4
-    cand_offsets = [0]
-    if (first_bar % 4) != 0:
-        cand_offsets.append((first_bar % 4) * TICKS_BAR_4_4)
+    cand_offsets: list[int] = [0]
+    fb_off = (first_bar % 4) * TICKS_BAR_4_4
+    if fb_off not in cand_offsets:
+        cand_offsets.append(fb_off)
+    for p_idx in range(4):
+        p_off = p_idx * TICKS_BAR_4_4
+        if p_off not in cand_offsets:
+            cand_offsets.append(p_off)
 
     best_offset = 0
     best_drift_matches = -1
@@ -952,8 +958,23 @@ def smooth_biomechanical_micro_stutters(
         dt_out_ms = _ticks_to_ms(t_cur, t_next, bpm_fn, ev_bpm=ev_local_bpm)
 
         if rule_key in ("GUITAR", "BASS"):
+            dt_in_ticks = t_cur - t_prev
+            dt_out_ticks = t_next - t_cur
+            # Only preserve A -> B -> A when dt >= 240 ticks AND 1 <= abs(pitch_B - pitch_A) <= 2 semitones
+            is_genuine_melodic_step = False
+            if s_cur["pitches"] and s_prev["pitches"] and dt_in_ticks >= 240 and dt_out_ticks >= 240:
+                dp_ab = abs(float(np.mean(s_cur["pitches"])) - float(np.mean(s_prev["pitches"])))
+                if 1.0 <= dp_ab <= 2.0:
+                    is_genuine_melodic_step = True
+
             # Isolated 1-note anchor whiplash: [0] -> [4] -> [0] or [4] -> [0] -> [4] with dt < 135 ms both ways
-            if l_prev == l_next and abs(l_cur - l_prev) >= 4 and dt_in_ms < 135.0 and dt_out_ms < 135.0:
+            if (
+                not is_genuine_melodic_step
+                and l_prev == l_next
+                and abs(l_cur - l_prev) >= 4
+                and dt_in_ms < 135.0
+                and dt_out_ms < 135.0
+            ):
                 new_lane = 3 if l_cur == 4 else 1
                 if s_cur["pitches"] and s_prev["pitches"]:
                     dp = abs(float(np.mean(s_cur["pitches"])) - float(np.mean(s_prev["pitches"])))
@@ -1351,15 +1372,43 @@ def calibrate_instrument_dial_closed_loop(
     return _DialCalibrationResult(cur_d, "Balanced")
 
 
-def _fast_stem_window_rms(audio_path: str, n_windows: int) -> np.ndarray | None:
-    """Compute `n_windows` coarse RMS values from an `.ogg` or `.wav` file using streaming blocks."""
+def _fast_stem_window_rms(
+    audio_path: str,
+    n_windows: int,
+    window_bounds_sec: list[tuple[float, float]] | None = None,
+) -> np.ndarray | None:
+    """Compute `n_windows` coarse RMS values from an `.ogg` or `.wav` file, optionally aligned to exact `(t0, t1)` MIDI window bounds."""
     if not audio_path or not os.path.isfile(audio_path) or n_windows <= 0:
         return None
     try:
         info = _sf.info(audio_path)
         total_frames = int(info.frames)
+        sr = max(1, int(info.samplerate))
         if total_frames <= 0:
             return None
+        if window_bounds_sec:
+            # Read once with 8x decimation over chunks and slice exact sample windows so silent fade-out tails
+            # never desynchronize late-song MIDI windows from `.ogg` audio energy.
+            chunk_f = max(4096, sr * 4)
+            sub_chunks: list[np.ndarray] = []
+            for blk in _sf.blocks(audio_path, blocksize=chunk_f, overlap=0, dtype="float32", always_2d=True):
+                if blk.size == 0:
+                    continue
+                mono = np.mean(blk, axis=1)
+                sub_chunks.append(mono[::8])
+            if not sub_chunks:
+                return None
+            sub_all = np.concatenate(sub_chunks)
+            sub_sr = float(sr) / 8.0
+            n_sub = int(sub_all.size)
+            out_vals: list[float] = []
+            for s0, s1 in window_bounds_sec:
+                i0 = int(np.clip(round(max(0.0, float(s0)) * sub_sr), 0, max(0, n_sub - 1)))
+                i1 = int(np.clip(round(max(float(s0) + 0.05, float(s1)) * sub_sr), i0 + 1, n_sub))
+                seg = sub_all[i0:i1]
+                out_vals.append(float(np.sqrt(np.mean(seg * seg))) if seg.size > 0 else 0.0)
+            return np.asarray(out_vals, dtype=np.float64)
+
         step = max(1, total_frames // n_windows)
         rms_vals: list[float] = []
         for blk in _sf.blocks(audio_path, blocksize=step, overlap=0, dtype="float32", always_2d=True):
@@ -1535,16 +1584,26 @@ def evaluate_human_feel_and_triage(
                             matched_riffs_found += 1
                         riff_scores.append(max(lsim, ex_r) * 100.0)
 
-        # Measure 4-bar hand-shift density & anchor whiplash
+        # Measure true 4-bar 4-fret hand-box shift density (`GRYB` <-> `RYBO` or `>= 3`-lane leaps) & anchor whiplash
         for w_id, w_evs in wins.items():
             if len(w_evs) < 6:
                 continue
             shifts_w = 0
             whip_w = 0
+            first_l = w_evs[0]["lanes"]
+            hand_anchor = 1 if (max(first_l) >= 4 and min(first_l) >= 1) else 0
             for k in range(1, len(w_evs)):
                 lp = w_evs[k - 1]["lanes"]
                 lc = w_evs[k]["lanes"]
-                if abs(float(np.mean(lc)) - float(np.mean(lp))) >= 2.0:
+                new_anchor = hand_anchor
+                if max(lc) > hand_anchor + 3:
+                    new_anchor = max(lc) - 3
+                if min(lc) < new_anchor:
+                    new_anchor = min(lc)
+                box_shifted = new_anchor != hand_anchor
+                hand_anchor = new_anchor
+                root_leap = abs(int(min(lc)) - int(min(lp)))
+                if box_shifted or root_leap >= 3:
                     shifts_w += 1
                 if k + 1 < len(w_evs):
                     ln = w_evs[k + 1]["lanes"]
@@ -1642,10 +1701,17 @@ def evaluate_human_feel_and_triage(
                     )
                 )
 
-    # 4. Optional Stem RMS inspection for Missing Hooks & Phantom Grind
+    # 4. Optional Stem RMS inspection for Missing Hooks & Phantom Grind (aligned to exact Track-0 MIDI window seconds)
     if resolved_dir and os.path.isdir(resolved_dir):
         n_wins = max(4, total_bars // 4)
-        other_rms = _fast_stem_window_rms(os.path.join(resolved_dir, "other.ogg"), n_wins)
+        win_bounds_sec = [
+            (_tick_to_sec(w_i * WINDOW_4BAR_TICKS), _tick_to_sec((w_i + 1) * WINDOW_4BAR_TICKS))
+            for w_i in range(n_wins)
+        ]
+        other_ogg_cand = os.path.join(resolved_dir, "other.ogg")
+        if not os.path.isfile(other_ogg_cand):
+            other_ogg_cand = os.path.join(resolved_dir, "song.ogg")
+        other_rms = _fast_stem_window_rms(other_ogg_cand, n_wins, window_bounds_sec=win_bounds_sec)
         med_o, _ = _compute_active_stem_median(other_rms) if other_rms is not None else (0.0, 0.0)
         transkun_secs_triage = _load_transkun_note_onset_secs(resolved_dir)
         stem_map = {
@@ -1657,22 +1723,30 @@ def evaluate_human_feel_and_triage(
             onsets_map = tracks_onsets.get(trk_name, {})
             if not onsets_map:
                 continue
-            stem_rms = _fast_stem_window_rms(os.path.join(resolved_dir, ogg_fn), n_wins)
+            stem_rms = _fast_stem_window_rms(
+                os.path.join(resolved_dir, ogg_fn), n_wins, window_bounds_sec=win_bounds_sec
+            )
             if stem_rms is None:
                 continue
             med_s, act_ratio_s = _compute_active_stem_median(stem_rms)
             if med_s <= 1e-4:
                 continue
             allow_missing_hook = (trk_name != "PART KEYS") or (act_ratio_s >= 0.15)
-            win_sec = max(1.0, duration_sec / float(n_wins))
             for w_i in range(n_wins):
                 w_t0 = w_i * WINDOW_4BAR_TICKS
                 w_t1 = (w_i + 1) * WINDOW_4BAR_TICKS
+                s_w0, s_w1 = win_bounds_sec[w_i]
+                win_sec = max(1.0, s_w1 - s_w0)
                 n_in_win = sum(1 for t in onsets_map if w_t0 <= t < w_t1)
                 nps_w = float(n_in_win) / win_sec
                 b0 = w_i * 4 + 1
                 b1 = b0 + 3
-                if nps_w > 3.5 and stem_rms[w_i] < 0.30 * med_s:
+                eff_s_rms = float(stem_rms[w_i])
+                if trk_name in ("PART GUITAR", "PART KEYS") and other_rms is not None and w_i < len(other_rms):
+                    # Account for legitimate quiet-stem riff rescue from other.wav / piano-folded song.ogg
+                    if med_o > 1e-4 and float(other_rms[w_i]) >= 0.85 * med_o:
+                        eff_s_rms = max(eff_s_rms, 0.55 * float(other_rms[w_i]))
+                if nps_w > 3.5 and eff_s_rms < 0.30 * med_s:
                     friction_candidates.append(
                         (
                             7.0,
@@ -1932,7 +2006,7 @@ def write_playtest_triage_md(results: list[dict[str, Any]], out_md_path: str) ->
     )
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     lines = [
-        "# 7-Bit Rocker (`v5.6.0`) — Human-Feel Playtest Triage & Friction Ranking",
+        f"# 7-Bit Rocker (`{PIPELINE_VERSION}`) — Human-Feel Playtest Triage & Friction Ranking",
         "",
         f"Generated on `{now_str}` across `{len(ranked)}` packaged song folder(s).",
         "",
@@ -1955,11 +2029,11 @@ def write_playtest_triage_md(results: list[dict[str, Any]], out_md_path: str) ->
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="7-Bit Rocker Human-Feel Coach & Batch Triage Generator (v5.6.0)"
+        description=f"7-Bit Rocker Human-Feel Coach & Batch Triage Generator ({PIPELINE_VERSION})"
     )
     parser.add_argument("--all", action="store_true", help="Scan all packaged folders in Output/")
     parser.add_argument("--song", default="", help="Substring filter for song folder name")
-    parser.add_argument("--tag", default="v5.6.0", help="Version tag filter (default: v5.6.0)")
+    parser.add_argument("--tag", default=PIPELINE_VERSION, help=f"Version tag filter (default: {PIPELINE_VERSION})")
     parser.add_argument("--workers", type=int, default=4, help="Parallel worker processes (default: 4)")
     args = parser.parse_args()
 

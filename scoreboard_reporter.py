@@ -1,5 +1,5 @@
 """
-7-Bit Rocker (`v5.6.0`) -- Acyclic Scoreboard Reporter, History Archiver & Charter's Dashboard Formatter.
+7-Bit Rocker (`v5.6.2`) -- Acyclic Scoreboard Reporter, History Archiver & Charter's Dashboard Formatter.
 
 Extracted from `autocharter.py` to keep scoreboard parsing, Markdown table generation,
 `PLAYTEST_SONGS.md` / `SCOREBOARD.md` de-bloating, and `SCOREBOARD_HISTORY.md` archiving modular

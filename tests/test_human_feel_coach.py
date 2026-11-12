@@ -55,8 +55,7 @@ def test_acyclic_13_module_import_graph():
         assert os.path.isfile(py_path), f"Missing module {py_path}"
         with open(py_path, "r", encoding="utf-8") as f:
             tree = ast.parse(f.read(), filename=py_path)
-        nodes_to_scan = ast.walk(tree) if mod_name == "human_feel_coach" else tree.body
-        for node in nodes_to_scan:
+        for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     top = alias.name.split(".")[0]

@@ -2903,6 +2903,7 @@ def compile_key_events_to_5lane_track(
         mel_p_ev = int(raw_mel_ev) if (raw_mel_ev is not None and int(raw_mel_ev) > 0) else (int(max(p_list_ev)) if p_list_ev else 0)
         resolved_events.append(
             {
+                "key_event_idx": i,
                 "tick": t_cur,
                 "lanes": lanes,
                 "L": max_L,
@@ -2933,21 +2934,40 @@ def compile_key_events_to_5lane_track(
             protected_ranges=prot_r,
         )
         max_cn_k = int(EXPERT_CHARTING_RULES["KEYS_5LANE"].get("max_chord_notes", 3))
-        for idx_r, r_ev in enumerate(resolved_events):
+        tick_to_ev_map = {int(ke.tick_start): ke for ke in key_events}
+        for r_ev in resolved_events:
             lns_k = sorted(set(int(x) for x in r_ev.get("lanes", [0]) if 0 <= int(x) <= 4))[:max_cn_k]
             if not lns_k:
                 lns_k = [0]
             r_ev["lanes"] = lns_k
-            if idx_r < len(key_events) and lns_k != key_events[idx_r].lanes_5:
-                old_ends = dict(key_events[idx_r].lane_ends_5)
+            orig_k_idx = r_ev.get("key_event_idx")
+            ev_k_ref = (
+                key_events[int(orig_k_idx)]
+                if (orig_k_idx is not None and 0 <= int(orig_k_idx) < len(key_events))
+                else tick_to_ev_map.get(int(r_ev["tick"]))
+            )
+            if ev_k_ref is not None and lns_k != ev_k_ref.lanes_5:
+                old_ends = dict(ev_k_ref.lane_ends_5)
                 def_end = max(old_ends.values()) if old_ends else (int(r_ev["tick"]) + int(r_ev["L"]))
-                key_events[idx_r].lanes_5 = list(lns_k)
-                key_events[idx_r].lane_ends_5 = {ln: int(old_ends.get(ln, def_end)) for ln in lns_k}
+                ev_k_ref.lanes_5 = list(lns_k)
+                ev_k_ref.lane_ends_5 = {ln: int(old_ends.get(ln, def_end)) for ln in lns_k}
         rebuilt_k_notes: List[NoteEvent] = []
+        single_note_count = 0
+        dyad_count = 0
+        triad_count = 0
+        sustain_event_count = 0
+        sustain_note_count = 0
+        hopo_count = 0
         for idx_r, r_ev in enumerate(resolved_events):
             t_r = int(r_ev["tick"])
             L_r = int(r_ev["L"])
             lns_k = r_ev["lanes"]
+            if len(lns_k) == 1:
+                single_note_count += 1
+            elif len(lns_k) == 2:
+                dyad_count += 1
+            elif len(lns_k) >= 3:
+                triad_count += 1
             if idx_r > 0 and lns_k == resolved_events[idx_r - 1]["lanes"]:
                 r_ev["is_hopo"] = False
             if r_ev.get("is_hopo"):
@@ -2955,15 +2975,30 @@ def compile_key_events_to_5lane_track(
                 rebuilt_k_notes.append(
                     NoteEvent(t=t_r, n=PITCH_FORCE_HOPO, L=hopo_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
                 )
-            ev_k_obj = key_events[idx_r] if idx_r < len(key_events) else None
+                hopo_count += 1
+            orig_k_idx = r_ev.get("key_event_idx")
+            ev_k_obj = (
+                key_events[int(orig_k_idx)]
+                if (orig_k_idx is not None and 0 <= int(orig_k_idx) < len(key_events))
+                else tick_to_ev_map.get(t_r)
+            )
+            ev_sustain_gems = 0
+            max_dur_ev = TAP_GATE_TICKS
             for ln_k in lns_k:
                 l_end = int(ev_k_obj.lane_ends_5.get(ln_k, t_r + L_r)) if ev_k_obj is not None else (t_r + L_r)
                 l_dur = max(30, l_end - t_r)
                 if 120 < l_dur <= 240:
                     l_dur = TAP_GATE_TICKS
+                if l_dur > 240:
+                    ev_sustain_gems += 1
+                max_dur_ev = max(max_dur_ev, l_dur)
                 rebuilt_k_notes.append(
                     NoteEvent(t=t_r, n=EXPERT_PITCHES[int(ln_k)], L=l_dur, v=NOTE_VELOCITY, tk=tk, ch=ch)
                 )
+            r_ev["L"] = max_dur_ev
+            if ev_sustain_gems > 0:
+                sustain_event_count += 1
+                sustain_note_count += ev_sustain_gems
         note_events = rebuilt_k_notes
 
     reduced_events, diff_counts = reduce_keys_difficulties(
@@ -3001,7 +3036,7 @@ def compile_key_events_to_5lane_track(
 
     total_chords = dyad_count + triad_count
     playable_gems = single_note_count + 2 * dyad_count + 3 * triad_count
-    n_onsets = len(key_events)
+    n_onsets = len(resolved_events)
     single_note_ratio = round(float(single_note_count) / float(max(n_onsets, 1)), 4)
 
     # Measure melodic contour correlation between un-folded `melody_pitch` (`raw_pitches[-1]`) and top 5-lane gem

@@ -1,3 +1,5 @@
+import difflib
+import json
 import os
 import re
 import shutil
@@ -7,18 +9,361 @@ import numpy as np
 import soundfile as sf
 import pytakt as pt
 from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_TEXT
+from charting_rules_and_profiles import PIPELINE_VERSION
+from auditor import (
+    _build_tick_to_sec_converter,
+    compute_csc_5lane_difficulty,
+    compute_song_ini_difficulty_tiers,
+    map_csc_score_to_tier,
+)
 from vocals_and_harmonies import build_vocals_and_harmonies_tracks
 
 # ==========================================
 # DEFAULT CONSTANTS & PATHS
 # ==========================================
-PIPELINE_VERSION = "v5.6.0"
-DEFAULT_GRID_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "beat_grids", "agape_beat_grid.npz")
-DEFAULT_MIDI_IN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notes.mid")
-DEFAULT_STEM_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stems_demucs", "htdemucs_6s", "01 - Agape")
+_PKG_ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_TEST_SONGS_DIR = os.path.join(_PKG_ROOT_DIR, "Test Songs")
+DEFAULT_BENCHMARK_SONGS_DIR = os.path.join(_PKG_ROOT_DIR, "Benchmark Songs")
+DEFAULT_DEMUCS_6S_DIR = os.path.join(_PKG_ROOT_DIR, "stems_demucs", "htdemucs_6s")
+DEFAULT_GRID_CACHE_DIR = os.path.join(_PKG_ROOT_DIR, "cache", "beat_grids")
+DEFAULT_GRID_NPZ = os.path.join(DEFAULT_GRID_CACHE_DIR, "agape_beat_grid.npz")
+DEFAULT_MIDI_IN = os.path.join(_PKG_ROOT_DIR, "notes.mid")
+DEFAULT_STEM_DIR = os.path.join(DEFAULT_DEMUCS_6S_DIR, "01 - Agape")
 DEFAULT_OUTPUT_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "Output", f"Bear's Den - Agape ({PIPELINE_VERSION})"
+    _PKG_ROOT_DIR, "Output", f"Bear's Den - Agape ({PIPELINE_VERSION})"
 )
+
+KNOWN_METADATA: dict[str, dict[str, str]] = {
+    "01 - Agape": {
+        "name": "Agape",
+        "artist": "Bear's Den",
+        "album": "Islands",
+        "genre_ini": "Indie Folk",
+        "year": "2014",
+        "out_folder": "Bear's Den - Agape",
+        "mix_wav": os.path.join(DEFAULT_TEST_SONGS_DIR, "agape_fixed.wav"),
+        "grid_npz": os.path.join(DEFAULT_GRID_CACHE_DIR, "agape_beat_grid.npz"),
+    },
+    "06 - Campus": {
+        "name": "Campus",
+        "artist": "Vampire Weekend",
+        "album": "Vampire Weekend",
+        "genre_ini": "Indie Rock",
+        "year": "2008",
+        "out_folder": "06 - Campus",
+        "mix_wav": os.path.join(DEFAULT_TEST_SONGS_DIR, "campus_fixed.wav"),
+        "grid_npz": os.path.join(DEFAULT_GRID_CACHE_DIR, "campus_beat_grid.npz"),
+    },
+}
+
+
+def is_multistem_folder(folder_path: str) -> bool:
+    """
+    Distinguish a Multi-Stem Folder (folder name ends with `Stems` or contains `>= 2` stem
+    audio filenames like `0 Lead Vocals`, `2 Drums`, `3 Bass`, `4 Guitar`, `drums.wav`, etc.)
+    from an Album / Artist Subfolder containing full-song tracks.
+    """
+    if not folder_path or not os.path.isdir(folder_path):
+        return False
+    folder_base = os.path.basename(os.path.normpath(folder_path)).strip().lower()
+    if folder_base.endswith(" stems") or folder_base.endswith("_stems") or folder_base.endswith("-stems"):
+        return True
+
+    try:
+        audio_files = [
+            f
+            for f in os.listdir(folder_path)
+            if os.path.isfile(os.path.join(folder_path, f))
+            and f.lower().endswith((".mp3", ".flac", ".ogg", ".wav"))
+        ]
+    except Exception:
+        return False
+
+    if len(audio_files) < 2:
+        return False
+
+    stem_pattern = re.compile(
+        r"(?:^|[\s_\-\d])(?:lead\s*vocals?|backing\s*vocals?|vocals?|drums?|percussion|bass|guitars?|keyboards?|piano|keys|synths?|strings?|brass|horns?|woodwinds?|flutes?|other)(?:$|[\s_.\-])",
+        re.IGNORECASE,
+    )
+    stem_matches = sum(1 for f in audio_files if stem_pattern.search(os.path.splitext(f)[0]))
+    return stem_matches >= 2 and (stem_matches / max(1, len(audio_files))) >= 0.50
+
+
+def _parse_leading_track_num(name_str: str) -> int:
+    m = re.match(r"^\s*(\d{1,3})\s*[-._)\s]+", name_str or "")
+    return int(m.group(1)) if m else 999
+
+
+def discover_songs(
+    test_songs_dir: str = DEFAULT_TEST_SONGS_DIR,
+    demucs_6s_dir: str = DEFAULT_DEMUCS_6S_DIR,
+    only_in_test_dir: bool = False,
+    benchmark_mode: bool | None = None,
+    benchmark_songs_dir: str = DEFAULT_BENCHMARK_SONGS_DIR,
+) -> list[dict]:
+    """
+    Discover all songs in `test_songs_dir` (including Multi-Stem folders and nested Artist/Album subfolders)
+    and `stems_demucs/htdemucs_6s`, namespacing colliding track filenames across distinct albums.
+    """
+    songs_by_id: dict[str, dict] = {}
+    is_bench_dir = bool(
+        test_songs_dir
+        and os.path.normcase(os.path.abspath(test_songs_dir))
+        == os.path.normcase(os.path.abspath(benchmark_songs_dir))
+    )
+    use_bench_prefix = is_bench_dir if benchmark_mode is None else bool(benchmark_mode)
+    strict_dir = bool(only_in_test_dir or is_bench_dir or use_bench_prefix)
+
+    if not strict_dir and os.path.exists(demucs_6s_dir):
+        for entry in sorted(os.listdir(demucs_6s_dir)):
+            sdir = os.path.join(demucs_6s_dir, entry)
+            if os.path.isdir(sdir) and os.path.exists(os.path.join(sdir, "drums.wav")):
+                songs_by_id[entry] = {
+                    "id": entry,
+                    "stem_dir": sdir,
+                    "audio_path": None,
+                    "track_num": _parse_leading_track_num(entry),
+                }
+
+    if os.path.exists(test_songs_dir):
+        for fname in sorted(os.listdir(test_songs_dir)):
+            if fname.startswith("_") or fname.startswith("."):
+                continue
+            full_p = os.path.join(test_songs_dir, fname)
+            if (
+                not is_bench_dir
+                and benchmark_songs_dir
+                and os.path.normcase(os.path.abspath(full_p))
+                == os.path.normcase(os.path.abspath(benchmark_songs_dir))
+            ):
+                continue
+            if os.path.isdir(full_p):
+                if is_multistem_folder(full_p):
+                    base = fname
+                    for _sfx in (" stems", "_stems", "-stems", "_flac", "-flac"):
+                        if base.lower().endswith(_sfx):
+                            base = base[: -len(_sfx)].strip()
+                            break
+                    if base in songs_by_id:
+                        songs_by_id[base]["raw_stems_dir"] = full_p
+                    else:
+                        songs_by_id[base] = {
+                            "id": base,
+                            "stem_dir": os.path.join(demucs_6s_dir, base),
+                            "audio_path": None,
+                            "raw_stems_dir": full_p,
+                            "track_num": _parse_leading_track_num(base),
+                        }
+                else:
+                    top_folder_name = fname
+                    for root_w, dirs_w, files_w in os.walk(full_p):
+                        dirs_w[:] = sorted(
+                            d for d in dirs_w if not d.startswith("_") and not d.startswith(".")
+                        )
+                        if root_w != full_p and is_multistem_folder(root_w):
+                            ms_base = os.path.basename(root_w)
+                            for _sfx in (" stems", "_stems", "-stems", "_flac", "-flac"):
+                                if ms_base.lower().endswith(_sfx):
+                                    ms_base = ms_base[: -len(_sfx)].strip()
+                                    break
+                            parent_w = os.path.dirname(root_w)
+                            imm_ms_folder = os.path.basename(parent_w)
+                            ms_artist_hint = top_folder_name
+                            ms_album_hint = imm_ms_folder if imm_ms_folder != top_folder_name else top_folder_name
+                            eff_ms_id = ms_base
+                            if eff_ms_id in songs_by_id:
+                                existing_ms = songs_by_id[eff_ms_id]
+                                ex_ms_dir = existing_ms.get("album_dir") or (
+                                    os.path.dirname(existing_ms["raw_stems_dir"])
+                                    if existing_ms.get("raw_stems_dir")
+                                    else ""
+                                )
+                                if (
+                                    ex_ms_dir
+                                    and os.path.normcase(os.path.abspath(ex_ms_dir))
+                                    != os.path.normcase(os.path.abspath(test_songs_dir))
+                                    and os.path.normcase(os.path.abspath(ex_ms_dir))
+                                    != os.path.normcase(os.path.abspath(parent_w))
+                                ):
+                                    eff_ms_id = f"{ms_album_hint} - {ms_base}"
+                                    if eff_ms_id in songs_by_id and ms_artist_hint != ms_album_hint:
+                                        eff_ms_id = f"{ms_artist_hint} - {ms_album_hint} - {ms_base}"
+                            if eff_ms_id in songs_by_id:
+                                songs_by_id[eff_ms_id]["raw_stems_dir"] = root_w
+                                songs_by_id[eff_ms_id].setdefault("album_dir", parent_w)
+                                songs_by_id[eff_ms_id].setdefault("artist_hint", ms_artist_hint)
+                                songs_by_id[eff_ms_id].setdefault("album_hint", ms_album_hint)
+                            else:
+                                songs_by_id[eff_ms_id] = {
+                                    "id": eff_ms_id,
+                                    "stem_dir": os.path.join(demucs_6s_dir, eff_ms_id),
+                                    "audio_path": None,
+                                    "raw_stems_dir": root_w,
+                                    "album_dir": parent_w,
+                                    "artist_hint": ms_artist_hint,
+                                    "album_hint": ms_album_hint,
+                                    "track_num": _parse_leading_track_num(ms_base),
+                                }
+                            dirs_w[:] = []
+                            continue
+
+                        audio_tracks = sorted(
+                            f
+                            for f in files_w
+                            if f.lower().endswith((".mp3", ".flac", ".ogg", ".wav"))
+                            and not f.lower().endswith("_fixed.wav")
+                        )
+                        if not audio_tracks:
+                            continue
+
+                        rel_dir = os.path.relpath(root_w, test_songs_dir).replace("\\", "/")
+                        imm_folder = os.path.basename(root_w)
+                        artist_hint = top_folder_name
+                        album_hint = imm_folder if imm_folder != top_folder_name else top_folder_name
+
+                        for af in audio_tracks:
+                            af_path = os.path.join(root_w, af)
+                            base = os.path.splitext(af)[0]
+                            trk_num = _parse_leading_track_num(base)
+                            eff_id = base
+                            if eff_id in songs_by_id:
+                                existing_e = songs_by_id[eff_id]
+                                ex_e_dir = existing_e.get("album_dir") or (
+                                    os.path.dirname(existing_e["raw_stems_dir"])
+                                    if existing_e.get("raw_stems_dir")
+                                    else ""
+                                )
+                                if (
+                                    ex_e_dir
+                                    and os.path.normcase(os.path.abspath(ex_e_dir))
+                                    != os.path.normcase(os.path.abspath(test_songs_dir))
+                                    and os.path.normcase(os.path.abspath(ex_e_dir))
+                                    != os.path.normcase(os.path.abspath(root_w))
+                                ):
+                                    eff_id = f"{album_hint} - {base}"
+                                    if eff_id in songs_by_id and artist_hint != album_hint:
+                                        eff_id = f"{artist_hint} - {album_hint} - {base}"
+                            entry_dict = songs_by_id.get(
+                                eff_id,
+                                {
+                                    "id": eff_id,
+                                    "stem_dir": os.path.join(demucs_6s_dir, eff_id),
+                                },
+                            )
+                            entry_dict["audio_path"] = af_path
+                            entry_dict["album_dir"] = root_w
+                            entry_dict["artist_hint"] = artist_hint
+                            entry_dict["album_hint"] = album_hint
+                            entry_dict["rel_folder"] = rel_dir
+                            entry_dict["track_num"] = trk_num
+                            songs_by_id[eff_id] = entry_dict
+            elif fname.lower().endswith((".mp3", ".flac", ".ogg", ".wav")) and not fname.lower().endswith("_fixed.wav"):
+                base = os.path.splitext(fname)[0]
+                if base in songs_by_id:
+                    songs_by_id[base]["audio_path"] = full_p
+                    songs_by_id[base].setdefault("album_dir", test_songs_dir)
+                else:
+                    songs_by_id[base] = {
+                        "id": base,
+                        "stem_dir": os.path.join(demucs_6s_dir, base),
+                        "audio_path": full_p,
+                        "album_dir": test_songs_dir,
+                        "track_num": _parse_leading_track_num(base),
+                    }
+
+    sorted_songs = [songs_by_id[k] for k in sorted(songs_by_id.keys())]
+    if use_bench_prefix:
+        for idx_b, s_item in enumerate(sorted_songs, start=1):
+            s_item["bench_idx"] = idx_b
+            s_item["bench_prefix"] = f"B{idx_b:02d}- "
+    return sorted_songs
+
+
+def match_songs_query(
+    songs: list[dict],
+    query: str,
+    album_mode: bool = False,
+) -> list[dict]:
+    """
+    Match `--song` or `--album` against an Artist/Album subfolder name or semicolon-separated song queries.
+    """
+    if not query:
+        return []
+
+    if ";" in query and not album_mode:
+        out = []
+        seen_ids = set()
+        for sub_q in [q.strip() for q in query.split(";") if q.strip()]:
+            for m in match_songs_query(songs, sub_q, album_mode=False):
+                if m["id"] not in seen_ids:
+                    seen_ids.add(m["id"])
+                    out.append(m)
+        return out
+
+    q_low = query.strip().lower().replace("\\", "/")
+    q_base = os.path.basename(q_low.rstrip("/"))
+    folder_matches = [
+        s
+        for s in songs
+        if s.get("rel_folder")
+        and (
+            q_low in s.get("rel_folder", "").lower()
+            or q_base == s.get("artist_hint", "").lower()
+            or q_base == s.get("album_hint", "").lower()
+            or (
+                album_mode
+                and (
+                    q_base in s.get("artist_hint", "").lower()
+                    or q_base in s.get("album_hint", "").lower()
+                    or q_base in s.get("rel_folder", "").lower()
+                )
+            )
+        )
+    ]
+    if folder_matches and (album_mode or not any(q_low == s["id"].lower() for s in songs)):
+        folder_matches.sort(
+            key=lambda s: (
+                s.get("artist_hint", "").lower(),
+                s.get("album_hint", "").lower(),
+                int(s.get("track_num", 999)),
+                s["id"].lower(),
+            )
+        )
+        return folder_matches
+
+    exact = next((s for s in songs if s["id"].lower() == q_low), None)
+    if exact:
+        return [exact]
+
+    sub = next((s for s in songs if q_low in s["id"].lower()), None)
+    if sub:
+        return [sub]
+
+    sub_folder = [
+        s
+        for s in songs
+        if q_low in s.get("artist_hint", "").lower()
+        or q_low in s.get("album_hint", "").lower()
+        or q_low in s.get("rel_folder", "").lower()
+    ]
+    if sub_folder:
+        sub_folder.sort(
+            key=lambda s: (
+                s.get("artist_hint", "").lower(),
+                s.get("album_hint", "").lower(),
+                int(s.get("track_num", 999)),
+                s["id"].lower(),
+            )
+        )
+        return sub_folder
+
+    close = difflib.get_close_matches(q_low, [s["id"].lower() for s in songs], n=1, cutoff=0.75)
+    if close:
+        m = next((s for s in songs if s["id"].lower() == close[0]), None)
+        if m:
+            return [m]
+    return []
 
 
 def strip_version_and_build_tags(folder_name: str) -> str:
@@ -104,6 +449,34 @@ def _dir_size_bytes(dir_path: str) -> int:
     return total
 
 
+def _disabled_ogg_stems_for_kept_dir(kept_dir: str) -> set[str]:
+    """
+    Inspect `kept_dir/song.ini` so `prune_old_song_outputs` never resurrects `.ogg` stems
+    (`keys.ogg`, `vocals.ogg`, `drums.ogg`, `guitar.ogg`, `bass.ogg`) that were intentionally
+    omitted/deleted for disabled parts (`diff_<part> = -1`).
+    """
+    disabled: set[str] = set()
+    ini_p = os.path.join(kept_dir, "song.ini")
+    if not os.path.isfile(ini_p):
+        return disabled
+    try:
+        txt = open(ini_p, "r", encoding="utf-8", errors="replace").read()
+    except Exception:
+        return disabled
+    part_to_ogg = (
+        ("diff_keys", "keys.ogg"),
+        ("diff_vocals", "vocals.ogg"),
+        ("diff_drums", "drums.ogg"),
+        ("diff_guitar", "guitar.ogg"),
+        ("diff_bass", "bass.ogg"),
+    )
+    for ini_key, ogg_fn in part_to_ogg:
+        m = re.search(rf"^\s*{ini_key}\s*=\s*(-?\d+)\s*$", txt, flags=re.MULTILINE | re.IGNORECASE)
+        if m and int(m.group(1)) < 0:
+            disabled.add(ogg_fn)
+    return disabled
+
+
 def prune_old_song_outputs(
     output_root: str,
     song_id: str | None = None,
@@ -176,11 +549,26 @@ def prune_old_song_outputs(
         kept = ranked[:keep_n]
         older = ranked[keep_n:]
         total_kept += len(kept)
+        # Also clean any stale disabled `.ogg` stems already sitting inside kept folders
+        kept_disabled_map = {
+            kept_name: _disabled_ogg_stems_for_kept_dir(kept_dir)
+            for kept_name, kept_dir in kept
+        }
+        if not dry_run:
+            for kept_name, kept_dir in kept:
+                for dis_ogg in kept_disabled_map.get(kept_name, set()):
+                    stale_p = os.path.join(kept_dir, dis_ogg)
+                    if os.path.isfile(stale_p):
+                        try:
+                            os.remove(stale_p)
+                        except Exception:
+                            pass
+
         if not older:
             continue
 
-        # Hard Guardrail #1: Forward-copy any missing .ogg (> 10 KB) or album.png from older folders
-        # into ALL kept folders and verify before deleting any older folder.
+        # Hard Guardrail #1: Forward-copy any missing active .ogg (> 10 KB) or album.png from older folders
+        # into kept folders (skipping parts explicitly disabled in kept_dir/song.ini) before deleting older folders.
         seeded_targets: set[tuple[str, str]] = set()
         for old_name, old_dir in older:
             donor_assets: list[tuple[str, str, int]] = []
@@ -200,7 +588,16 @@ def prune_old_song_outputs(
 
             all_verified = True
             for fn, src_fp, min_sz in donor_assets:
+                fn_low = fn.lower()
                 for kept_name, kept_dir in kept:
+                    if fn_low in kept_disabled_map.get(kept_name, set()):
+                        continue
+                    # Never overwrite or forward-copy an unfolded/folded song.ogg across mismatched keys parity
+                    if fn_low == "song.ogg":
+                        old_has_keys = os.path.isfile(os.path.join(old_dir, "keys.ogg"))
+                        kept_wants_keys = "keys.ogg" not in kept_disabled_map.get(kept_name, set())
+                        if old_has_keys != kept_wants_keys and os.path.isfile(os.path.join(kept_dir, "song.ogg")):
+                            continue
                     dst_fp = os.path.join(kept_dir, fn)
                     has_valid = (
                         (kept_name, fn.lower()) in seeded_targets
@@ -1147,6 +1544,7 @@ def convert_stems_to_ogg(
     include_bass: bool = True,
     include_drums: bool = True,
     reencode_audio: bool = False,
+    ogg_threads: int = 6,
 ) -> int:
     """
     Upgrade 7.1 & 7.2:
@@ -1229,8 +1627,15 @@ def convert_stems_to_ogg(
             o_info = sf.info(ogg_path)
             ogg_dur = float(o_info.duration)
         except Exception:
-            # Synthetic unit-test stub (not a real Vorbis stream) -> treat as valid in-place stub
-            return True
+            # Permit exact synthetic unit-test stubs (`b"OggS" + b"\x00" * N`), but reject all other unreadable/corrupt files
+            try:
+                with open(ogg_path, "rb") as _fh:
+                    hdr = _fh.read(64)
+                if len(hdr) >= 32 and hdr[:4] == b"OggS" and all(b == 0 for b in hdr[4:]):
+                    return True
+            except Exception:
+                return False
+            return False
         if ogg_dur <= 0.0 or abs(ogg_dur - float(info.duration)) > 0.10:
             return False
         wav_check = src_wav_path if (src_wav_path and os.path.isfile(src_wav_path)) else ref_wav_path
@@ -1240,6 +1645,44 @@ def convert_stems_to_ogg(
             return False
         return True
 
+    # Determine whether `song.ogg` for this build should contain folded `piano.wav` audio
+    piano_wav_cand = os.path.join(stem_dir, "piano.wav")
+    piano_has_audible_signal = False
+    if not include_keys and fold_skipped_piano_into_song and os.path.isfile(piano_wav_cand):
+        try:
+            p_inf = sf.info(piano_wav_cand)
+            if int(p_inf.frames) > 0:
+                # Sample sparse blocks to check if piano.wav has audible RMS >= 0.0005 without full-file allocation
+                sq_sum = 0.0
+                n_cnt = 0
+                for p_blk in sf.blocks(piano_wav_cand, blocksize=max(4096, int(p_inf.samplerate) * 4), dtype="float32", always_2d=True):
+                    sub_p = p_blk[::8]
+                    sq_sum += float(np.sum(sub_p * sub_p))
+                    n_cnt += int(sub_p.size)
+                piano_has_audible_signal = (np.sqrt(sq_sum / max(1, n_cnt)) >= 0.0005) if n_cnt > 0 else False
+        except Exception:
+            piano_has_audible_signal = False
+    want_piano_in_song_ogg = bool((not include_keys) and fold_skipped_piano_into_song and piano_has_audible_signal)
+
+    ogg_manifest_path = os.path.join(out_dir, ".ogg_manifest.json")
+    prev_song_ogg_folded: bool | None = None
+    if os.path.isfile(ogg_manifest_path):
+        try:
+            prev_m = json.load(open(ogg_manifest_path, "r", encoding="utf-8"))
+            if isinstance(prev_m, dict) and "song_ogg_includes_piano" in prev_m:
+                prev_song_ogg_folded = bool(prev_m["song_ogg_includes_piano"])
+        except Exception:
+            prev_song_ogg_folded = None
+
+    def _write_ogg_manifest() -> None:
+        try:
+            tmp_om = f"{ogg_manifest_path}.{os.getpid()}.tmp"
+            with open(tmp_om, "w", encoding="utf-8") as _fom:
+                json.dump({"song_ogg_includes_piano": want_piano_in_song_ogg}, _fom)
+            os.replace(tmp_om, ogg_manifest_path)
+        except Exception:
+            pass
+
     # Upgrade 7.1: Skip redundant .wav -> .ogg encoding for existing target .ogg stems (> 10 KB) in out_dir
     reused_in_place: list[str] = []
     pending_mappings: list[tuple[str, str]] = []
@@ -1247,6 +1690,9 @@ def convert_stems_to_ogg(
         for src_name, dst_name in stem_mappings:
             dst_p = os.path.join(out_dir, dst_name)
             src_p = os.path.join(stem_dir, src_name)
+            if dst_name == "song.ogg" and prev_song_ogg_folded is not None and prev_song_ogg_folded != want_piano_in_song_ogg:
+                pending_mappings.append((src_name, dst_name))
+                continue
             if os.path.isfile(dst_p) and os.path.getsize(dst_p) > 10240 and _ogg_matches_ref_wav(dst_p, src_p):
                 reused_in_place.append(dst_name)
             else:
@@ -1255,6 +1701,7 @@ def convert_stems_to_ogg(
         pending_mappings = list(stem_mappings)
 
     if not pending_mappings:
+        _write_ogg_manifest()
         print(
             f"Skipped redundant .ogg encoding (reused {len(reused_in_place)} existing .ogg stems > 10 KB in '{out_dir}').",
             flush=True,
@@ -1285,14 +1732,28 @@ def convert_stems_to_ogg(
             still_pending: list[tuple[str, str]] = []
             seeded_cnt = 0
             neighbor_has_keys = os.path.isfile(os.path.join(existing_dir, "keys.ogg"))
+            donor_m_path = os.path.join(existing_dir, ".ogg_manifest.json")
+            donor_folded: bool | None = None
+            if os.path.isfile(donor_m_path):
+                try:
+                    dm = json.load(open(donor_m_path, "r", encoding="utf-8"))
+                    if isinstance(dm, dict) and "song_ogg_includes_piano" in dm:
+                        donor_folded = bool(dm["song_ogg_includes_piano"])
+                except Exception:
+                    donor_folded = None
             is_exact_unsuffixed = (
                 os.path.basename(existing_dir).strip().lower()
                 == strip_version_and_build_tags(os.path.basename(os.path.abspath(out_dir))).strip().lower()
             )
             for src_name, dst_name in pending_mappings:
-                if dst_name == "song.ogg" and (bool(include_keys) != bool(neighbor_has_keys)):
-                    still_pending.append((src_name, dst_name))
-                    continue
+                if dst_name == "song.ogg":
+                    if donor_folded is not None:
+                        if donor_folded != want_piano_in_song_ogg:
+                            still_pending.append((src_name, dst_name))
+                            continue
+                    elif bool(include_keys) != bool(neighbor_has_keys):
+                        still_pending.append((src_name, dst_name))
+                        continue
                 cand_ogg = os.path.join(existing_dir, dst_name)
                 src_wav = os.path.join(stem_dir, src_name)
                 req_mtime = ref_wav_mtime
@@ -1311,6 +1772,7 @@ def convert_stems_to_ogg(
             if seeded_cnt > 0:
                 print(f"Seeded {seeded_cnt} existing .ogg stem(s) (> 10 KB) from '{existing_dir}'...", flush=True)
             if not pending_mappings:
+                _write_ogg_manifest()
                 return song_length_ms
 
     # Preserve auto-skipped ghost piano audio in song.ogg when encoding fresh song.ogg
@@ -1354,8 +1816,8 @@ def convert_stems_to_ogg(
             except Exception:
                 pass
 
-    # Upgrade 7.2: Encode pending .ogg stems concurrently via ThreadPoolExecutor(max_workers=6)
-    max_ogg_workers = min(6, max(1, len(pending_mappings)))
+    # Upgrade 7.2: Encode pending .ogg stems concurrently via ThreadPoolExecutor(max_workers=ogg_threads)
+    max_ogg_workers = min(max(1, int(ogg_threads or 6)), max(1, len(pending_mappings)))
     if ffmpeg_exe:
         print(
             f"Using ffmpeg at '{ffmpeg_exe}' to encode {len(pending_mappings)} Ogg Vorbis stem(s) "
@@ -1370,6 +1832,13 @@ def convert_stems_to_ogg(
             if os.path.exists(dst_path):
                 try:
                     os.remove(dst_path)
+                except PermissionError:
+                    if os.path.isfile(dst_path) and os.path.getsize(dst_path) > 10240:
+                        print(
+                            f"   [Stage4] Warning: '{dst_name}' is locked by another process (e.g. YARG); keeping existing .ogg file.",
+                            flush=True,
+                        )
+                        return
                 except Exception:
                     pass
             cmd = [
@@ -1399,6 +1868,13 @@ def convert_stems_to_ogg(
             if os.path.exists(dst_path):
                 try:
                     os.remove(dst_path)
+                except PermissionError:
+                    if os.path.isfile(dst_path) and os.path.getsize(dst_path) > 10240:
+                        print(
+                            f"   [Stage4] Warning: '{dst_name}' is locked by another process (e.g. YARG); keeping existing .ogg file.",
+                            flush=True,
+                        )
+                        return
                 except Exception:
                     pass
             data, sr = sf.read(src_path, dtype="float32")
@@ -1407,175 +1883,8 @@ def convert_stems_to_ogg(
         with ThreadPoolExecutor(max_workers=max_ogg_workers) as pool:
             list(pool.map(_encode_one_sf, pending_mappings))
 
+    _write_ogg_manifest()
     return song_length_ms
-
-
-def map_csc_score_to_tier(score_val: float) -> int:
-    """Map continuous CSC difficulty score to calibrated 0..6 song.ini tier."""
-    s = float(score_val)
-    if s < 1.8:
-        return 0
-    if s < 3.0:
-        return 1
-    if s < 4.4:
-        return 2
-    if s < 5.8:
-        return 3
-    if s < 7.5:
-        return 4
-    if s < 9.5:
-        return 5
-    return 6
-
-
-def compute_csc_5lane_difficulty(
-    score: EventList,
-    track_name: str,
-    beat_times: np.ndarray | None = None,
-    beat_ticks: np.ndarray | None = None,
-) -> tuple[int, dict]:
-    """
-    v5.4 Multi-Factor CSC `diff_guitar` & `diff_bass` Calculator:
-      Evaluates active 2-second sliding windows of the Expert chart (MIDI 96-100 + 101/102):
-        score = 0.45 * nps_95 + 0.80 * anchor_vel + 2.50 * alt_strum_density + 0.65 * hopo_entropy
-      and maps `score` onto tiers 0..6 (-1 if track has 0 Expert notes).
-    """
-    target_tk = None
-    for ev in score.stream():
-        if getattr(ev, "mtype", None) == M_TRACKNAME and str(getattr(ev, "value", "")).strip() == track_name:
-            target_tk = int(getattr(ev, "tk", 0))
-            break
-    if target_tk is None:
-        return -1, {"score": 0.0, "nps_95": 0.0, "anchor_vel": 0.0, "alt_strum_density": 0.0, "hopo_entropy": 0.0}
-
-    gems_by_tick: dict[int, list[int]] = {}
-    hopo_101_ticks: set[int] = set()
-    strum_102_ticks: set[int] = set()
-    for ev in score.stream():
-        if isinstance(ev, NoteEvent) and int(getattr(ev, "tk", -1)) == target_tk:
-            p = int(ev.n)
-            t = int(ev.t)
-            if 96 <= p <= 100:
-                gems_by_tick.setdefault(t, []).append(p - 96)
-            elif p == 101:
-                hopo_101_ticks.add(t)
-            elif p == 102:
-                strum_102_ticks.add(t)
-
-    if not gems_by_tick:
-        return -1, {"score": 0.0, "nps_95": 0.0, "anchor_vel": 0.0, "alt_strum_density": 0.0, "hopo_entropy": 0.0}
-
-    ticks_sorted = sorted(gems_by_tick.keys())
-    lanes_list = [sorted(set(gems_by_tick[t])) for t in ticks_sorted]
-    ticks_arr = np.asarray(ticks_sorted, dtype=np.float64)
-
-    if beat_times is not None and beat_ticks is not None and len(beat_times) >= 2 and len(beat_ticks) >= 2:
-        secs_arr = np.interp(ticks_arr, np.asarray(beat_ticks, dtype=np.float64), np.asarray(beat_times, dtype=np.float64))
-    else:
-        from auditor import _build_tick_to_sec_converter
-        t2s, _ = _build_tick_to_sec_converter(score)
-        secs_arr = np.asarray(t2s(ticks_arr), dtype=np.float64)
-
-    n_on = len(ticks_sorted)
-    is_hopo = [False] * n_on
-    is_strum = [True] * n_on
-    for k in range(1, n_on):
-        dt_t = ticks_sorted[k] - ticks_sorted[k - 1]
-        single_diff = len(lanes_list[k]) == 1 and len(lanes_list[k - 1]) == 1 and lanes_list[k] != lanes_list[k - 1]
-        if single_diff and (ticks_sorted[k] in hopo_101_ticks or (dt_t <= 160 and ticks_sorted[k] not in strum_102_ticks)):
-            is_hopo[k] = True
-            is_strum[k] = False
-
-    win_sec = 2.0
-    step_sec = 0.5
-    t_min = float(secs_arr[0])
-    t_max = float(secs_arr[-1])
-    starts = np.arange(t_min, max(t_min + 0.01, t_max - 0.25), step_sec)
-    if starts.size == 0:
-        starts = np.array([t_min], dtype=np.float64)
-
-    win_nps = []
-    win_anchor_vel = []
-    win_alt_strum = []
-    win_hopo_ent = []
-
-    min_active = 2 if n_on >= 2 else 1
-    for w0 in starts:
-        w1 = w0 + win_sec
-        idxs = [int(i) for i in np.where((secs_arr >= w0) & (secs_arr < w1))[0]]
-        if len(idxs) < min_active:
-            continue
-        win_nps.append(float(len(idxs)) / win_sec)
-
-        anchor_disp = 0.0
-        fast_strums = 0
-        hopo_transitions = []
-        first_lanes = lanes_list[idxs[0]]
-        hand_anchor = 1 if max(first_lanes) >= 4 and min(first_lanes) >= 1 else 0
-        for pos in range(1, len(idxs)):
-            k_cur = idxs[pos]
-            k_prv = idxs[pos - 1]
-            cur_l = lanes_list[k_cur]
-            prv_l = lanes_list[k_prv]
-            new_anchor = hand_anchor
-            if max(cur_l) > hand_anchor + 3:
-                new_anchor = max(cur_l) - 3
-            if min(cur_l) < new_anchor:
-                new_anchor = min(cur_l)
-            box_shift = float(abs(new_anchor - hand_anchor))
-            hand_anchor = new_anchor
-            root_diff = abs(min(cur_l) - min(prv_l))
-            if len(cur_l) >= 2 and len(prv_l) >= 2:
-                anchor_disp += max(box_shift, 0.50 * float(root_diff))
-            elif root_diff >= 3:
-                anchor_disp += max(box_shift, 0.35 * float(root_diff - 1))
-            else:
-                anchor_disp += box_shift
-
-            dt_t = ticks_sorted[k_cur] - ticks_sorted[k_prv]
-            dt_s = float(secs_arr[k_cur] - secs_arr[k_prv])
-            if is_strum[k_cur] and is_strum[k_prv] and dt_t <= 160 and 0.0 < dt_s <= 0.155:
-                fast_strums += 1
-            if is_hopo[k_cur]:
-                hopo_transitions.append((min(prv_l), min(cur_l)))
-
-        win_anchor_vel.append(anchor_disp / win_sec)
-        win_alt_strum.append(float(fast_strums) / float(max(1, len(idxs))))
-        if len(hopo_transitions) >= 2:
-            _, cnts = np.unique(np.asarray(hopo_transitions, dtype=np.int32), axis=0, return_counts=True)
-            probs = cnts.astype(np.float64) / float(np.sum(cnts))
-            ent = float(-np.sum(probs * np.log2(np.maximum(probs, 1e-12))))
-            hopo_ratio = float(len(hopo_transitions)) / float(max(1, len(idxs) - 1))
-            win_hopo_ent.append(ent * hopo_ratio)
-        else:
-            win_hopo_ent.append(0.0)
-
-    if not win_nps:
-        dur_span = max(win_sec, t_max - t_min)
-        nps_95 = float(n_on) / dur_span
-        anchor_vel = 0.0
-        alt_strum_density = 0.0
-        hopo_entropy = 0.0
-    else:
-        nps_95 = float(np.percentile(win_nps, 95))
-        anchor_vel = float(np.percentile(win_anchor_vel, 90))
-        alt_strum_density = float(np.percentile(win_alt_strum, 95))
-        hopo_entropy = float(np.percentile(win_hopo_ent, 90))
-
-    score_val = (
-        0.45 * nps_95
-        + 0.80 * anchor_vel
-        + 2.50 * alt_strum_density
-        + 0.65 * hopo_entropy
-    )
-    tier = map_csc_score_to_tier(score_val)
-    return tier, {
-        "score": round(float(score_val), 3),
-        "nps_95": round(nps_95, 3),
-        "anchor_vel": round(anchor_vel, 3),
-        "alt_strum_density": round(alt_strum_density, 3),
-        "hopo_entropy": round(hopo_entropy, 3),
-    }
 
 
 def write_song_ini(
@@ -1603,13 +1912,21 @@ def write_song_ini(
     """Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks."""
     if active_tracks is None:
         active_tracks = {"PART GUITAR", "PART BASS", "PART DRUMS", "PART KEYS"}
+    dynamic_tiers: dict[str, int] = {}
+    if chart_score is not None:
+        try:
+            dynamic_tiers = compute_song_ini_difficulty_tiers(
+                chart_score, beat_times=beat_times, beat_ticks=beat_ticks
+            )
+        except Exception:
+            dynamic_tiers = {}
+
     if "PART GUITAR" not in active_tracks:
         diff_g = -1
     elif diff_guitar_override is not None:
         diff_g = int(diff_guitar_override)
-    elif chart_score is not None:
-        csc_g, _ = compute_csc_5lane_difficulty(chart_score, "PART GUITAR", beat_times=beat_times, beat_ticks=beat_ticks)
-        diff_g = csc_g if csc_g >= 0 else 3
+    elif dynamic_tiers.get("diff_guitar", -1) >= 0:
+        diff_g = int(dynamic_tiers["diff_guitar"])
     else:
         diff_g = 3
 
@@ -1617,20 +1934,10 @@ def write_song_ini(
         diff_b = -1
     elif diff_bass_override is not None:
         diff_b = int(diff_bass_override)
-    elif chart_score is not None:
-        csc_b, _ = compute_csc_5lane_difficulty(chart_score, "PART BASS", beat_times=beat_times, beat_ticks=beat_ticks)
-        diff_b = csc_b if csc_b >= 0 else 2
+    elif dynamic_tiers.get("diff_bass", -1) >= 0:
+        diff_b = int(dynamic_tiers["diff_bass"])
     else:
         diff_b = 2
-    dynamic_tiers: dict[str, int] = {}
-    if chart_score is not None:
-        try:
-            from auditor import compute_song_ini_difficulty_tiers
-            dynamic_tiers = compute_song_ini_difficulty_tiers(
-                chart_score, beat_times=beat_times, beat_ticks=beat_ticks
-            )
-        except Exception:
-            dynamic_tiers = {}
 
     if "PART DRUMS" not in active_tracks:
         diff_d = -1
@@ -1792,6 +2099,7 @@ def parse_args():
     parser.add_argument("--bpm", default=120.0, type=float, help="Global BPM")
     parser.add_argument("--gem-counts", default="", help="JSON string of gem counts")
     parser.add_argument("--song-id", default="", help="Original Song ID for ogg reuse")
+    parser.add_argument("--ogg-threads", default=6, type=int, help="Max concurrent Ogg Vorbis encoder threads (default=6)")
     parser.add_argument("--playlist", default="", help="Playlist name for song.ini (e.g. '7-Bit Rocker Benchmark')")
     parser.add_argument("--playlist-track", default="", help="Playlist track order number for song.ini")
     return parser.parse_args()
@@ -1886,6 +2194,7 @@ def main():
         include_bass=has_bass,
         include_drums=has_drums,
         reencode_audio=args.reencode_audio,
+        ogg_threads=max(1, int(args.ogg_threads or 6)),
     )
 
     art_path = export_album_art(

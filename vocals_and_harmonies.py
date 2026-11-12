@@ -2341,6 +2341,7 @@ def parse_and_align_lyrics_file(
     lrc_multi_regex = re.compile(r"^((?:\[\d+:\d+(?:\.\d+)?\])+)(.*)$")
     lrc_tag_regex = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
     offset_regex = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.I)
+    padded_tag_regex = re.compile(r"^\[(?:7br_)?padded:\s*(true|1|yes)\s*\]$", re.I)
     section_regex = re.compile(
         r"^\[(verse|chorus|bridge|intro|outro|pre-chorus|hook|solo|guitar solo|instrumental)[^\]]*\]$",
         re.I,
@@ -2353,8 +2354,12 @@ def parse_and_align_lyrics_file(
     pending_sec_tag: Optional[str] = None
     lead_in_pad_sec = _read_lead_in_pad_sec(stem_dir=stem_dir, lyrics_path=lyrics_path)
     lrc_offset_sec = 0.0
+    lrc_already_padded = False
 
     for ln in non_empty:
+        if padded_tag_regex.match(ln):
+            lrc_already_padded = True
+            continue
         off_m = offset_regex.match(ln)
         if off_m:
             lrc_offset_sec = float(int(off_m.group(1))) / 1000.0
@@ -2372,8 +2377,9 @@ def parse_and_align_lyrics_file(
         if lrc_m:
             ts_pairs = lrc_tag_regex.findall(lrc_m.group(1))
             body = lrc_m.group(2).strip()
+            eff_pad_sec = 0.0 if lrc_already_padded else lead_in_pad_sec
             t_secs = [
-                max(0.0, int(mm_s) * 60.0 + float(ss_s) - lrc_offset_sec) + lead_in_pad_sec
+                max(0.0, int(mm_s) * 60.0 + float(ss_s) - lrc_offset_sec) + eff_pad_sec
                 for mm_s, ss_s in ts_pairs
             ]
             if not body:
@@ -2467,13 +2473,13 @@ def parse_and_align_lyrics_file(
                 next_raw_t = max(t_start + 0.35, lrc_lines[idx_ln + 1][0])
                 next_t = next_raw_t
                 if len(rms_full) > 0:
-                    v_lo = max(0, int(round(max(t_start + 0.35, next_raw_t - 0.20) / frame_sec)))
-                    v_hi = min(len(rms_full), max(v_lo + 1, int(round((next_raw_t + 1.10) / frame_sec))))
+                    v_lo = max(0, int(round(max(t_start + 0.35, next_raw_t - 0.35) / frame_sec)))
+                    v_hi = min(len(rms_full), max(v_lo + 1, int(round(next_raw_t / frame_sec))))
                     f_raw = min(len(rms_full) - 1, max(0, int(round(next_raw_t / frame_sec))))
                     if v_hi > v_lo:
                         v_idx = v_lo + int(np.argmin(rms_full[v_lo:v_hi]))
                         if float(rms_full[v_idx]) < 0.65 * float(rms_full[f_raw]):
-                            next_t = max(next_raw_t, float(v_idx) * frame_sec)
+                            next_t = max(t_start + 0.35, min(next_raw_t, float(v_idx) * frame_sec))
             else:
                 total_vox_sec = float(len(rms_full)) * frame_sec if len(rms_full) > 0 else (t_start + 12.0)
                 next_t = max(t_start + 4.0, min(total_vox_sec, t_start + 16.0))
@@ -2592,6 +2598,33 @@ def parse_and_align_lyrics_file(
                     )
                 )
             cur_pid += 1
+
+        # Enforce strict monotonic inter-line separation across .lrc phrase_id boundaries
+        # so words from consecutive .lrc lines never interleave or domino-merge into giant phrases
+        def _enforce_lrc_phrase_separation(words_list: List[TimedWord], min_gap_sec: float = 0.08) -> None:
+            if not words_list:
+                return
+            by_pid: Dict[int, List[TimedWord]] = {}
+            for w in words_list:
+                by_pid.setdefault(int(w.phrase_id), []).append(w)
+            sorted_pids = sorted(by_pid.keys())
+            for i_p in range(len(sorted_pids) - 1):
+                cur_w = by_pid[sorted_pids[i_p]]
+                nxt_w = by_pid[sorted_pids[i_p + 1]]
+                if not cur_w or not nxt_w:
+                    continue
+                nxt_start = min(float(w.start_sec) for w in nxt_w)
+                cur_start = min(float(w.start_sec) for w in cur_w)
+                cur_end = max(float(w.end_sec) for w in cur_w)
+                limit_end = nxt_start - min_gap_sec
+                if cur_end > limit_end and limit_end > cur_start + 0.12:
+                    scale = (limit_end - cur_start) / max(1e-4, cur_end - cur_start)
+                    for w in cur_w:
+                        w.start_sec = cur_start + (float(w.start_sec) - cur_start) * scale
+                        w.end_sec = max(w.start_sec + 0.04, cur_start + (float(w.end_sec) - cur_start) * scale)
+
+        _enforce_lrc_phrase_separation(lead_words)
+        _enforce_lrc_phrase_separation(backing_words)
         return ParsedLyricBundle(
             lead_words, backing_words, section_markers, False, source_tier="Tier 1 (.lrc)"
         )
@@ -4039,8 +4072,37 @@ def build_pytakt_vocal_track(
     ev_list.append(MetaEvent(0, M_TRACKNAME, track_name, tk=track_num, dt=0))
 
     # 1. Add MIDI 105 Phrase Markers, MIDI 116 Overdrive Markers, and MIDI 0 Range Shift Markers
-    for idx_sp, sp in enumerate(phrase_spans):
+    # On PART VOCALS and HARM2, emit MIDI 105 only on phrases containing >= 1 note on that track
+    # (HARM1 retains full ensemble_phrases so HARM2-only call-and-response phrases stay covered).
+    if track_name in ("PART VOCALS", "HARM2"):
+        active_phrase_spans = [
+            sp
+            for sp in phrase_spans
+            if any(sp.start_tick <= n.start_tick and n.end_tick <= sp.end_tick for n in tubes)
+        ]
+    else:
+        active_phrase_spans = list(phrase_spans)
+
+    for idx_sp, sp in enumerate(active_phrase_spans):
         p_len = max(MIN_PHRASE_TICKS, sp.end_tick - sp.start_tick)
+        has_percent_in_sp = any(
+            sp.start_tick <= n.start_tick and n.end_tick <= sp.end_tick and str(n.lyric).endswith("%")
+            for n in tubes
+        )
+        want_rs = (getattr(sp, "range_shift_after", False) or has_percent_in_sp) and (
+            (idx_sp + 1) < len(active_phrase_spans)
+        )
+        if want_rs:
+            next_sp_start = int(active_phrase_spans[idx_sp + 1].start_tick)
+            last_note_end = max(
+                [int(n.end_tick) for n in tubes if sp.start_tick <= n.start_tick and n.end_tick <= sp.end_tick]
+                + [int(sp.start_tick) + MIN_PHRASE_TICKS]
+            )
+            if (next_sp_start - int(sp.start_tick + p_len)) < GRID_128TH and p_len > MIN_PHRASE_TICKS:
+                trimmed_len = max(MIN_PHRASE_TICKS, last_note_end - int(sp.start_tick), next_sp_start - GRID_128TH - int(sp.start_tick))
+                if trimmed_len < p_len:
+                    p_len = trimmed_len
+
         ev_list.append(
             NoteEvent(
                 t=int(sp.start_tick),
@@ -4064,21 +4126,17 @@ def build_pytakt_vocal_track(
                     ch=channel,
                 )
             )
-        has_percent_in_sp = any(
-            sp.start_tick <= n.start_tick and n.end_tick <= sp.end_tick and str(n.lyric).endswith("%")
-            for n in tubes
-        )
-        if (getattr(sp, "range_shift_after", False) or has_percent_in_sp) and (idx_sp + 1) < len(phrase_spans):
+        if want_rs:
             gap_start = int(sp.start_tick + p_len)
-            gap_end = int(phrase_spans[idx_sp + 1].start_tick)
-            if gap_end > gap_start:
-                avail = gap_end - gap_start
+            gap_end = int(active_phrase_spans[idx_sp + 1].start_tick)
+            avail = gap_end - gap_start
+            if avail >= GRID_128TH:
                 if avail >= 30:
                     rs_t = gap_start + max(0, (avail - 30) // 2)
                     rs_len = min(30, gap_end - rs_t)
                 else:
                     rs_t = gap_start
-                    rs_len = max(1, avail)
+                    rs_len = avail
                 ev_list.append(
                     NoteEvent(
                         t=int(rs_t),
@@ -4386,8 +4444,9 @@ def build_vocals_and_harmonies_tracks(
         }
 
     lead_wav = os.path.join(stem_dir, "vocals_lead.wav")
-    if not os.path.exists(lead_wav):
-        lead_wav = os.path.join(stem_dir, "vocals.wav")
+    composite_vox_wav = os.path.join(stem_dir, "vocals.wav")
+    if not os.path.exists(lead_wav) or (resolved_lyrics_path is not None and os.path.exists(composite_vox_wav)):
+        lead_wav = composite_vox_wav
     backing_wav = os.path.join(stem_dir, "vocals_backing.wav")
 
     gate_lead = evaluate_vocal_activity_gate(
@@ -4470,20 +4529,63 @@ def build_vocals_and_harmonies_tracks(
             backing_wav, stem_dir, force_instrumental=force_instrumental, is_backing_stem=True
         )
         if gate_back["active"]:
-            raw_harm2, _, _, _ = transcribe_stem_to_tubes(
-                wav_path=backing_wav,
-                y_vox=gate_back["y_vox"],
-                y_formant=gate_back["y_formant"],
-                stem_dir=stem_dir,
-                song_title=song_title,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-                global_bpm=global_bpm,
-                use_whisper=False,
-                resolved_lyrics_path=None,
-            )
-            if len(raw_harm2) >= 4:
-                harm2_tubes = snap_harmony_to_lead_tubes(lead_tubes, raw_harm2)
+            if resolved_lyrics_path is not None:
+                # When real lyrics (.lrc/.txt) are active, extract synchronized block harmonies
+                # without hallucinating unaligned Tier-4 'La la da da$' vocables in phrase gaps
+                duet_from_lead = detect_parallel_duet_harmonies(
+                    gate_lead["y_vox"], lead_tubes, sr=SR, hop_length=HOP_LENGTH
+                )
+                duet_from_back = detect_parallel_duet_harmonies(
+                    gate_back["y_vox"], lead_tubes, sr=SR, hop_length=HOP_LENGTH
+                )
+                raw_harm2, _, _, _ = transcribe_stem_to_tubes(
+                    wav_path=backing_wav,
+                    y_vox=gate_back["y_vox"],
+                    y_formant=gate_back["y_formant"],
+                    stem_dir=stem_dir,
+                    song_title=song_title,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    global_bpm=global_bpm,
+                    use_whisper=False,
+                    resolved_lyrics_path=None,
+                )
+                # Keep only backing stem notes that synchronize within ±60 ticks of a lead vocal syllable
+                synced_raw_harm2 = [
+                    h
+                    for h in raw_harm2
+                    if any(abs(int(l.start_tick) - int(h.start_tick)) <= 60 for l in lead_tubes)
+                ]
+                # Prioritize authentic separated backing-vocal pitches over lead-stem duet CQT guesses
+                cand_harm2: List[VocalNoteTube] = []
+                claimed_lead_ticks: set[int] = set()
+                for src_group in (synced_raw_harm2, list(duet_from_back), list(duet_from_lead)):
+                    for h_cand in src_group:
+                        if lead_tubes:
+                            nearest_l = min(lead_tubes, key=lambda l_t: abs(int(l_t.start_tick) - int(h_cand.start_tick)))
+                            if abs(int(nearest_l.start_tick) - int(h_cand.start_tick)) <= 60:
+                                l_tk = int(nearest_l.start_tick)
+                                if l_tk in claimed_lead_ticks:
+                                    continue
+                                claimed_lead_ticks.add(l_tk)
+                        cand_harm2.append(h_cand)
+                if len(cand_harm2) >= 4:
+                    harm2_tubes = snap_harmony_to_lead_tubes(lead_tubes, cand_harm2)
+            else:
+                raw_harm2, _, _, _ = transcribe_stem_to_tubes(
+                    wav_path=backing_wav,
+                    y_vox=gate_back["y_vox"],
+                    y_formant=gate_back["y_formant"],
+                    stem_dir=stem_dir,
+                    song_title=song_title,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    global_bpm=global_bpm,
+                    use_whisper=False,
+                    resolved_lyrics_path=None,
+                )
+                if len(raw_harm2) >= 4:
+                    harm2_tubes = snap_harmony_to_lead_tubes(lead_tubes, raw_harm2)
 
     if paren_harm2_tubes:
         combined_harm2 = list(harm2_tubes) + list(paren_harm2_tubes)

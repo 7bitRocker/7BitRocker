@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-7-Bit Rocker (`v5.6.0`) -- Unified CLI Entry Point (`7br.py`).
+7-Bit Rocker (`v5.6.2`) -- Unified CLI Entry Point (`7br.py`).
 
 Subcommands:
-  - `python 7br.py chart "<song>" [--dial N] [--no-auto-dial] [--no-auto-polish] [--verbose]`
+  - `python 7br.py chart "<song>" [--dial N] [--no-keys] [--instrumental] [--no-auto-dial] [--no-auto-polish] [--verbose]`
   - `python 7br.py benchmark [--workers 4]`
   - `python 7br.py queue [--workers 4] [--wave 1..4]`
   - `python 7br.py triage [--top 15]`
   - `python 7br.py instruments "<song>" [--update-hints]`
   - `python 7br.py lyrics "<song>"`
   - `python 7br.py clean [--keep-versions 2] [--dry-run]`
+  - `python 7br.py map [--out PATH]`
+  - `python 7br.py doctor`
+  - `python 7br.py diff "<song>" [--a DIR1 --b DIR2]`
 """
 
 from __future__ import annotations
@@ -154,21 +157,51 @@ def cmd_chart(args: argparse.Namespace) -> int:
         print(f"[7br chart] No song matching '{job.song_id}' found.", file=sys.stderr)
         return 1
 
+    resolved_req = ac.resolve_requested_instruments(
+        instruments_arg="guitar,bass,drums,keys",
+        parts_arg=getattr(args, "parts", None),
+        no_keys=bool(getattr(args, "no_keys", False)),
+        force_keys=bool(getattr(args, "force_keys", False)),
+        instrumental=bool(getattr(args, "instrumental", False)),
+    )
+    req_insts = resolved_req["instruments"]
+    force_keys = resolved_req["force_keys"]
+    no_vocals = resolved_req["no_vocals"]
+    resep_flag = bool(getattr(args, "reseparate", False))
+    reenc_flag = bool(getattr(args, "reencode_audio", False))
+    prof_arg = "" if job.profile == "auto" else job.profile
+
     all_ok = True
     for s in matched:
-        stem_dir, _ = ac.ensure_stems_and_mix(s, stem_mode="6s", reseparate=False)
+        stem_dir, mix_wav = ac.ensure_stems_and_mix(
+            s,
+            stem_mode="6s",
+            reseparate=resep_flag,
+            no_keys=bool(getattr(args, "no_keys", False)),
+            profile=prof_arg,
+            is_benchmark=bool(s.get("bench_idx")),
+        )
         stem_info = ac.inspect_stem_activity(stem_dir)
         g_key = ac.auto_detect_genre(stem_dir, stem_info, verbose=bool(args.verbose))
         run_kwargs = dict(
             song_entry=s,
             genre_key=g_key,
-            instruments=["guitar", "bass", "drums", "keys"],
+            instruments=req_insts,
             auto_skip_empty=True,
             tag=job.tag,
             keep_versions=job.keep_versions,
+            reseparate=False,
+            force_keys=force_keys,
+            no_vocals=no_vocals,
+            refresh_drums=resep_flag,
+            refresh_grid=resep_flag,
+            use_whisper=bool(getattr(args, "whisper", False)),
+            lyrics_path=str(getattr(args, "lyrics", "") or ""),
             playtest_mode=is_playtest,
-            profile="" if job.profile == "auto" else job.profile,
+            profile=prof_arg,
+            parts_override=getattr(args, "parts", None),
             custom_input_dir=custom_input_dir,
+            reencode_audio=bool(reenc_flag or resep_flag),
             audit_override=True,
             no_cache_override=bool(getattr(args, "no_cache", False)),
             dial=args.dial,
@@ -179,13 +212,26 @@ def cmd_chart(args: argparse.Namespace) -> int:
             pro_keys_dial=args.pro_keys_dial,
             auto_polish=job.auto_polish,
             auto_dial=job.auto_dial,
+            no_keys=bool(getattr(args, "no_keys", False)),
+            precomputed_stems=(stem_dir, mix_wav),
         )
         if args.verbose:
             ok = ac.run_pipeline_for_song(**run_kwargs)
         else:
             buf = io.StringIO()
-            with redirect_stdout(buf):
-                ok = ac.run_pipeline_for_song(**run_kwargs)
+            try:
+                with redirect_stdout(buf):
+                    ok = ac.run_pipeline_for_song(**run_kwargs)
+            except Exception as exc:
+                captured = buf.getvalue()
+                if captured.strip():
+                    print(captured, file=sys.stderr, flush=True)
+                print(f"[7br chart] Pipeline failed for '{s['id']}': {exc}", file=sys.stderr, flush=True)
+                return 1
+            if not ok:
+                captured = buf.getvalue()
+                if captured.strip():
+                    print(captured, file=sys.stderr, flush=True)
         all_ok = all_ok and bool(ok)
 
         known = ac.KNOWN_METADATA.get(s["id"], {})
@@ -429,6 +475,299 @@ def cmd_map(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Verify Python dependencies, FFmpeg/FFprobe/Demucs binaries, optional sidecars, and 16-module acyclic AST topology."""
+    import ast
+    import importlib
+    import json
+    from package_song import find_ffmpeg_executable, find_ffprobe_executable
+
+    print(
+        f"====================================================================================================\n"
+        f"  7-BIT ROCKER ({PIPELINE_VERSION}) -- ENVIRONMENT & ARCHITECTURE DOCTOR\n"
+        f"===================================================================================================="
+    )
+    print(f"Python Runtime : {sys.executable} ({sys.version.split()[0]})")
+
+    core_ok = True
+    req_pkgs = (
+        "numpy",
+        "scipy",
+        "librosa",
+        "soundfile",
+        "pytakt",
+        "mido",
+        "requests",
+        "torch",
+        "torchaudio",
+        "demucs",
+    )
+    missing_pkgs: list[str] = []
+    for pkg_name in req_pkgs:
+        try:
+            importlib.import_module(pkg_name)
+        except Exception:
+            missing_pkgs.append(pkg_name)
+    if missing_pkgs:
+        core_ok = False
+        print(f"[FAIL] Core Python Packages : Missing {missing_pkgs}")
+    else:
+        print(f"[PASS] Core Python Packages : {len(req_pkgs)}/{len(req_pkgs)} importable ({', '.join(req_pkgs)})")
+    try:
+        importlib.import_module("mutagen")
+        print("[PASS] Optional Mutagen     : Available")
+    except Exception:
+        print("[INFO] Optional Mutagen     : Not installed (ffprobe metadata fallback active)")
+
+    ffmpeg_bin = find_ffmpeg_executable()
+    ffprobe_bin = find_ffprobe_executable()
+    if ffmpeg_bin:
+        print(f"[PASS] FFmpeg Binary        : {ffmpeg_bin}")
+    else:
+        core_ok = False
+        print("[FAIL] FFmpeg Binary        : NOT FOUND")
+    if ffprobe_bin:
+        print(f"[PASS] FFprobe Binary       : {ffprobe_bin}")
+    else:
+        print("[WARN] FFprobe Binary       : NOT FOUND (bitrate-adaptive MP3 pre-conditioning falls back to -0.5dB)")
+
+    demucs_bin = os.path.join(os.path.dirname(sys.executable), "Scripts", "demucs.exe")
+    if os.path.isfile(demucs_bin):
+        print(f"[PASS] Demucs CLI           : {demucs_bin}")
+    else:
+        print(f"[INFO] Demucs CLI           : '{demucs_bin}' not found (using Python demucs module)")
+
+    drumscript_py = r"C:\DrumScript\transcribe.py"
+    print(
+        f"[{'PASS' if os.path.isfile(drumscript_py) else 'INFO'}] Optional DrumScript  : "
+        f"{'Available (' + drumscript_py + ')' if os.path.isfile(drumscript_py) else 'Not installed (pure-DSP drum engine active)'}"
+    )
+    try:
+        importlib.import_module("transkun")
+        print("[PASS] Optional Transkun    : Available")
+    except Exception:
+        print("[INFO] Optional Transkun    : Not installed (pure-DSP keys engine active)")
+
+    hints_p = os.path.join(ROOT_DIR, "chart_hints.json")
+    try:
+        with open(hints_p, "r", encoding="utf-8") as hf:
+            h_obj = json.load(hf)
+        if isinstance(h_obj, dict):
+            songs_sub = h_obj.get("songs")
+            if isinstance(songs_sub, dict):
+                n_rules = len(songs_sub)
+            else:
+                n_rules = sum(1 for k in h_obj if not str(k).startswith("_"))
+        else:
+            n_rules = 0
+        print(f"[PASS] chart_hints.json     : Valid JSON ({n_rules} song/wildcard rule entries)")
+    except Exception as exc:
+        core_ok = False
+        print(f"[FAIL] chart_hints.json     : Invalid JSON ({exc})")
+
+    core_modules = (
+        "7br",
+        "autocharter",
+        "charting_rules_and_profiles",
+        "human_feel_coach",
+        "tempo_and_drums",
+        "guitar_charter",
+        "bass_charter",
+        "guitar_and_bass",
+        "keys_and_synths",
+        "difficulty_reducer",
+        "fetch_instruments",
+        "fetch_lyrics",
+        "vocals_and_harmonies",
+        "package_song",
+        "auditor",
+        "scoreboard_reporter",
+    )
+    mod_set = set(core_modules)
+    adj: dict[str, set[str]] = {m: set() for m in core_modules}
+    for m in core_modules:
+        mp = os.path.join(ROOT_DIR, f"{m}.py")
+        if not os.path.isfile(mp):
+            core_ok = False
+            print(f"[FAIL] Root Module Missing  : {mp}")
+            continue
+        tree = ast.parse(open(mp, "r", encoding="utf-8").read(), filename=mp)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    if top in mod_set and top != m:
+                        adj[m].add(top)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".")[0]
+                if top in mod_set and top != m:
+                    adj[m].add(top)
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+    cycles: list[tuple[str, str]] = []
+
+    def _dfs(u: str) -> None:
+        visiting.add(u)
+        for v in sorted(adj[u]):
+            if v in visiting:
+                cycles.append((u, v))
+            elif v not in visited:
+                _dfs(v)
+        visiting.remove(u)
+        visited.add(u)
+
+    for m in core_modules:
+        if m not in visited:
+            _dfs(m)
+    if cycles:
+        core_ok = False
+        print(f"[FAIL] AST Import DAG       : Cyclic imports detected: {cycles}")
+    else:
+        print(f"[PASS] AST Import DAG       : 0 cyclic imports across all {len(core_modules)} modules (full ast.walk)")
+
+    print("====================================================================================================")
+    return 0 if core_ok else 1
+
+
+def _summarize_package_for_diff(pkg_dir: str) -> dict[str, Any]:
+    """Extract Expert gem counts, sustains, HOPOs, `song.ini` tiers, and `Human Flow %` from a packaged folder."""
+    import pytakt as pt
+
+    info: dict[str, Any] = {
+        "dir": pkg_dir,
+        "name": os.path.basename(os.path.normpath(pkg_dir)),
+        "tracks": {},
+        "tiers": {},
+        "flow_cell": "N/A",
+    }
+    ini_p = os.path.join(pkg_dir, "song.ini")
+    if os.path.isfile(ini_p):
+        for raw_ln in open(ini_p, "r", encoding="utf-8", errors="replace"):
+            ln = raw_ln.strip()
+            if "=" in ln and not ln.startswith("["):
+                k, v = [x.strip() for x in ln.split("=", 1)]
+                if k.startswith("diff_"):
+                    try:
+                        info["tiers"][k] = int(v)
+                    except Exception:
+                        pass
+    audit_p = os.path.join(pkg_dir, "audit_report.txt")
+    if os.path.isfile(audit_p):
+        parsed = _parse_scorecard_text(
+            open(audit_p, "r", encoding="utf-8", errors="replace").read(),
+            fallback_song_id=info["name"],
+        )
+        info["flow_cell"] = str(parsed.get("human_flow_cell") or "N/A")
+
+    mid_p = os.path.join(pkg_dir, "notes.mid")
+    if os.path.isfile(mid_p):
+        sc = pt.readsmf(mid_p)
+        by_tk: dict[int, list[Any]] = {}
+        tk_names: dict[int, str] = {}
+        for ev in sc.stream():
+            tk = int(getattr(ev, "tk", 0))
+            by_tk.setdefault(tk, []).append(ev)
+            if getattr(ev, "mtype", None) == pt.M_TRACKNAME:
+                tk_names[tk] = str(getattr(ev, "value", "")).strip()
+        for tk, t_name in tk_names.items():
+            if t_name in ("PART GUITAR", "PART BASS", "PART KEYS", "PART DRUMS", "PART DRUMS_2X"):
+                ticks_ex: dict[int, list[Any]] = {}
+                hopo_on: set[int] = set()
+                for ev in by_tk.get(tk, []):
+                    if hasattr(ev, "n") and hasattr(ev, "L"):
+                        p = int(ev.n)
+                        t0 = int(round(ev.t))
+                        if 96 <= p <= 100:
+                            ticks_ex.setdefault(t0, []).append(ev)
+                        elif p == 101:
+                            hopo_on.add(t0)
+                sustain_cnt = sum(
+                    1
+                    for evs in ticks_ex.values()
+                    if max(int(round(e.L)) for e in evs) > 120 and t_name not in ("PART DRUMS", "PART DRUMS_2X")
+                )
+                info["tracks"][t_name] = {
+                    "events": len(ticks_ex),
+                    "notes": sum(len(evs) for evs in ticks_ex.values()),
+                    "sustains": sustain_cnt,
+                    "forced_hopo": len(hopo_on),
+                }
+            elif t_name in ("PART VOCALS", "HARM1", "HARM2"):
+                vox_notes = sum(
+                    1
+                    for ev in by_tk.get(tk, [])
+                    if hasattr(ev, "n") and hasattr(ev, "L") and 36 <= int(ev.n) <= 84
+                )
+                info["tracks"][t_name] = {"events": vox_notes, "notes": vox_notes, "sustains": 0, "forced_hopo": 0}
+    return info
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    """Compare two `Output/` builds (either `--a` vs `--b` or the 2 newest folders matching `<song>`)."""
+    out_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
+    dir_a = str(getattr(args, "a", "") or "").strip()
+    dir_b = str(getattr(args, "b", "") or "").strip()
+
+    if not (dir_a and dir_b):
+        q = str(getattr(args, "song", "") or "").strip().lower()
+        if not q:
+            print("[7br diff] Specify either `<song>` or both `--a DIR1 --b DIR2`.", file=sys.stderr)
+            return 1
+        if not os.path.isdir(out_root):
+            print(f"[7br diff] Output directory not found: '{out_root}'", file=sys.stderr)
+            return 1
+        matches: list[tuple[float, str]] = []
+        for entry in os.listdir(out_root):
+            full_d = os.path.join(out_root, entry)
+            mid_p = os.path.join(full_d, "notes.mid")
+            if os.path.isdir(full_d) and os.path.isfile(mid_p) and q in entry.lower():
+                matches.append((os.path.getmtime(mid_p), full_d))
+        matches.sort(key=lambda x: x[0])
+        if len(matches) < 2:
+            print(
+                f"[7br diff] Need at least 2 compiled packages matching '{q}' in '{out_root}' (found {len(matches)}).",
+                file=sys.stderr,
+            )
+            return 1
+        dir_a, dir_b = matches[-2][1], matches[-1][1]
+
+    if not (os.path.isdir(dir_a) and os.path.isdir(dir_b)):
+        print(f"[7br diff] Invalid directories: a='{dir_a}', b='{dir_b}'", file=sys.stderr)
+        return 1
+
+    sum_a = _summarize_package_for_diff(dir_a)
+    sum_b = _summarize_package_for_diff(dir_b)
+    print(
+        f"====================================================================================================\n"
+        f"  7-BIT ROCKER ({PIPELINE_VERSION}) -- PACKAGE DIFF\n"
+        f"  A (Older): {sum_a['name']}  |  Flow: {sum_a['flow_cell']}\n"
+        f"  B (Newer): {sum_b['name']}  |  Flow: {sum_b['flow_cell']}\n"
+        f"===================================================================================================="
+    )
+    all_parts = sorted(set(sum_a["tracks"].keys()) | set(sum_b["tracks"].keys()))
+    print(f"{'Track':<16} | {'A Events':>9} | {'B Events':>9} | {'Delta':>8} | {'A Sust':>7} | {'B Sust':>7} | {'Sust d':>7}")
+    print("-" * 80)
+    for pt_name in all_parts:
+        ta = sum_a["tracks"].get(pt_name, {"events": 0, "sustains": 0})
+        tb = sum_b["tracks"].get(pt_name, {"events": 0, "sustains": 0})
+        d_ev = int(tb["events"]) - int(ta["events"])
+        d_su = int(tb["sustains"]) - int(ta["sustains"])
+        print(
+            f"{pt_name:<16} | {ta['events']:>9} | {tb['events']:>9} | {d_ev:>+8} | "
+            f"{ta['sustains']:>7} | {tb['sustains']:>7} | {d_su:>+7}"
+        )
+    tier_keys = sorted(set(sum_a["tiers"].keys()) | set(sum_b["tiers"].keys()))
+    tier_diffs = [
+        f"{tk}: {sum_a['tiers'].get(tk, -1)} -> {sum_b['tiers'].get(tk, -1)}"
+        for tk in tier_keys
+        if sum_a["tiers"].get(tk, -1) != sum_b["tiers"].get(tk, -1)
+    ]
+    print("-" * 80)
+    print(f"Tier Changes : {', '.join(tier_diffs) if tier_diffs else 'None (identical song.ini tiers)'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="7br.py",
@@ -449,6 +788,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_chart.add_argument("--keys-dial", type=int, default=None, help="PART KEYS difficulty dial (1..10)")
     p_chart.add_argument("--pro-keys-dial", type=int, default=None, help="PART REAL_KEYS difficulty dial (1..10)")
     p_chart.add_argument("--profile", default="auto", help="Routing profile override (default: auto)")
+    p_chart.add_argument("--parts", default=None, help="Explicit comma-separated active parts (e.g. guitar,bass,drums)")
+    p_chart.add_argument("--no-keys", action="store_true", help="Force-disable PART KEYS and keys.ogg")
+    p_chart.add_argument("--force-keys", action="store_true", help="Force PART KEYS even if ghost-piano bleed is detected")
+    p_chart.add_argument("--instrumental", "--no-vocals", dest="instrumental", action="store_true", help="Skip PART VOCALS/HARM and vocals.ogg")
+    p_chart.add_argument("--lyrics", default="", help="Explicit path to synced .lrc or plain .txt lyrics file")
+    p_chart.add_argument("--whisper", action="store_true", help="Enable Whisper transcription fallback when no lyrics exist")
+    p_chart.add_argument("--reseparate", action="store_true", help="Force fresh stem separation")
+    p_chart.add_argument("--reencode-audio", action="store_true", help="Force fresh .wav -> .ogg Vorbis encoding")
     p_chart.add_argument("--no-auto-dial", dest="auto_dial", action="store_false", default=True, help="Disable closed-loop auto-dial")
     p_chart.add_argument("--no-auto-polish", dest="auto_polish", action="store_false", default=True, help="Disable Human-Feel Coach auto-polish")
     p_chart.add_argument("--no-cache", action="store_true", help="Force fresh Stage 3 + Stage 4/5 compilation")
@@ -502,6 +849,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_map = sub.add_parser("map", help="Generate ARCHITECTURE_MAP.md via AST inspection across all 16 root modules")
     p_map.add_argument("--out", default="", help="Optional custom output path for ARCHITECTURE_MAP.md")
     p_map.set_defaults(func=cmd_map)
+
+    # 9. doctor
+    p_doc = sub.add_parser("doctor", help="Verify Conda dependencies, FFmpeg/FFprobe/Demucs binaries, and 0-cycle AST DAG")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    # 10. diff
+    p_diff = sub.add_parser("diff", help="Compare two Output/ builds (gem counts, sustains, tiers, Human Flow %%)")
+    p_diff.add_argument("song", nargs="?", default="", help="Song ID or substring to compare the 2 newest builds")
+    p_diff.add_argument("--a", default="", help="Explicit path to older Output/ package directory")
+    p_diff.add_argument("--b", default="", help="Explicit path to newer Output/ package directory")
+    p_diff.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT, help="Output root directory")
+    p_diff.set_defaults(func=cmd_diff)
 
     return parser
 

@@ -143,7 +143,10 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
     """Verifies RB3 / YARG Magma compliance on PART VOCALS, HARM1, and HARM2."""
     errors = []
     for trk_name in ("PART VOCALS", "HARM1", "HARM2"):
-        trk_evs = [ev for ev in score.stream() if getattr(ev, "tk", -1) == _find_track_idx(score, trk_name)]
+        tk_idx = _find_track_idx(score, trk_name)
+        if tk_idx < 0:
+            continue
+        trk_evs = [ev for ev in score.stream() if getattr(ev, "tk", -1) == tk_idx]
         if not trk_evs:
             continue
 
@@ -162,10 +165,12 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
                 lyric_by_tick[int(ev.t)] = val
         lyric_ticks = set(lyric_by_tick.keys())
 
-        # 1. Every vocal note (36-83) must have a matching M_LYRIC at the exact same tick
+        # 1. Every vocal note (36-83) must have a matching M_LYRIC at the exact same tick and length >= 15 ticks
         for n in notes:
             if int(n.n) == 84:
                 errors.append(f"{trk_name}: Pitch 84 (C5) detected at tick {int(n.t)} (clamp to 36-83)")
+            if int(n.L) < 15:
+                errors.append(f"{trk_name}: Vocal note at tick {int(n.t)} shorter than 15 ticks (L={int(n.L)})")
             if int(n.t) not in lyric_ticks:
                 errors.append(f"{trk_name}: Vocal note at tick {int(n.t)} missing M_LYRIC MetaEvent")
             # 2. Every vocal note must be covered by a MIDI 105 Phrase Marker
@@ -192,6 +197,10 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
                 # MIDI 0 Vocal Range Shift marker must sit cleanly in an inter-phrase gap (never overlapping MIDI 105)
                 rs_t0 = int(ev.t)
                 rs_t1 = int(ev.t) + int(ev.L)
+                if int(ev.L) < 15:
+                    errors.append(
+                        f"{trk_name}: MIDI 0 Vocal Range Shift at tick {rs_t0} shorter than 15 ticks (L={int(ev.L)})"
+                    )
                 for p in phrases:
                     if int(p.t) < rs_t1 and rs_t0 < (int(p.t) + int(p.L)):
                         errors.append(
@@ -199,18 +208,21 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
                         )
                         break
 
-        # 3. Phrase markers must not overlap, must be >= 480 ticks, and must leave >= 120 ticks before talkie phrases
+        # 3. Phrase markers must not overlap, must be >= 480 ticks, must not be empty on PART VOCALS / HARM2,
+        #    and must leave >= 120 ticks before talkie phrases
         for i, p in enumerate(phrases):
             if int(p.L) < 480:
                 errors.append(f"{trk_name}: MIDI 105 phrase at tick {int(p.t)} shorter than 480 ticks")
+            notes_in_p = [
+                n for n in notes if int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L))
+            ]
+            if trk_name in ("PART VOCALS", "HARM2") and not notes_in_p:
+                errors.append(f"{trk_name}: Empty MIDI 105 phrase at tick {int(p.t)} contains 0 vocal notes")
             if i + 1 < len(phrases):
                 p_next = phrases[i + 1]
                 if (int(p.t) + int(p.L)) > int(p_next.t):
                     errors.append(f"{trk_name}: Overlapping MIDI 105 phrases at tick {int(p.t)}")
                 else:
-                    notes_in_p = [
-                        n for n in notes if int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L))
-                    ]
                     notes_in_next = [
                         n
                         for n in notes
@@ -774,12 +786,12 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
                 elif p == 116:
                     if t_name in inst_od_starts:
                         inst_od_starts[t_name].append(t_ev)
-                    if t_name == "PART DRUMS":
-                        drum_od_intervals.append((t_ev, t_ev + dur))
-                elif t_name == "PART DRUMS" and p == 103:
-                    drum_od_intervals.append((t_ev, t_ev + dur))
-                elif t_name == "PART DRUMS" and 120 <= p <= 124:
-                    drum_fill_intervals.add((t_ev, t_ev + dur))
+                    if t_name in ("PART DRUMS", "PART DRUMS_2X"):
+                        drum_od_intervals.append((t_name, t_ev, t_ev + dur))
+                elif t_name in ("PART DRUMS", "PART DRUMS_2X") and p == 103:
+                    drum_od_intervals.append((t_name, t_ev, t_ev + dur))
+                elif t_name in ("PART DRUMS", "PART DRUMS_2X") and 120 <= p <= 124:
+                    drum_fill_intervals.add((t_name, t_ev, t_ev + dur))
 
     for (m_tname, _m_tick), m_pitches in inst_marker_ticks.items():
         if (101 in m_pitches and 102 in m_pitches) or (89 in m_pitches and 90 in m_pitches):
@@ -819,12 +831,13 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
     else:
         beat_end_aligned = events_after_end == 0
 
-    # Check Drum Fill / Overdrive overlaps
-    drum_fill_od_overlaps = 0
-    for f_start, f_end in sorted(drum_fill_intervals):
-        for od_start, od_end in drum_od_intervals:
-            if not (f_end <= od_start or f_start >= od_end):
-                drum_fill_od_overlaps += 1
+    # Check Drum Fill / Overdrive / Solo overlaps per drum track (PART DRUMS and PART DRUMS_2X)
+    drum_fill_od_by_track: dict[str, int] = {"PART DRUMS": 0, "PART DRUMS_2X": 0}
+    for f_trk, f_start, f_end in sorted(drum_fill_intervals):
+        for od_trk, od_start, od_end in drum_od_intervals:
+            if od_trk == f_trk and not (f_end <= od_start or f_start >= od_end):
+                drum_fill_od_by_track[f_trk] = drum_fill_od_by_track.get(f_trk, 0) + 1
+    drum_fill_od_overlaps = sum(drum_fill_od_by_track.values())
 
     # Check Per-Instrument & Per-Difficulty CARV Invariants
     carv_rows = []
@@ -918,13 +931,15 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
             total_note_overlaps += row_overlaps
 
             fill_overlaps = (
-                drum_fill_od_overlaps
+                drum_fill_od_by_track.get(inst_name, 0)
                 if (inst_name in ("PART DRUMS", "PART DRUMS_2X") and diff_name == "Expert")
                 else 0
             )
             forb_count = inst_forbidden_5lane.get(inst_name, 0) if diff_name == "Expert" else 0
             row_ok = (
                 (illegal_chord_count == 0)
+                and (illegal_go_triad_count == 0)
+                and (kick_paired_easy == 0)
                 and (nonsustain_gt_120 == 0)
                 and (fill_overlaps == 0)
                 and (row_overlaps == 0)
@@ -1250,6 +1265,207 @@ def _sliding_window_nps_95(onset_secs: list[float], window_sec: float = 2.0) -> 
     return float(np.percentile(win_nps, 95)) if win_nps else 0.0
 
 
+def map_csc_score_to_tier(score_val: float) -> int:
+    """Map continuous instrument complexity score onto calibrated 0..6 song.ini tier."""
+    return _map_difficulty_score_to_tier(score_val)
+
+
+def compute_csc_5lane_difficulty(
+    score: pt.EventList,
+    track_name: str,
+    beat_times: np.ndarray | None = None,
+    beat_ticks: np.ndarray | None = None,
+) -> tuple[int, dict]:
+    """
+    Unified Multi-Factor CSC & RBN 5-Lane Tier Calculator (`PART GUITAR`, `PART BASS`, `PART KEYS`):
+      Evaluates active 2-second sliding windows of the Expert chart (MIDI 96-100 + 101/102)
+      plus chord density (`dyad_ratio`, `triad_ratio`) and broken-chord sustain overlaps (`PART KEYS`),
+      guaranteeing 100% identical `0..6` tier ratings across `song.ini` and `audit_report.txt`.
+    """
+    target_tk = None
+    for ev in score.stream():
+        if getattr(ev, "mtype", None) == pt.M_TRACKNAME and str(getattr(ev, "value", "")).strip() == track_name:
+            target_tk = int(getattr(ev, "tk", 0))
+            break
+    empty_det = {
+        "score": 0.0,
+        "nps_95": 0.0,
+        "anchor_vel": 0.0,
+        "alt_strum_density": 0.0,
+        "hopo_entropy": 0.0,
+        "dyad_ratio": 0.0,
+        "triad_ratio": 0.0,
+    }
+    if target_tk is None:
+        return -1, empty_det
+
+    gems_by_tick: dict[int, list[int]] = {}
+    durs_by_tick: dict[int, list[int]] = {}
+    hopo_101_ticks: set[int] = set()
+    strum_102_ticks: set[int] = set()
+    for ev in score.stream():
+        if isinstance(ev, pt.NoteEvent) and int(getattr(ev, "tk", -1)) == target_tk:
+            p = int(ev.n)
+            t = int(ev.t)
+            if 96 <= p <= 100:
+                gems_by_tick.setdefault(t, []).append(p - 96)
+                durs_by_tick.setdefault(t, []).append(int(ev.L))
+            elif p == 101:
+                hopo_101_ticks.add(t)
+            elif p == 102:
+                strum_102_ticks.add(t)
+
+    if not gems_by_tick:
+        return -1, empty_det
+
+    ticks_sorted = sorted(gems_by_tick.keys())
+    lanes_list = [sorted(set(gems_by_tick[t])) for t in ticks_sorted]
+    ticks_arr = np.asarray(ticks_sorted, dtype=np.float64)
+
+    if (
+        beat_times is not None
+        and beat_ticks is not None
+        and len(beat_times) >= 2
+        and len(beat_ticks) >= 2
+    ):
+        bt_ticks = np.asarray(beat_ticks, dtype=np.float64)
+        bt_secs = np.asarray(beat_times, dtype=np.float64)
+        secs_arr = np.interp(ticks_arr, bt_ticks, bt_secs)
+        over = ticks_arr > bt_ticks[-1]
+        if np.any(over):
+            slope = (bt_secs[-1] - bt_secs[-2]) / max(bt_ticks[-1] - bt_ticks[-2], 1.0)
+            secs_arr[over] = bt_secs[-1] + (ticks_arr[over] - bt_ticks[-1]) * slope
+    else:
+        t2s, _ = _build_tick_to_sec_converter(score)
+        secs_arr = np.asarray(t2s(ticks_arr), dtype=np.float64)
+
+    n_on = len(ticks_sorted)
+    dyads = sum(1 for lns in lanes_list if len(lns) == 2)
+    triads = sum(1 for lns in lanes_list if len(lns) >= 3)
+    dyad_ratio = float(dyads) / float(n_on)
+    triad_ratio = float(triads) / float(n_on)
+
+    overlap_events = 0
+    if track_name == "PART KEYS":
+        active_ends: list[int] = []
+        for t in ticks_sorted:
+            active_ends = [te for te in active_ends if te > t]
+            if active_ends:
+                overlap_events += 1
+            for dv in durs_by_tick.get(t, []):
+                active_ends.append(t + dv)
+    overlap_ratio = float(overlap_events) / float(n_on)
+
+    is_hopo = [False] * n_on
+    is_strum = [True] * n_on
+    allow_auto_hopo = track_name != "PART KEYS"
+    for k in range(1, n_on):
+        dt_t = ticks_sorted[k] - ticks_sorted[k - 1]
+        single_diff = len(lanes_list[k]) == 1 and len(lanes_list[k - 1]) == 1 and lanes_list[k] != lanes_list[k - 1]
+        if single_diff and (
+            ticks_sorted[k] in hopo_101_ticks
+            or (allow_auto_hopo and dt_t <= 160 and ticks_sorted[k] not in strum_102_ticks)
+        ):
+            is_hopo[k] = True
+            is_strum[k] = False
+
+    win_sec = 2.0
+    step_sec = 0.5
+    t_min = float(secs_arr[0])
+    t_max = float(secs_arr[-1])
+    starts = np.arange(t_min, max(t_min + 0.01, t_max - 0.25), step_sec)
+    if starts.size == 0:
+        starts = np.array([t_min], dtype=np.float64)
+
+    win_nps = []
+    win_anchor_vel = []
+    win_alt_strum = []
+    win_hopo_ent = []
+
+    min_active = 2 if n_on >= 2 else 1
+    for w0 in starts:
+        w1 = w0 + win_sec
+        idxs = [int(i) for i in np.where((secs_arr >= w0) & (secs_arr < w1))[0]]
+        if len(idxs) < min_active:
+            continue
+        win_nps.append(float(len(idxs)) / win_sec)
+
+        anchor_disp = 0.0
+        fast_strums = 0
+        hopo_transitions = []
+        first_lanes = lanes_list[idxs[0]]
+        hand_anchor = 1 if max(first_lanes) >= 4 and min(first_lanes) >= 1 else 0
+        for pos in range(1, len(idxs)):
+            k_cur = idxs[pos]
+            k_prv = idxs[pos - 1]
+            cur_l = lanes_list[k_cur]
+            prv_l = lanes_list[k_prv]
+            new_anchor = hand_anchor
+            if max(cur_l) > hand_anchor + 3:
+                new_anchor = max(cur_l) - 3
+            if min(cur_l) < new_anchor:
+                new_anchor = min(cur_l)
+            box_shift = float(abs(new_anchor - hand_anchor))
+            hand_anchor = new_anchor
+            root_diff = abs(min(cur_l) - min(prv_l))
+            if len(cur_l) >= 2 and len(prv_l) >= 2:
+                anchor_disp += max(box_shift, 0.50 * float(root_diff))
+            elif root_diff >= 3:
+                anchor_disp += max(box_shift, 0.35 * float(root_diff - 1))
+            else:
+                anchor_disp += box_shift
+
+            dt_t = ticks_sorted[k_cur] - ticks_sorted[k_prv]
+            dt_s = float(secs_arr[k_cur] - secs_arr[k_prv])
+            if is_strum[k_cur] and is_strum[k_prv] and dt_t <= 160 and 0.0 < dt_s <= 0.155:
+                fast_strums += 1
+            if is_hopo[k_cur]:
+                hopo_transitions.append((min(prv_l), min(cur_l)))
+
+        win_anchor_vel.append(anchor_disp / win_sec)
+        win_alt_strum.append(float(fast_strums) / float(max(1, len(idxs))))
+        if len(hopo_transitions) >= 2:
+            _, cnts = np.unique(np.asarray(hopo_transitions, dtype=np.int32), axis=0, return_counts=True)
+            probs = cnts.astype(np.float64) / float(np.sum(cnts))
+            ent = float(-np.sum(probs * np.log2(np.maximum(probs, 1e-12))))
+            hopo_ratio = float(len(hopo_transitions)) / float(max(1, len(idxs) - 1))
+            win_hopo_ent.append(ent * hopo_ratio)
+        else:
+            win_hopo_ent.append(0.0)
+
+    if not win_nps:
+        dur_span = max(win_sec, t_max - t_min)
+        nps_95 = float(n_on) / dur_span
+        anchor_vel = 0.0
+        alt_strum_density = 0.0
+        hopo_entropy = 0.0
+    else:
+        nps_95 = float(np.percentile(win_nps, 95))
+        anchor_vel = float(np.percentile(win_anchor_vel, 90))
+        alt_strum_density = float(np.percentile(win_alt_strum, 95))
+        hopo_entropy = float(np.percentile(win_hopo_ent, 90))
+
+    score_val = (
+        0.45 * nps_95
+        + 0.80 * anchor_vel
+        + 2.50 * alt_strum_density
+        + 0.65 * hopo_entropy
+        + 1.40 * dyad_ratio
+        + 2.60 * triad_ratio
+        + 0.90 * overlap_ratio
+    )
+    tier = _map_difficulty_score_to_tier(score_val)
+    return tier, {
+        "score": round(float(score_val), 3),
+        "nps_95": round(nps_95, 3),
+        "anchor_vel": round(anchor_vel, 3),
+        "alt_strum_density": round(alt_strum_density, 3),
+        "hopo_entropy": round(hopo_entropy, 3),
+        "dyad_ratio": round(dyad_ratio, 3),
+        "triad_ratio": round(triad_ratio, 3),
+    }
+
+
 def compute_song_ini_difficulty_tiers(
     score_or_path,
     beat_times: np.ndarray | None = None,
@@ -1295,68 +1511,10 @@ def compute_song_ini_difficulty_tiers(
             by_track_evs.setdefault(t_name, []).append(ev)
 
     def _rate_5lane_melodic(trk_name: str) -> int:
-        evs = by_track_evs.get(trk_name, [])
-        onsets: dict[int, list[int]] = {}
-        force_strums: set[int] = set()
-        active_ends: list[int] = []
-        overlap_events = 0
-        for ev in evs:
-            if isinstance(ev, pt.NoteEvent):
-                p = int(ev.n)
-                t_ev = int(ev.t)
-                if 96 <= p <= 100:
-                    onsets.setdefault(t_ev, []).append(p - 96)
-                elif p == 102:
-                    force_strums.add(t_ev)
-        if not onsets:
-            return -1
-        s_ticks = sorted(onsets.keys())
-        s_secs = [float(ticks_to_sec(t)) for t in s_ticks]
-        nps_95 = _sliding_window_nps_95(s_secs)
-        dyads = sum(1 for t in s_ticks if len(set(onsets[t])) == 2)
-        triads = sum(1 for t in s_ticks if len(set(onsets[t])) >= 3)
-        n_ons = float(len(s_ticks))
-        dyad_ratio = float(dyads) / n_ons
-        triad_ratio = float(triads) / n_ons
-
-        if trk_name == "PART KEYS":
-            dur_by_t: dict[int, list[int]] = {}
-            for ev in evs:
-                if isinstance(ev, pt.NoteEvent) and 96 <= int(ev.n) <= 100:
-                    dur_by_t.setdefault(int(ev.t), []).append(int(ev.L))
-            for t in s_ticks:
-                active_ends = [te for te in active_ends if te > t]
-                if active_ends:
-                    overlap_events += 1
-                for dv in dur_by_t.get(t, []):
-                    active_ends.append(t + dv)
-
-        vel_sum = 0.0
-        vel_cnt = 0
-        fast_strums = 0
-        for i in range(1, len(s_ticks)):
-            dt_sec = max(s_secs[i] - s_secs[i - 1], 0.025)
-            dt_t = s_ticks[i] - s_ticks[i - 1]
-            l_prev = sorted(set(onsets[s_ticks[i - 1]]))
-            l_cur = sorted(set(onsets[s_ticks[i]]))
-            if dt_sec <= 1.0:
-                vel_sum += abs(float(np.mean(l_cur)) - float(np.mean(l_prev))) / dt_sec
-                vel_cnt += 1
-            if dt_t <= TICKS_16TH and (l_cur == l_prev or s_ticks[i] in force_strums):
-                fast_strums += 1
-
-        anchor_vel = (vel_sum / float(vel_cnt)) if vel_cnt > 0 else 0.0
-        fast_strum_ratio = float(fast_strums) / max(1.0, n_ons - 1.0)
-        overlap_ratio = float(overlap_events) / n_ons
-        raw_score = (
-            0.50 * nps_95
-            + 1.90 * dyad_ratio
-            + 3.30 * triad_ratio
-            + 0.45 * min(anchor_vel, 8.0)
-            + 2.20 * fast_strum_ratio
-            + 1.10 * overlap_ratio
+        tier_val, _ = compute_csc_5lane_difficulty(
+            score, trk_name, beat_times=beat_times, beat_ticks=beat_ticks
         )
-        return _map_difficulty_score_to_tier(raw_score)
+        return int(tier_val)
 
     def _rate_drums() -> tuple[int, int]:
         evs = by_track_evs.get("PART DRUMS", [])
@@ -2000,6 +2158,15 @@ def audit_instrument_chart_and_difficulties(
                 for dv in durs:
                     if dv < TICKS_64TH or (TICKS_16TH < dv <= TICKS_8TH):
                         _add_inst_err("PART KEYS", f"{d_name} invalid non-sustained gem duration {dv} at tick {t_cur}")
+                if len(lanes) >= 2 and idx_t + 1 < len(s_ticks):
+                    max_chd_dur = max(durs)
+                    if max_chd_dur > TICKS_8TH:
+                        req_gap = get_keys_chord_release_gap_ticks(_bpm_at_tick(t_cur), d_name.upper())
+                        if t_cur + max_chd_dur > s_ticks[idx_t + 1] - min(req_gap, TICKS_16TH):
+                            _add_inst_err(
+                                "PART KEYS",
+                                f"{d_name} sustained chord at tick {t_cur} lacks release gap before {s_ticks[idx_t + 1]}",
+                            )
                 if d_name in ("Expert", "Hard"):
                     active_ends_k = [te for te in active_ends_k if te > t_cur]
                     for dv in durs:

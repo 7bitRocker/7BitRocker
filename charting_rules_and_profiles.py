@@ -32,7 +32,7 @@ from typing import Any
 # 1. GLOBAL MIDI GRID & ENGINE BOUNDARY CONSTANTS (`TPQN = 480`)
 # ==============================================================================
 
-PIPELINE_VERSION: str = "v5.6.0"
+PIPELINE_VERSION: str = "v5.6.2"
 """Canonical AutoCharter (7-Bit Rocker) pipeline release version tag."""
 
 TPQN: int = 480
@@ -884,7 +884,7 @@ def resolve_instrument_dial_params(instrument: str, dial: int = DEFAULT_INSTRUME
             "nps_scale": _lerp_dial(d, 0.75, 1.0, 1.30),
             "max_chord_share": max_chord_share,
             "chord_cooldown_bars": 3 if d <= 4 else (2 if d <= 7 else 1),
-            "repluck_ratio_thresh": _lerp_dial(d, 1.55, 1.35, 1.18),
+            "repluck_ratio_thresh": _lerp_dial(d, 1.65, 1.35, 1.18),
             "flurry_sub_rms_ratio": _lerp_dial(d, 0.75, 0.55, 0.38),
             "flurry_reattack_ratio": _lerp_dial(d, 1.45, 1.25, 1.12),
             "hard_8th_thin_bpm": _lerp_dial(d, 136.0, 160.0, 190.0),

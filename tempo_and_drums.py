@@ -2057,7 +2057,9 @@ def _find_drumscript_python() -> str | None:
 
 
 def _mirror_drumscript_midi_to_bridge(src_mid: str, song_folder: str, song_clean: str) -> None:
-    """Mirror `_drumscript_drums.mid` back to the Google Drive `stems_demucs/htdemucs_6s/<song>` folder if present."""
+    """Mirror `_drumscript_drums.mid` back to the Google Drive `stems_demucs/htdemucs_6s/<song>` folder only when `AUTOCHARTER_SYNC_BRIDGE=1`."""
+    if os.environ.get("AUTOCHARTER_SYNC_BRIDGE", "0").strip() != "1":
+        return
     if not src_mid or not os.path.isfile(src_mid):
         return
     bridge_stems_root = r"G:\My Drive\AutoCharter_Bridge\stems_demucs\htdemucs_6s"
@@ -2177,6 +2179,7 @@ def load_or_run_drumscript_midi(
             check=True,
             capture_output=True,
             text=True,
+            timeout=600,
         )
         if os.path.isfile(cache_mid) and os.path.getsize(cache_mid) > 64:
             _mirror_drumscript_midi_to_bridge(cache_mid, song_folder, song_clean)

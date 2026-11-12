@@ -367,6 +367,27 @@ def _enforce_rbn_lane_consistency(
                         window_compat = False
                         window_penalty += 80.0
 
+            # Penalize creating a same-lane repeat across adjacent single notes (dt <= 480) with >= 2st pitch step
+            p_ev_list = ev.get("pitches", [])
+            if len(p_ev_list) == 1:
+                p_ev_val = int(p_ev_list[0])
+                if idx > 0 and dt_prev <= 480:
+                    prv_v = candidates[idx - 1][lanes_key]
+                    prv_l = [prv_v] if isinstance(prv_v, int) else list(prv_v)
+                    prv_p = candidates[idx - 1].get("pitches", [])
+                    if len(prv_l) == 1 and len(prv_p) == 1 and int(prv_l[0]) == target_c:
+                        if abs(int(prv_p[0]) - p_ev_val) >= 2 and ((p_ev_val - int(prv_p[0])) % 12) != 0:
+                            window_compat = False
+                            window_penalty += 120.0
+                if (idx + 1 < n_cand) and dt_next <= 480:
+                    nxt_v = candidates[idx + 1][lanes_key]
+                    nxt_l = [nxt_v] if isinstance(nxt_v, int) else list(nxt_v)
+                    nxt_p = candidates[idx + 1].get("pitches", [])
+                    if len(nxt_l) == 1 and len(nxt_p) == 1 and int(nxt_l[0]) == target_c:
+                        if abs(int(nxt_p[0]) - p_ev_val) >= 2 and ((int(nxt_p[0]) - p_ev_val) % 12) != 0:
+                            window_compat = False
+                            window_penalty += 120.0
+
             # 4-Tier Priority Scoring (`LANE_CONSISTENCY_4TIER_PRIORITY`):
             tier_bonus = 0.0
             is_unique_moment = (
