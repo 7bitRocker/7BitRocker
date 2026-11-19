@@ -6,6 +6,7 @@ import pytakt as pt
 
 from charting_rules_and_profiles import (
     DEFAULT_INSTRUMENT_DIAL,
+    DEFAULT_OUTPUT_TARGET,
     DEFAULT_VELOCITY,
     DIFFICULTY_REDUCTION_PROFILES,
     EXPERT_CHARTING_RULES,
@@ -13,6 +14,7 @@ from charting_rules_and_profiles import (
     HARD_MIN_FIRST_GEM_SEC,
     MAX_BPM as PROFILE_MAX_BPM,
     MIN_BPM as PROFILE_MIN_BPM,
+    OUTPUT_TARGET_PROFILES,
     PRO_KEYS_VALID_WHITE_KEY_SHIFTS,
     RECOMMENDED_FIRST_GEM_SEC,
     TICKS_16TH,
@@ -23,11 +25,13 @@ from charting_rules_and_profiles import (
     TICKS_HALF,
     TICKS_QUARTER,
     TPQN,
+    VALID_OUTPUT_TARGETS,
     clamp_instrument_dial,
     get_guitar_sustain_gap_ticks,
     get_guitar_sustain_min_ticks,
     get_keys_chord_release_gap_ticks,
     is_legal_5lane_chord,
+    normalize_output_target,
     resolve_instrument_dial_params,
 )
 from human_feel_coach import evaluate_human_feel_and_triage, write_charter_notes_md
@@ -142,6 +146,11 @@ def _find_track_idx(score: pt.EventList, trk_name: str) -> int:
 def audit_vocal_tracks(score: pt.EventList) -> list[str]:
     """Verifies RB3 / YARG Magma compliance on PART VOCALS, HARM1, and HARM2."""
     errors = []
+    ticks_to_sec, _ = _build_tick_to_sec_converter(score)
+    phrases_by_trk: dict[str, list[pt.NoteEvent]] = {}
+    notes_by_trk: dict[str, list[pt.NoteEvent]] = {}
+    od_spans_by_trk: dict[str, list[tuple[int, int]]] = {}
+
     for trk_name in ("PART VOCALS", "HARM1", "HARM2"):
         tk_idx = _find_track_idx(score, trk_name)
         if tk_idx < 0:
@@ -149,6 +158,14 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
         trk_evs = [ev for ev in score.stream() if getattr(ev, "tk", -1) == tk_idx]
         if not trk_evs:
             continue
+
+        for ev in trk_evs:
+            if isinstance(ev, pt.NoteEvent):
+                vel = int(getattr(ev, "v", DEFAULT_VELOCITY))
+                if vel <= 40:
+                    errors.append(
+                        f"{trk_name}: Velocity {vel} <= 40 on MIDI pitch {int(ev.n)} at tick {int(ev.t)}"
+                    )
 
         notes = [
             ev for ev in trk_evs
@@ -158,6 +175,14 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
             [ev for ev in trk_evs if isinstance(ev, pt.NoteEvent) and int(ev.n) == 105],
             key=lambda e: int(e.t),
         )
+        od_evs = sorted(
+            [ev for ev in trk_evs if isinstance(ev, pt.NoteEvent) and int(ev.n) == 116],
+            key=lambda e: int(e.t),
+        )
+        phrases_by_trk[trk_name] = phrases
+        notes_by_trk[trk_name] = notes
+        od_spans_by_trk[trk_name] = [(int(ev.t), int(ev.L)) for ev in od_evs]
+
         lyric_by_tick: dict[int, str] = {}
         for ev in trk_evs:
             if isinstance(ev, pt.MetaEvent) and getattr(ev, "mtype", None) == pt.M_LYRIC:
@@ -185,14 +210,24 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
                     f"{trk_name}: Overlapping vocal notes at tick {int(notes_sorted[i].t)} and {int(notes_sorted[i + 1].t)}"
                 )
 
-        # 2c. Every Vocal Overdrive (116) must match a MIDI 105 phrase marker tick-for-tick
+        # 2c. Every Vocal Overdrive (116) must match a MIDI 105 phrase marker tick-for-tick AND leave >= 0.60s rest gap
         phrase_spans_set = {(int(p.t), int(p.L)) for p in phrases}
+        phrase_end_by_start = {int(p.t): (idx_p, int(p.t) + int(p.L)) for idx_p, p in enumerate(phrases)}
         for ev in trk_evs:
             if isinstance(ev, pt.NoteEvent) and int(ev.n) == 116:
                 if (int(ev.t), int(ev.L)) not in phrase_spans_set:
                     errors.append(
                         f"{trk_name}: Vocal Overdrive (116) at tick {int(ev.t)} (L={int(ev.L)}) does not match any MIDI 105 phrase marker"
                     )
+                else:
+                    idx_p, p_end_t = phrase_end_by_start[int(ev.t)]
+                    if idx_p + 1 < len(phrases):
+                        nxt_start_t = int(phrases[idx_p + 1].t)
+                        rest_gap_sec = float(ticks_to_sec(nxt_start_t)) - float(ticks_to_sec(p_end_t))
+                        if rest_gap_sec < 0.595:
+                            errors.append(
+                                f"{trk_name}: Vocal Overdrive (116) at tick {int(ev.t)} leaves only {rest_gap_sec:.3f}s rest before next phrase (< 0.60s RB3 rule)"
+                            )
             elif isinstance(ev, pt.NoteEvent) and int(ev.n) == 0:
                 # MIDI 0 Vocal Range Shift marker must sit cleanly in an inter-phrase gap (never overlapping MIDI 105)
                 rs_t0 = int(ev.t)
@@ -238,6 +273,24 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
                                 errors.append(
                                     f"{trk_name}: Pitched-to-talkie MIDI 105 phrase gap < 120 ticks at tick {int(p.t)}"
                                 )
+
+    # 4. Cross-track Harmony ensemble checks:
+    #    - HARM1 phrases must cover every HARM2 note
+    #    - PART VOCALS and HARM1 Overdrive (116) must stay synchronized when both tracks exist
+    if "HARM1" in phrases_by_trk and "HARM2" in notes_by_trk and notes_by_trk["HARM2"]:
+        h1_phrases = phrases_by_trk["HARM1"]
+        for hn in notes_by_trk["HARM2"]:
+            if not any(int(p.t) <= int(hn.t) and (int(hn.t) + int(hn.L)) <= (int(p.t) + int(p.L)) for p in h1_phrases):
+                errors.append(
+                    f"HARM1: HARM2 note at tick {int(hn.t)} is not covered by any HARM1 MIDI 105 phrase"
+                )
+    if "PART VOCALS" in od_spans_by_trk and "HARM1" in od_spans_by_trk:
+        pv_od = od_spans_by_trk["PART VOCALS"]
+        h1_od = od_spans_by_trk["HARM1"]
+        if pv_od != h1_od:
+            errors.append(
+                f"HARM1: Overdrive (116) spans ({len(h1_od)}) do not match PART VOCALS ({len(pv_od)})"
+            )
 
     return errors
 
@@ -555,8 +608,20 @@ def _compute_instrument_cge_metrics(
             lanes_cur = expert_onsets[t_cur]
 
             if is_drums:
-                # On drums, familiar transitions avoid >2 simultaneous limbs and impossible fast hand crossovers
-                if len(lanes_cur) <= 2 or dt >= GRID_8TH:
+                # Evaluate real drum sticking ergonomics: flag rapid (< 8th-note) wide pad leaps
+                # (e.g. Red(1) <-> Green(4)) or rapid back-to-back 3-limb stacks
+                hands_prev = [l for l in lanes_prev if l > 0]
+                hands_cur = [l for l in lanes_cur if l > 0]
+                is_awkward_drum = False
+                if dt < GRID_8TH:
+                    if len(lanes_prev) >= 3 and len(lanes_cur) >= 3:
+                        is_awkward_drum = True
+                    elif hands_prev and hands_cur:
+                        if len(hands_prev) == 1 and len(hands_cur) == 1 and abs(hands_cur[0] - hands_prev[0]) >= 3:
+                            is_awkward_drum = True
+                        elif len(hands_cur) >= 2 and len(hands_prev) >= 2 and hands_cur != hands_prev:
+                            is_awkward_drum = True
+                if not is_awkward_drum:
                     familiar_count += 1
             else:
                 l_prev = min(lanes_prev)
@@ -699,11 +764,12 @@ def _is_illegal_chord(inst_name: str, diff_name: str, lanes: list[int]) -> bool:
         return not is_legal_5lane_chord(inst_name, diff_name.upper(), lanes)
 
     elif inst_name in ("PART DRUMS", "PART DRUMS_2X"):
-        if diff_name == "Expert":
+        if diff_name in ("Expert", "Hard"):
+            # Both Expert and Hard Drums permit 3-limb hits (Kick + up to 2 hand pads)
             hand_gems = [l for l in lanes if l > 0]
             return len(hand_gems) > 2
-        elif diff_name in ("Hard", "Medium"):
-            # No 3-limb hits allowed on Hard or Medium Drums
+        elif diff_name == "Medium":
+            # No 3-limb hits allowed on Medium Drums
             return k >= 3
         elif diff_name == "Easy":
             # Easy Drums: strict 2-limb cap (Snare+Cymbal 2-hand chorus beats allowed) and 0 kick-paired gems
@@ -712,8 +778,97 @@ def _is_illegal_chord(inst_name: str, diff_name: str, lanes: list[int]) -> bool:
     return False
 
 
-def compute_carv_scorecard(score: pt.EventList) -> dict:
+def _measure_audio_transient_sync(midi_path: str, score: pt.EventList) -> dict | None:
+    """
+    Measure real audio-to-MIDI transient alignment (`median_ms`, `p95_ms`) against `drums.ogg` (or `song.ogg`)
+    located alongside `midi_path`. Returns `None` when no local audio exists (synthetic MIDI tests).
+    """
+    if not midi_path or not os.path.isfile(midi_path):
+        return None
+    out_dir = os.path.dirname(os.path.abspath(midi_path))
+    audio_cand = None
+    for fn in ("drums.ogg", "song.ogg", "guitar.ogg"):
+        p_c = os.path.join(out_dir, fn)
+        if os.path.isfile(p_c) and os.path.getsize(p_c) > 4096:
+            audio_cand = p_c
+            break
+    if not audio_cand:
+        return None
+    try:
+        import soundfile as sf
+
+        info = sf.info(audio_cand)
+        sr = int(info.samplerate)
+        if sr < 8000 or int(info.frames) < sr * 4:
+            return None
+        # Read decimated mono envelope fast (block-wise RMS/diff flux at ~100 Hz)
+        step = max(1, sr // 4000)
+        eff_sr = float(sr) / float(step)
+        chunks = []
+        for blk in sf.blocks(audio_cand, blocksize=max(4096, sr * 8), dtype="float32", always_2d=True):
+            if blk.size == 0:
+                continue
+            chunks.append(np.mean(blk, axis=1)[::step])
+        if not chunks:
+            return None
+        y = np.concatenate(chunks)
+        # First-order high-pass diff emphasizes percussive attack transients
+        y_hp = np.abs(np.diff(y, prepend=0.0))
+        hop = max(1, int(round(eff_sr * 0.005)))  # 5 ms resolution
+        n_fr = len(y_hp) // hop
+        if n_fr < 40:
+            return None
+        env = np.mean(y_hp[: n_fr * hop].reshape(n_fr, hop), axis=1)
+        flux = np.maximum(0.0, np.diff(env, prepend=env[0]))
+        nz = flux[flux > 1e-6]
+        if nz.size < 20:
+            return None
+        thresh = float(np.percentile(nz, 88))
+        # Local maxima separated by >= 180 ms
+        min_dist = max(1, int(round(0.180 / (hop / eff_sr))))
+        peaks = []
+        last_pk = -min_dist
+        for i in range(1, len(flux) - 1):
+            if flux[i] >= thresh and flux[i] >= flux[i - 1] and flux[i] > flux[i + 1]:
+                if i - last_pk >= min_dist:
+                    peaks.append(i * (hop / eff_sr))
+                    last_pk = i
+        if len(peaks) < 8:
+            return None
+
+        ticks_to_sec, _ = _build_tick_to_sec_converter(score)
+        end_tk = max((int(getattr(e, "t", 0)) for e in score.stream()), default=0)
+        if end_tk < TICKS_PER_BEAT * 4:
+            return None
+        # Compare audio transients against Track-0 8th-note grid (240t)
+        grid_ticks = np.arange(0, end_tk + 1, GRID_8TH, dtype=np.float64)
+        grid_secs = np.asarray(ticks_to_sec(grid_ticks), dtype=np.float64)
+        if grid_secs.size < 8:
+            return None
+        pk_arr = np.asarray(peaks, dtype=np.float64)
+        pk_arr = pk_arr[(pk_arr >= 3.0) & (pk_arr <= float(grid_secs[-1]) - 1.0)]
+        if pk_arr.size < 6:
+            return None
+        idx_r = np.searchsorted(grid_secs, pk_arr)
+        idx_r = np.clip(idx_r, 0, len(grid_secs) - 1)
+        idx_l = np.clip(idx_r - 1, 0, len(grid_secs) - 1)
+        d_ms = np.minimum(np.abs(pk_arr - grid_secs[idx_r]), np.abs(pk_arr - grid_secs[idx_l])) * 1000.0
+        return {
+            "source_audio": os.path.basename(audio_cand),
+            "n_transients": int(pk_arr.size),
+            "median_ms": round(float(np.median(d_ms)), 2),
+            "p95_ms": round(float(np.percentile(d_ms, 95)), 2),
+        }
+    except Exception:
+        return None
+
+
+def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TARGET) -> dict:
     """Compute comprehensive RB3 CARV/Magma & ChartGenEval scorecard data from `score`."""
+    out_target = normalize_output_target(target)
+    target_prof = OUTPUT_TARGET_PROFILES[out_target]
+    allow_yarg_ld = bool(target_prof["emit_yarg_ld_range_shift"])
+    require_strict_rb3_events = bool(target_prof["require_strict_rb3_events"])
     ticks_to_sec, tempos_bpm = _build_tick_to_sec_converter(score)
     track_map = _discover_tracks(score)
 
@@ -729,6 +884,8 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
 
     events_after_end = 0
     beat_ticks_list = []
+    beat_pitches_list: list[tuple[int, int, int]] = []
+    events_texts: list[tuple[int, str]] = []
     playable_gem_ticks = []
 
     # Per-instrument structures (PART DRUMS_2X audited for CARV rows, while primary INSTRUMENT_NAMES drive unison OD counting)
@@ -753,9 +910,14 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
             elif getattr(ev, "mtype", None) == pt.M_TEXT and t_ev > end_tick:
                 events_after_end += 1
 
+        if t_name == "EVENTS" and (getattr(ev, "mtype", None) == pt.M_TEXT or getattr(ev, "htype", None) == pt.M_TEXT):
+            raw_v = getattr(ev, "value", "")
+            ev_txt = raw_v.decode("utf-8", "ignore").strip() if isinstance(raw_v, bytes) else str(raw_v).strip()
+            events_texts.append((t_ev, ev_txt))
+
         if t_name in ("PART GUITAR", "PART BASS", "PART KEYS"):
             if getattr(ev, "mtype", None) == pt.M_TEXT or getattr(ev, "htype", None) == pt.M_TEXT:
-                if "ld_range_shift" in str(getattr(ev, "value", "")):
+                if "ld_range_shift" in str(getattr(ev, "value", "")) and not allow_yarg_ld:
                     range_shift_events += 1
                     inst_forbidden_5lane[t_name] += 1
 
@@ -765,6 +927,7 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
             vel = int(getattr(ev, "v", 96))
             if t_name == "BEAT" and p in (12, 13):
                 beat_ticks_list.append(t_ev)
+                beat_pitches_list.append((t_ev, p, vel))
             elif t_name in ("PART VOCALS", "HARM1", "HARM2") and 36 <= p <= 83:
                 playable_gem_ticks.append(t_ev)
             elif t_name in PRO_KEYS_TRACKS and 48 <= p <= 72:
@@ -842,6 +1005,62 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         beat_end_aligned = False
     else:
         beat_end_aligned = events_after_end == 0
+
+    # Validate BEAT track velocity (> 40) and every measure having >= 1 downbeat (12) AND >= 1 upbeat (13)
+    beat_measure_errors: list[str] = []
+    if beat_pitches_list:
+        sorted_bp = sorted(beat_pitches_list, key=lambda x: (x[0], x[1]))
+        for bt_t, bt_p, bt_v in sorted_bp:
+            if bt_v <= 40:
+                beat_measure_errors.append(f"BEAT: Note {bt_p} at tick {bt_t} has illegal velocity {bt_v} <= 40")
+        cur_bar_12_tick: int | None = None
+        cur_bar_has_13 = False
+        for bt_t, bt_p, _bt_v in sorted_bp:
+            if bt_p == 12:
+                if cur_bar_12_tick is not None and not cur_bar_has_13:
+                    beat_measure_errors.append(
+                        f"BEAT: Measure starting at tick {cur_bar_12_tick} has Downbeat (12) with 0 Upbeats (13)"
+                    )
+                cur_bar_12_tick = bt_t
+                cur_bar_has_13 = False
+            elif bt_p == 13:
+                cur_bar_has_13 = True
+        if cur_bar_12_tick is not None and not cur_bar_has_13:
+            beat_measure_errors.append(
+                f"BEAT: Final measure starting at tick {cur_bar_12_tick} has lone Downbeat (12) with 0 Upbeats (13)"
+            )
+
+    # Validate EVENTS track RB3/Magma invariants
+    events_errors: list[str] = []
+    if "EVENTS" in track_map.values():
+        ms_ticks = [t_e for t_e, txt in events_texts if txt == "[music_start]"]
+        me_ticks = [t_e for t_e, txt in events_texts if txt == "[music_end]"]
+        en_ticks = [t_e for t_e, txt in events_texts if txt == "[end]"]
+        if not ms_ticks:
+            events_errors.append("EVENTS: Missing [music_start] marker")
+        elif playable_gem_ticks and min(ms_ticks) > first_gem_tick:
+            events_errors.append(
+                f"EVENTS: [music_start] at tick {min(ms_ticks)} occurs after first playable gem at tick {first_gem_tick}"
+            )
+        if not me_ticks:
+            events_errors.append("EVENTS: Missing [music_end] marker")
+        if not en_ticks:
+            events_errors.append("EVENTS: Missing [end] marker")
+        if ms_ticks and me_ticks and en_ticks:
+            if not (min(ms_ticks) <= max(me_ticks) <= max(en_ticks)):
+                events_errors.append(
+                    f"EVENTS: Out-of-order lifecycle markers [music_start]={min(ms_ticks)}, [music_end]={max(me_ticks)}, [end]={max(en_ticks)}"
+                )
+        if require_strict_rb3_events:
+            ch_events = [
+                (t_e, txt)
+                for t_e, txt in events_texts
+                if txt in ("[phrase_start]", "[phrase_end]") or txt.startswith("[lyric ")
+            ]
+            if ch_events:
+                events_errors.append(
+                    f"EVENTS: {len(ch_events)} Clone Hero lyric/phrase event(s) (e.g. '{ch_events[0][1]}') disallowed in '{out_target}' target"
+                )
 
     # Check Drum Fill / Overdrive / Solo overlaps per drum track (PART DRUMS and PART DRUMS_2X)
     drum_fill_od_by_track: dict[str, int] = {"PART DRUMS": 0, "PART DRUMS_2X": 0}
@@ -1028,10 +1247,13 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         and (endgame_od_violations == 0)
         and (len(vocal_errors) == 0)
         and (len(pro_keys_errors) == 0)
+        and (len(events_errors) == 0)
+        and (len(beat_measure_errors) == 0)
     )
 
     return {
         "all_ok": all_ok,
+        "target": out_target,
         "tempo_stats": {
             "bpm_min": bpm_min,
             "bpm_max": bpm_max,
@@ -1059,24 +1281,49 @@ def compute_carv_scorecard(score: pt.EventList) -> dict:
         "vocal_errors": vocal_errors,
         "pro_keys_rows": pro_keys_rows,
         "pro_keys_errors": pro_keys_errors,
+        "events_errors": events_errors,
+        "beat_measure_errors": beat_measure_errors,
         "cge_metrics": cge_metrics,
     }
 
 
-def audit_chart(midi_path: str) -> bool:
+def _resolve_audit_target(midi_path: str | None, explicit_target: str | None) -> str:
+    """Resolve output target from explicit flag, `.build_manifest.json`, or `_resolved_chart_hints.json`."""
+    if explicit_target:
+        return normalize_output_target(explicit_target)
+    if midi_path and os.path.isfile(midi_path):
+        d = os.path.dirname(os.path.abspath(midi_path))
+        for fn in (".build_manifest.json", "_resolved_chart_hints.json", ".polish_summary.json"):
+            fp = os.path.join(d, fn)
+            if os.path.isfile(fp):
+                try:
+                    with open(fp, "r", encoding="utf-8") as fh:
+                        obj = json.load(fh)
+                    if isinstance(obj, dict):
+                        b_opts = obj.get("build_options") if isinstance(obj.get("build_options"), dict) else obj
+                        if b_opts.get("target"):
+                            return normalize_output_target(b_opts["target"])
+                except Exception:
+                    pass
+    return DEFAULT_OUTPUT_TARGET
+
+
+def audit_chart(midi_path: str, target: str | None = None) -> bool:
     """
     Run the comprehensive RB3 CARV/Magma + ChartGenEval Playability Scorecard on `midi_path`,
     print a formatted summary table, and return True if all CARV/Magma invariants pass.
     """
-    print(f"Auditing {midi_path}...")
+    out_target = _resolve_audit_target(midi_path, target)
+    print(f"Auditing {midi_path} (target={out_target})...")
     try:
         score = pt.readsmf(midi_path)
     except Exception as e:
         print(f"Failed to read MIDI: {e}")
         return False
 
-    report = compute_carv_scorecard(score)
-    inst_rep = audit_instrument_chart_and_difficulties(midi_path)
+    report = compute_carv_scorecard(score, target=out_target)
+    inst_rep = audit_instrument_chart_and_difficulties(midi_path, target=out_target)
+    audio_sync = _measure_audio_transient_sync(midi_path, score)
     ts = report["tempo_stats"]
     cge = report["cge_metrics"]
 
@@ -1166,6 +1413,11 @@ def audit_chart(midi_path: str) -> bool:
     agg_spike = f"{cge['density_spike_ratio']:.2f}x ({cge['peak_nps']:.1f} / {cge['median_active_nps']:.1f} NPS)"
     print("   " + "-" * 92)
     print(f"   {'AGGREGATE':<13} | {agg_phase:<33} | {agg_fam:<22} | {agg_spike:<34}")
+    if audio_sync:
+        print(
+            f"   - Real Audio Sync ({audio_sync['source_audio']}, n={audio_sync['n_transients']}): "
+            f"median={audio_sync['median_ms']:.2f} ms, p95={audio_sync['p95_ms']:.2f} ms"
+        )
 
     tiers = inst_rep.get("song_ini_tiers", {})
     if tiers:
@@ -1216,6 +1468,26 @@ def audit_chart(midi_path: str) -> bool:
     if report.get("vocal_errors"):
         for v_err in report["vocal_errors"]:
             print(f"ERROR (Vocals): {v_err}")
+    if report.get("events_errors"):
+        for ev_err in report["events_errors"]:
+            print(f"ERROR (EVENTS): {ev_err}")
+    if report.get("beat_measure_errors"):
+        for bm_err in report["beat_measure_errors"]:
+            print(f"ERROR (BEAT): {bm_err}")
+    if report.get("endgame_od_violations", 0) > 0:
+        print(f"ERROR (CARV): {report['endgame_od_violations']} endgame Overdrive/Unison cutoff violation(s)")
+    if report.get("forbidden_5lane_pitches", 0) > 0:
+        print(f"ERROR (CARV): {report['forbidden_5lane_pitches']} forbidden 5-lane pitch/velocity violation(s)")
+    if report.get("range_shift_events", 0) > 0:
+        print(f"ERROR (CARV): {report['range_shift_events']} disallowed [ld_range_shift] event(s) for target='{out_target}'")
+    if report.get("drum_fill_od_overlaps", 0) > 0:
+        print(f"ERROR (CARV): {report['drum_fill_od_overlaps']} Drum Fill / Overdrive / Solo overlap(s)")
+    if report.get("total_note_overlaps", 0) > 0:
+        print(f"ERROR (CARV): {report['total_note_overlaps']} overlapping gem violation(s)")
+    if report.get("total_illegal_chords", 0) > 0:
+        print(f"ERROR (CARV): {report['total_illegal_chords']} illegal chord/limb hit(s)")
+    if report.get("total_invalid_nonsustain", 0) > 0:
+        print(f"ERROR (CARV): {report['total_invalid_nonsustain']} invalid non-sustained gem duration(s)")
     print("=" * 98)
 
     all_passed = bool(report["all_ok"] and inst_rep["all_ok"])
@@ -1542,17 +1814,12 @@ def compute_song_ini_difficulty_tiers(
                     tom_markers.setdefault(t_ev, set()).add(p)
         if not onsets:
             return -1, -1
-        evs_2x = by_track_evs.get("PART DRUMS_2X", [])
-        kicks_2x = [
-            float(ticks_to_sec(int(ev.t)))
-            for ev in evs_2x
-            if isinstance(ev, pt.NoteEvent) and int(ev.n) == 96
-        ]
         s_ticks = sorted(onsets.keys())
         s_secs = [float(ticks_to_sec(t)) for t in s_ticks]
         kick_secs = [float(ticks_to_sec(t)) for t in s_ticks if 0 in onsets[t]]
         nps_95 = _sliding_window_nps_95(s_secs)
-        kick_nps_95 = max(_sliding_window_nps_95(kick_secs), _sliding_window_nps_95(kicks_2x))
+        # Keep PART DRUMS 1x tier calibrated to 1x kicks (never mixing PART DRUMS_2X double-bass kicks into diff_drums)
+        kick_nps_95 = _sliding_window_nps_95(kick_secs)
         n_ons = float(len(s_ticks))
         two_limb = sum(1 for t in s_ticks if len(onsets[t]) == 2) / n_ons
         three_limb = sum(1 for t in s_ticks if len(onsets[t]) >= 3) / n_ons
@@ -1630,11 +1897,15 @@ def compute_song_ini_difficulty_tiers(
     diff_keys = _rate_5lane_melodic("PART KEYS")
     diff_keys_real = _rate_pro_keys()
     diff_vocals = _rate_vocals("PART VOCALS")
-    diff_vocals_harm = _rate_vocals("HARM2")
+    diff_h1 = _rate_vocals("HARM1")
+    diff_h2 = _rate_vocals("HARM2")
+    diff_vocals_harm = max(diff_h1, diff_h2) if diff_h2 >= 0 else -1
 
+    # Represent Keys once via max(5-lane, Pro Keys) so Keys is never double-weighted in diff_band
+    diff_keys_band = max(diff_keys, diff_keys_real)
     active_band = [
         t_val
-        for t_val in (diff_guitar, diff_bass, diff_drums, diff_keys, diff_keys_real, diff_vocals)
+        for t_val in (diff_guitar, diff_bass, diff_drums, diff_keys_band, diff_vocals)
         if t_val >= 0
     ]
     if active_band:
@@ -1664,12 +1935,16 @@ def audit_instrument_chart_and_difficulties(
     allow_yarg_ld_range_shift: bool = False,
     drums_dial: int | None = None,
     pro_keys_dial: int | None = None,
+    target: str | None = None,
 ) -> dict:
     """
     Comprehensive per-instrument & EMHX difficulty validator checking generated charts against
     `EXPERT_CHARTING_RULES` and `DIFFICULTY_REDUCTION_PROFILES` (`charting_rules_and_profiles.py`),
     plus dynamic `0..6` `song.ini` tier computation (`compute_song_ini_difficulty_tiers`).
     """
+    out_target = _resolve_audit_target(score_or_path if isinstance(score_or_path, str) else None, target)
+    if OUTPUT_TARGET_PROFILES[out_target]["emit_yarg_ld_range_shift"]:
+        allow_yarg_ld_range_shift = True
     global_errors: list[str] = []
     warnings: list[str] = []
     instrument_errors: dict[str, list[str]] = {}
@@ -1854,8 +2129,21 @@ def audit_instrument_chart_and_difficulties(
                     _add_inst_err(gb_name, f"{d_name} chord at tick {t_cur} has mismatched member durations {durs}")
                 if idx_t + 1 < len(s_ticks):
                     t_nxt = s_ticks[idx_t + 1]
-                    if t_cur + max(durs) > t_nxt:
+                    max_d = max(durs)
+                    if t_cur + max_d > t_nxt:
                         _add_inst_err(gb_name, f"{d_name} overlapping gem across ticks {t_cur} -> {t_nxt}")
+                    elif max_d > TICKS_8TH:
+                        loc_bpm_s = _bpm_at_tick(t_cur)
+                        req_gap_gb = get_guitar_sustain_gap_ticks(loc_bpm_s, d_name.upper())
+                        if t_cur + max_d > t_nxt - req_gap_gb:
+                            warnings.append(
+                                f"{gb_name}: {d_name} sustain at tick {t_cur} (L={max_d}) leaves < {req_gap_gb}t CAT gap before {t_nxt}"
+                            )
+                        req_min_gb = get_guitar_sustain_min_ticks(loc_bpm_s)
+                        if max_d < req_min_gb - 1:
+                            warnings.append(
+                                f"{gb_name}: {d_name} sustain at tick {t_cur} (L={max_d}) below {req_min_gb}t CAT floor at {loc_bpm_s:.0f} BPM"
+                            )
                 if len(lanes) == 3 and (0 in lanes and 4 in lanes):
                     _add_inst_err(gb_name, f"{d_name} forbidden G+O 3-note chord {lanes} at tick {t_cur}")
                 if _is_illegal_chord(gb_name, d_name, lanes):
@@ -2025,8 +2313,6 @@ def audit_instrument_chart_and_difficulties(
                 lanes = sorted(set(by_t[t_cur]))
                 if _is_illegal_chord(drm_name, d_name, lanes):
                     _add_inst_err(drm_name, f"{d_name} illegal simultaneous limb hit {lanes} at tick {t_cur}")
-                if d_name in ("Hard", "Medium") and (0 in lanes) and _in_fill(t_cur):
-                    _add_inst_err(drm_name, f"{d_name} retains Kick inside Drum Fill at tick {t_cur}")
 
             if d_name == "Medium":
                 kicks_by_bar: dict[int, int] = {}
@@ -2170,14 +2456,18 @@ def audit_instrument_chart_and_difficulties(
                 for dv in durs:
                     if dv < TICKS_64TH or (TICKS_16TH < dv <= TICKS_8TH):
                         _add_inst_err("PART KEYS", f"{d_name} invalid non-sustained gem duration {dv} at tick {t_cur}")
-                if len(lanes) >= 2 and idx_t + 1 < len(s_ticks):
+                if len(lanes) >= 2:
                     max_chd_dur = max(durs)
-                    if max_chd_dur > TICKS_8TH:
+                    if TICKS_8TH < max_chd_dur <= TICKS_QUARTER:
+                        warnings.append(
+                            f"PART KEYS: {d_name} quarter-note chord at tick {t_cur} carries sustain (L={max_chd_dur} <= 480t)"
+                        )
+                    if idx_t + 1 < len(s_ticks) and max_chd_dur > TICKS_8TH:
                         req_gap = get_keys_chord_release_gap_ticks(_bpm_at_tick(t_cur), d_name.upper())
-                        if t_cur + max_chd_dur > s_ticks[idx_t + 1] - min(req_gap, TICKS_16TH):
+                        if t_cur + max_chd_dur > s_ticks[idx_t + 1] - req_gap:
                             _add_inst_err(
                                 "PART KEYS",
-                                f"{d_name} sustained chord at tick {t_cur} lacks release gap before {s_ticks[idx_t + 1]}",
+                                f"{d_name} sustained chord at tick {t_cur} lacks {req_gap}t release gap before {s_ticks[idx_t + 1]}",
                             )
                 if d_name in ("Expert", "Hard"):
                     active_ends_k = [te for te in active_ends_k if te > t_cur]
@@ -2275,7 +2565,7 @@ def audit_instrument_chart_and_difficulties(
                         f"Glissando marker (126) at tick {g_s} covers first note of run instead of leaving leading note uncovered",
                     )
 
-    carv_rep = compute_carv_scorecard(score)
+    carv_rep = compute_carv_scorecard(score, target=out_target)
     tiers = compute_song_ini_difficulty_tiers(score, beat_times=beat_times, beat_ticks=beat_ticks)
     all_errors = list(global_errors)
     for trk_k in sorted(instrument_errors.keys()):
@@ -2350,8 +2640,19 @@ def audit_instrument_chart_and_difficulties(
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        ok = audit_chart(sys.argv[1])
+    import argparse as _ap
+
+    _p = _ap.ArgumentParser(description="7-Bit Rocker RB3 CARV / Magma & ChartGenEval Auditor")
+    _p.add_argument("midi_path", nargs="?", default="", help="Path to notes.mid to audit")
+    _p.add_argument(
+        "--target",
+        default=None,
+        choices=list(VALID_OUTPUT_TARGETS),
+        help="Optional target override ('rb3', 'yarg', 'clonehero'); auto-detected from .build_manifest.json if omitted",
+    )
+    _ns = _p.parse_args()
+    if _ns.midi_path:
+        ok = audit_chart(_ns.midi_path, target=_ns.target)
         sys.exit(0 if ok else 1)
     else:
-        print("Usage: python auditor.py notes.mid")
+        print("Usage: python auditor.py notes.mid [--target rb3|yarg|clonehero]")

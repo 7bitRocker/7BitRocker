@@ -39,20 +39,34 @@ import numpy as np
 import requests
 import soundfile as sf
 
-from charting_rules_and_profiles import SongChartJob
+from charting_rules_and_profiles import PIPELINE_VERSION, SongChartJob
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_STEMS_ROOT = os.path.join(ROOT_DIR, "stems_demucs", "htdemucs_6s")
 DEFAULT_BRIDGE_INPUT_DIR = r"G:\My Drive\AutoCharter_Bridge\Songs to Chart"
 DEFAULT_LOCAL_SONGS_DIR = os.path.join(ROOT_DIR, "Songs")
+DEFAULT_BENCHMARK_SONGS_DIR = os.path.join(ROOT_DIR, "Benchmark Songs")
+DEFAULT_TEST_SONGS_DIR = os.path.join(ROOT_DIR, "Test Songs")
 DEFAULT_OUTPUT_DIR = os.path.join(ROOT_DIR, "Output")
 CACHE_DIR = os.path.join(ROOT_DIR, "cache")
 INSTRUMENT_CACHE_PATH = os.path.join(CACHE_DIR, "instrument_lookup_cache.json")
 CHART_HINTS_PATH = os.path.join(ROOT_DIR, "chart_hints.json")
 
-USER_AGENT = "AutoCharter-7BitRocker/5.6.2 (https://github.com/AutoCharter)"
+USER_AGENT = f"AutoCharter-7BitRocker/{PIPELINE_VERSION.lstrip('v')} (https://github.com/aeburger30/7BitRocker)"
 FAST_API_TIMEOUT = (3.5, 4.0)
+MUSICBRAINZ_MIN_INTERVAL_SEC = 1.1
+_LAST_MB_REQUEST_TS: float = 0.0
 AUDIO_EXTS = (".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus")
+
+
+def _throttle_musicbrainz(min_interval_sec: float = MUSICBRAINZ_MIN_INTERVAL_SEC) -> None:
+    """Enforce MusicBrainz's strict <= 1 req/sec rate limit across back-to-back calls."""
+    global _LAST_MB_REQUEST_TS
+    now = time.monotonic()
+    elapsed = now - _LAST_MB_REQUEST_TS
+    if _LAST_MB_REQUEST_TS > 0.0 and elapsed < float(min_interval_sec):
+        time.sleep(float(min_interval_sec) - elapsed)
+    _LAST_MB_REQUEST_TS = time.monotonic()
 
 
 def clean_song_title(song_id: str) -> tuple[str, str]:
@@ -94,7 +108,12 @@ def extract_local_audio_metadata(song_id: str, input_dirs: list[str] | None = No
     search_dirs: list[str] = []
     if input_dirs:
         search_dirs.extend(d for d in input_dirs if d and os.path.isdir(d))
-    for d_def in (DEFAULT_BRIDGE_INPUT_DIR, DEFAULT_LOCAL_SONGS_DIR):
+    for d_def in (
+        DEFAULT_BRIDGE_INPUT_DIR,
+        DEFAULT_LOCAL_SONGS_DIR,
+        DEFAULT_BENCHMARK_SONGS_DIR,
+        DEFAULT_TEST_SONGS_DIR,
+    ):
         if os.path.isdir(d_def) and d_def not in search_dirs:
             search_dirs.append(d_def)
 
@@ -263,15 +282,31 @@ def query_musicbrainz_instruments_and_tags(artist: str, title: str, raw_song_id:
     )
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     try:
+        _throttle_musicbrainz()
         resp = requests.get(search_url, headers=headers, timeout=FAST_API_TIMEOUT)
         if resp.status_code != 200:
-            return {"ok": False, "status_code": resp.status_code}
+            return {"ok": False, "status_code": resp.status_code, "transient_error": resp.status_code in (429, 500, 502, 503, 504)}
         data = resp.json()
         recordings = data.get("recordings") or []
         if not recordings:
             return {"ok": False}
 
-        rec = recordings[0]
+        target_t = re.sub(r"[^a-z0-9]+", "", clean_t.lower())
+        target_a = re.sub(r"[^a-z0-9]+", "", (artist or "").lower())
+        rec = None
+        for cand in recordings:
+            c_title = re.sub(r"[^a-z0-9]+", "", str(cand.get("title", "")).lower())
+            if target_t and c_title and (target_t in c_title or c_title in target_t):
+                c_artist = ""
+                for cr in cand.get("artist-credit") or []:
+                    if isinstance(cr, dict) and "name" in cr:
+                        c_artist = re.sub(r"[^a-z0-9]+", "", str(cr["name"]).lower())
+                        break
+                if not target_a or not c_artist or (target_a in c_artist or c_artist in target_a):
+                    rec = cand
+                    break
+        if rec is None:
+            rec = recordings[0]
         rec_id = str(rec.get("id", "")).strip()
         credits = rec.get("artist-credit") or []
         mb_artist = ""
@@ -291,6 +326,7 @@ def query_musicbrainz_instruments_and_tags(artist: str, title: str, raw_song_id:
                 {"inc": "artist-credits+releases+tags+artist-rels+work-rels", "fmt": "json"}
             )
             try:
+                _throttle_musicbrainz()
                 r_det = requests.get(detail_url, headers=headers, timeout=FAST_API_TIMEOUT)
                 if r_det.status_code == 200:
                     det = r_det.json()
@@ -320,7 +356,7 @@ def query_musicbrainz_instruments_and_tags(artist: str, title: str, raw_song_id:
             "instruments": list(dict.fromkeys(instruments)),
         }
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": str(exc), "transient_error": True}
 
 
 def analyze_stem_instrument_fingerprint(stem_dir: str) -> dict[str, Any]:
@@ -605,15 +641,19 @@ def discover_song_instruments(
         if not artist_q and itunes_info.get("artist"):
             artist_q = str(itunes_info["artist"])
         mb_info = query_musicbrainz_instruments_and_tags(artist_q, title_q, raw_song_id=song_id)
-        cached_entry = {
-            "web_queried": True,
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "local_meta": local_meta,
-            "itunes": itunes_info,
-            "musicbrainz": mb_info,
-        }
-        cache[song_id] = cached_entry
-        save_instrument_lookup_cache(cache)
+        itunes_failed = (not itunes_info.get("ok")) and bool(itunes_info.get("error"))
+        mb_failed = (not mb_info.get("ok")) and bool(mb_info.get("transient_error") or mb_info.get("error"))
+        all_failed_transient = itunes_failed and mb_failed
+        if not all_failed_transient:
+            cached_entry = {
+                "web_queried": True,
+                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "local_meta": local_meta,
+                "itunes": itunes_info,
+                "musicbrainz": mb_info,
+            }
+            cache[song_id] = cached_entry
+            save_instrument_lookup_cache(cache)
     else:
         itunes_info = cached_entry.get("itunes", {"ok": False})
         mb_info = cached_entry.get("musicbrainz", {"ok": False})

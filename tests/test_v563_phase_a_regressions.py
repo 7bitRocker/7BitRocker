@@ -741,7 +741,7 @@ def test_08_multistem_no_keys_to_keys_to_no_keys_transitions(tmp_path):
     ac.ensure_stems_and_mix(song_entry, no_keys=True, fold_keys_and_other_into_guitar=True)
     yg_1, sr_1 = sf.read(str(stem_dir / "guitar.wav"), dtype="float32")
     yp_1, _ = sf.read(str(stem_dir / "piano.wav"), dtype="float32")
-    act_1 = yg_1[int(2.8 * sr_1) :]
+    act_1 = yg_1[int(3.75 * sr_1) :]
     assert _fft_amp_at_freq(act_1, sr_1, 330.0) > 0.10
     assert _fft_amp_at_freq(act_1, sr_1, 660.0) > 0.10
     assert float(np.max(np.abs(yp_1))) < 1e-4
@@ -750,8 +750,8 @@ def test_08_multistem_no_keys_to_keys_to_no_keys_transitions(tmp_path):
     ac.ensure_stems_and_mix(song_entry, no_keys=False, fold_keys_and_other_into_guitar=False)
     yg_2, sr_2 = sf.read(str(stem_dir / "guitar.wav"), dtype="float32")
     yp_2, sr_p2 = sf.read(str(stem_dir / "piano.wav"), dtype="float32")
-    act_g2 = yg_2[int(2.8 * sr_2) :]
-    act_p2 = yp_2[int(2.8 * sr_p2) :]
+    act_g2 = yg_2[int(3.75 * sr_2) :]
+    act_p2 = yp_2[int(3.75 * sr_p2) :]
     assert _fft_amp_at_freq(act_g2, sr_2, 330.0) > 0.10
     assert _fft_amp_at_freq(act_g2, sr_2, 660.0) < 0.005
     assert _fft_amp_at_freq(act_p2, sr_p2, 660.0) > 0.10
@@ -760,7 +760,7 @@ def test_08_multistem_no_keys_to_keys_to_no_keys_transitions(tmp_path):
     ac.ensure_stems_and_mix(song_entry, no_keys=True, fold_keys_and_other_into_guitar=True)
     yg_3, sr_3 = sf.read(str(stem_dir / "guitar.wav"), dtype="float32")
     yp_3, _ = sf.read(str(stem_dir / "piano.wav"), dtype="float32")
-    act_g3 = yg_3[int(2.8 * sr_3) :]
+    act_g3 = yg_3[int(3.75 * sr_3) :]
     assert _fft_amp_at_freq(act_g3, sr_3, 660.0) > 0.10
     assert float(np.max(np.abs(yp_3))) < 1e-4
 

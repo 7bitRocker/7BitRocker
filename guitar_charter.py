@@ -5821,6 +5821,7 @@ def build_guitar_5lane_track(
     medium_mode: str = "quarter",
     guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
+    emit_ld_range_shift: bool = False,
 ):
     """
     Build 5-lane PART GUITAR / PART BASS track with upgraded playability:
@@ -6788,6 +6789,7 @@ def build_guitar_5lane_track(
         medium_mode=medium_mode,
         global_bpm=global_bpm,
         dial=g_dial_clamped,
+        emit_ld_range_shift=emit_ld_range_shift,
     )
     note_events.extend(reduced_events)
     if not bool(EXPERT_CHARTING_RULES["GUITAR"].get("allow_overlapping_gems", False)):

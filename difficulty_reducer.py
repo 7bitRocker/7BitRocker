@@ -2824,8 +2824,8 @@ def reduce_drum_difficulties(
         if in_fill or (is_roll_16th and t % GRID_8TH != 0):
             has_kick = False
 
-        # Remove adjacent 8th/16th kicks (< 480 ticks) and 3-limb kick stacks
-        if has_kick and ((t - last_hard_kick_t) < GRID_4TH or len(hand_lanes) >= 2):
+        # Remove adjacent 8th/16th kicks (< 480 ticks); 3-limb hits (Kick + 2 hands) are legal on RB3 Hard Drums
+        if has_kick and (t - last_hard_kick_t) < GRID_4TH:
             has_kick = False
 
         # Cap continuous 8th-note right-hand timekeeping at <= hard_rh_8th_max_bpm (170.0 at dial=5)

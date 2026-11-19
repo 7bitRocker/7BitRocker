@@ -1333,20 +1333,43 @@ def test_stage5_vocals_and_harmonies_pipeline_and_auditor(tmp_path):
     assert "HARM2" in summary["active_tracks"]
     assert audit_vocal_tracks(final_score) == []
 
-    # Verify Clone Hero [phrase_start], [lyric ...], [phrase_end] mirroring in EVENTS
-    ev_texts = [
+    # Verify default target='rb3' omits Clone Hero EVENTS lyric mirroring (strict RB3/Magma)
+    ev_texts_rb3 = [
         str(ev.value)
         for ev in final_score.stream()
         if getattr(ev, "mtype", None) == M_TEXT and getattr(ev, "tk", -1) == summary["events_tk"]
     ]
-    assert "[phrase_start]" in ev_texts
-    assert "[phrase_end]" in ev_texts
-    assert any(tx.startswith("[lyric ") for tx in ev_texts)
+    assert "[phrase_start]" not in ev_texts_rb3
+    assert not any(tx.startswith("[lyric ") for tx in ev_texts_rb3)
 
-    # Verify full chart passes audit_chart with zero errors
+    # Verify full RB3 chart passes audit_chart with zero errors
     mid_out = str(tmp_path / "stage5_full.mid")
     final_score.writesmf(mid_out)
     assert audit_chart(mid_out) is True
+
+    # Verify explicit target='clonehero' mirrors [phrase_start], [lyric ...], [phrase_end] onto EVENTS
+    ch_score, ch_summary = build_drum_fills_events_and_beat(
+        _build_valid_test_score(),
+        beat_times,
+        beat_ticks,
+        stem_dir=str(stem_dir),
+        global_bpm=120.0,
+        song_title="Stage5Test",
+        force_instrumental=False,
+        use_whisper=False,
+        target="clonehero",
+    )
+    ev_texts = [
+        str(ev.value)
+        for ev in ch_score.stream()
+        if getattr(ev, "mtype", None) == M_TEXT and getattr(ev, "tk", -1) == ch_summary["events_tk"]
+    ]
+    assert "[phrase_start]" in ev_texts
+    assert "[phrase_end]" in ev_texts
+    assert any(tx.startswith("[lyric ") for tx in ev_texts)
+    ch_mid_out = str(tmp_path / "stage5_ch.mid")
+    ch_score.writesmf(ch_mid_out)
+    assert audit_chart(ch_mid_out, target="clonehero") is True
 
     # Verify song.ini writes diff_vocals = 3 and diff_vocals_harm = 3
     ini_path, _ = write_song_ini(
@@ -3711,7 +3734,7 @@ def test_v544_upgrades_1_through_7(tmp_path, monkeypatch, capsys):
     import package_song as pkg
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v5.6.3"
+    assert ac.PIPELINE_VERSION == "v5.6.4"
 
     # ------------------------------------------------------------------
     # Upgrade 1: chart_hints.json loader, merger, profiles & zero-config stem ratio detection
@@ -4572,12 +4595,15 @@ def test_v544_harm1_ensemble_pitched_to_talkie_phrase_gap_guard():
         vh.VocalNoteTube("love", 61, 155.19, 155.49, phrase_id=11, unpitched=False, start_tick=155190, end_tick=155490),
     ]
 
-    solo_phrases = vh.build_phrase_markers_and_overdrive(lead_tubes, max_end_tick=170000)
-    vox_trk = vh.build_pytakt_vocal_track("PART VOCALS", 5, 4, lead_tubes, solo_phrases, include_overdrive=True)
-
     ensemble_phrases = vh.build_phrase_markers_and_overdrive(
         lead_tubes, extra_harmony_tubes=harm2_tubes, max_end_tick=170000
     )
+    solo_phrases = [
+        sp
+        for sp in ensemble_phrases
+        if any(sp.start_tick <= n.start_tick and n.end_tick <= sp.end_tick for n in lead_tubes)
+    ]
+    vox_trk = vh.build_pytakt_vocal_track("PART VOCALS", 5, 4, lead_tubes, solo_phrases, include_overdrive=True)
     h1_trk = vh.build_pytakt_vocal_track("HARM1", 6, 5, lead_tubes, ensemble_phrases, include_overdrive=True)
     h2_trk = vh.build_pytakt_vocal_track("HARM2", 7, 6, harm2_tubes, ensemble_phrases, include_overdrive=False)
 
@@ -4627,7 +4653,7 @@ def test_v550_complete_rbn_c3_overhaul(tmp_path):
     import tempo_and_drums as td
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v5.6.3"
+    assert ac.PIPELINE_VERSION == "v5.6.4"
     assert td.DRUM_ENGINE_VERSION == "v5.6.1"
 
     # ==================================================================
@@ -5046,7 +5072,7 @@ def test_v551_melody_first_piano_charter():
     import keys_and_synths as ks
     import librosa
 
-    assert ac.PIPELINE_VERSION == "v5.6.3"
+    assert ac.PIPELINE_VERSION == "v5.6.4"
 
     # 1. Verify `auto_calibrate_keys_onsets` delta floors and [1.35, 2.15] target cap
     sr = 22050
@@ -5462,7 +5488,7 @@ def test_v553_biomechanical_rhythm_preserving_keys_reduction():
     import pytakt as pt
     import tempo_and_drums as td
 
-    assert ac.PIPELINE_VERSION == "v5.6.3"
+    assert ac.PIPELINE_VERSION == "v5.6.4"
 
     # Build a 32-active-measure rubato piano ballad at 178.0 BPM starting at bar 5 (tick 9600 >= 2.50s)
     bpm = 178.0
@@ -5981,14 +6007,14 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     import package_song as pkg
     import difficulty_reducer as dr
 
-    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.3"
+    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.4"
 
     # 1. Version formatting & subtitle-preserving tag stripping
-    assert pkg.format_versioned_name("05 - Cry", "v5.6.3") == "05 - Cry (v5.6.3)"
-    assert pkg.format_versioned_name("05 - Cry (v5.6.3)", "v5.6.3") == "05 - Cry (v5.6.3)"
-    assert pkg.strip_version_and_build_tags("23 - Homesick (Piano) (v5.6.3)") == "23 - Homesick (Piano)"
+    assert pkg.format_versioned_name("05 - Cry", "v5.6.4") == "05 - Cry (v5.6.4)"
+    assert pkg.format_versioned_name("05 - Cry (v5.6.4)", "v5.6.4") == "05 - Cry (v5.6.4)"
+    assert pkg.strip_version_and_build_tags("23 - Homesick (Piano) (v5.6.4)") == "23 - Homesick (Piano)"
     assert (
-        pkg.strip_version_and_build_tags("06 - Song [Instrumental Version] (v5.6.3)")
+        pkg.strip_version_and_build_tags("06 - Song [Instrumental Version] (v5.6.4)")
         == "06 - Song [Instrumental Version]"
     )
     assert (
@@ -6028,7 +6054,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     monkeypatch.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")
     monkeypatch.setattr(pkg.subprocess, "run", _forbid_ffmpeg)
 
-    ver_dir = out_root / "05 - Cry (v5.6.3)"
+    ver_dir = out_root / "05 - Cry (v5.6.4)"
     dur_ms = pkg.convert_stems_to_ogg(
         stem_dir=str(stem_dir),
         out_dir=str(ver_dir),
@@ -6066,7 +6092,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
         tag="keys_indie",
     )
     ini_txt = open(ini_p, "r", encoding="utf-8").read()
-    assert "name = Cry (v5.6.3)\n" in ini_txt
+    assert "name = Cry (v5.6.4)\n" in ini_txt
 
     # 3. Verify `Hard > Medium >= int(1.15 * Easy)` Drum Monotonicity Guard on mixed-phase loud-chorus drums (~65% mod 240 == 120)
     mixed_exp: list[pt.NoteEvent] = []

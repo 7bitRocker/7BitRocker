@@ -9,7 +9,13 @@ import numpy as np
 import soundfile as sf
 import pytakt as pt
 from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_TEXT
-from charting_rules_and_profiles import PIPELINE_VERSION
+from charting_rules_and_profiles import (
+    DEFAULT_OUTPUT_TARGET,
+    OUTPUT_TARGET_PROFILES,
+    PIPELINE_VERSION,
+    VALID_OUTPUT_TARGETS,
+    normalize_output_target,
+)
 from auditor import (
     _build_tick_to_sec_converter,
     compute_csc_5lane_difficulty,
@@ -726,7 +732,7 @@ PRACTICE_SECTIONS = [
     "[prc_verse_2]",
     "[prc_chorus_2]",
     "[prc_bridge]",
-    "[prc_horn_solo]",
+    "[prc_main_riff]",
     "[prc_outro]",
 ]
 
@@ -988,12 +994,19 @@ def build_drum_fills_events_and_beat(
     album_dir: str | None = None,
     song_id: str = "",
     lyrics_guard: str = "",
+    target: str = DEFAULT_OUTPUT_TARGET,
+    hints_dir: str | None = None,
 ) -> tuple[EventList, dict]:
     """
     Dynamically detect active instrument tracks (PART GUITAR, PART BASS, PART DRUMS, PART KEYS)
     in `base_score`, add Drum Fill lanes (Pitches 120-124) if PART DRUMS is present, run Stage 5
     Vocals & Harmonies (`PART VOCALS`, `HARM1`, `HARM2`), and append EVENTS and BEAT tracks.
     """
+    out_target = normalize_output_target(target)
+    target_prof = OUTPUT_TARGET_PROFILES[out_target]
+    emit_ch_events_lyrics = bool(target_prof["emit_clonehero_events_lyrics"])
+    keep_yarg_ld_shift = bool(target_prof["emit_yarg_ld_range_shift"])
+
     beat_times = np.asarray(beat_times, dtype=np.float64)
     beat_ticks = np.asarray(beat_ticks, dtype=np.int64)
     full_stem_duration_sec = 0.0
@@ -1137,7 +1150,8 @@ def build_drum_fills_events_and_beat(
             # Strip any pre-existing fill notes on PART DRUMS / PART DRUMS_2X (rebuilt below) or stray 120-124 on 5-lane tracks
             continue
         if (
-            getattr(ev, "mtype", None) == M_TEXT
+            not keep_yarg_ld_shift
+            and getattr(ev, "mtype", None) == M_TEXT
             and "ld_range_shift" in str(getattr(ev, "value", ""))
         ):
             continue
@@ -1239,8 +1253,6 @@ def build_drum_fills_events_and_beat(
                 ]
                 if interior_crashes:
                     fill_end = max(interior_crashes)
-                elif bar_limit in kick_activation_ticks:
-                    fill_end = bar_limit
                 else:
                     fill_end = bar_limit
 
@@ -1277,58 +1289,27 @@ def build_drum_fills_events_and_beat(
                             )
                         )
 
-        if fill_spans:
-            target_drum_tk_set = set(target_drum_tks)
-
-            def _in_any_fill(t_val: int) -> bool:
-                return any(fs <= t_val < fe for fs, fe in fill_spans)
-
-            cleaned_events = [
-                ev for ev in cleaned_events
-                if not (
-                    isinstance(ev, NoteEvent)
-                    and int(getattr(ev, "tk", -1)) in target_drum_tk_set
-                    and int(ev.n) in (60, 72, 84)
-                    and _in_any_fill(int(ev.t))
-                )
-            ]
-            # Preserve Medium > Easy drum gem monotonicity after fill-kick stripping
-            for d_tk in target_drum_tks:
-                med_cnt = sum(
-                    1 for ev in cleaned_events
-                    if isinstance(ev, NoteEvent) and int(getattr(ev, "tk", -1)) == d_tk and 72 <= int(ev.n) <= 76
-                )
-                easy_evs = [
-                    ev for ev in cleaned_events
-                    if isinstance(ev, NoteEvent) and int(getattr(ev, "tk", -1)) == d_tk and 60 <= int(ev.n) <= 64
-                ]
-                if len(easy_evs) > 1 and med_cnt > 0 and len(easy_evs) >= med_cnt:
-                    n_trim = (len(easy_evs) - med_cnt) + 1
-                    off_db = [ev for ev in easy_evs if int(ev.t) % TICKS_PER_MEASURE != 0]
-                    drop_ids = {id(ev) for ev in (off_db[-n_trim:] if len(off_db) >= n_trim else easy_evs[-n_trim:])}
-                    cleaned_events = [ev for ev in cleaned_events if id(ev) not in drop_ids]
-
     active_tracks = set(all_stage3_tks.values())
     out_score = EventList(cleaned_events + drum_fill_events, duration=end_tick)
 
     # 2b. Stage 5: PART VOCALS, HARM1, and HARM2
     effective_lyrics_guard = str(lyrics_guard or "").strip()
     effective_force_instrumental = bool(force_instrumental)
-    if stem_dir and os.path.isdir(stem_dir):
-        hints_cache_p = os.path.join(stem_dir, "_resolved_chart_hints.json")
-        if os.path.isfile(hints_cache_p):
-            try:
-                import json as _json_mod
-
-                with open(hints_cache_p, "r", encoding="utf-8") as _hf:
-                    _hobj = _json_mod.load(_hf)
-                if isinstance(_hobj, dict):
-                    if not effective_lyrics_guard:
-                        effective_lyrics_guard = str(_hobj.get("lyrics_guard", "") or "").strip()
-                    if _hobj.get("vocals") is False or _hobj.get("vocals_enabled") is False:
-                        effective_force_instrumental = True
-            except Exception:
-                pass
+    for _h_dir in (hints_dir, stem_dir):
+        if _h_dir and os.path.isdir(_h_dir):
+            hints_cache_p = os.path.join(_h_dir, "_resolved_chart_hints.json")
+            if os.path.isfile(hints_cache_p):
+                try:
+                    with open(hints_cache_p, "r", encoding="utf-8") as _hf:
+                        _hobj = json.load(_hf)
+                    if isinstance(_hobj, dict):
+                        if not effective_lyrics_guard and _hobj.get("lyrics_guard"):
+                            effective_lyrics_guard = str(_hobj["lyrics_guard"]).strip()
+                        if _hobj.get("vocals") is False or _hobj.get("vocals_enabled") is False:
+                            effective_force_instrumental = True
+                        break
+                except Exception:
+                    pass
 
     if stem_dir and os.path.isdir(stem_dir):
         vocal_tracks, vocal_summary = build_vocals_and_harmonies_tracks(
@@ -1408,10 +1389,13 @@ def build_drum_fills_events_and_beat(
             beat_ticks = np.concatenate([beat_ticks, ext_ticks])
         end_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else (last_note_end_tick + TICKS_PER_MEASURE)
 
-    min_tick_250s = int(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))
-    first_measure_tick = (first_note_tick // TICKS_PER_MEASURE) * TICKS_PER_MEASURE
-    while first_measure_tick < min_tick_250s:
-        first_measure_tick += TICKS_PER_MEASURE
+    # Align `end_tick` cleanly to a full measure boundary so the final BEAT bar always contains
+    # both Downbeat (12) and Upbeats (13) (never a lone Downbeat 12 before `[end]`).
+    if end_tick % TICKS_PER_MEASURE != 0:
+        end_tick = ((end_tick // TICKS_PER_MEASURE) + 1) * TICKS_PER_MEASURE
+
+    # Ensure `[music_start]` lands on an exact barline at or before `first_note_tick` (never after the first gem!)
+    first_measure_tick = min(first_note_tick, (first_note_tick // TICKS_PER_MEASURE) * TICKS_PER_MEASURE)
 
     crowd_noclap_tick = max(
         first_measure_tick + TICKS_PER_MEASURE,
@@ -1431,19 +1415,21 @@ def build_drum_fills_events_and_beat(
             active_tracks.add("HARM1")
             active_tracks.add("HARM2")
 
-        # Mirror clean display lyrics into EVENTS track for Clone Hero compatibility
-        for sp in vocal_summary["phrase_spans"]:
-            events_track.append(MetaEvent(int(sp.start_tick), M_TEXT, "[phrase_start]", tk=events_tk))
-            events_track.append(MetaEvent(int(sp.end_tick), M_TEXT, "[phrase_end]", tk=events_tk))
+        # Mirror display lyrics into EVENTS ONLY when `--target clonehero` is explicitly requested
+        # (strict RB3 Magma & YARG read lyrics directly from PART VOCALS/HARM1 and reject [lyric ...] in EVENTS).
+        if emit_ch_events_lyrics:
+            for sp in vocal_summary["phrase_spans"]:
+                events_track.append(MetaEvent(int(sp.start_tick), M_TEXT, "[phrase_start]", tk=events_tk))
+                events_track.append(MetaEvent(int(sp.end_tick), M_TEXT, "[phrase_end]", tk=events_tk))
 
-        for tube in vocal_summary["lead_tubes"]:
-            if tube.lyric == "+":
-                continue
-            clean_ch_lyric = tube.lyric.rstrip("#^$%").replace("=", "-")
-            if clean_ch_lyric:
-                events_track.append(
-                    MetaEvent(int(tube.start_tick), M_TEXT, f"[lyric {clean_ch_lyric}]", tk=events_tk)
-                )
+            for tube in vocal_summary["lead_tubes"]:
+                if tube.lyric == "+":
+                    continue
+                clean_ch_lyric = tube.lyric.rstrip("#^$%").replace("=", "-")
+                if clean_ch_lyric:
+                    events_track.append(
+                        MetaEvent(int(tube.start_tick), M_TEXT, f"[lyric {clean_ch_lyric}]", tk=events_tk)
+                    )
 
     first_prc_m = first_measure_tick // TICKS_PER_MEASURE
     last_prc_m = max(first_prc_m + len(PRACTICE_SECTIONS), (music_end_tick // TICKS_PER_MEASURE) - 2)
@@ -1589,20 +1575,27 @@ def convert_stems_to_ogg(
         except Exception:
             return False
 
+    _stem_fp_cache: dict[str, str] = {}
+
     def _stem_audio_fingerprint(wav_path: str) -> str:
         if not wav_path or not os.path.isfile(wav_path):
             return "missing"
+        norm_p = os.path.abspath(wav_path)
+        if norm_p in _stem_fp_cache:
+            return _stem_fp_cache[norm_p]
         h = hashlib.sha256()
         try:
-            st = os.stat(wav_path)
+            st = os.stat(norm_p)
             h.update(f"size={st.st_size};".encode("utf-8"))
-            with open(wav_path, "rb") as fh:
+            with open(norm_p, "rb") as fh:
                 while True:
                     chunk = fh.read(131072)
                     if not chunk:
                         break
                     h.update(chunk)
-            return h.hexdigest()
+            digest = h.hexdigest()
+            _stem_fp_cache[norm_p] = digest
+            return digest
         except Exception:
             return "error"
 
@@ -1928,7 +1921,8 @@ def convert_stems_to_ogg(
         if not need_fold:
             try:
                 if os.path.isfile(folded_meta_p):
-                    fm = json.load(open(folded_meta_p, "r", encoding="utf-8"))
+                    with open(folded_meta_p, "r", encoding="utf-8") as _fmr:
+                        fm = json.load(_fmr)
                     if not isinstance(fm, dict) or fm.get("src_fingerprints") != song_fps_cur:
                         need_fold = True
                 else:
@@ -1990,6 +1984,7 @@ def convert_stems_to_ogg(
     max_ogg_workers = min(max(1, int(ogg_threads or 6)), max(1, len(pending_mappings)))
     tmp_stage_root = os.path.join(out_dir, f".ogg_tmp_{os.getpid()}")
     os.makedirs(tmp_stage_root, exist_ok=True)
+    locked_skip_files: list[str] = []
     try:
         if ffmpeg_exe:
             print(
@@ -2026,6 +2021,7 @@ def convert_stems_to_ogg(
                     os.replace(tmp_dst_path, dst_path)
                 except PermissionError:
                     if os.path.isfile(dst_path) and os.path.getsize(dst_path) > 10240:
+                        locked_skip_files.append(dst_name)
                         print(
                             f"   [Stage4] Warning: '{dst_name}' is locked by another process (e.g. YARG); keeping existing .ogg file.",
                             flush=True,
@@ -2054,6 +2050,7 @@ def convert_stems_to_ogg(
                     os.replace(tmp_dst_path, dst_path)
                 except PermissionError:
                     if os.path.isfile(dst_path) and os.path.getsize(dst_path) > 10240:
+                        locked_skip_files.append(dst_name)
                         print(
                             f"   [Stage4] Warning: '{dst_name}' is locked by another process (e.g. YARG); keeping existing .ogg file.",
                             flush=True,
@@ -2066,7 +2063,8 @@ def convert_stems_to_ogg(
     finally:
         shutil.rmtree(tmp_stage_root, ignore_errors=True)
 
-    _write_ogg_manifest()
+    if not locked_skip_files:
+        _write_ogg_manifest()
     return song_length_ms
 
 
@@ -2206,6 +2204,7 @@ def write_song_ini(
         except Exception:
             pass
 
+    preview_start_ms = min(45000, max(0, int(song_length_ms) // 3))
     ini_path = os.path.join(out_dir, "song.ini")
     ini_content = f"""[song]
 name = {full_name}
@@ -2215,7 +2214,7 @@ genre = {genre}
 year = {year}
 {album_track_line}{playlist_lines}charter = {charter}
 song_length = {song_length_ms}
-preview_start_time = 45000
+preview_start_time = {preview_start_ms}
 pro_drums = True
 diff_guitar = {diff_g}
 diff_bass = {diff_b}
@@ -2285,6 +2284,12 @@ def parse_args():
     parser.add_argument("--ogg-threads", default=6, type=int, help="Max concurrent Ogg Vorbis encoder threads (default=6)")
     parser.add_argument("--playlist", default="", help="Playlist name for song.ini (e.g. '7-Bit Rocker Benchmark')")
     parser.add_argument("--playlist-track", default="", help="Playlist track order number for song.ini")
+    parser.add_argument(
+        "--target",
+        default=DEFAULT_OUTPUT_TARGET,
+        choices=list(VALID_OUTPUT_TARGETS),
+        help="MIDI output target ecosystem: 'rb3' (default strict RB3/Magma + YARG-safe), 'yarg' (+ [ld_range_shift]), or 'clonehero' (+ EVENTS lyrics)",
+    )
     return parser.parse_args()
 
 
@@ -2298,26 +2303,26 @@ def main():
     output_notes_mid = os.path.join(args.out_dir, "notes.mid")
 
     print(f"1. Loading beat grid ('{args.grid_out}') and MIDI ('{args.midi_in}')...", flush=True)
-    grid_data = np.load(args.grid_out)
-    beat_times = grid_data["beat_times"]
-    beat_ticks = grid_data["beat_ticks"]
+    with np.load(args.grid_out) as grid_data:
+        beat_times = np.array(grid_data["beat_times"], copy=True)
+        beat_ticks = np.array(grid_data["beat_ticks"], copy=True)
     base_score = pt.readsmf(args.midi_in)
 
+    midi_in_dir = os.path.dirname(os.path.abspath(args.midi_in))
     hint_vocals_disabled = False
-    if args.stem_dir and os.path.isdir(args.stem_dir):
-        hints_cache_p = os.path.join(args.stem_dir, "_resolved_chart_hints.json")
-        if os.path.isfile(hints_cache_p):
-            try:
-                import json as _json_mod
-
-                with open(hints_cache_p, "r", encoding="utf-8") as _hf:
-                    _hobj = _json_mod.load(_hf)
-                if isinstance(_hobj, dict) and (
-                    _hobj.get("vocals") is False or _hobj.get("vocals_enabled") is False
-                ):
-                    hint_vocals_disabled = True
-            except Exception:
-                pass
+    for _h_dir in (midi_in_dir, args.out_dir, args.stem_dir):
+        if _h_dir and os.path.isdir(_h_dir):
+            hints_cache_p = os.path.join(_h_dir, "_resolved_chart_hints.json")
+            if os.path.isfile(hints_cache_p):
+                try:
+                    with open(hints_cache_p, "r", encoding="utf-8") as _hf:
+                        _hobj = json.load(_hf)
+                    if isinstance(_hobj, dict):
+                        if _hobj.get("vocals") is False or _hobj.get("vocals_enabled") is False:
+                            hint_vocals_disabled = True
+                        break
+                except Exception:
+                    pass
     effective_no_vocals = bool(args.no_vocals or hint_vocals_disabled)
 
     print("2. Adding Drum Fills (120-124), Stage 5 Vocals/Harmonies, EVENTS track, and BEAT track...", flush=True)
@@ -2335,6 +2340,8 @@ def main():
         album_dir=args.album_dir or None,
         song_id=args.song_id,
         lyrics_guard=args.lyrics_guard,
+        target=args.target,
+        hints_dir=midi_in_dir,
     )
 
     if os.path.abspath(args.midi_in) != os.path.abspath(output_notes_mid):
@@ -2366,12 +2373,13 @@ def main():
     has_bass = "PART BASS" in active_trks
     has_drums = "PART DRUMS" in active_trks
     has_keys = "PART KEYS" in active_trks
+    has_vocals = (not effective_no_vocals) and ("PART VOCALS" in active_trks)
     song_length_ms = convert_stems_to_ogg(
         args.stem_dir,
         args.out_dir,
         song_id=args.song_id,
         include_keys=has_keys,
-        include_vocals=not effective_no_vocals,
+        include_vocals=has_vocals,
         fold_skipped_piano_into_song=not args.mute_keys_audio,
         include_guitar=has_guitar,
         include_bass=has_bass,

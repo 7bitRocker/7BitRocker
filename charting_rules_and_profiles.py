@@ -32,8 +32,63 @@ from typing import Any
 # 1. GLOBAL MIDI GRID & ENGINE BOUNDARY CONSTANTS (`TPQN = 480`)
 # ==============================================================================
 
-PIPELINE_VERSION: str = "v5.6.3"
+PIPELINE_VERSION: str = "v5.6.4"
 """Canonical AutoCharter (7-Bit Rocker) pipeline release version tag."""
+
+VALID_OUTPUT_TARGETS: tuple[str, ...] = ("rb3", "yarg", "clonehero")
+"""Supported MIDI output target ecosystems (`rb3` default, `yarg`, `clonehero`)."""
+
+DEFAULT_OUTPUT_TARGET: str = "rb3"
+"""Default MIDI output target: strict Rock Band 3 (Magma) & YARG compliant."""
+
+OUTPUT_TARGET_PROFILES: dict[str, dict[str, Any]] = {
+    "rb3": {
+        "name": "rb3",
+        "label": "Rock Band 3 / Magma (Strict, YARG-Safe)",
+        "emit_clonehero_events_lyrics": False,
+        "emit_yarg_ld_range_shift": False,
+        "require_strict_rb3_events": True,
+        "require_strict_beat_12_13": True,
+        "target_lead_in_sec": 3.65,
+    },
+    "yarg": {
+        "name": "yarg",
+        "label": "YARG (RB3 + Easy/Medium Fret Range Shifts)",
+        "emit_clonehero_events_lyrics": False,
+        "emit_yarg_ld_range_shift": True,
+        "require_strict_rb3_events": True,
+        "require_strict_beat_12_13": True,
+        "target_lead_in_sec": 3.65,
+    },
+    "clonehero": {
+        "name": "clonehero",
+        "label": "Clone Hero (Full MIDI + EVENTS Lyric Mirroring)",
+        "emit_clonehero_events_lyrics": True,
+        "emit_yarg_ld_range_shift": False,
+        "require_strict_rb3_events": False,
+        "require_strict_beat_12_13": True,
+        "target_lead_in_sec": 3.65,
+    },
+}
+
+
+def normalize_output_target(target: str | None) -> str:
+    """Normalize and validate an output target string into `('rb3', 'yarg', 'clonehero')`."""
+    raw = str(target or DEFAULT_OUTPUT_TARGET).strip().lower().replace("-", "").replace("_", "").replace(" ", "")
+    aliases = {
+        "rb3": "rb3",
+        "rockband3": "rb3",
+        "magma": "rb3",
+        "c3": "rb3",
+        "yarg": "yarg",
+        "clonehero": "clonehero",
+        "ch": "clonehero",
+    }
+    if raw not in aliases:
+        raise ValueError(
+            f"Unsupported output target {target!r}. Expected one of: {', '.join(VALID_OUTPUT_TARGETS)}."
+        )
+    return aliases[raw]
 
 TPQN: int = 480
 """Standard Rock Band 3 / Magma / YARG / Clone Hero MIDI resolution (480 ticks per quarter note)."""
@@ -765,12 +820,7 @@ def is_legal_5lane_chord(
             return n <= int(EXPERT_CHARTING_RULES["BASS"]["max_chord_notes"]) and ctype in (
                 "1-2",
                 "1-3",
-                "1-4",
             )
-        if diff == "HARD":
-            return ctype in ("1-2", "1-3", "1-4")
-        if diff == "MEDIUM":
-            return ctype in ("1-2", "1-3")
         return False
 
     # Default: PART GUITAR
@@ -984,6 +1034,22 @@ def _default_job_dials() -> dict[str, int]:
     }
 
 
+def _coerce_bool_hint(val: Any, default: bool) -> bool:
+    """Safely parse boolean hint values including string literals like `'false'`/`'0'`."""
+    if val is None:
+        return bool(default)
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    s = str(val).strip().lower()
+    if s in ("true", "1", "yes", "on"):
+        return True
+    if s in ("false", "0", "no", "off", ""):
+        return False
+    return bool(default)
+
+
 @dataclass
 class SongChartJob:
     """
@@ -994,6 +1060,7 @@ class SongChartJob:
     song_path: str = ""
     song_id: str = ""
     tag: str = PIPELINE_VERSION
+    target: str = DEFAULT_OUTPUT_TARGET
     profile: str = "auto"
     drums: bool | str = "auto"
     guitar: bool = True
@@ -1009,6 +1076,7 @@ class SongChartJob:
     keep_versions: int = 2
 
     def __post_init__(self) -> None:
+        self.target = normalize_output_target(self.target)
         base_dials = _default_job_dials()
         if isinstance(self.dials, dict):
             for k, v in self.dials.items():
@@ -1028,6 +1096,7 @@ class SongChartJob:
             "song_path": str(self.song_path),
             "song_id": str(self.song_id),
             "tag": str(self.tag),
+            "target": str(self.target),
             "profile": str(self.profile),
             "drums": self.drums,
             "guitar": bool(self.guitar),
@@ -1057,26 +1126,27 @@ class SongChartJob:
         resolved_path = str(song_path or raw.get("song_path", "") or "")
         resolved_id = str(song_id or raw.get("song_id", "") or "")
         tag = str(raw.get("tag", PIPELINE_VERSION) or PIPELINE_VERSION)
+        target = normalize_output_target(raw.get("target", DEFAULT_OUTPUT_TARGET))
         profile = str(raw.get("profile", "auto") or "auto")
 
         drums_val: bool | str = raw.get("drums", "auto")
         if isinstance(drums_val, str) and drums_val.strip().lower() in ("true", "false"):
             drums_val = drums_val.strip().lower() == "true"
 
-        guitar_val = bool(raw.get("guitar", True))
+        guitar_val = _coerce_bool_hint(raw.get("guitar"), True)
 
         bass_raw = raw.get("bass", "auto")
-        if bass_raw is True:
+        if bass_raw is True or (isinstance(bass_raw, str) and bass_raw.strip().lower() == "true"):
             bass_val: bool | str = "standard"
-        elif bass_raw in (False, "disabled"):
+        elif bass_raw in (False, "disabled") or (isinstance(bass_raw, str) and bass_raw.strip().lower() == "false"):
             bass_val = False
         else:
             bass_val = bass_raw
 
         keys_raw = raw.get("keys", "auto")
-        if keys_raw is False:
+        if keys_raw is False or (isinstance(keys_raw, str) and keys_raw.strip().lower() == "false"):
             keys_val: bool | str = "disabled"
-        elif keys_raw is True:
+        elif keys_raw is True or (isinstance(keys_raw, str) and keys_raw.strip().lower() == "true"):
             keys_val = "standard"
         else:
             keys_val = keys_raw
@@ -1099,18 +1169,19 @@ class SongChartJob:
             song_path=resolved_path,
             song_id=resolved_id,
             tag=tag,
+            target=target,
             profile=profile,
             drums=drums_val,
             guitar=guitar_val,
             bass=bass_val,
             keys=keys_val,
             vocals=vocals_val,
-            guitar_merge_other=bool(raw.get("guitar_merge_other", False)),
-            synth_to_guitar=bool(raw.get("synth_to_guitar", False)),
+            guitar_merge_other=_coerce_bool_hint(raw.get("guitar_merge_other"), False),
+            synth_to_guitar=_coerce_bool_hint(raw.get("synth_to_guitar"), False),
             lyrics_guard=str(raw.get("lyrics_guard", "default") or "default"),
             dials=dials,
-            auto_polish=bool(raw.get("auto_polish", True)),
-            auto_dial=bool(raw.get("auto_dial", True)),
+            auto_polish=_coerce_bool_hint(raw.get("auto_polish"), True),
+            auto_dial=_coerce_bool_hint(raw.get("auto_dial"), True),
             keep_versions=int(raw.get("keep_versions", 2)),
         )
 
@@ -1120,6 +1191,7 @@ class SongChartJob:
         """
         entry: dict[str, Any] = {
             "profile": str(self.profile or "auto"),
+            "target": str(self.target or DEFAULT_OUTPUT_TARGET),
             "guitar": bool(self.guitar),
             "guitar_merge_other": bool(self.guitar_merge_other),
             "synth_to_guitar": bool(self.synth_to_guitar),

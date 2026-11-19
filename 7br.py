@@ -29,11 +29,15 @@ from contextlib import redirect_stdout
 from typing import Any
 
 from charting_rules_and_profiles import (
+    DEFAULT_OUTPUT_TARGET,
     PIPELINE_VERSION,
     SongChartJob,
+    VALID_OUTPUT_TARGETS,
+    normalize_output_target,
 )
 from human_feel_coach import (
     _triage_worker,
+    compute_triage_sort_key,
     write_playtest_triage_md,
 )
 from package_song import (
@@ -139,10 +143,12 @@ def cmd_chart(args: argparse.Namespace) -> int:
     """Compile & audit a single song (or substring match) and print the 10-line Charter's Dashboard Summary Card."""
     import autocharter as ac
 
+    out_target = normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET))
     job = SongChartJob(
         song_path=str(args.song),
         song_id=str(args.song),
         tag=PIPELINE_VERSION,
+        target=out_target,
         profile=str(getattr(args, "profile", "auto") or "auto"),
         dials={
             "GUITAR": int(args.guitar_dial or args.dial or 5),
@@ -217,6 +223,7 @@ def cmd_chart(args: argparse.Namespace) -> int:
             auto_polish=job.auto_polish,
             auto_dial=job.auto_dial,
             no_keys=bool(getattr(args, "no_keys", False)),
+            target=job.target,
             precomputed_stems=(stem_dir, mix_wav),
         )
         if args.verbose:
@@ -267,6 +274,8 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
         cmd.append("--no-cache")
     if getattr(args, "tag", ""):
         cmd.extend(["--tag", str(args.tag)])
+    if getattr(args, "target", ""):
+        cmd.extend(["--target", normalize_output_target(args.target)])
     res = subprocess.run(cmd, check=False)
     return int(res.returncode)
 
@@ -289,12 +298,14 @@ def cmd_queue(args: argparse.Namespace) -> int:
     import autocharter as ac
 
     input_dir = str(getattr(args, "input_dir", "") or "").strip() or ac.DEFAULT_CHART_QUEUE_DIR
+    used_chart_queue = True
     songs = ac.discover_songs(
         test_songs_dir=input_dir,
         only_in_test_dir=os.path.isdir(input_dir),
         benchmark_mode=False,
     )
     if not songs:
+        used_chart_queue = False
         songs = [
             s
             for s in ac.discover_songs(test_songs_dir=ac.TEST_SONGS_DIR, only_in_test_dir=False, benchmark_mode=False)
@@ -319,17 +330,20 @@ def cmd_queue(args: argparse.Namespace) -> int:
         cmd = [
             PYTHON_EXE,
             os.path.join(ROOT_DIR, "autocharter.py"),
-            "--chart-queue",
             "--audit",
             "--workers",
             str(max(1, int(args.workers))),
             "--song",
             song_arg,
         ]
+        if used_chart_queue:
+            cmd.append("--chart-queue")
         if getattr(args, "input_dir", ""):
             cmd.extend(["--input-dir", str(args.input_dir)])
         if getattr(args, "no_cache", False):
             cmd.append("--no-cache")
+        if getattr(args, "target", ""):
+            cmd.extend(["--target", normalize_output_target(args.target)])
         res = subprocess.run(cmd, check=False)
         if res.returncode != 0:
             return int(res.returncode)
@@ -382,45 +396,35 @@ def cmd_triage(args: argparse.Namespace) -> int:
         song_id = str(tr_res.get("song_title") or strip_version_and_build_tags(entry))
         parsed: dict[str, Any] = {}
         if os.path.isfile(audit_p):
-            audit_txt = open(audit_p, "r", encoding="utf-8", errors="replace").read()
+            with open(audit_p, "r", encoding="utf-8", errors="replace") as af_tr:
+                audit_txt = af_tr.read()
             parsed = _parse_scorecard_text(audit_txt, fallback_song_id=song_id)
 
         raw_flow = tr_res.get("human_flow_score")
         flow_pct = float(raw_flow) if isinstance(raw_flow, (int, float)) else None
+        raw_strain = tr_res.get("strain_score")
+        strain_pct = float(raw_strain) if isinstance(raw_strain, (int, float)) else None
         raw_riff = tr_res.get("riff_consistency_score")
         riff_pct = float(raw_riff) if isinstance(raw_riff, (int, float)) else None
 
         checkpoints_count = len(tr_res.get("friction_points") or [])
         spike = float(parsed.get("density_spike_ratio", 1.0))
-        eff_flow = flow_pct if flow_pct is not None else 0.0
-        eff_riff_pen = (100.0 - riff_pct) * 1.5 if riff_pct is not None else 0.0
-        priority_score = (
-            (100.0 - eff_flow) * 2.5
-            + eff_riff_pen
-            + checkpoints_count * 1.2
-            + max(0.0, spike - 1.5) * 4.0
-        )
         candidates.append(
             {
                 "song": song_id,
                 "bpm": float(parsed.get("bpm", 120.0)),
                 "flow_pct": flow_pct,
+                "strain_pct": strain_pct,
                 "riff_pct": riff_pct,
                 "checkpoints": checkpoints_count,
                 "spike": spike,
                 "polish": str(tr_res.get("riff_lock_cell") or parsed.get("riff_lock_cell", "")),
-                "priority": priority_score,
+                "sort_key": compute_triage_sort_key(tr_res),
             }
         )
 
-    candidates.sort(
-        key=lambda x: (
-            -x["priority"],
-            x["flow_pct"] if x["flow_pct"] is not None else -1.0,
-            x["riff_pct"] if x["riff_pct"] is not None else 101.0,
-            x["song"],
-        )
-    )
+    # Share the exact same canonical review-priority ordering as `benchmarks/PLAYTEST_TRIAGE.md`
+    candidates.sort(key=lambda x: x["sort_key"])
     selected = candidates[:top_n]
 
     print(
@@ -428,11 +432,16 @@ def cmd_triage(args: argparse.Namespace) -> int:
         f"  7-BIT ROCKER ({PIPELINE_VERSION}) -- TOP {len(selected)} YARG PLAYTEST TRIAGE QUEUE (of {len(candidates)} packages)\n"
         f"===================================================================================================="
     )
-    print(f"{'Rank':<5} | {'Song':<42} | {'BPM':>5} | {'Flow %':>7} | {'Riff %':>7} | {'Chkpts':>6} | {'Spike':>6} | {'Auto-Polish'}")
-    print("-" * 108)
+    print(f"{'Rank':<5} | {'Song':<42} | {'BPM':>5} | {'Flow/Ergo':>9} | {'Riff %':>7} | {'Chkpts':>6} | {'Spike':>6} | {'Auto-Polish'}")
+    print("-" * 110)
     for idx, item in enumerate(selected, start=1):
         s_disp = item["song"][:42]
-        fl_s = f"{item['flow_pct']:>6.1f}%" if item["flow_pct"] is not None else "    n/a"
+        if item["flow_pct"] is not None:
+            fl_s = f"{item['flow_pct']:>8.1f}%"
+        elif item["strain_pct"] is not None:
+            fl_s = f"E:{item['strain_pct']:>6.1f}%"
+        else:
+            fl_s = "      n/a"
         rf_s = f"{item['riff_pct']:>6.1f}%" if item["riff_pct"] is not None else "    n/a"
         print(
             f"#{idx:<4} | {s_disp:<42} | {item['bpm']:>5.1f} | {fl_s} | "
@@ -446,8 +455,9 @@ def cmd_triage(args: argparse.Namespace) -> int:
 def cmd_instruments(args: argparse.Namespace) -> int:
     """Run `fetch_instruments.py` to discover song instrumentation from Web + Stems."""
     cmd = [PYTHON_EXE, os.path.join(ROOT_DIR, "fetch_instruments.py")]
-    if getattr(args, "song", ""):
-        cmd.extend(["--song", str(args.song)])
+    song_q = str(getattr(args, "song_opt", "") or getattr(args, "song", "") or "").strip()
+    if song_q:
+        cmd.extend(["--song", song_q])
     if getattr(args, "update_hints", False):
         cmd.append("--update-hints")
     if getattr(args, "offline", False):
@@ -459,8 +469,9 @@ def cmd_instruments(args: argparse.Namespace) -> int:
 def cmd_lyrics(args: argparse.Namespace) -> int:
     """Run `fetch_lyrics.py`."""
     cmd = [PYTHON_EXE, os.path.join(ROOT_DIR, "fetch_lyrics.py")]
-    if getattr(args, "song", ""):
-        cmd.extend(["--song", str(args.song)])
+    song_q = str(getattr(args, "song_opt", "") or getattr(args, "song", "") or "").strip()
+    if song_q:
+        cmd.extend(["--song", song_q])
     if getattr(args, "overwrite", False):
         cmd.append("--overwrite")
     res = subprocess.run(cmd, check=False)
@@ -567,7 +578,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if os.path.isfile(demucs_bin):
         print(f"[PASS] Demucs CLI           : {demucs_bin}")
     else:
-        print(f"[INFO] Demucs CLI           : '{demucs_bin}' not found (using Python demucs module)")
+        print(f"[WARN] Demucs CLI           : '{demucs_bin}' not found (required for fresh Demucs separation)")
+
+    for opt_mod, opt_label, opt_note in (
+        ("pyphen", "Optional Pyphen", "heuristic hyphenator fallback active"),
+        ("faster_whisper", "Optional Whisper", "Tier 4 acoustic vowel fallback active"),
+        ("imageio_ffmpeg", "Optional imageio-ffmpeg", "system/Conda FFmpeg binary used"),
+    ):
+        try:
+            importlib.import_module(opt_mod)
+            print(f"[PASS] {opt_label:<20} : Available")
+        except Exception:
+            print(f"[INFO] {opt_label:<20} : Not installed ({opt_note})")
 
     drumscript_py = r"C:\DrumScript\transcribe.py"
     print(
@@ -831,6 +853,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_chart.add_argument("--no-auto-dial", dest="auto_dial", action="store_false", default=True, help="Disable closed-loop auto-dial")
     p_chart.add_argument("--no-auto-polish", dest="auto_polish", action="store_false", default=True, help="Disable Human-Feel Coach auto-polish")
     p_chart.add_argument("--no-cache", action="store_true", help="Force fresh Stage 3 + Stage 4/5 compilation")
+    p_chart.add_argument(
+        "--target",
+        default=DEFAULT_OUTPUT_TARGET,
+        choices=list(VALID_OUTPUT_TARGETS),
+        help="MIDI output target: 'rb3' (default strict RB3/Magma + YARG-safe), 'yarg' (+ [ld_range_shift]), or 'clonehero' (+ EVENTS lyrics)",
+    )
     p_chart.add_argument("--keep-versions", type=int, default=2, help="Rolling N-version Output/ retention (default=2)")
     p_chart.add_argument("--verbose", action="store_true", help="Stream full Stage 2-5 compiler output before the summary card")
     p_chart.set_defaults(func=cmd_chart)
@@ -840,6 +868,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--workers", type=int, default=4, help="Parallel worker processes (default=4)")
     p_bench.add_argument("--no-cache", action="store_true", help="Force full recompilation")
     p_bench.add_argument("--tag", default="", help="Optional benchmark snapshot tag")
+    p_bench.add_argument(
+        "--target",
+        default=DEFAULT_OUTPUT_TARGET,
+        choices=list(VALID_OUTPUT_TARGETS),
+        help="MIDI output target ecosystem ('rb3' default, 'yarg', 'clonehero')",
+    )
     p_bench.set_defaults(func=cmd_benchmark)
 
     # 3. queue
@@ -848,6 +882,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_queue.add_argument("--wave", type=int, choices=[1, 2, 3, 4], default=None, help="Specific wave (1..4) to run")
     p_queue.add_argument("--input-dir", default="", help="Optional custom input directory")
     p_queue.add_argument("--no-cache", action="store_true", help="Force full recompilation")
+    p_queue.add_argument(
+        "--target",
+        default=DEFAULT_OUTPUT_TARGET,
+        choices=list(VALID_OUTPUT_TARGETS),
+        help="MIDI output target ecosystem ('rb3' default, 'yarg', 'clonehero')",
+    )
     p_queue.set_defaults(func=cmd_queue)
 
     # 4. triage
@@ -859,6 +899,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 5. instruments
     p_inst = sub.add_parser("instruments", help="Discover song instrumentation from Web + Stems (fetch_instruments.py)")
     p_inst.add_argument("song", nargs="?", default="", help="Song ID or substring match")
+    p_inst.add_argument("--song", dest="song_opt", default="", help="Optional --song flag alias for positional song query")
     p_inst.add_argument("--update-hints", action="store_true", help="Merge recommendations into chart_hints.json")
     p_inst.add_argument("--offline", action="store_true", help="Use cached web lookups + local stem fingerprinting only")
     p_inst.set_defaults(func=cmd_instruments)
@@ -866,6 +907,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 6. lyrics
     p_lyr = sub.add_parser("lyrics", help="Fetch synced LRC / plain lyrics for a song (fetch_lyrics.py)")
     p_lyr.add_argument("song", nargs="?", default="", help="Song ID or substring match")
+    p_lyr.add_argument("--song", dest="song_opt", default="", help="Optional --song flag alias for positional song query")
     p_lyr.add_argument("--overwrite", action="store_true", help="Overwrite existing lyrics")
     p_lyr.set_defaults(func=cmd_lyrics)
 

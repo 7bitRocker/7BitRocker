@@ -39,6 +39,7 @@ from charting_rules_and_profiles import (
     HARD_LANE_VELOCITY,
     clamp_instrument_dial,
     get_guitar_sustain_gap_ticks,
+    is_legal_5lane_chord,
     resolve_instrument_dial_params,
 )
 from human_feel_coach import apply_auto_polish_pass
@@ -3110,17 +3111,21 @@ def enrich_bass_long_sustain_chords(
             t_sec = float(np.interp(t_cur, beat_ticks, beat_times))
             f0 = int(np.clip(librosa.time_to_frames(t_sec, sr=sr, hop_length=HOP_LENGTH), 0, cqt_mag.shape[1] - 1))
             f1 = min(cqt_mag.shape[1], f0 + 6)
-            col = np.mean(cqt_mag[:, f0:f1], axis=1)
+            col_raw = np.mean(cqt_mag[:, f0:f1], axis=1)
+            col = harmonic_sieve(col_raw)
             b0 = int(p0 - int(midi_min))
             if 0 <= b0 < len(col):
                 f_mag = float(col[b0])
                 if f_mag > 1e-7:
                     best_r = 0.0
                     best_iv = 0
+                    # Check genuine double-stop intervals (+7 fifth, +5 fourth, +12 octave) on sieved spectrum
+                    # so natural 2nd harmonics (+12) of single bass strings never saturate the double-stop cap.
                     for iv in (7, 5, 12):
                         if (b0 + iv) < len(col):
+                            req_iv_r = 0.45 if iv == 12 else 0.35
                             r_iv = float(col[b0 + iv]) / f_mag
-                            if r_iv >= 0.35 and r_iv > best_r:
+                            if r_iv >= req_iv_r and r_iv > best_r:
                                 best_r = r_iv
                                 best_iv = iv
                     if best_iv > 0:
@@ -3254,7 +3259,15 @@ def extract_dual_guitar_rhythm_split(
         empty_cqt = np.zeros((n_bins, 1), dtype=np.float32)
         return [], [], empty_cqt, {"upper_events": 0, "lower_events": 0, "median_split_midi": 55.0}
 
-    y_poly = librosa.util.normalize(highpass_filter(yg, sr, 68.0))
+    y_poly_unnorm = highpass_filter(yg, sr, 68.0)
+    rms_raw_poly = librosa.feature.rms(y=y_poly_unnorm, hop_length=HOP_LENGTH)[0]
+    nz_raw_poly = rms_raw_poly[rms_raw_poly > 1e-4]
+    raw_poly_rest_floor = max(
+        0.0025,
+        (0.10 * float(np.median(nz_raw_poly))) if nz_raw_poly.size > 0 else 0.0025,
+    )
+
+    y_poly = librosa.util.normalize(y_poly_unnorm)
     y_low_band = librosa.util.normalize(bandpass_filter(yg, sr, 68.0, 340.0)) if float(np.max(np.abs(yg))) > 1e-6 else y_poly
     y_hi_band = librosa.util.normalize(highpass_filter(yg, sr, 240.0)) if float(np.max(np.abs(yg))) > 1e-6 else y_poly
 
@@ -3300,8 +3313,6 @@ def extract_dual_guitar_rhythm_split(
                 d_p90 = float(np.percentile(d_oenv[d_oenv > 0], 90)) if np.any(d_oenv > 0) else 1.0
                 pick_boost = 0.28 * (hi_p90 / max(d_p90, 1e-6)) * d_oenv[:nd]
                 oenv_hi[:nd] += pick_boost
-                n_dl = min(len(oenv_lo), nd)
-                oenv_lo[:n_dl] += 0.50 * pick_boost[:n_dl]
 
     mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
 
@@ -3404,6 +3415,8 @@ def extract_dual_guitar_rhythm_split(
     prev_up_slice = np.zeros(n_bins, dtype=np.float64)
     for idx, f_on in enumerate(upper_frames):
         f_i = int(np.clip(f_on, 0, num_frames - 1))
+        if f_i < len(rms_raw_poly) and float(rms_raw_poly[f_i]) < raw_poly_rest_floor:
+            continue
         t_sec = float(librosa.frames_to_time(f_i, sr=sr, hop_length=HOP_LENGTH))
         if not is_onset_audible(t_sec, sr, mix_rms, mix_floor, rms_poly, up_floor):
             continue
@@ -3487,6 +3500,8 @@ def extract_dual_guitar_rhythm_split(
     lower_raw: list[dict] = []
     for idx, f_on in enumerate(lower_frames):
         f_i = int(np.clip(f_on, 0, num_frames - 1))
+        if f_i < len(rms_raw_poly) and float(rms_raw_poly[f_i]) < raw_poly_rest_floor:
+            continue
         t_sec = float(librosa.frames_to_time(f_i, sr=sr, hop_length=HOP_LENGTH))
         if not is_onset_audible(t_sec, sr, mix_rms, mix_floor, rms_low, lo_floor * 0.85):
             continue
@@ -3520,9 +3535,10 @@ def extract_dual_guitar_rhythm_split(
         sec_ratio = 0.0
         sec_iv = 7
         for iv in (7, 5, 12):
-            if (pri_lo_b + iv) < len(mag_slice) and float(mag_slice[pri_lo_b]) > 1e-7:
-                r_iv = float(mag_slice[pri_lo_b + iv]) / float(mag_slice[pri_lo_b])
-                if r_iv > sec_ratio:
+            if (pri_lo_b + iv) < len(sv_slice) and float(sv_slice[pri_lo_b]) > 1e-7:
+                r_iv = float(sv_slice[pri_lo_b + iv]) / float(sv_slice[pri_lo_b])
+                req_iv_r = 0.45 if iv == 12 else 0.35
+                if r_iv >= req_iv_r and r_iv > sec_ratio:
                     sec_ratio = r_iv
                     sec_iv = iv
 
@@ -3663,6 +3679,7 @@ def build_bass_5lane_track(
     medium_mode: str = "quarter",
     bass_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
+    emit_ld_range_shift: bool = False,
 ):
     """
     Monophonic Pocket-Locked 5-Lane PART BASS Compiler (v5.4.2+):
@@ -4239,11 +4256,14 @@ def build_bass_5lane_track(
         hopo_count = 0
         playable_gem_count = 0
         chord_event_count = 0
+        sustain_count = 0
         rebuilt_note_events: list[NoteEvent] = []
         for r_ev in resolved_events:
             lns_b = sorted(set(int(x) for x in r_ev.get("lanes", [0]) if 0 <= int(x) <= 4))[:max_cn_b]
             if not lns_b:
                 lns_b = [0]
+            if len(lns_b) > 1 and not is_legal_5lane_chord("PART BASS", "EXPERT", lns_b):
+                lns_b = [lns_b[0]]
             r_ev["lanes"] = lns_b
             if prev_lns_b is not None and lns_b == prev_lns_b:
                 r_ev["is_hopo"] = False
@@ -4251,6 +4271,8 @@ def build_bass_5lane_track(
             L_r = int(r_ev["L"])
             if len(lns_b) > 1:
                 chord_event_count += 1
+            if L_r > GRID_8TH:
+                sustain_count += 1
             playable_gem_count += len(lns_b)
             if r_ev.get("is_hopo"):
                 rebuilt_note_events.append(
@@ -4281,6 +4303,7 @@ def build_bass_5lane_track(
         global_bpm=global_bpm,
         is_bass=True,
         dial=b_dial_clamped,
+        emit_ld_range_shift=emit_ld_range_shift,
     )
     note_events.extend(reduced_events)
     if not bool(EXPERT_CHARTING_RULES["BASS"].get("allow_overlapping_gems", False)):

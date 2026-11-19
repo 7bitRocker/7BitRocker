@@ -28,11 +28,15 @@ from pytakt import Pitch, NoteEvent, EventList
 
 from charting_rules_and_profiles import (
     DEFAULT_INSTRUMENT_DIAL,
+    DEFAULT_OUTPUT_TARGET,
     DIFFICULTY_REDUCTION_PROFILES,
     EXPERT_CHARTING_RULES,
+    OUTPUT_TARGET_PROFILES,
     PIPELINE_VERSION,
     SongChartJob,
+    VALID_OUTPUT_TARGETS,
     clamp_instrument_dial,
+    normalize_output_target,
     resolve_instrument_dial_params,
 )
 from human_feel_coach import _fast_stem_window_rms, calibrate_instrument_dial_closed_loop
@@ -376,7 +380,11 @@ def resolve_song_chart_hints(
                         resolved[p_nm] = True
                 else:
                     resolved[p_nm] = False
-            resolved["keys_enabled"] = bool(resolved.get("keys")) if resolved.get("keys") is False else resolved.get("keys_enabled")
+            resolved["keys_enabled"] = (
+                False
+                if resolved.get("keys") is False
+                else (True if "keys" in tokens else resolved.get("keys_enabled"))
+            )
             resolved["active_insts"] = [p_nm for p_nm in ("guitar", "bass", "drums", "keys") if resolved.get(p_nm) is not False and p_nm in tokens]
         if "vocals" in tokens:
             resolved["vocals"] = True
@@ -600,7 +608,7 @@ def detect_preflight_stem_routing(
                         other_wav=o_wav,
                         guitar_wav=g_wav if os.path.isfile(g_wav) else None,
                     )
-                    if sl_info.get("is_synth_lead", False):
+                    if sl_info.get("synth_lead", False) or sl_info.get("is_synth_lead", False):
                         keys_enabled = True
                         keys_mode = "synth_lead"
                         auto_synth_lead = True
@@ -1929,6 +1937,12 @@ def parse_args():
         help="Benchmark mode: exempt benchmark_exempt chart_hints.json entries so official B01..B10 baselines remain isolated",
     )
     parser.add_argument(
+        "--target",
+        default=DEFAULT_OUTPUT_TARGET,
+        choices=list(VALID_OUTPUT_TARGETS),
+        help="MIDI output target ecosystem: 'rb3' (default strict RB3/Magma + YARG-safe), 'yarg' (+ [ld_range_shift]), or 'clonehero' (+ EVENTS lyrics)",
+    )
+    parser.add_argument(
         "--show",
         action="store_true",
         help="Open Pytakt Piano Roll viewer after writing MIDI",
@@ -2275,6 +2289,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         cli_pro_keys_dial=getattr(args, "pro_keys_dial", None),
         is_benchmark=stage3_is_benchmark,
     )
+    out_target = normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET))
+    emit_yarg_ld = bool(OUTPUT_TARGET_PROFILES[out_target]["emit_yarg_ld_range_shift"])
     g_dial = int(resolved_hints["guitar_dial"])
     b_dial = int(resolved_hints["bass_dial"])
     d_dial = int(resolved_hints["drums_dial"])
@@ -2713,6 +2729,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
             medium_mode=medium_mode,
             guitar_dial=g_dial,
             auto_polish=use_auto_polish,
+            emit_ld_range_shift=emit_yarg_ld,
         )
         if use_auto_dial and guitar_events and getattr(args, "dial", None) is None and getattr(args, "guitar_dial", None) is None:
             n_4bar_wins_g = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
@@ -2787,6 +2804,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                     medium_mode=medium_mode,
                     guitar_dial=g_dial,
                     auto_polish=use_auto_polish,
+                    emit_ld_range_shift=emit_yarg_ld,
                 )
         polish_summary_by_inst["guitar"] = dict(
             guitar_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
@@ -3045,12 +3063,14 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                 medium_mode="quarter",
                 bass_dial=b_dial,
                 auto_polish=use_auto_polish,
+                emit_ld_range_shift=emit_yarg_ld,
             )
             if use_auto_dial and bass_events and getattr(args, "dial", None) is None and getattr(args, "bass_dial", None) is None:
                 n_4bar_wins_b = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
-                b_win_rms = _fast_stem_window_rms(bass_wav, n_4bar_wins_b)
+                b_ref_wav = guitar_wav if rhythm_split_lower_events is not None else bass_wav
+                b_win_rms = _fast_stem_window_rms(b_ref_wav, n_4bar_wins_b)
                 if b_win_rms is None:
-                    b_win_rms = stem_info.get("bass", {}).get("win_rms", [])
+                    b_win_rms = stem_info.get("guitar" if rhythm_split_lower_events is not None else "bass", {}).get("win_rms", [])
                 o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_b)
                 if o_win_rms is None:
                     o_win_rms = stem_info.get("other", {}).get("win_rms", [])
@@ -3142,6 +3162,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                         medium_mode="quarter",
                         bass_dial=b_dial,
                         auto_polish=use_auto_polish,
+                        emit_ld_range_shift=emit_yarg_ld,
                     )
             polish_summary_by_inst["bass"] = dict(
                 bass_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
@@ -3410,6 +3431,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                 medium_mode=medium_mode,
                 guitar_dial=g_dial,
                 auto_polish=use_auto_polish,
+                emit_ld_range_shift=emit_yarg_ld,
             )
             if int(mirror_stats.get("playable_gems", 0)) > 0:
                 built_tracks_by_inst["guitar"] = mirror_trk
@@ -3444,9 +3466,12 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         pro_keys_tracks=pro_keys_tracks_map,
     )
     if od_coord_stats.get("counts_by_inst"):
+        coord_od_summary = ", ".join(
+            f"{ik.upper()}={cnt}" for ik, cnt in od_coord_stats["counts_by_inst"].items()
+        )
         print(
-            f"  [OverdriveCoordinator v5.5.0] unisons={len(od_coord_stats['unison_bars'])} "
-            f"(bars={od_coord_stats['unison_bars']}) | per_inst={od_coord_stats['counts_by_inst']}",
+            f"  [OverdriveCoordinator {PIPELINE_VERSION}] unisons={len(od_coord_stats['unison_bars'])} "
+            f"(bars={od_coord_stats['unison_bars']}) | final Overdrive (116): {coord_od_summary}",
             flush=True,
         )
 
@@ -3496,29 +3521,32 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
     for ex_aligned in extra_aligned_tracks:
         full_chart = full_chart & ex_aligned
 
-    if args.stem_dir and os.path.isdir(args.stem_dir):
-        hints_out_p = os.path.join(args.stem_dir, "_resolved_chart_hints.json")
-        tmp_hints_p = f"{hints_out_p}.{os.getpid()}.tmp"
-        try:
-            with open(tmp_hints_p, "w", encoding="utf-8") as hf:
-                json.dump(
-                    {
-                        **routing,
-                        "active_insts": active_insts,
-                        "mirrored_synth_to_guitar": mirrored_synth_to_guitar,
-                    },
-                    hf,
-                    indent=2,
-                )
-            os.replace(tmp_hints_p, hints_out_p)
-        except Exception:
-            if os.path.exists(tmp_hints_p):
-                try:
-                    os.remove(tmp_hints_p)
-                except Exception:
-                    pass
+    out_dir_mid = os.path.dirname(os.path.abspath(args.midi_out))
+    os.makedirs(out_dir_mid, exist_ok=True)
+    # Write per-build `_resolved_chart_hints.json` into `out_dir_mid` (never shared `stem_dir`, preventing
+    # benchmark vs. playtest parallel write races).
+    hints_out_p = os.path.join(out_dir_mid, "_resolved_chart_hints.json")
+    tmp_hints_p = f"{hints_out_p}.{os.getpid()}.tmp"
+    try:
+        with open(tmp_hints_p, "w", encoding="utf-8") as hf:
+            json.dump(
+                {
+                    **routing,
+                    "target": out_target,
+                    "active_insts": active_insts,
+                    "mirrored_synth_to_guitar": mirrored_synth_to_guitar,
+                },
+                hf,
+                indent=2,
+            )
+        os.replace(tmp_hints_p, hints_out_p)
+    except Exception:
+        if os.path.exists(tmp_hints_p):
+            try:
+                os.remove(tmp_hints_p)
+            except Exception:
+                pass
 
-    os.makedirs(os.path.dirname(os.path.abspath(args.midi_out)), exist_ok=True)
     full_chart.writesmf(args.midi_out)
 
     def _pol_l(inst_k: str) -> int:
@@ -3539,6 +3567,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
     polish_payload = {
         "auto_polish": use_auto_polish,
         "auto_dial": use_auto_dial,
+        "target": out_target,
+        "bass_mode": str(routing.get("bass_mode", "standard")),
         "total_riffs_locked": total_riffs_locked,
         "total_notes_snapped": total_notes_snapped,
         "total_stutters_smoothed": total_stutters_smoothed,

@@ -15,8 +15,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 
+from charting_rules_and_profiles import PIPELINE_VERSION
 from package_song import extract_audio_metadata
 from vocals_and_harmonies import discover_lyrics_file_or_tags
 
@@ -26,7 +27,7 @@ BENCHMARK_SONGS_DIR = os.path.join(ROOT_DIR, "Benchmark Songs")
 
 LRCLIB_GET_URL = "https://lrclib.net/api/get"
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AutoCharter/5.1"
+USER_AGENT = f"AutoCharter-7BitRocker/{PIPELINE_VERSION.lstrip('v')} (https://github.com/aeburger30/7BitRocker)"
 
 INSTRUMENTAL_BENCHMARK_SKIP = {
     "05 - fresh snow",
@@ -94,14 +95,22 @@ def _http_get_json(url: str, retries: int = 1, timeout: float = 4.0) -> Any:
     return None
 
 
-def query_lrclib(artist: str, track: str, album: str = "") -> Optional[Dict[str, Any]]:
+def query_lrclib(
+    artist: str,
+    track: str,
+    album: str = "",
+    duration_sec: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
     """Query LRCLIB `/api/get` and `/api/search` (with parenthetical-stripped fallback) and fast-fail on HTTP 502/503/504."""
     track_variants = [track.strip()]
     stripped_track = _strip_parenthetical_suffixes(track)
     if stripped_track and stripped_track.lower() != track.strip().lower():
         track_variants.append(stripped_track)
 
-    # 1. Try exact /api/get first across track variants
+    artist_low = (artist or "").strip().lower()
+    require_artist = bool(artist_low and artist_low != "unknown artist")
+
+    # 1. Try exact /api/get first across track variants (validated by _tokens_match)
     for t_var in track_variants:
         get_params = {"artist_name": artist, "track_name": t_var}
         if album and album.lower() != "unknown album":
@@ -109,6 +118,12 @@ def query_lrclib(artist: str, track: str, album: str = "") -> Optional[Dict[str,
         try:
             exact = _http_get_json(f"{LRCLIB_GET_URL}?{urllib.parse.urlencode(get_params)}", retries=1, timeout=4.0)
             if isinstance(exact, dict) and (exact.get("syncedLyrics") or exact.get("plainLyrics")):
+                ex_track = str(exact.get("trackName") or exact.get("name") or "").strip()
+                ex_artist = str(exact.get("artistName") or "").strip()
+                if ex_track and not _tokens_match(track, ex_track):
+                    continue
+                if require_artist and ex_artist and not _tokens_match(artist, ex_artist):
+                    continue
                 return exact
         except Exception as exc:
             if _is_gateway_outage_error(exc):
@@ -153,12 +168,10 @@ def query_lrclib(artist: str, track: str, album: str = "") -> Optional[Dict[str,
         return None
 
     album_low = (album or "").strip().lower()
-    artist_low = (artist or "").strip().lower()
-    require_artist = bool(artist_low and artist_low != "unknown artist")
-    best_synced = None
-    best_plain = None
+    synced_cands: List[tuple[tuple[int, float, int], Dict[str, Any]]] = []
+    plain_cands: List[tuple[tuple[int, float, int], Dict[str, Any]]] = []
 
-    for item in data:
+    for idx, item in enumerate(data):
         if not isinstance(item, dict):
             continue
         item_track = str(item.get("trackName") or "").strip()
@@ -170,15 +183,36 @@ def query_lrclib(artist: str, track: str, album: str = "") -> Optional[Dict[str,
             continue
         has_synced = bool((item.get("syncedLyrics") or "").strip())
         has_plain = bool((item.get("plainLyrics") or "").strip())
-        if has_synced:
-            if best_synced is None or (album_low and album_low in item_album):
-                best_synced = item
-                if album_low and album_low in item_album:
-                    break
-        elif has_plain and best_plain is None:
-            best_plain = item
+        if not (has_synced or has_plain):
+            continue
 
-    return best_synced or best_plain
+        album_penalty = 0 if (album_low and album_low in item_album) else 1
+        dur_penalty = 9999.0
+        if duration_sec is not None and duration_sec > 0.0:
+            raw_d = item.get("duration")
+            try:
+                if raw_d is not None and float(raw_d) > 0.0:
+                    dur_penalty = abs(float(duration_sec) - float(raw_d))
+            except (TypeError, ValueError):
+                dur_penalty = 9999.0
+        else:
+            dur_penalty = 0.0
+
+        # Prioritize closest duration match when known (<= 3s beats > 3s), then album match, then exact duration diff
+        dur_bucket = 0 if dur_penalty <= 3.0 else 1
+        rank_key = (dur_bucket, float(album_penalty) * 2.0 + dur_penalty, idx)
+        if has_synced:
+            synced_cands.append((rank_key, item))
+        elif has_plain:
+            plain_cands.append((rank_key, item))
+
+    if synced_cands:
+        synced_cands.sort(key=lambda pair: pair[0])
+        return synced_cands[0][1]
+    if plain_cands:
+        plain_cands.sort(key=lambda pair: pair[0])
+        return plain_cands[0][1]
+    return None
 
 
 ARRANGEMENT_MODIFIERS = ("piano", "unplugged", "acoustic", "live", "demo", "remastered")
@@ -214,7 +248,8 @@ def get_unpadded_track_duration_sec(song_entry: dict) -> Optional[float]:
         pad_p = os.path.join(stem_dir, ".lead_in_pad_sec")
         if os.path.isfile(pad_p):
             try:
-                pad_sec = max(0.0, float(open(pad_p, "r", encoding="utf-8").read().strip()))
+                with open(pad_p, "r", encoding="utf-8") as pf:
+                    pad_sec = max(0.0, float(pf.read().strip()))
             except Exception:
                 pad_sec = 0.0
         for cand_wav in ("vocals.wav", "drums.wav", "mix_padded.wav"):
@@ -368,8 +403,9 @@ def fetch_and_save_for_song(
     artist_name = known.get("artist") or extracted.get("artist") or ""
     album_name = known.get("album") or extracted.get("album") or ""
 
+    unpadded_dur = get_unpadded_track_duration_sec(song_entry)
     print(f"Querying LRCLIB for '{artist_name}' - '{track_name}' (song_id='{song_id}')...", flush=True)
-    record = query_lrclib(artist=artist_name, track=track_name, album=album_name)
+    record = query_lrclib(artist=artist_name, track=track_name, album=album_name, duration_sec=unpadded_dur)
     if not record:
         print(f"  -> No LRCLIB match found for '{song_id}' (will use Tier 4 Acoustic Vowel Fallback).", flush=True)
         return {"song_id": song_id, "found": False, "tier": "Tier 4 (Acoustic Fallback)", "paths": []}
@@ -378,7 +414,6 @@ def fetch_and_save_for_song(
     plain = (record.get("plainLyrics") or "").strip()
     is_inst = bool(record.get("instrumental", False))
 
-    unpadded_dur = get_unpadded_track_duration_sec(song_entry)
     downgrade_lrc, guard_reason = evaluate_lrclib_version_sync_guard(
         song_id=song_id,
         track_name=str(track_name),

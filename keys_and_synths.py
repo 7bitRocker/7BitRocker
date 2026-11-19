@@ -803,7 +803,7 @@ def schedule_pro_keys_viewports_viterbi(
         EXPERT_CHARTING_RULES["PRO_KEYS_25"].get("expert_transcription_accuracy_mode", True)
     )
     default_span_x = 16 if allow_full_rh else int(EXPERT_CHARTING_RULES["PRO_KEYS_25"].get("rbn_max_chord_span_semitones", 12))
-    default_notes_x = 10 if allow_full_rh else int(EXPERT_CHARTING_RULES["PRO_KEYS_25"].get("rbn_max_simultaneous_notes", 4))
+    default_notes_x = 10 if allow_full_rh else int(EXPERT_CHARTING_RULES["PRO_KEYS_25"].get("rbn_max_chord_notes", 4))
     max_span_x = int(max_span_override) if max_span_override is not None else default_span_x
     max_notes_x = int(max_notes_override) if max_notes_override is not None else default_notes_x
 
@@ -936,7 +936,7 @@ def apply_pro_keys_broken_chords_and_sustains(
         ev.pro_pitch_ends = {}
         bpm = float(tick_to_bpm_fn(ev.tick_start))
         chord_gap = max(GRID_8TH, 360 if bpm > 145.0 else GRID_8TH)
-        min_sustain = 360 if bpm > 100.0 else 240
+        min_sustain = 600 if bpm > 160.0 else (360 if bpm > 100.0 else 240)
         next_start = int(events[i + 1].tick_start) if (i + 1) < n_ev else (int(ev.tick_end) + 960)
         is_chord = len(ev.pitches) > 1
         next_is_chord = (len(events[i + 1].pitches) > 1) if (i + 1) < n_ev else False
@@ -2237,7 +2237,7 @@ def apply_broken_chord_and_sustain_rules(
         is_chord = len(ev.lanes_5) > 1
 
         chord_gap = get_keys_chord_release_gap_ticks(bpm, "EXPERT")
-        min_sustain_len = 360 if bpm > 100.0 else 240
+        min_sustain_len = 600 if bpm > 160.0 else (360 if bpm > 100.0 else 240)
         max_broken_overlaps = int(EXPERT_CHARTING_RULES["KEYS_5LANE"].get("max_overlapping_sustains", 3))
 
         for lane in ev.lanes_5:
@@ -2571,6 +2571,13 @@ def build_pro_keys_tracks(
                 else:
                     last_pk_chord_t = int(ev_w.tick_start)
 
+    # Pre-pass broken-chord & sustain trimming so Viterbi viewport scheduling observes real hold release ticks
+    apply_pro_keys_broken_chords_and_sustains(
+        work_evs,
+        tick_to_bpm_fn,
+        max_active_notes=max_notes_x,
+        max_active_span=max_span_x,
+    )
     shifts_x = schedule_pro_keys_viewports_viterbi(
         work_evs,
         trans_cost=40.0,
@@ -2655,6 +2662,8 @@ def build_pro_keys_tracks(
             dur = max_allowed_dur
             if 120 < dur <= 240:
                 dur = min(TAP_GATE_TICKS, max_allowed_dur)
+            # Propagate shift-clamped release tick back onto `work_evs` so H/M/E reducers observe clamped sustains
+            ev.pro_pitch_ends[int(p)] = int(t0 + dur)
             evs_x.append(NoteEvent(t=t0, n=Pitch(int(p)), L=int(dur), v=NOTE_VELOCITY, tk=1, ch=ch))
             x_gems += 1
 
@@ -3002,10 +3011,9 @@ def compile_key_events_to_5lane_track(
                 else tick_to_ev_map.get(int(r_ev["tick"]))
             )
             if ev_k_ref is not None and lns_k != ev_k_ref.lanes_5:
-                old_ends = dict(ev_k_ref.lane_ends_5)
-                def_end = max(old_ends.values()) if old_ends else (int(r_ev["tick"]) + int(r_ev["L"]))
                 ev_k_ref.lanes_5 = list(lns_k)
-                ev_k_ref.lane_ends_5 = {ln: int(old_ends.get(ln, def_end)) for ln in lns_k}
+        # Re-run broken-chord & sustain release rules after Auto-Polish lane edits to guarantee zero same-lane overlaps
+        apply_broken_chord_and_sustain_rules(key_events, tick_to_bpm_fn, allow_broken_chords=True)
         rebuilt_k_notes: List[NoteEvent] = []
         single_note_count = 0
         dyad_count = 0
@@ -3151,6 +3159,7 @@ def compile_key_events_to_guitar_mirror_track(
     medium_mode: str = "strum",
     guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
+    emit_ld_range_shift: bool = False,
 ) -> Tuple[EventList, int, int, dict]:
     """
     Mirror a `synth_lead` `KeyEvent` list onto `PART GUITAR` (`tk=1, ch=0`)
@@ -3358,6 +3367,7 @@ def compile_key_events_to_guitar_mirror_track(
         global_bpm=global_bpm,
         is_bass=False,
         dial=g_dial,
+        emit_ld_range_shift=emit_ld_range_shift,
     )
     note_events.extend(reduced_events)
 

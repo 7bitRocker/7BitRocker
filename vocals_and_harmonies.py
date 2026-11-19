@@ -988,7 +988,7 @@ def detect_active_vocal_phrases(
 
     # Bridge micro-gaps shorter than min_rest_sec (consonant closures)
     min_rest_frames = max(2, int(round(min_rest_sec / frame_sec)))
-    padded = np.concatenate([[True], ~active, [True]])
+    padded = np.concatenate([[False], ~active, [False]])
     gap_starts = np.where(padded[1:] & ~padded[:-1])[0]
     gap_ends = np.where(~padded[1:] & padded[:-1])[0]
     for gs, ge in zip(gap_starts, gap_ends):
@@ -1025,6 +1025,26 @@ def detect_active_vocal_phrases(
             cur_s = split_idx + 2
         if (e_idx - cur_s) * frame_sec >= 0.15:
             phrases.append((cur_s * frame_sec, e_idx * frame_sec))
+
+    # Coalesce short adjacent acoustic shards (< 0.72s gap when at least one side is < 1.25s)
+    # up to max_phrase_sec so breath-sized phrases never shatter into 100+ tiny shards
+    if len(phrases) >= 2:
+        coalesce_gap = max(float(min_rest_sec), 0.72)
+        coalesced: List[Tuple[float, float]] = [phrases[0]]
+        for p_s, p_e in phrases[1:]:
+            prev_s, prev_e = coalesced[-1]
+            gap_s = p_s - prev_e
+            prev_dur = prev_e - prev_s
+            cur_dur = p_e - p_s
+            if (
+                gap_s < coalesce_gap
+                and (prev_dur < 1.25 or cur_dur < 1.25)
+                and (p_e - prev_s) <= float(max_phrase_sec)
+            ):
+                coalesced[-1] = (prev_s, p_e)
+            else:
+                coalesced.append((p_s, p_e))
+        phrases = coalesced
 
     return phrases
 
@@ -2719,6 +2739,13 @@ def parse_and_align_lyrics_file(
                     for w in cur_w:
                         w.start_sec = cur_start + (float(w.start_sec) - cur_start) * scale
                         w.end_sec = max(w.start_sec + 0.04, cur_start + (float(w.end_sec) - cur_start) * scale)
+                        if w.syllable_spans:
+                            scaled_spans: List[Tuple[str, float, float]] = []
+                            for syl_txt, s0, s1 in w.syllable_spans:
+                                ns0 = cur_start + (float(s0) - cur_start) * scale
+                                ns1 = max(ns0 + 0.02, cur_start + (float(s1) - cur_start) * scale)
+                                scaled_spans.append((syl_txt, ns0, ns1))
+                            w.syllable_spans = scaled_spans
 
         _enforce_lrc_phrase_separation(lead_words)
         _enforce_lrc_phrase_separation(backing_words)
@@ -3673,6 +3700,8 @@ def build_phrase_markers_and_overdrive(
     extra_harmony_tubes: Optional[List[VocalNoteTube]] = None,
     max_end_tick: Optional[int] = None,
     global_bpm: float = 120.0,
+    beat_times: Optional[np.ndarray] = None,
+    beat_ticks: Optional[np.ndarray] = None,
 ) -> List[VocalPhraseSpan]:
     """
     Constructs MIDI 105 Phrase Markers and MIDI 116 Overdrive markers (v5.5.0):
@@ -3908,17 +3937,104 @@ def build_phrase_markers_and_overdrive(
 
         idx += 1
 
+    # Enforce MAX_ENSEMBLE_PHRASE_TICKS cap if any fallback merge produced an oversized phrase (> 5760t)
+    split_merged: List[VocalPhraseSpan] = []
+    for sp in merged:
+        if (sp.end_tick - sp.start_tick) <= MAX_ENSEMBLE_PHRASE_TICKS:
+            split_merged.append(sp)
+            continue
+        sp_notes = sorted(_notes_in_span(all_tubes, sp.start_tick, sp.end_tick), key=lambda n: (n.start_tick, n.end_tick))
+        if len(sp_notes) < 2:
+            split_merged.append(sp)
+            continue
+        # Repeatedly split at the widest valid interior gap if span > MAX_ENSEMBLE_PHRASE_TICKS
+        pending = [sp]
+        while pending:
+            cur = pending.pop(0)
+            if (cur.end_tick - cur.start_tick) <= MAX_ENSEMBLE_PHRASE_TICKS:
+                split_merged.append(cur)
+                continue
+            c_nt = sorted(_notes_in_span(all_tubes, cur.start_tick, cur.end_tick), key=lambda n: (n.start_tick, n.end_tick))
+            if len(c_nt) < 2:
+                split_merged.append(cur)
+                continue
+            best_i = -1
+            best_gap = -1
+            for gi in range(len(c_nt) - 1):
+                # Do not split inside simultaneous harmony overlaps
+                left_end = max(x.end_tick for x in c_nt[: gi + 1])
+                right_start = min(x.start_tick for x in c_nt[gi + 1 :])
+                is_p2t_g = (c_nt[gi].unpitched != c_nt[gi + 1].unpitched)
+                need_g = (120 if is_p2t_g else MIN_PHRASE_GAP_TICKS) + 2 * MIN_TUBE_PAD
+                gap_t = right_start - left_end
+                if gap_t >= need_g and gap_t > best_gap:
+                    # Also ensure both halves satisfy MIN_PHRASE_TICKS
+                    if (left_end + MIN_TUBE_PAD - cur.start_tick) >= MIN_PHRASE_TICKS and (
+                        cur.end_tick - (right_start - MIN_TUBE_PAD)
+                    ) >= MIN_PHRASE_TICKS:
+                        best_gap = gap_t
+                        best_i = gi
+            if best_i >= 0:
+                left_notes = c_nt[: best_i + 1]
+                right_notes = c_nt[best_i + 1 :]
+                left_end_t = max(x.end_tick for x in left_notes) + MIN_TUBE_PAD
+                right_start_t = min(x.start_tick for x in right_notes) - MIN_TUBE_PAD
+                left_sp = VocalPhraseSpan(
+                    start_tick=cur.start_tick,
+                    end_tick=left_end_t,
+                    start_sec=cur.start_sec,
+                    end_sec=max(x.end_sec for x in left_notes),
+                    is_overdrive=False,
+                )
+                right_sp = VocalPhraseSpan(
+                    start_tick=right_start_t,
+                    end_tick=cur.end_tick,
+                    start_sec=min(x.start_sec for x in right_notes),
+                    end_sec=cur.end_sec,
+                    is_overdrive=False,
+                )
+                pending.insert(0, right_sp)
+                pending.insert(0, left_sp)
+            else:
+                split_merged.append(cur)
+    merged = split_merged
+
     # Final Tube-Buffer & Strong-Beat End-Tick Snapping Pass (Part 5.2):
     # - Guarantee every MIDI 105 phrase starts >= 15..30 ticks before first tube and ends >= 15..30 ticks after last tube
     # - Snap phrase end tick (and matching MIDI 116 Overdrive) onto `% 480 == 0` or `% 240 == 0` when >= 120-tick clearance permits
+    sec_per_tick_fallback = 60.0 / (max(40.0, float(global_bpm)) * float(TICKS_PER_BEAT))
+    has_beat_grid = (
+        beat_times is not None
+        and beat_ticks is not None
+        and len(beat_times) >= 2
+        and len(beat_ticks) == len(beat_times)
+    )
+
+    def _tick_to_sec_final(tk: int) -> float:
+        if has_beat_grid:
+            return float(np.interp(float(tk), beat_ticks, beat_times))
+        return float(tk) * sec_per_tick_fallback
+
     for idx, curr_sp in enumerate(merged):
         c_notes = _notes_in_span(all_tubes, curr_sp.start_tick, curr_sp.end_tick)
         if not c_notes:
             continue
+        orig_start_tick = int(curr_sp.start_tick)
+        orig_end_tick = int(curr_sp.end_tick)
         min_nt = min(n.start_tick for n in c_notes)
         max_nt = max(n.end_tick for n in c_notes)
         if curr_sp.start_tick > min_nt - MIN_TUBE_PAD:
-            prev_floor = 0 if idx == 0 else (merged[idx - 1].end_tick + MIN_PHRASE_GAP_TICKS)
+            prev_is_p2t = (
+                idx > 0
+                and _has_pitched_to_talkie_transition(
+                    merged[idx - 1].start_tick,
+                    merged[idx - 1].end_tick,
+                    curr_sp.start_tick,
+                    curr_sp.end_tick,
+                )
+            )
+            prev_req_gap = 120 if prev_is_p2t else MIN_PHRASE_GAP_TICKS
+            prev_floor = 0 if idx == 0 else (merged[idx - 1].end_tick + prev_req_gap)
             curr_sp.start_tick = max(prev_floor, min_nt - PHRASE_PAD_TICKS)
         min_valid_end = max(curr_sp.start_tick + MIN_PHRASE_TICKS, max_nt + MIN_TUBE_PAD)
         if curr_sp.end_tick < min_valid_end:
@@ -3943,6 +4059,14 @@ def build_phrase_markers_and_overdrive(
                     key=lambda t_c: (abs(t_c - curr_sp.end_tick), 0 if (t_c % TICKS_PER_BEAT == 0) else 1),
                 )
                 curr_sp.end_tick = int(best_strong)
+
+        # Synchronize phrase start_sec / end_sec to finalized MIDI 105 ticks so OD rest-gap checks are exact
+        if has_beat_grid:
+            curr_sp.start_sec = _tick_to_sec_final(curr_sp.start_tick)
+            curr_sp.end_sec = _tick_to_sec_final(curr_sp.end_tick)
+        else:
+            curr_sp.start_sec = float(curr_sp.start_sec) + (int(curr_sp.start_tick) - orig_start_tick) * sec_per_tick_fallback
+            curr_sp.end_sec = float(curr_sp.end_sec) + (int(curr_sp.end_tick) - orig_end_tick) * sec_per_tick_fallback
 
     # Re-verify whole-word talkie `^` vs `#` per finalized MIDI 105 phrase and apply RBN capitalization
     enforce_word_talkie_consistency(tubes, phrase_spans=merged)
@@ -3983,18 +4107,52 @@ def build_phrase_markers_and_overdrive(
                 if not str(target_lead_note.lyric).endswith(("%", "$", "+")):
                     target_lead_note.lyric = f"{target_lead_note.lyric}%"
 
-    # Select Overdrive phrases (every 3rd or 4th phrase, max 7 per song, requiring >605ms rest gap)
-    od_count = 0
-    last_od_idx = -4
+    # Select Overdrive phrases evenly across the song (max 7 per song) requiring >= 0.62s finalized rest gap
+    # on BOTH ensemble phrases and lead-vocal phrases (so PART VOCALS and HARM1 stay 100% OD-synchronized).
+    od_gap_req = max(float(MIN_OVERDRIVE_GAP_SEC), 0.62 if has_beat_grid else float(MIN_OVERDRIVE_GAP_SEC))
+    lead_phrase_indices = [
+        idx
+        for idx, sp in enumerate(merged)
+        if any(sp.start_tick <= n.start_tick and n.end_tick <= sp.end_tick for n in tubes)
+    ]
+    lead_next_start: Dict[int, float] = {}
+    for li_pos in range(len(lead_phrase_indices) - 1):
+        cur_i = lead_phrase_indices[li_pos]
+        nxt_i = lead_phrase_indices[li_pos + 1]
+        lead_next_start[cur_i] = float(merged[nxt_i].start_sec)
+
+    eligible_od_indices: List[int] = []
     for idx in range(len(merged) - 1):
-        if od_count >= 7:
-            break
-        if idx - last_od_idx >= 3:
-            rest_gap_sec = merged[idx + 1].start_sec - merged[idx].end_sec
-            if rest_gap_sec >= MIN_OVERDRIVE_GAP_SEC:
-                merged[idx].is_overdrive = True
-                od_count += 1
+        if idx not in lead_next_start:
+            continue
+        ens_rest_sec = float(merged[idx + 1].start_sec) - float(merged[idx].end_sec)
+        lead_rest_sec = float(lead_next_start[idx]) - float(merged[idx].end_sec)
+        if min(ens_rest_sec, lead_rest_sec) >= od_gap_req:
+            eligible_od_indices.append(idx)
+
+    if eligible_od_indices:
+        max_od = 7
+        min_phrase_step = max(3, len(merged) // 8)
+        chosen: List[int] = []
+        last_od_idx = -min_phrase_step
+        for idx in eligible_od_indices:
+            if len(chosen) >= max_od:
+                break
+            if idx - last_od_idx >= min_phrase_step:
+                chosen.append(idx)
                 last_od_idx = idx
+        # If song had few large gaps and we got < 4 OD phrases, relax step down to 3
+        if len(chosen) < 4 and min_phrase_step > 3:
+            chosen = []
+            last_od_idx = -3
+            for idx in eligible_od_indices:
+                if len(chosen) >= max_od:
+                    break
+                if idx - last_od_idx >= 3:
+                    chosen.append(idx)
+                    last_od_idx = idx
+        for idx in chosen:
+            merged[idx].is_overdrive = True
 
     return merged
 
@@ -4058,31 +4216,35 @@ def detect_parallel_duet_harmonies(
     sr: int = SR,
     hop_length: int = HOP_LENGTH,
     is_independent_backing_stem: bool = False,
+    precomputed_cqt_mag: Optional[np.ndarray] = None,
 ) -> List[VocalNoteTube]:
     """
     General Parallel-Interval Vocal Duet Detector for HARM2:
       - Computes a 12-bins-per-octave CQT magnitude matrix on `y_vox` from `PITCH_MIN (36)`
-        to `PITCH_MAX (83)`.
+        to `PITCH_MAX (83)` (or reuses `precomputed_cqt_mag` when provided).
       - On a composite vocal stem (`is_independent_backing_stem=False`), searches intervals
         that cannot be single-voice upper harmonic overtones (`+3, +4, +5, +8, +9, -3, -4, -5, -8, -9, -12`).
       - On an isolated `vocals_backing.wav` stem (`is_independent_backing_stem=True`), also
         permits genuine unisons, octaves, and fifths (`0, +12, -12, +7, -7`).
     """
-    if y_vox is None or len(y_vox) < hop_length * 4 or not lead_tubes:
+    if (precomputed_cqt_mag is None and (y_vox is None or len(y_vox) < hop_length * 4)) or not lead_tubes:
         return []
 
     n_bins = PITCH_MAX - PITCH_MIN + 1
-    fmin_hz = float(librosa.midi_to_hz(PITCH_MIN))
-    cqt_mag = np.abs(
-        librosa.cqt(
-            y=y_vox,
-            sr=sr,
-            hop_length=hop_length,
-            fmin=fmin_hz,
-            n_bins=n_bins,
-            bins_per_octave=12,
+    if precomputed_cqt_mag is not None:
+        cqt_mag = precomputed_cqt_mag
+    else:
+        fmin_hz = float(librosa.midi_to_hz(PITCH_MIN))
+        cqt_mag = np.abs(
+            librosa.cqt(
+                y=y_vox,
+                sr=sr,
+                hop_length=hop_length,
+                fmin=fmin_hz,
+                n_bins=n_bins,
+                bins_per_octave=12,
+            )
         )
-    )
     if cqt_mag.size == 0 or cqt_mag.shape[1] < 2:
         return []
 
@@ -4532,6 +4694,7 @@ def transcribe_stem_to_tubes(
             )
             active_rms_vals = rms_env[rms_env > 1e-4]
             active_med_rms = float(np.median(active_rms_vals)) if active_rms_vals.size > 0 else 1e-3
+            paren_cqt_mag: Optional[np.ndarray] = None
             for pt_cand in raw_paren:
                 if pt_cand.unpitched:
                     continue
@@ -4552,11 +4715,27 @@ def transcribe_stem_to_tubes(
                     # Genuine call-and-response / echo syllable with independent acoustic span
                     paren_harm_tubes.append(pt_cand)
                 else:
+                    # Precompute full-song vocal CQT once across all parenthetical overlap checks (O(1))
+                    if paren_cqt_mag is None and y_vox is not None and len(y_vox) >= HOP_LENGTH * 4:
+                        paren_cqt_mag = np.abs(
+                            librosa.cqt(
+                                y=y_vox,
+                                sr=SR,
+                                hop_length=HOP_LENGTH,
+                                fmin=float(librosa.midi_to_hz(PITCH_MIN)),
+                                n_bins=(PITCH_MAX - PITCH_MIN + 1),
+                                bins_per_octave=12,
+                            )
+                        )
                     # Require independent secondary harmonic CQT peak for pitched non-unison harmonies;
                     # otherwise preserve genuine unison on explicit parenthetical backing lyrics only when
                     # backed by strong voiced stem evidence (never inventing a +3 semitone shift), and omit uncertain notes.
                     duet_ev = detect_parallel_duet_harmonies(
-                        y_vox, overlapping_leads, sr=SR, hop_length=HOP_LENGTH
+                        y_vox,
+                        overlapping_leads,
+                        sr=SR,
+                        hop_length=HOP_LENGTH,
+                        precomputed_cqt_mag=paren_cqt_mag,
                     )
                     if duet_ev:
                         best_d = min(
@@ -4819,9 +4998,34 @@ def build_vocals_and_harmonies_tracks(
         harm2_tubes = []
 
     max_phrase_end_tick = int(beat_ticks[-1]) - 60
-    solo_phrases = build_phrase_markers_and_overdrive(lead_tubes, max_end_tick=max_phrase_end_tick)
     tracks: List[EventList] = []
     tk_cursor = start_track_num
+
+    # Build unified phrase spans ONCE so `lead_tubes` is never double-mutated and
+    # PART VOCALS and HARM1 maintain 100% identical lyrics, talkie markers, and MIDI 116 Overdrive spans.
+    if harm2_tubes:
+        ensemble_phrases = build_phrase_markers_and_overdrive(
+            lead_tubes,
+            extra_harmony_tubes=harm2_tubes,
+            max_end_tick=max_phrase_end_tick,
+            global_bpm=global_bpm,
+            beat_times=beat_times,
+            beat_ticks=beat_ticks,
+        )
+        solo_phrases = [
+            sp
+            for sp in ensemble_phrases
+            if any(sp.start_tick <= n.start_tick and n.end_tick <= sp.end_tick for n in lead_tubes)
+        ]
+    else:
+        solo_phrases = build_phrase_markers_and_overdrive(
+            lead_tubes,
+            max_end_tick=max_phrase_end_tick,
+            global_bpm=global_bpm,
+            beat_times=beat_times,
+            beat_ticks=beat_ticks,
+        )
+        ensemble_phrases = []
 
     # Build PART VOCALS
     part_vox_track = build_pytakt_vocal_track(
@@ -4835,33 +5039,8 @@ def build_vocals_and_harmonies_tracks(
     tracks.append(part_vox_track)
     tk_cursor += 1
 
-    # If backing harmonies are active, emit HARM1 and HARM2 with unified phrase envelopes
+    # If backing harmonies are active, emit HARM1 and HARM2 with the exact unified phrase envelopes
     if harm2_tubes:
-        ensemble_phrases = build_phrase_markers_and_overdrive(
-            lead_tubes, extra_harmony_tubes=harm2_tubes, max_end_tick=max_phrase_end_tick
-        )
-        # Synchronize HARM1 Overdrive markers with PART VOCALS solo_phrases
-        solo_od_spans = [sp for sp in solo_phrases if sp.is_overdrive]
-        if solo_od_spans and ensemble_phrases:
-            for esp in ensemble_phrases:
-                esp.is_overdrive = False
-            for s_od in solo_od_spans:
-                # Find the overlapping or closest non-OD ensemble phrase
-                candidates = [
-                    esp
-                    for esp in ensemble_phrases[: max(1, len(ensemble_phrases) - 1)]
-                    if not esp.is_overdrive
-                    and not (esp.end_tick <= s_od.start_tick or esp.start_tick >= s_od.end_tick)
-                ]
-                if not candidates:
-                    candidates = [
-                        esp
-                        for esp in ensemble_phrases[: max(1, len(ensemble_phrases) - 1)]
-                        if not esp.is_overdrive
-                    ]
-                if candidates:
-                    best_esp = min(candidates, key=lambda e: abs(e.start_tick - s_od.start_tick))
-                    best_esp.is_overdrive = True
         harm1_track = build_pytakt_vocal_track(
             track_name="HARM1",
             track_num=tk_cursor,

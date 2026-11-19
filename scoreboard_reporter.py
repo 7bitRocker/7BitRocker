@@ -174,13 +174,11 @@ def _parse_scorecard_text(text: str, fallback_song_id: str = "") -> dict[str, An
         if m_ai2:
             info["ai_mode"] = m_ai2.group(1)
 
-    m_src = re.search(r"Source=([^)\n]+\)?)", text)
+    m_src = re.search(r"Source=(.+)\)\s*$", text, flags=re.MULTILINE)
     if m_src:
         raw_src = m_src.group(1).strip()
-        if raw_src.endswith("))"):
-            raw_src = raw_src[:-1]
         info["lyric_tier"] = raw_src
-    elif "skipped (" in text and "Stage 5 Vocals/Harmonies" in text:
+    elif "skipped (" in text.lower() and "stage 5 vocals/harmonies" in text.lower():
         info["lyric_tier"] = "Instrumental (Gated)"
 
     for line in text.splitlines():
@@ -299,9 +297,12 @@ def _compute_library_health_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     for r in rows:
         hf_cell = str(r.get("human_flow_cell", ""))
-        m_flow = re.search(r"([0-9.]+)%", hf_cell)
-        if m_flow:
-            flow_vals.append(float(m_flow.group(1)))
+        hf_low = hf_cell.lower()
+        # Exclude `Riff: insufficient_data` / Ergo-only cells from composite Mean Human Flow %
+        if "insufficient_data" not in hf_low and not hf_low.startswith("ergo:"):
+            m_flow = re.search(r"([0-9.]+)%", hf_cell)
+            if m_flow:
+                flow_vals.append(float(m_flow.group(1)))
         m_riff = re.search(r"Riff:\s*([0-9.]+)%", hf_cell, flags=re.IGNORECASE)
         if m_riff:
             riff_vals.append(float(m_riff.group(1)))
@@ -774,17 +775,51 @@ def record_audit_benchmark(
     gtr_m = gem_counts.get("Medium", parsed["gtr_med"])
     gtr_b = gem_counts.get("Easy", parsed["gtr_easy"])
 
+    import csv as _csv_mod
+    import io as _io_mod
+
+    def _csv_line(fields: list[Any]) -> str:
+        buf = _io_mod.StringIO()
+        _csv_mod.writer(buf, lineterminator="\n").writerow(fields)
+        return buf.getvalue()
+
     safe_tier = str(parsed.get("lyric_tier", "Instrumental (Gated)")).replace(",", ";")
-    full_csv_row = (
-        f"{timestamp_str},{final_tag},{song_id},{genre_key},{parsed['ai_mode']},{global_bpm:.1f},"
-        f"{gtr_e},{gtr_h},{gtr_m},{gtr_b},"
-        f"{parsed['bass_exp']},{parsed['drums_exp']},{parsed['keys_exp']},"
-        f"{parsed['vox_notes']},{parsed['harm1_notes']},{parsed['harm2_notes']},{safe_tier},"
-        f"{parsed['transition_familiarity']:.4f},{parsed['density_spike_ratio']:.2f},{parsed['status']}\n"
+    full_csv_row = _csv_line(
+        [
+            timestamp_str,
+            final_tag,
+            song_id,
+            genre_key,
+            parsed["ai_mode"],
+            f"{global_bpm:.1f}",
+            gtr_e,
+            gtr_h,
+            gtr_m,
+            gtr_b,
+            parsed["bass_exp"],
+            parsed["drums_exp"],
+            parsed["keys_exp"],
+            parsed["vox_notes"],
+            parsed["harm1_notes"],
+            parsed["harm2_notes"],
+            safe_tier,
+            f"{parsed['transition_familiarity']:.4f}",
+            f"{parsed['density_spike_ratio']:.2f}",
+            parsed["status"],
+        ]
     )
-    legacy_csv_row = (
-        f"{timestamp_str},{song_id},{genre_key},{global_bpm:.1f},"
-        f"{gtr_e},{gtr_h},{gtr_m},{gtr_b},{parsed['transition_familiarity']:.2f}\n"
+    legacy_csv_row = _csv_line(
+        [
+            timestamp_str,
+            song_id,
+            genre_key,
+            f"{global_bpm:.1f}",
+            gtr_e,
+            gtr_h,
+            gtr_m,
+            gtr_b,
+            f"{parsed['transition_familiarity']:.2f}",
+        ]
     )
     row_payload = {
         "playtest_mode": bool(playtest_mode),
@@ -812,12 +847,19 @@ def format_charter_dashboard_card(out_dir: str, song_id: str = "") -> str:
     manifest_path = os.path.join(out_dir, ".build_manifest.json")
     notes_md_path = os.path.join(out_dir, "CHARTER_NOTES.md")
 
-    audit_txt = open(audit_path, "r", encoding="utf-8", errors="replace").read() if os.path.isfile(audit_path) else ""
-    ini_txt = open(ini_path, "r", encoding="utf-8", errors="replace").read() if os.path.isfile(ini_path) else ""
+    audit_txt = ""
+    if os.path.isfile(audit_path):
+        with open(audit_path, "r", encoding="utf-8", errors="replace") as af:
+            audit_txt = af.read()
+    ini_txt = ""
+    if os.path.isfile(ini_path):
+        with open(ini_path, "r", encoding="utf-8", errors="replace") as inf:
+            ini_txt = inf.read()
     manifest: dict[str, Any] = {}
     if os.path.isfile(manifest_path):
         try:
-            manifest = json.loads(open(manifest_path, "r", encoding="utf-8").read())
+            with open(manifest_path, "r", encoding="utf-8") as mf:
+                manifest = json.load(mf)
         except Exception:
             manifest = {}
 
@@ -838,10 +880,12 @@ def format_charter_dashboard_card(out_dir: str, song_id: str = "") -> str:
     checkpoints_summary = "None (100% clean)"
     if os.path.isfile(notes_md_path):
         try:
+            with open(notes_md_path, "r", encoding="utf-8", errors="replace") as cnf:
+                cn_raw_lines = cnf.read().splitlines()
             cn_lines = [
                 ln.strip()
-                for ln in open(notes_md_path, "r", encoding="utf-8", errors="replace").splitlines()
-                if ln.strip().startswith("- **`")
+                for ln in cn_raw_lines
+                if ln.strip().startswith(("- [Bar ", "- **`"))
             ]
             if cn_lines:
                 checkpoints_summary = f"{len(cn_lines)} checkpoint(s) -> CHARTER_NOTES.md"
@@ -938,8 +982,7 @@ def generate_architecture_map_md(
         mod_doc = _first_doc_line(tree, fallback=f"{fn} pipeline module.")
 
         internal_imports: set[str] = set()
-        nodes_to_scan = ast.walk(tree) if mod_stem == "human_feel_coach" else tree.body
-        for subnode in nodes_to_scan:
+        for subnode in ast.walk(tree):
             if isinstance(subnode, ast.Import):
                 for alias in subnode.names:
                     top_name = alias.name.split(".")[0]

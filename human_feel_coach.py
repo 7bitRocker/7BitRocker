@@ -167,11 +167,13 @@ def _extract_5lane_onset_slices(events: list[Any]) -> tuple[str, list[dict[str, 
                 pitches = [int(ev["pitch"])]
             else:
                 pitches = []
+            dur_l = int(ev.get("L", ev.get("duration", ev.get("dur", 0))) or 0)
             slices.append(
                 {
                     "tick": t_val,
                     "lanes": lanes,
                     "pitches": pitches,
+                    "L": max(0, dur_l),
                     "refs": [idx],
                 }
             )
@@ -187,11 +189,13 @@ def _extract_5lane_onset_slices(events: list[Any]) -> tuple[str, list[dict[str, 
                 continue
             raw_p = getattr(ev, "raw_pitches", None) or getattr(ev, "pitches", None) or []
             pitches = [int(p) for p in raw_p] if raw_p else []
+            t_end_val = int(getattr(ev, "tick_end", t_val))
             slices.append(
                 {
                     "tick": t_val,
                     "lanes": lanes,
                     "pitches": pitches,
+                    "L": max(0, t_end_val - t_val),
                     "refs": [idx],
                 }
             )
@@ -204,10 +208,12 @@ def _extract_5lane_onset_slices(events: list[Any]) -> tuple[str, list[dict[str, 
         if isinstance(ev, dict):
             t_val = int(ev.get("tick", ev.get("t", 0)))
             n_val = int(ev.get("pitch", ev.get("n", -1)))
+            l_val = int(ev.get("L", ev.get("duration", ev.get("dur", 0))) or 0)
             orig_p = ev.get("midi_pitch", ev.get("orig_pitch"))
         else:
             t_val = int(getattr(ev, "t", getattr(ev, "tick", 0)))
             n_val = int(getattr(ev, "n", getattr(ev, "pitch", -1)))
+            l_val = int(getattr(ev, "L", getattr(ev, "duration", 0)) or 0)
             orig_p = getattr(ev, "orig_pitch", None)
         if 96 <= n_val <= 100:
             lane = n_val - 96
@@ -215,10 +221,12 @@ def _extract_5lane_onset_slices(events: list[Any]) -> tuple[str, list[dict[str, 
             lane = n_val
         else:
             continue
-        bucket = by_tick.setdefault(t_val, {"tick": t_val, "lanes": [], "pitches": [], "refs": []})
+        bucket = by_tick.setdefault(t_val, {"tick": t_val, "lanes": [], "pitches": [], "L": 0, "refs": []})
         if lane not in bucket["lanes"]:
             bucket["lanes"].append(lane)
             bucket["lanes"].sort()
+        if l_val > bucket["L"]:
+            bucket["L"] = int(l_val)
         if orig_p is not None:
             bucket["pitches"].append(int(orig_p))
         bucket["refs"].append(idx)
@@ -1462,11 +1470,11 @@ def calibrate_instrument_dial_closed_loop(
                     ):
                         missing_hook_wins += 1
 
-    # Also detect global Phantom Grind (near-silent stem with dense >3.5 NPS chart)
-    if med_stem < 0.002 and overall_nps > 3.5:
+    # Also detect global Phantom Grind (near-silent stem with dense >3.5 NPS chart) only when stem envelope is present
+    if stem_arr.size >= 4 and med_stem < 0.002 and overall_nps > 3.5:
         phantom_grind_wins = max(phantom_grind_wins, 2)
 
-    # Count un-smoothed Anchor Whiplash (`[0] <-> [4]` single-note back-and-forth within <= 140 ticks) per 4-bar window
+    # Count un-smoothed Anchor Whiplash (`[0] <-> [4]` single-note back-and-forth within < 135 ms) per 4-bar window
     max_whiplash_4bar = 0
     if slices:
         wins_4b: dict[int, list[dict[str, Any]]] = {}
@@ -1479,9 +1487,9 @@ def calibrate_instrument_dial_closed_loop(
                 lc = w_evs[k]["lanes"]
                 ln = w_evs[k + 1]["lanes"]
                 if len(lp) == 1 and len(lc) == 1 and len(ln) == 1 and lp == ln and abs(lc[0] - lp[0]) >= 4:
-                    dt_in = int(w_evs[k]["tick"]) - int(w_evs[k - 1]["tick"])
-                    dt_out = int(w_evs[k + 1]["tick"]) - int(w_evs[k]["tick"])
-                    if dt_in <= 140 and dt_out <= 140:
+                    dt_in_ms = (tick_to_sec(int(w_evs[k]["tick"])) - tick_to_sec(int(w_evs[k - 1]["tick"]))) * 1000.0
+                    dt_out_ms = (tick_to_sec(int(w_evs[k + 1]["tick"])) - tick_to_sec(int(w_evs[k]["tick"]))) * 1000.0
+                    if dt_in_ms < 135.0 and dt_out_ms < 135.0:
                         whip_w += 1
             if whip_w > max_whiplash_4bar:
                 max_whiplash_4bar = whip_w
@@ -1508,7 +1516,7 @@ def calibrate_instrument_dial_closed_loop(
             variety = 1.0 - top_lane_share
             if variety < 0.15:
                 return _DialCalibrationResult(
-                    min(7, cur_d + 1),
+                    max(cur_d, min(7, cur_d + 1)),
                     f"Expert Bass Blandness ({variety * 100.0:.1f}% lane variety over {len(active_bars)} bars)",
                 )
 
@@ -1524,9 +1532,9 @@ def calibrate_instrument_dial_closed_loop(
         missing_hook_wins = max(missing_hook_wins, 2)
 
     if missing_hook_wins >= 4:
-        return _DialCalibrationResult(min(7, cur_d + 2), f"Missing Hooks ({missing_hook_wins} un-charted high-energy windows)")
+        return _DialCalibrationResult(max(cur_d, min(7, cur_d + 2)), f"Missing Hooks ({missing_hook_wins} un-charted high-energy windows)")
     if missing_hook_wins >= 1:
-        return _DialCalibrationResult(min(7, cur_d + 1), f"Missing Hooks ({missing_hook_wins} un-charted high-energy windows)")
+        return _DialCalibrationResult(max(cur_d, min(7, cur_d + 1)), f"Missing Hooks ({missing_hook_wins} un-charted high-energy windows)")
 
     return _DialCalibrationResult(cur_d, "Balanced")
 
@@ -1808,6 +1816,9 @@ def evaluate_human_feel_and_triage(
                         riff_scores.append(max(lsim, ex_r) * 100.0)
 
         # Measure true 4-bar 4-fret hand-box shift density (`GRYB` <-> `RYBO` or `>= 3`-lane leaps) & anchor whiplash
+        # Skip 4-fret guitar neck box-shift penalties on 5-lane PART KEYS (5 stationary fingers on G-R-Y-B-O).
+        if trk_name == "PART KEYS":
+            continue
         for w_id, w_evs in wins.items():
             if len(w_evs) < 6:
                 continue
@@ -1937,9 +1948,25 @@ def evaluate_human_feel_and_triage(
         other_rms = _fast_stem_window_rms(other_ogg_cand, n_wins, window_bounds_sec=win_bounds_sec)
         med_o, _ = _compute_active_stem_median(other_rms) if other_rms is not None else (0.0, 0.0)
         transkun_secs_triage = _load_transkun_note_onset_secs(resolved_dir)
+        # Detect rhythm_split bass mode from build metadata so PART BASS is audited against guitar.ogg, not silent bass.ogg
+        bass_is_rhythm_split = False
+        for meta_fn in ("_resolved_chart_hints.json", ".polish_summary.json"):
+            meta_p = os.path.join(resolved_dir, meta_fn)
+            if os.path.isfile(meta_p):
+                try:
+                    with open(meta_p, "r", encoding="utf-8") as mf_h:
+                        md_obj = json.load(mf_h)
+                    if str(md_obj.get("bass_mode", md_obj.get("bass", ""))).strip().lower() == "rhythm_split":
+                        bass_is_rhythm_split = True
+                        break
+                except Exception:
+                    pass
+        if isinstance(polish_metadata, dict) and str(polish_metadata.get("bass_mode", "")).strip().lower() == "rhythm_split":
+            bass_is_rhythm_split = True
+
         stem_map = {
             "PART GUITAR": ("guitar.ogg", "--guitar-dial"),
-            "PART BASS": ("bass.ogg", "--bass-dial"),
+            "PART BASS": ("guitar.ogg" if bass_is_rhythm_split else "bass.ogg", "--bass-dial"),
             "PART KEYS": ("keys.ogg", "--keys-dial"),
         }
         for trk_name, (ogg_fn, dial_flag) in stem_map.items():
@@ -2019,13 +2046,13 @@ def evaluate_human_feel_and_triage(
         riff_consistency_score: float | None = round(riff_consistency_val, 2)
         riff_consistency_status = "ok"
         human_flow_val = float(np.clip(0.60 * ergo_score + 0.40 * riff_consistency_val, 0.0, 100.0))
-        human_flow_score = round(human_flow_val, 2)
+        human_flow_score: float | None = round(human_flow_val, 2)
         human_flow_cell = f"{human_flow_score:.1f}% (Riff: {riff_consistency_score:.1f}%)"
     else:
         riff_consistency_score = None
         riff_consistency_status = "insufficient_data"
-        human_flow_score = round(ergo_score, 2)
-        human_flow_cell = f"{human_flow_score:.1f}% (Riff: insufficient_data)"
+        human_flow_score = None
+        human_flow_cell = f"Ergo: {strain_score:.1f}% (Riff: insufficient_data)"
 
     if isinstance(polish_metadata, dict) and any(
         k in polish_metadata
@@ -2145,7 +2172,11 @@ def write_charter_notes_md(
     hf_score = feel_report.get("human_flow_score")
     strain_sc = feel_report.get("strain_score")
     rc_score = feel_report.get("riff_consistency_score")
-    hf_str = f"{float(hf_score):.1f}%" if isinstance(hf_score, (int, float)) else str(feel_report.get("status", "unavailable"))
+    hf_str = (
+        f"{float(hf_score):.1f}%"
+        if isinstance(hf_score, (int, float))
+        else str(feel_report.get("riff_consistency_status") or feel_report.get("status") or "insufficient_data")
+    )
     strain_str = f"{float(strain_sc):.1f}%" if isinstance(strain_sc, (int, float)) else str(feel_report.get("status", "unavailable"))
     rc_str = (
         f"{float(rc_score):.1f}%"
@@ -2253,6 +2284,7 @@ def _triage_worker(folder_path: str) -> dict[str, Any]:
         "out_dir": folder_path,
         "status": str(feel.get("status", "ok")),
         "human_flow_score": feel.get("human_flow_score"),
+        "strain_score": feel.get("strain_score"),
         "riff_consistency_score": feel.get("riff_consistency_score"),
         "human_flow_cell": str(feel["human_flow_cell"]),
         "riff_lock_cell": str(feel["riff_lock_cell"]),
@@ -2261,17 +2293,28 @@ def _triage_worker(folder_path: str) -> dict[str, Any]:
     }
 
 
+def compute_triage_sort_key(r: dict[str, Any]) -> tuple[int, float, int, str]:
+    """Canonical review-priority sort key shared by `write_playtest_triage_md` and `7br.py triage`."""
+    st = str(r.get("status", "ok")).strip().lower()
+    n_fp = len(r.get("friction_points") or [])
+    hf = r.get("human_flow_score")
+    strain = r.get("strain_score")
+    if isinstance(hf, (int, float)):
+        eff_score = float(hf)
+        tier = 0 if n_fp > 0 else 1
+    elif isinstance(strain, (int, float)):
+        eff_score = float(strain)
+        tier = 0 if n_fp > 0 else 1
+    else:
+        eff_score = 101.0
+        tier = 2 if st != "ok" else 1
+    return (tier, eff_score, -n_fp, str(r.get("song_title", "")))
+
+
 def write_playtest_triage_md(results: list[dict[str, Any]], out_md_path: str) -> str:
-    """Write `benchmarks/PLAYTEST_TRIAGE.md` ranked by friction score (lowest `human_flow_score` first)."""
+    """Write `benchmarks/PLAYTEST_TRIAGE.md` ranked by friction priority (real friction & lowest score first)."""
     os.makedirs(os.path.dirname(os.path.abspath(out_md_path)), exist_ok=True)
-    ranked = sorted(
-        results,
-        key=lambda r: (
-            float(r["human_flow_score"]) if isinstance(r.get("human_flow_score"), (int, float)) else -1.0,
-            -len(r.get("friction_points", [])),
-            r["song_title"],
-        ),
-    )
+    ranked = sorted(results, key=compute_triage_sort_key)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     lines = [
         f"# 7-Bit Rocker (`{PIPELINE_VERSION}`) — Human-Feel Playtest Triage & Friction Ranking",

@@ -6,8 +6,12 @@ import soundfile as _sf
 if not hasattr(_sf, "SoundFileRuntimeError"):
     _sf.SoundFileRuntimeError = getattr(_sf, "LibsndfileError", RuntimeError)
 from charting_rules_and_profiles import (
+    DEFAULT_OUTPUT_TARGET,
+    OUTPUT_TARGET_PROFILES,
     PIPELINE_VERSION,
     SongChartJob,
+    VALID_OUTPUT_TARGETS,
+    normalize_output_target,
 )
 from guitar_and_bass import (
     GENRE_PRESETS,
@@ -622,17 +626,26 @@ def _ensure_padded_mix_wav(
                 y_m = y_m[:, :n_ch_target]
 
             pad_samples = int(round(pad_sec * sr_target))
-            # Prepend lead-in silence if `mix_wav` was not yet padded (e.g. `.mp3` source)
-            if pad_samples > 0 and len(y_m) <= target_frames - max(16, int(round(0.5 * pad_samples))):
+            # Prepend lead-in silence if `mix_wav` matches unpadded length (`target_frames - pad_samples`),
+            # keep directly if already exact length (`target_frames`), or synthesize from padded stems if mismatched.
+            if abs(len(y_m) - target_frames) <= int(round(0.25 * sr_target)):
+                if len(y_m) < target_frames:
+                    tail_zeros = np.zeros((target_frames - len(y_m), y_m.shape[1]), dtype=np.float32)
+                    y_m = np.concatenate([y_m, tail_zeros], axis=0)
+                elif len(y_m) > target_frames:
+                    y_m = y_m[:target_frames]
+            elif pad_samples > 0 and abs((target_frames - len(y_m)) - pad_samples) <= int(round(0.25 * sr_target)):
                 lead_zeros = np.zeros((pad_samples, y_m.shape[1]), dtype=np.float32)
                 y_m = np.concatenate([lead_zeros, y_m], axis=0)
+                if len(y_m) < target_frames:
+                    tail_zeros = np.zeros((target_frames - len(y_m), y_m.shape[1]), dtype=np.float32)
+                    y_m = np.concatenate([y_m, tail_zeros], axis=0)
+                elif len(y_m) > target_frames:
+                    y_m = y_m[:target_frames]
+            else:
+                y_m = None
 
-            if len(y_m) < target_frames:
-                tail_zeros = np.zeros((target_frames - len(y_m), y_m.shape[1]), dtype=np.float32)
-                y_m = np.concatenate([y_m, tail_zeros], axis=0)
-            elif len(y_m) > target_frames:
-                y_m = y_m[:target_frames]
-        else:
+        if y_m is None or len(y_m) == 0:
             # Synthesize exact-length padded mix directly from the padded stems in `stem_dir`
             y_m = np.zeros((target_frames, n_ch_target), dtype=np.float32)
             for s_name in canon_stems:
@@ -655,7 +668,9 @@ def _ensure_padded_mix_wav(
                 y_m *= float(0.95 / pk)
 
         out_arr = y_m[:, 0] if n_ch_target == 1 else y_m
-        sf.write(mix_padded_path, out_arr, sr_target, subtype="PCM_16")
+        tmp_mix_p = f"{mix_padded_path}.{os.getpid()}.tmp.wav"
+        sf.write(tmp_mix_p, out_arr, sr_target, subtype="PCM_16")
+        os.replace(tmp_mix_p, mix_padded_path)
 
     # Invalidate any cached beat grid whose last beat fails to cover `stem_dur_sec + 1.0s`
     base_id = os.path.basename(os.path.normpath(stem_dir))
@@ -668,7 +683,8 @@ def _ensure_padded_mix_wav(
     for gp in cand_grids:
         if gp and os.path.isfile(gp):
             try:
-                bt_arr = np.load(gp)["beat_times"]
+                with np.load(gp) as _gd:
+                    bt_arr = _gd["beat_times"]
                 if len(bt_arr) == 0 or float(bt_arr[-1]) < stem_dur_sec + 0.95:
                     os.remove(gp)
             except Exception:
@@ -680,15 +696,15 @@ def _ensure_padded_mix_wav(
 def ensure_universal_lead_in_pad(
     stem_dir: str,
     mix_wav: str,
-    target_start_sec: float = 2.70,
+    target_start_sec: float = 3.65,
     reseparate: bool = False,
     grid_npz: str = "",
 ) -> float:
     """
     Universal Multiplatform Lead-In Normalizer (RB3 Xbox 360 / Magma / YARG / Clone Hero):
-    Ensures the audio in `stem_dir` (and `mix_wav`) has at least `target_start_sec` (2.70s)
-    of leading silence before the first audible transient so chart gems never appear before
-    2.60s and early intro notes in the first 2.5s of a track are never dropped.
+    Ensures the audio in `stem_dir` (and `<stem_dir>/mix_padded.wav`) has at least `target_start_sec`
+    (default `3.65s`, clearing both the `2.50s` Magma hard floor and `3.50s` RB3 Audition Mode buffer)
+    of leading silence before the first audible transient without ever mutating external source WAVs in place.
     """
     import numpy as np
     import soundfile as sf
@@ -697,17 +713,24 @@ def ensure_universal_lead_in_pad(
         return 0.0
 
     pad_marker = os.path.join(stem_dir, ".lead_in_pad_sec")
+    target_marker = os.path.join(stem_dir, ".lead_in_target_sec")
+    pad_existing = 0.0
     if os.path.isfile(pad_marker) and not reseparate:
         try:
             with open(pad_marker, "r", encoding="utf-8") as f:
                 pad_existing = float(f.read().strip())
-            if pad_existing > 0.05:
-                _ensure_padded_mix_wav(
-                    stem_dir, mix_wav, pad_existing, reseparate=False, grid_npz=grid_npz
-                )
-            return pad_existing
+            prev_target = 0.0
+            if os.path.isfile(target_marker):
+                with open(target_marker, "r", encoding="utf-8") as tf:
+                    prev_target = float(tf.read().strip())
+            if prev_target >= float(target_start_sec) - 0.05:
+                if pad_existing > 0.05:
+                    _ensure_padded_mix_wav(
+                        stem_dir, mix_wav, pad_existing, reseparate=False, grid_npz=grid_npz
+                    )
+                return pad_existing
         except Exception:
-            pass
+            pad_existing = 0.0
 
     y_ref = None
     sr_ref = 44100
@@ -766,13 +789,14 @@ def ensure_universal_lead_in_pad(
     else:
         first_audio_sec = float(target_start_sec)
 
-    if first_audio_sec < target_start_sec:
-        pad_sec = round(float(target_start_sec - first_audio_sec), 3)
+    if first_audio_sec < target_start_sec - 0.05:
+        delta_pad_sec = round(float(target_start_sec - first_audio_sec), 3)
     else:
-        pad_sec = 0.0
+        delta_pad_sec = 0.0
+    total_pad_sec = round(float((0.0 if reseparate else pad_existing) + delta_pad_sec), 3)
 
     stem_write_ok = True
-    if pad_sec > 0.05:
+    if delta_pad_sec > 0.05:
         stem_wavs = (
             "drums.wav",
             "bass.wav",
@@ -788,30 +812,27 @@ def ensure_universal_lead_in_pad(
             for w_name in stem_wavs
             if os.path.isfile(os.path.join(stem_dir, w_name))
         ]
-        stem_abs_set = {os.path.abspath(p) for p in stem_targets}
-        wav_targets = list(stem_targets)
-        if mix_wav and os.path.isfile(mix_wav):
-            if os.path.abspath(mix_wav) not in stem_abs_set:
-                wav_targets.append(mix_wav)
-
-        for wav_p in wav_targets:
-            is_mix_only = os.path.abspath(wav_p) not in stem_abs_set
+        # Never mutate external source WAVs (e.g. Test Songs/*_fixed.wav); pad only stem WAVs atomically,
+        # then generate `<stem_dir>/mix_padded.wav` cleanly via `_ensure_padded_mix_wav()`.
+        for wav_p in stem_targets:
+            tmp_w = f"{wav_p}.{os.getpid()}.tmp.wav"
             try:
                 info = sf.info(wav_p)
                 data, sr_w = sf.read(wav_p, always_2d=True, dtype="float32")
-                if is_mix_only:
-                    expected_mix_frames = int(round(float(ref_unpadded_frames) * float(sr_w) / float(max(1, sr_ref))))
-                    if abs(len(data) - expected_mix_frames) > int(round(0.25 * sr_w)):
-                        continue
-                pad_samples = int(round(pad_sec * sr_w))
+                pad_samples = int(round(delta_pad_sec * sr_w))
                 if pad_samples > 0:
                     zeros = np.zeros((pad_samples, data.shape[1]), dtype=np.float32)
                     padded = np.concatenate([zeros, data], axis=0)
                     out_arr = padded[:, 0] if info.channels == 1 else padded
-                    sf.write(wav_p, out_arr, sr_w, subtype=info.subtype)
+                    sf.write(tmp_w, out_arr, sr_w, subtype=info.subtype)
+                    os.replace(tmp_w, wav_p)
             except Exception:
-                if not is_mix_only:
-                    stem_write_ok = False
+                stem_write_ok = False
+                if os.path.exists(tmp_w):
+                    try:
+                        os.remove(tmp_w)
+                    except Exception:
+                        pass
 
         base_id = os.path.basename(os.path.normpath(stem_dir))
         stale_paths = [
@@ -837,24 +858,29 @@ def ensure_universal_lead_in_pad(
                     pass
 
         _ensure_padded_mix_wav(
-            stem_dir, mix_wav, pad_sec, reseparate=True, grid_npz=grid_npz
+            stem_dir, mix_wav, total_pad_sec, reseparate=True, grid_npz=grid_npz
         )
 
         print(
-            f"  [LeadInPad] Prepended {pad_sec:.2f}s of leading silence so audio starts at {target_start_sec:.2f}s (>= 2.60s RB3/YARG/CH universal rule)",
+            f"  [LeadInPad] Prepended +{delta_pad_sec:.2f}s (total {total_pad_sec:.2f}s) of leading silence so audio starts at {target_start_sec:.2f}s (>= 3.50s RB3 Audition / YARG / CH rule)",
             flush=True,
         )
     else:
-        pad_sec = 0.0
+        if total_pad_sec > 0.05:
+            _ensure_padded_mix_wav(
+                stem_dir, mix_wav, total_pad_sec, reseparate=False, grid_npz=grid_npz
+            )
 
     if stem_write_ok:
         try:
             with open(pad_marker, "w", encoding="utf-8") as f:
-                f.write(f"{pad_sec:.4f}\n")
+                f.write(f"{total_pad_sec:.4f}\n")
+            with open(target_marker, "w", encoding="utf-8") as tf:
+                tf.write(f"{float(target_start_sec):.4f}\n")
         except Exception:
             pass
 
-    return pad_sec
+    return total_pad_sec
 
 
 def precondition_audio_to_mix_wav(
@@ -1070,7 +1096,7 @@ def ensure_stems_and_mix(
                             except Exception:
                                 pass
         pad_sec = ensure_universal_lead_in_pad(
-            stem_dir, mix_wav, target_start_sec=2.70, reseparate=reseparate, grid_npz=grid_npz
+            stem_dir, mix_wav, target_start_sec=3.65, reseparate=reseparate, grid_npz=grid_npz
         )
         mix_padded_cand = os.path.join(stem_dir, "mix_padded.wav")
         if pad_sec > 0.05 and os.path.isfile(mix_padded_cand):
@@ -1167,7 +1193,7 @@ def ensure_stems_and_mix(
             f.write(stem_mode)
 
     pad_sec = ensure_universal_lead_in_pad(
-        stem_dir, mix_wav, target_start_sec=2.70, reseparate=reseparate, grid_npz=grid_npz
+        stem_dir, mix_wav, target_start_sec=3.65, reseparate=reseparate, grid_npz=grid_npz
     )
     mix_padded_cand = os.path.join(stem_dir, "mix_padded.wav")
     if pad_sec > 0.05 and os.path.isfile(mix_padded_cand):
@@ -1265,18 +1291,28 @@ def batch_preseparate_stems(
             sid_key = f"{idx:04d}:{s.get('id', '')}:{os.path.abspath(s['stem_dir'])}:{os.path.abspath(src_audio)}"
             tok_hash = hashlib.sha256(sid_key.encode("utf-8")).hexdigest()[:12]
             stage_token = f"s{idx:04d}_{tok_hash}"
-            ext = os.path.splitext(src_audio)[1] or ".wav"
-            staged_in = os.path.join(stage_in_dir, f"{stage_token}{ext}")
-            try:
-                os.link(src_audio, staged_in)
-            except Exception:
-                shutil.copy2(src_audio, staged_in)
+            ext = os.path.splitext(src_audio)[1].lower() or ".wav"
+            # Pre-condition lossy inputs (MP3/M4A/AAC/OGG/OPUS/WMA) to 44.1kHz WAV before Demucs
+            precond_ok = False
+            if ext in (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wma") and os.path.getsize(src_audio) > 1024:
+                staged_in = os.path.join(stage_in_dir, f"{stage_token}.wav")
+                try:
+                    precond_ok = bool(precondition_audio_to_mix_wav(src_audio, staged_in))
+                except Exception:
+                    precond_ok = False
+            if not precond_ok:
+                staged_in = os.path.join(stage_in_dir, f"{stage_token}{ext}")
+                try:
+                    os.link(src_audio, staged_in)
+                except Exception:
+                    shutil.copy2(src_audio, staged_in)
             staged_srcs.append(staged_in)
             entry_tokens.append((s, stage_token))
 
         subprocess.run(
             [DEMUCS_EXE, "-n", "htdemucs_6s", "-j", str(n_jobs), "-o", stage_out_dir, *staged_srcs],
             check=True,
+            timeout=1800,
         )
 
         # Verify every staged song produced its isolated output directory before moving into s["stem_dir"]
@@ -1306,6 +1342,7 @@ def batch_preseparate_stems(
             s["_preseparated_this_run"] = True
             for stale_fn in (
                 ".lead_in_pad_sec",
+                ".lead_in_target_sec",
                 "mix_padded.wav",
                 ".stem_analysis_cache.json",
                 "_mms_fa_emissions.npy",
@@ -1321,6 +1358,16 @@ def batch_preseparate_stems(
                 if os.path.isfile(stale_p):
                     try:
                         os.remove(stale_p)
+                    except Exception:
+                        pass
+            sid_s = str(s.get("id", ""))
+            for gp_stale in (
+                KNOWN_METADATA.get(sid_s, {}).get("grid_npz", ""),
+                os.path.join(GRID_CACHE_DIR, f"{sid_s}_beat_grid.npz") if sid_s else "",
+            ):
+                if gp_stale and os.path.isfile(gp_stale):
+                    try:
+                        os.remove(gp_stale)
                     except Exception:
                         pass
             try:
@@ -1410,7 +1457,7 @@ def _find_latest_packaged_output_for_song(song_id: str, base_out_folder: str) ->
 
 
 def _read_donor_song_ini_metadata(base_out_folder: str, song_id: str) -> dict:
-    """Fallback metadata reader from an existing `Output/<song_id>/song.ini` when compiling cached stem-only songs."""
+    """Fallback metadata reader from an existing `Output/<song_id>*/song.ini` (including versioned folders) when compiling cached stem-only songs."""
     import re
 
     if not os.path.isdir(OUTPUT_ROOT):
@@ -1424,19 +1471,26 @@ def _read_donor_song_ini_metadata(base_out_folder: str, song_id: str) -> dict:
             donor_p = cp
             break
     if not donor_p:
+        latest_dir = _find_latest_packaged_output_for_song(song_id, base_out_folder)
+        if latest_dir:
+            cp_ver = os.path.join(latest_dir, "song.ini")
+            if os.path.isfile(cp_ver):
+                donor_p = cp_ver
+    if not donor_p:
         return {}
     out: dict = {}
     try:
-        for raw_ln in open(donor_p, "r", encoding="utf-8", errors="replace"):
-            ln = raw_ln.strip()
-            if "=" not in ln or ln.startswith("["):
-                continue
-            k, v = [x.strip() for x in ln.split("=", 1)]
-            if k == "name" and v:
-                v_clean = re.sub(r"\s+\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*\|[^\]]*\]\s*$", "", v).strip()
-                out["name"] = strip_version_and_build_tags(v_clean)
-            elif k in ("artist", "album", "genre", "year", "album_track") and v:
-                out[k] = v
+        with open(donor_p, "r", encoding="utf-8", errors="replace") as df_ini:
+            for raw_ln in df_ini:
+                ln = raw_ln.strip()
+                if "=" not in ln or ln.startswith("["):
+                    continue
+                k, v = [x.strip() for x in ln.split("=", 1)]
+                if k == "name" and v:
+                    v_clean = re.sub(r"\s+\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s*\|[^\]]*\]\s*$", "", v).strip()
+                    out["name"] = strip_version_and_build_tags(v_clean)
+                elif k in ("artist", "album", "genre", "year", "album_track") and v:
+                    out[k] = v
     except Exception:
         return {}
     return out
@@ -1480,10 +1534,12 @@ def run_pipeline_for_song(
     no_bass_drought_companion: bool = False,
     ogg_threads: int = 6,
     sync_bridge: bool = False,
+    target: str = DEFAULT_OUTPUT_TARGET,
     precomputed_stems: tuple[str, str] | None = None,
     _deferred_audit_rows: list | None = None,
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
+    out_target = normalize_output_target(target)
     song_id = song_entry["id"]
     bench_idx = song_entry.get("bench_idx")
     mode_file_check = os.path.join(song_entry["stem_dir"], ".stem_mode")
@@ -1654,6 +1710,7 @@ def run_pipeline_for_song(
 
     cur_build_opts = {
         "pipeline_version": PIPELINE_VERSION,
+        "target": out_target,
         "drum_engine_version": DRUM_ENGINE_VERSION,
         "beat_grid_version": BEAT_GRID_VERSION,
         "module_hashes": _module_hashes,
@@ -1864,10 +1921,23 @@ def run_pipeline_for_song(
                                 if m_g:
                                     gem_counts[dk] = int(m_g.group(1))
 
-                song_len_ms = int(round(float(sf.info(os.path.join(stem_dir, "drums.wav")).duration) * 1000.0))
+                ref_len_wav = next(
+                    (
+                        os.path.join(stem_dir, cand_w)
+                        for cand_w in ("drums.wav", "other.wav", "guitar.wav", "piano.wav", "bass.wav", "vocals.wav")
+                        if os.path.isfile(os.path.join(stem_dir, cand_w))
+                    ),
+                    mix_wav,
+                )
+                song_len_ms = (
+                    int(round(float(sf.info(ref_len_wav).duration) * 1000.0))
+                    if (ref_len_wav and os.path.isfile(ref_len_wav))
+                    else 0
+                )
                 prev_ini = os.path.join(cand_pkg_dir, "song.ini")
                 if os.path.isfile(prev_ini):
-                    m_sl = re.search(r"song_length\s*=\s*(\d+)", open(prev_ini, "r", encoding="utf-8", errors="replace").read())
+                    with open(prev_ini, "r", encoding="utf-8", errors="replace") as p_if:
+                        m_sl = re.search(r"song_length\s*=\s*(\d+)", p_if.read())
                     if m_sl:
                         song_len_ms = max(song_len_ms, int(m_sl.group(1)))
 
@@ -1907,7 +1977,7 @@ def run_pipeline_for_song(
                 if is_audit:
                     utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
                     res = subprocess.run(
-                        [PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out],
+                        [PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out, "--target", out_target],
                         capture_output=True,
                         text=True,
                         encoding="utf-8",
@@ -1947,6 +2017,7 @@ def run_pipeline_for_song(
     except Exception:
         _expected_grid_dur = None
 
+    ran_stage2_just_now = False
     if force_stage2 or not is_cached_beat_grid_current(grid_npz, expected_duration_sec=_expected_grid_dur):
         print(f"\n--- Stage 2: Extracting Beat Grid for '{song_id}' ---", flush=True)
         cmd_stage2 = [
@@ -1968,6 +2039,7 @@ def run_pipeline_for_song(
             check=True,
             timeout=600,
         )
+        ran_stage2_just_now = True
 
     import numpy as np
     import re
@@ -1977,8 +2049,8 @@ def run_pipeline_for_song(
     global_bpm = 120.0
     if os.path.exists(grid_npz):
         try:
-            grid_data = np.load(grid_npz)
-            global_bpm = float(grid_data["global_bpm"])
+            with np.load(grid_npz) as grid_data:
+                global_bpm = float(grid_data["global_bpm"])
         except Exception:
             pass
 
@@ -2027,6 +2099,8 @@ def run_pipeline_for_song(
             intensity,
             "--ai-mode",
             ai_mode,
+            "--target",
+            out_target,
         ]
         if not auto_skip_empty:
             cmd_stage3.append("--no-auto-skip-empty")
@@ -2038,7 +2112,7 @@ def run_pipeline_for_song(
             cmd_stage3.extend(["--parts", str(parts_override)])
         if custom_input_dir:
             cmd_stage3.extend(["--input-dir", str(custom_input_dir)])
-        if refresh_drums or force_stage2:
+        if refresh_drums and not ran_stage2_just_now:
             cmd_stage3.append("--refresh-drums")
         if no_bass_drought_companion:
             cmd_stage3.append("--no-bass-drought-companion")
@@ -2153,6 +2227,8 @@ def run_pipeline_for_song(
         song_id,
         "--ogg-threads",
         str(max(1, int(ogg_threads))),
+        "--target",
+        out_target,
     ]
     if song_track_num is not None:
         cmd_stage4.extend(["--album-track", str(song_track_num)])
@@ -2205,9 +2281,9 @@ def run_pipeline_for_song(
             pass
 
     if is_audit:
-        print(f"\n--- Auditing '{song_id}' ---", flush=True)
+        print(f"\n--- Auditing '{song_id}' (target={out_target}) ---", flush=True)
         res = subprocess.run(
-            [PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out],
+            [PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out, "--target", out_target],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -2582,6 +2658,12 @@ def parse_args():
         action="store_true",
         help="Opt-in mirroring of separated stems/MIDI to Google Drive AutoCharter_Bridge (default: False)",
     )
+    parser.add_argument(
+        "--target",
+        default=DEFAULT_OUTPUT_TARGET,
+        choices=list(VALID_OUTPUT_TARGETS),
+        help="MIDI output target ecosystem: 'rb3' (default strict RB3/Magma + YARG-safe), 'yarg' (+ [ld_range_shift]), or 'clonehero' (+ EVENTS lyrics)",
+    )
     return parser.parse_args()
 
 
@@ -2644,6 +2726,7 @@ def _run_song_worker(payload: dict) -> tuple[str, bool, list[dict]]:
         no_bass_drought_companion=bool(payload.get("no_bass_drought_companion", False)),
         ogg_threads=int(payload.get("ogg_threads", 6)),
         sync_bridge=bool(payload.get("sync_bridge", False)),
+        target=str(payload.get("target", DEFAULT_OUTPUT_TARGET)),
         precomputed_stems=(stem_dir, mix_wav),
         _deferred_audit_rows=deferred_rows,
     )
@@ -2712,6 +2795,7 @@ def _execute_song_batch(
             "no_bass_drought_companion": bool(getattr(args, "no_bass_drought_companion", False)),
             "ogg_threads": worker_ogg_threads,
             "sync_bridge": sync_bridge_flag,
+            "target": normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET)),
             "defer_shared_writes": use_multiproc,
         }
         for s in songs_list
