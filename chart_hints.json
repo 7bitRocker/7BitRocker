@@ -1,6 +1,6 @@
 {
-  "_comment": "AutoCharter v5.6.2 Instrument Profiles, Pre-Flight Stem Routing & Lyric Sync Hints",
-  "_version": "v5.6.2",
+  "_comment": "AutoCharter v5.6.3 Instrument Profiles, Pre-Flight Stem Routing & Lyric Sync Hints",
+  "_version": "v5.6.3",
   "*Permanent*": {
     "profile": "acoustic_duo",
     "drums": false,

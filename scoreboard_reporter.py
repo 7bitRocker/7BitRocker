@@ -1,5 +1,5 @@
 """
-7-Bit Rocker (`v5.6.2`) -- Acyclic Scoreboard Reporter, History Archiver & Charter's Dashboard Formatter.
+7-Bit Rocker (`v5.6.3`) -- Acyclic Scoreboard Reporter, History Archiver & Charter's Dashboard Formatter.
 
 Extracted from `autocharter.py` to keep scoreboard parsing, Markdown table generation,
 `PLAYTEST_SONGS.md` / `SCOREBOARD.md` de-bloating, and `SCOREBOARD_HISTORY.md` archiving modular
@@ -268,9 +268,9 @@ def _parse_scorecard_text(text: str, fallback_song_id: str = "") -> dict[str, An
                 except Exception:
                     pass
     if not info["human_flow_cell"]:
-        info["human_flow_cell"] = f"{info['transition_familiarity'] * 100.0:.1f}% (Riff: 96.5%)"
+        info["human_flow_cell"] = "unavailable"
     if not info["riff_lock_cell"]:
-        info["riff_lock_cell"] = "0 locked / 0 smoothed (Clean)"
+        info["riff_lock_cell"] = "unavailable"
 
     return info
 
@@ -300,9 +300,11 @@ def _compute_library_health_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for r in rows:
         hf_cell = str(r.get("human_flow_cell", ""))
         m_flow = re.search(r"([0-9.]+)%", hf_cell)
-        flow_vals.append(float(m_flow.group(1)) if m_flow else float(r.get("transition_familiarity", 1.0)) * 100.0)
+        if m_flow:
+            flow_vals.append(float(m_flow.group(1)))
         m_riff = re.search(r"Riff:\s*([0-9.]+)%", hf_cell, flags=re.IGNORECASE)
-        riff_vals.append(float(m_riff.group(1)) if m_riff else 96.5)
+        if m_riff:
+            riff_vals.append(float(m_riff.group(1)))
 
         rl_cell = str(r.get("riff_lock_cell", ""))
         m_rl = re.search(r"(\d+)\s+locked\s*/\s*(\d+)\s+smoothed", rl_cell, flags=re.IGNORECASE)
@@ -315,8 +317,8 @@ def _compute_library_health_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "pass_count": pass_count,
         "pass_rate_pct": (100.0 * pass_count / n_total),
         "mean_familiarity_pct": sum(fam_vals) / n_total,
-        "mean_human_flow_pct": sum(flow_vals) / n_total,
-        "mean_riff_consistency_pct": sum(riff_vals) / n_total,
+        "mean_human_flow_pct": (sum(flow_vals) / len(flow_vals)) if flow_vals else 0.0,
+        "mean_riff_consistency_pct": (sum(riff_vals) / len(riff_vals)) if riff_vals else 0.0,
         "total_riffs_locked": total_locked,
         "total_stutters_smoothed": total_smoothed,
     }

@@ -3471,6 +3471,13 @@ def reduce_pro_keys_difficulties(
         elif jump_st > 7:
             prv_h["double_gap"] = True
 
+    hard_shifts_list: list[tuple[int, int]] = [
+        (int(ev_s.t), int(ev_s.n))
+        for ev_s in evs_h
+        if int(ev_s.n) in vp_bounds
+    ]
+    hard_shifts_list.sort(key=lambda x: (x[0], x[1]))
+
     h_gems = 0
     h_chords = 0
     for idx_h, hs in enumerate(hard_src):
@@ -3485,13 +3492,27 @@ def reduce_pro_keys_difficulties(
         max_end = nxt_t - req_gap
         if max_tick > 0:
             max_end = min(max_end, max_tick - 15)
-        dur = min(int(hs["tick_end"]), max_end) - t0
+        base_dur = min(int(hs["tick_end"]), max_end) - t0
         min_sus = 360 if bpm_h > 100.0 else 240
-        if dur <= max(min_sus, 240) or (is_ch and dur <= GRID_4TH):
-            dur = max(30, min(TAP_GATE_TICKS, nxt_t - t0 - 15))
         if is_ch:
             h_chords += 1
         for p in hs["pitches"]:
+            p_max_end = t0 + base_dur
+            for sh_t_h, sh_vp_h in hard_shifts_list:
+                if sh_t_h <= t0:
+                    continue
+                sh_lo_h, sh_hi_h = vp_bounds[sh_vp_h]
+                if not (sh_lo_h <= int(p) <= sh_hi_h):
+                    p_max_end = min(p_max_end, sh_t_h - 30)
+                    break
+            dur = p_max_end - t0
+            if dur <= max(min_sus, 240) or (is_ch and dur <= GRID_4TH):
+                tap_lim = nxt_t - t0 - 15
+                for sh_t_h, sh_vp_h in hard_shifts_list:
+                    if sh_t_h > t0 and not (vp_bounds[sh_vp_h][0] <= int(p) <= vp_bounds[sh_vp_h][1]):
+                        tap_lim = min(tap_lim, sh_t_h - t0 - 15)
+                        break
+                dur = max(30, min(TAP_GATE_TICKS, tap_lim))
             evs_h.append(NoteEvent(t=t0, n=Pitch(int(p)), L=int(dur), v=NOTE_VELOCITY, tk=1, ch=ch))
             h_gems += 1
     evs_h.sort(key=lambda e: (int(e.t), int(e.n)))

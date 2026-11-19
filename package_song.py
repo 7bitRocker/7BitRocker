@@ -1556,6 +1556,8 @@ def convert_stems_to_ogg(
       Returns exact song duration in milliseconds.
     """
     import glob
+    import hashlib
+    import threading
     from concurrent.futures import ThreadPoolExecutor
 
     os.makedirs(out_dir, exist_ok=True)
@@ -1568,6 +1570,41 @@ def convert_stems_to_ogg(
                 os.remove(stale_p)
             except Exception:
                 pass
+
+    def _stem_has_audible_signal(wav_path: str, rms_floor: float = 0.0005) -> bool:
+        if not wav_path or not os.path.isfile(wav_path):
+            return False
+        try:
+            w_inf = sf.info(wav_path)
+            if int(w_inf.frames) <= 0:
+                return False
+            sq_sum = 0.0
+            n_cnt = 0
+            blk_sz = max(4096, int(w_inf.samplerate) * 4)
+            for blk in sf.blocks(wav_path, blocksize=blk_sz, dtype="float32", always_2d=True):
+                sub = blk[::8]
+                sq_sum += float(np.sum(sub * sub))
+                n_cnt += int(sub.size)
+            return bool(n_cnt > 0 and np.sqrt(sq_sum / max(1, n_cnt)) >= rms_floor)
+        except Exception:
+            return False
+
+    def _stem_audio_fingerprint(wav_path: str) -> str:
+        if not wav_path or not os.path.isfile(wav_path):
+            return "missing"
+        h = hashlib.sha256()
+        try:
+            st = os.stat(wav_path)
+            h.update(f"size={st.st_size};".encode("utf-8"))
+            with open(wav_path, "rb") as fh:
+                while True:
+                    chunk = fh.read(131072)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            return h.hexdigest()
+        except Exception:
+            return "error"
 
     stem_mappings: list[tuple[str, str]] = []
     if include_guitar:
@@ -1594,6 +1631,35 @@ def convert_stems_to_ogg(
         stem_mappings.append(("vocals.wav", "vocals.ogg"))
     else:
         _remove_stale_ogg("vocals.ogg")
+
+    # Pass 2.2: Separate playable-part selection from backing-mix audio inclusion.
+    # Every disabled/uncharted non-vocal audible stem folds into `song.ogg` once at unity gain,
+    # while explicit `--instrumental`/`--no-vocals` (`include_vocals=False`) and `--mute-keys-audio`
+    # (`fold_skipped_piano_into_song=False`) remain respected.
+    folded_extra_stems: list[str] = []
+    if not include_guitar and _stem_has_audible_signal(os.path.join(stem_dir, "guitar.wav")):
+        folded_extra_stems.append("guitar.wav")
+    if not include_bass and _stem_has_audible_signal(os.path.join(stem_dir, "bass.wav")):
+        folded_extra_stems.append("bass.wav")
+    if not include_drums and _stem_has_audible_signal(os.path.join(stem_dir, "drums.wav")):
+        folded_extra_stems.append("drums.wav")
+    if (
+        not include_keys
+        and fold_skipped_piano_into_song
+        and _stem_has_audible_signal(os.path.join(stem_dir, "piano.wav"))
+    ):
+        folded_extra_stems.append("piano.wav")
+    want_piano_in_song_ogg = "piano.wav" in folded_extra_stems
+
+    other_wav_base = os.path.join(stem_dir, "other.wav")
+    song_component_stems: list[str] = []
+    if os.path.isfile(other_wav_base):
+        song_component_stems.append("other.wav")
+    for ex_s in folded_extra_stems:
+        if ex_s not in song_component_stems and os.path.isfile(os.path.join(stem_dir, ex_s)):
+            song_component_stems.append(ex_s)
+    if not song_component_stems:
+        song_component_stems = ["other.wav"]
 
     stem_mappings.append(("other.wav", "song.ogg"))
 
@@ -1622,78 +1688,172 @@ def convert_stems_to_ogg(
 
     ref_wav_lead_in = _measure_first_active_sec(ref_wav_path)
 
-    def _ogg_matches_ref_wav(ogg_path: str, src_wav_path: str | None = None) -> bool:
+    def _is_valid_ogg_vorbis(ogg_path: str) -> tuple[bool, float]:
+        if not ogg_path or not os.path.isfile(ogg_path):
+            return False, -1.0
         try:
             o_info = sf.info(ogg_path)
-            ogg_dur = float(o_info.duration)
+            fmt_up = str(getattr(o_info, "format", "")).upper()
+            sub_up = str(getattr(o_info, "subtype", "")).upper()
+            dur_val = float(o_info.duration)
+            if dur_val <= 0.0 or "OGG" not in fmt_up or "VORBIS" not in sub_up:
+                return False, -1.0
+            return True, dur_val
         except Exception:
-            # Permit exact synthetic unit-test stubs (`b"OggS" + b"\x00" * N`), but reject all other unreadable/corrupt files
-            try:
-                with open(ogg_path, "rb") as _fh:
-                    hdr = _fh.read(64)
-                if len(hdr) >= 32 and hdr[:4] == b"OggS" and all(b == 0 for b in hdr[4:]):
-                    return True
-            except Exception:
-                return False
+            return False, -1.0
+
+    def _ogg_matches_ref_wav(
+        ogg_path: str,
+        src_wav_path: str | None = None,
+        verify_content_similarity: bool = False,
+    ) -> bool:
+        is_valid, ogg_dur = _is_valid_ogg_vorbis(ogg_path)
+        if not is_valid:
             return False
-        if ogg_dur <= 0.0 or abs(ogg_dur - float(info.duration)) > 0.10:
+        if abs(ogg_dur - float(info.duration)) > 0.10:
             return False
         wav_check = src_wav_path if (src_wav_path and os.path.isfile(src_wav_path)) else ref_wav_path
         wav_lead = _measure_first_active_sec(wav_check) if wav_check != ref_wav_path else ref_wav_lead_in
         ogg_lead = _measure_first_active_sec(ogg_path)
         if wav_lead is not None and ogg_lead is not None and abs(ogg_lead - wav_lead) > 0.25:
             return False
+        if verify_content_similarity and src_wav_path and os.path.isfile(src_wav_path):
+            try:
+                w_i = sf.info(src_wav_path)
+                o_i = sf.info(ogg_path)
+                if int(w_i.samplerate) == int(o_i.samplerate) and int(w_i.frames) > 2048:
+                    start_s = float(wav_lead) if (wav_lead is not None and wav_lead < float(info.duration) - 0.2) else 0.0
+                    f0_c = max(0, min(int(start_s * w_i.samplerate), int(w_i.frames) - 1024))
+                    n_c = min(int(w_i.samplerate), int(w_i.frames) - f0_c, int(o_i.frames) - f0_c)
+                    if n_c >= 1024:
+                        yw, _ = sf.read(src_wav_path, start=f0_c, frames=n_c, always_2d=True, dtype="float32")
+                        yo, _ = sf.read(ogg_path, start=f0_c, frames=n_c, always_2d=True, dtype="float32")
+                        mw = np.mean(yw, axis=1)
+                        mo = np.mean(yo, axis=1)
+                        ew = float(np.linalg.norm(mw))
+                        eo = float(np.linalg.norm(mo))
+                        if (ew > 1e-3) != (eo > 1e-3):
+                            return False
+                        if ew > 1e-3 and eo > 1e-3:
+                            fw = np.abs(np.fft.rfft(mw[: min(n_c, 16384)]))
+                            fo = np.abs(np.fft.rfft(mo[: min(n_c, 16384)]))
+                            denom = float(np.linalg.norm(fw) * np.linalg.norm(fo))
+                            if denom > 1e-9 and float(np.dot(fw, fo) / denom) < 0.90:
+                                return False
+            except Exception:
+                return False
         return True
 
-    # Determine whether `song.ogg` for this build should contain folded `piano.wav` audio
-    piano_wav_cand = os.path.join(stem_dir, "piano.wav")
-    piano_has_audible_signal = False
-    if not include_keys and fold_skipped_piano_into_song and os.path.isfile(piano_wav_cand):
+    def _expected_output_spec(dst_name: str, src_name: str) -> tuple[dict[str, str], dict]:
+        if dst_name == "song.ogg":
+            fps = {
+                comp_s: _stem_audio_fingerprint(os.path.join(stem_dir, comp_s))
+                for comp_s in song_component_stems
+            }
+            opts = {
+                "codec": "vorbis",
+                "q": 6,
+                "folded_stems": list(folded_extra_stems),
+                "components": list(song_component_stems),
+            }
+            return fps, opts
+        fps = {src_name: _stem_audio_fingerprint(os.path.join(stem_dir, src_name))}
+        opts = {"codec": "vorbis", "q": 6, "folded_stems": [], "components": [src_name]}
+        return fps, opts
+
+    def _load_ogg_manifest_dict(m_path: str) -> dict | None:
+        if not os.path.isfile(m_path):
+            return None
         try:
-            p_inf = sf.info(piano_wav_cand)
-            if int(p_inf.frames) > 0:
-                # Sample sparse blocks to check if piano.wav has audible RMS >= 0.0005 without full-file allocation
-                sq_sum = 0.0
-                n_cnt = 0
-                for p_blk in sf.blocks(piano_wav_cand, blocksize=max(4096, int(p_inf.samplerate) * 4), dtype="float32", always_2d=True):
-                    sub_p = p_blk[::8]
-                    sq_sum += float(np.sum(sub_p * sub_p))
-                    n_cnt += int(sub_p.size)
-                piano_has_audible_signal = (np.sqrt(sq_sum / max(1, n_cnt)) >= 0.0005) if n_cnt > 0 else False
+            with open(m_path, "r", encoding="utf-8") as mf:
+                d = json.load(mf)
+            return d if isinstance(d, dict) else None
         except Exception:
-            piano_has_audible_signal = False
-    want_piano_in_song_ogg = bool((not include_keys) and fold_skipped_piano_into_song and piano_has_audible_signal)
+            return None
+
+    def _manifest_allows_reuse(
+        manifest_dict: dict | None,
+        cand_ogg: str,
+        dst_name: str,
+        src_name: str,
+    ) -> bool:
+        if not os.path.isfile(cand_ogg):
+            return False
+        cand_sz = os.path.getsize(cand_ogg)
+        if cand_sz <= 0:
+            return False
+        exp_fps, exp_opts = _expected_output_spec(dst_name, src_name)
+        if isinstance(manifest_dict, dict) and manifest_dict.get("version") == 2:
+            outs_m = manifest_dict.get("outputs")
+            if not isinstance(outs_m, dict) or dst_name not in outs_m:
+                return False
+            ent = outs_m[dst_name]
+            if not isinstance(ent, dict):
+                return False
+            if ent.get("src_fingerprints") != exp_fps or ent.get("options") != exp_opts:
+                return False
+            rec_sz = int(ent.get("ogg_size") or 0)
+            if rec_sz > 0 and cand_sz != rec_sz:
+                return False
+            return _ogg_matches_ref_wav(cand_ogg, os.path.join(stem_dir, src_name))
+
+        if cand_sz <= 10240:
+            return False
+
+        # Legacy folder without v2 per-output fingerprints: disallow folded non-piano mismatches,
+        # require strict mtime >= all component WAV mtimes (no unsuffixed bypass), valid Vorbis, & content match!
+        if dst_name == "song.ogg":
+            if any(s != "piano.wav" for s in folded_extra_stems):
+                return False
+            if isinstance(manifest_dict, dict) and "song_ogg_includes_piano" in manifest_dict:
+                if bool(manifest_dict["song_ogg_includes_piano"]) != want_piano_in_song_ogg:
+                    return False
+            elif want_piano_in_song_ogg:
+                return False
+        comp_paths = [os.path.join(stem_dir, c_s) for c_s in exp_opts["components"]]
+        req_mt = os.path.getmtime(ref_wav_path)
+        for cp in comp_paths:
+            if os.path.isfile(cp):
+                req_mt = max(req_mt, os.path.getmtime(cp))
+        if os.path.getmtime(cand_ogg) < req_mt:
+            return False
+        src_p_check = comp_paths[0] if comp_paths else os.path.join(stem_dir, src_name)
+        return _ogg_matches_ref_wav(cand_ogg, src_p_check, verify_content_similarity=True)
 
     ogg_manifest_path = os.path.join(out_dir, ".ogg_manifest.json")
-    prev_song_ogg_folded: bool | None = None
-    if os.path.isfile(ogg_manifest_path):
-        try:
-            prev_m = json.load(open(ogg_manifest_path, "r", encoding="utf-8"))
-            if isinstance(prev_m, dict) and "song_ogg_includes_piano" in prev_m:
-                prev_song_ogg_folded = bool(prev_m["song_ogg_includes_piano"])
-        except Exception:
-            prev_song_ogg_folded = None
+    prev_manifest = _load_ogg_manifest_dict(ogg_manifest_path)
 
     def _write_ogg_manifest() -> None:
         try:
+            outputs_payload: dict[str, dict] = {}
+            for s_n, d_n in stem_mappings:
+                d_p = os.path.join(out_dir, d_n)
+                fps_d, opts_d = _expected_output_spec(d_n, s_n)
+                outputs_payload[d_n] = {
+                    "src_fingerprints": fps_d,
+                    "options": opts_d,
+                    "ogg_size": os.path.getsize(d_p) if os.path.isfile(d_p) else 0,
+                }
+            manifest_payload = {
+                "version": 2,
+                "song_ogg_includes_piano": want_piano_in_song_ogg,
+                "folded_stems": list(folded_extra_stems),
+                "outputs": outputs_payload,
+            }
             tmp_om = f"{ogg_manifest_path}.{os.getpid()}.tmp"
             with open(tmp_om, "w", encoding="utf-8") as _fom:
-                json.dump({"song_ogg_includes_piano": want_piano_in_song_ogg}, _fom)
+                json.dump(manifest_payload, _fom, indent=2, sort_keys=True)
             os.replace(tmp_om, ogg_manifest_path)
         except Exception:
             pass
 
-    # Upgrade 7.1: Skip redundant .wav -> .ogg encoding for existing target .ogg stems (> 10 KB) in out_dir
+    # Upgrade 7.1: Reuse existing valid target .ogg stems (> 10 KB) in out_dir only when fingerprints & options match
     reused_in_place: list[str] = []
     pending_mappings: list[tuple[str, str]] = []
     if not reencode_audio:
         for src_name, dst_name in stem_mappings:
             dst_p = os.path.join(out_dir, dst_name)
-            src_p = os.path.join(stem_dir, src_name)
-            if dst_name == "song.ogg" and prev_song_ogg_folded is not None and prev_song_ogg_folded != want_piano_in_song_ogg:
-                pending_mappings.append((src_name, dst_name))
-                continue
-            if os.path.isfile(dst_p) and os.path.getsize(dst_p) > 10240 and _ogg_matches_ref_wav(dst_p, src_p):
+            if _manifest_allows_reuse(prev_manifest, dst_p, dst_name, src_name):
                 reused_in_place.append(dst_name)
             else:
                 pending_mappings.append((src_name, dst_name))
@@ -1708,10 +1868,10 @@ def convert_stems_to_ogg(
         )
         return song_length_ms
 
-    # Instant .ogg seeding from un-suffixed `Output/<song_id>` (or prior versioned/timestamped folder)
+    # Validated .ogg seeding from prior output directory when fingerprints & options match
     if not reencode_audio:
-        ref_wav_mtime = os.path.getmtime(ref_wav_path)
         existing_dir = None
+        donor_manifest = None
         for d in find_donor_output_dirs(out_dir, song_id=song_id):
             d_ref_ogg = os.path.join(d, "song.ogg")
             if not os.path.isfile(d_ref_ogg):
@@ -1720,51 +1880,30 @@ def convert_stems_to_ogg(
                 d_ref_ogg = os.path.join(d, "guitar.ogg")
             if not os.path.isfile(d_ref_ogg) or os.path.getsize(d_ref_ogg) <= 10240:
                 continue
-            try:
-                ogg_dur = float(sf.info(d_ref_ogg).duration)
-            except Exception:
-                ogg_dur = -1.0
-            if ogg_dur > 0.0 and abs(ogg_dur - float(info.duration)) <= 0.10 and _ogg_matches_ref_wav(d_ref_ogg):
+            if _ogg_matches_ref_wav(d_ref_ogg):
                 existing_dir = d
+                donor_manifest = _load_ogg_manifest_dict(os.path.join(d, ".ogg_manifest.json"))
                 break
 
         if existing_dir:
             still_pending: list[tuple[str, str]] = []
             seeded_cnt = 0
             neighbor_has_keys = os.path.isfile(os.path.join(existing_dir, "keys.ogg"))
-            donor_m_path = os.path.join(existing_dir, ".ogg_manifest.json")
-            donor_folded: bool | None = None
-            if os.path.isfile(donor_m_path):
-                try:
-                    dm = json.load(open(donor_m_path, "r", encoding="utf-8"))
-                    if isinstance(dm, dict) and "song_ogg_includes_piano" in dm:
-                        donor_folded = bool(dm["song_ogg_includes_piano"])
-                except Exception:
-                    donor_folded = None
-            is_exact_unsuffixed = (
-                os.path.basename(existing_dir).strip().lower()
-                == strip_version_and_build_tags(os.path.basename(os.path.abspath(out_dir))).strip().lower()
-            )
             for src_name, dst_name in pending_mappings:
-                if dst_name == "song.ogg":
-                    if donor_folded is not None:
-                        if donor_folded != want_piano_in_song_ogg:
-                            still_pending.append((src_name, dst_name))
-                            continue
-                    elif bool(include_keys) != bool(neighbor_has_keys):
-                        still_pending.append((src_name, dst_name))
-                        continue
+                if (
+                    dst_name == "song.ogg"
+                    and (not isinstance(donor_manifest, dict) or donor_manifest.get("version") != 2)
+                    and bool(include_keys) != bool(neighbor_has_keys)
+                    and not (donor_manifest and "song_ogg_includes_piano" in donor_manifest)
+                ):
+                    still_pending.append((src_name, dst_name))
+                    continue
                 cand_ogg = os.path.join(existing_dir, dst_name)
-                src_wav = os.path.join(stem_dir, src_name)
-                req_mtime = ref_wav_mtime
-                if os.path.isfile(src_wav):
-                    req_mtime = max(req_mtime, os.path.getmtime(src_wav))
-                mtime_ok = is_exact_unsuffixed or (
-                    os.path.isfile(cand_ogg) and os.path.getmtime(cand_ogg) >= req_mtime
-                )
-                if os.path.isfile(cand_ogg) and os.path.getsize(cand_ogg) > 10240 and mtime_ok:
+                if _manifest_allows_reuse(donor_manifest, cand_ogg, dst_name, src_name):
                     new_ogg = os.path.join(out_dir, dst_name)
-                    shutil.copy2(cand_ogg, new_ogg)
+                    tmp_seed = f"{new_ogg}.{os.getpid()}.seed.tmp"
+                    shutil.copy2(cand_ogg, tmp_seed)
+                    os.replace(tmp_seed, new_ogg)
                     seeded_cnt += 1
                 else:
                     still_pending.append((src_name, dst_name))
@@ -1775,63 +1914,116 @@ def convert_stems_to_ogg(
                 _write_ogg_manifest()
                 return song_length_ms
 
-    # Preserve auto-skipped ghost piano audio in song.ogg when encoding fresh song.ogg
-    if any(dst_n == "song.ogg" for _, dst_n in pending_mappings) and not include_keys and fold_skipped_piano_into_song:
-        piano_wav = os.path.join(stem_dir, "piano.wav")
-        other_wav = os.path.join(stem_dir, "other.wav")
-        if os.path.isfile(piano_wav) and os.path.isfile(other_wav):
-            try:
-                y_p, sr_p = sf.read(piano_wav, always_2d=True, dtype="float32")
-                p_rms = float(np.sqrt(np.mean(y_p ** 2))) if y_p.size > 0 else 0.0
-                if p_rms >= 0.0005:
-                    folded_wav = os.path.join(stem_dir, "other_with_piano.wav")
-                    need_fold = (
-                        not os.path.isfile(folded_wav)
-                        or os.path.getmtime(folded_wav) < max(os.path.getmtime(piano_wav), os.path.getmtime(other_wav))
-                    )
-                    if need_fold:
-                        other_info = sf.info(other_wav)
-                        y_o, sr_o = sf.read(other_wav, always_2d=True, dtype="float32")
-                        if int(sr_o) == int(sr_p):
-                            n_ch = y_o.shape[1]
-                            if y_p.shape[1] == 1 and n_ch == 2:
-                                y_p_use = np.repeat(y_p, 2, axis=1)
-                            elif y_p.shape[1] > n_ch:
-                                y_p_use = y_p[:, :n_ch]
-                            else:
-                                y_p_use = y_p
-                            n_min = min(len(y_o), len(y_p_use))
-                            y_mix = y_o.copy()
-                            y_mix[:n_min] += y_p_use[:n_min]
-                            pk = float(np.max(np.abs(y_mix))) if y_mix.size > 0 else 0.0
-                            if pk > 0.95:
-                                y_mix *= float(0.95 / pk)
-                            out_arr = y_mix[:, 0] if other_info.channels == 1 else y_mix
-                            sf.write(folded_wav, out_arr, sr_o, subtype=other_info.subtype)
-                    if os.path.isfile(folded_wav):
-                        pending_mappings = [
-                            ("other_with_piano.wav", dst_n) if dst_n == "song.ogg" else (src_n, dst_n)
-                            for src_n, dst_n in pending_mappings
-                        ]
-            except Exception:
-                pass
-
-    # Upgrade 7.2: Encode pending .ogg stems concurrently via ThreadPoolExecutor(max_workers=ogg_threads)
-    max_ogg_workers = min(max(1, int(ogg_threads or 6)), max(1, len(pending_mappings)))
-    if ffmpeg_exe:
-        print(
-            f"Using ffmpeg at '{ffmpeg_exe}' to encode {len(pending_mappings)} Ogg Vorbis stem(s) "
-            f"concurrently (max_workers={max_ogg_workers}, -q:a 6)...",
-            flush=True,
+    # Fold every uncharted/disabled audible non-vocal stem into `song.ogg` once at 1.0x unity gain
+    if any(dst_n == "song.ogg" for _, dst_n in pending_mappings) and folded_extra_stems:
+        folded_wav_name = (
+            "other_with_piano.wav"
+            if folded_extra_stems == ["piano.wav"] and os.path.isfile(other_wav_base)
+            else "other_with_folded_stems.wav"
         )
+        folded_wav = os.path.join(stem_dir, folded_wav_name)
+        folded_meta_p = f"{folded_wav}.meta.json"
+        song_fps_cur, _ = _expected_output_spec("song.ogg", "other.wav")
+        need_fold = not os.path.isfile(folded_wav)
+        if not need_fold:
+            try:
+                if os.path.isfile(folded_meta_p):
+                    fm = json.load(open(folded_meta_p, "r", encoding="utf-8"))
+                    if not isinstance(fm, dict) or fm.get("src_fingerprints") != song_fps_cur:
+                        need_fold = True
+                else:
+                    need_fold = True
+            except Exception:
+                need_fold = True
+        try:
+            if need_fold:
+                comp_arrays: list[np.ndarray] = []
+                sr_mix: int | None = None
+                target_ch = 1
+                out_subtype = "PCM_16"
+                for comp_s in song_component_stems:
+                    comp_p = os.path.join(stem_dir, comp_s)
+                    if not os.path.isfile(comp_p):
+                        continue
+                    c_inf = sf.info(comp_p)
+                    y_c, sr_c = sf.read(comp_p, always_2d=True, dtype="float32")
+                    if sr_mix is None:
+                        sr_mix = int(sr_c)
+                        target_ch = int(c_inf.channels)
+                        out_subtype = c_inf.subtype
+                    elif int(sr_c) != sr_mix:
+                        continue
+                    if y_c.shape[1] > target_ch:
+                        target_ch = y_c.shape[1]
+                    comp_arrays.append(y_c)
+                if comp_arrays and sr_mix is not None:
+                    max_len = max(len(a) for a in comp_arrays)
+                    y_mix = np.zeros((max_len, target_ch), dtype=np.float32)
+                    for a in comp_arrays:
+                        if a.shape[1] == 1 and target_ch == 2:
+                            a_use = np.repeat(a, 2, axis=1)
+                        elif a.shape[1] > target_ch:
+                            a_use = a[:, :target_ch]
+                        else:
+                            a_use = a
+                        y_mix[: len(a_use)] += a_use
+                    pk = float(np.max(np.abs(y_mix))) if y_mix.size > 0 else 0.0
+                    if pk > 0.98:
+                        y_mix *= float(0.98 / pk)
+                    out_arr = y_mix[:, 0] if target_ch == 1 else y_mix
+                    tmp_fw = f"{folded_wav}.{os.getpid()}.tmp.wav"
+                    sf.write(tmp_fw, out_arr, sr_mix, subtype=out_subtype)
+                    os.replace(tmp_fw, folded_wav)
+                    tmp_fm = f"{folded_meta_p}.{os.getpid()}.tmp"
+                    with open(tmp_fm, "w", encoding="utf-8") as _ffm:
+                        json.dump({"src_fingerprints": song_fps_cur}, _ffm)
+                    os.replace(tmp_fm, folded_meta_p)
+            if os.path.isfile(folded_wav):
+                pending_mappings = [
+                    (folded_wav_name, dst_n) if dst_n == "song.ogg" else (src_n, dst_n)
+                    for src_n, dst_n in pending_mappings
+                ]
+        except Exception:
+            pass
 
-        def _encode_one_ffmpeg(pair: tuple[str, str]) -> None:
-            src_name, dst_name = pair
-            src_path = os.path.join(stem_dir, src_name)
-            dst_path = os.path.join(out_dir, dst_name)
-            if os.path.exists(dst_path):
+    # Upgrade 7.2 & Pass 2.3: Encode pending .ogg stems to isolated temp path, validate, and atomically replace
+    max_ogg_workers = min(max(1, int(ogg_threads or 6)), max(1, len(pending_mappings)))
+    tmp_stage_root = os.path.join(out_dir, f".ogg_tmp_{os.getpid()}")
+    os.makedirs(tmp_stage_root, exist_ok=True)
+    try:
+        if ffmpeg_exe:
+            print(
+                f"Using ffmpeg at '{ffmpeg_exe}' to encode {len(pending_mappings)} Ogg Vorbis stem(s) "
+                f"concurrently (max_workers={max_ogg_workers}, -q:a 6)...",
+                flush=True,
+            )
+
+            def _encode_one_ffmpeg(pair: tuple[str, str]) -> None:
+                src_name, dst_name = pair
+                src_path = os.path.join(stem_dir, src_name)
+                dst_path = os.path.join(out_dir, dst_name)
+                worker_dir = os.path.join(tmp_stage_root, str(threading.get_ident()))
+                os.makedirs(worker_dir, exist_ok=True)
+                tmp_dst_path = os.path.join(worker_dir, dst_name)
+                cmd = [
+                    ffmpeg_exe,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    src_path,
+                    "-c:a",
+                    "libvorbis",
+                    "-q:a",
+                    "6",
+                    tmp_dst_path,
+                ]
+                subprocess.run(cmd, check=True)
+                valid_ff, _ = _is_valid_ogg_vorbis(tmp_dst_path)
+                if not valid_ff:
+                    raise RuntimeError(f"Encoded Ogg Vorbis validation failed for '{dst_name}'")
                 try:
-                    os.remove(dst_path)
+                    os.replace(tmp_dst_path, dst_path)
                 except PermissionError:
                     if os.path.isfile(dst_path) and os.path.getsize(dst_path) > 10240:
                         print(
@@ -1839,35 +2031,27 @@ def convert_stems_to_ogg(
                             flush=True,
                         )
                         return
-                except Exception:
-                    pass
-            cmd = [
-                ffmpeg_exe,
-                "-y",
-                "-loglevel",
-                "error",
-                "-i",
-                src_path,
-                "-c:a",
-                "libvorbis",
-                "-q:a",
-                "6",
-                dst_path,
-            ]
-            subprocess.run(cmd, check=True)
+                    raise
 
-        with ThreadPoolExecutor(max_workers=max_ogg_workers) as pool:
-            list(pool.map(_encode_one_ffmpeg, pending_mappings))
-    else:
-        print("ffmpeg not found on PATH; encoding Ogg Vorbis directly via libsndfile (soundfile)...", flush=True)
+            with ThreadPoolExecutor(max_workers=max_ogg_workers) as pool:
+                list(pool.map(_encode_one_ffmpeg, pending_mappings))
+        else:
+            print("ffmpeg not found on PATH; encoding Ogg Vorbis directly via libsndfile (soundfile)...", flush=True)
 
-        def _encode_one_sf(pair: tuple[str, str]) -> None:
-            src_name, dst_name = pair
-            src_path = os.path.join(stem_dir, src_name)
-            dst_path = os.path.join(out_dir, dst_name)
-            if os.path.exists(dst_path):
+            def _encode_one_sf(pair: tuple[str, str]) -> None:
+                src_name, dst_name = pair
+                src_path = os.path.join(stem_dir, src_name)
+                dst_path = os.path.join(out_dir, dst_name)
+                worker_dir = os.path.join(tmp_stage_root, str(threading.get_ident()))
+                os.makedirs(worker_dir, exist_ok=True)
+                tmp_dst_path = os.path.join(worker_dir, dst_name)
+                data, sr = sf.read(src_path, dtype="float32")
+                sf.write(tmp_dst_path, data, sr, format="OGG", subtype="VORBIS")
+                valid_sf, _ = _is_valid_ogg_vorbis(tmp_dst_path)
+                if not valid_sf:
+                    raise RuntimeError(f"SoundFile Vorbis validation failed for '{dst_name}'")
                 try:
-                    os.remove(dst_path)
+                    os.replace(tmp_dst_path, dst_path)
                 except PermissionError:
                     if os.path.isfile(dst_path) and os.path.getsize(dst_path) > 10240:
                         print(
@@ -1875,13 +2059,12 @@ def convert_stems_to_ogg(
                             flush=True,
                         )
                         return
-                except Exception:
-                    pass
-            data, sr = sf.read(src_path, dtype="float32")
-            sf.write(dst_path, data, sr, format="OGG", subtype="VORBIS")
+                    raise
 
-        with ThreadPoolExecutor(max_workers=max_ogg_workers) as pool:
-            list(pool.map(_encode_one_sf, pending_mappings))
+            with ThreadPoolExecutor(max_workers=max_ogg_workers) as pool:
+                list(pool.map(_encode_one_sf, pending_mappings))
+    finally:
+        shutil.rmtree(tmp_stage_root, ignore_errors=True)
 
     _write_ogg_manifest()
     return song_length_ms

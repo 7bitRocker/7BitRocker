@@ -32,7 +32,7 @@ from typing import Any
 # 1. GLOBAL MIDI GRID & ENGINE BOUNDARY CONSTANTS (`TPQN = 480`)
 # ==============================================================================
 
-PIPELINE_VERSION: str = "v5.6.2"
+PIPELINE_VERSION: str = "v5.6.3"
 """Canonical AutoCharter (7-Bit Rocker) pipeline release version tag."""
 
 TPQN: int = 480

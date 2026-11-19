@@ -359,10 +359,11 @@ def audit_pro_keys_tracks(
                         f"{trk_name}: Must have exactly 1 fixed range shift in {{0, 5, 9}} at tick 0, got {shifts}"
                     )
 
-        # Verify every playable note lies within the active 10-white-key viewport
+        # Verify every playable note lies within the active 10-white-key viewport across its full [t_n, t_n + d_n) span
         if shifts:
             s_idx = 0
-            for t_n, p_n, _ in notes:
+            for t_n, p_n, d_n in notes:
+                end_n = int(t_n) + max(1, int(d_n))
                 while s_idx + 1 < len(shifts) and shifts[s_idx + 1][0] <= t_n:
                     s_idx += 1
                 vp_lo, vp_hi = PRO_KEYS_RANGE_SHIFTS[shifts[s_idx][1]]
@@ -370,6 +371,17 @@ def audit_pro_keys_tracks(
                     errors.append(
                         f"{trk_name}: Note {p_n} at tick {t_n} outside active viewport [{vp_lo}, {vp_hi}] (shift {shifts[s_idx][1]})"
                     )
+                    continue
+                k_sh = s_idx + 1
+                while k_sh < len(shifts) and shifts[k_sh][0] < end_n:
+                    sh_tick, sh_note = shifts[k_sh]
+                    n_lo, n_hi = PRO_KEYS_RANGE_SHIFTS[sh_note]
+                    if not (n_lo <= p_n <= n_hi):
+                        errors.append(
+                            f"{trk_name}: Sustained note {p_n} [{t_n}, {end_n}) crosses range shift {sh_note} at tick {sh_tick} outside viewport [{n_lo}, {n_hi}]"
+                        )
+                        break
+                    k_sh += 1
 
         by_tick: dict[int, list[tuple[int, int]]] = {}
         by_pitch: dict[int, list[tuple[int, int]]] = {}
@@ -1163,8 +1175,8 @@ def audit_chart(midi_path: str) -> bool:
     feel_rep = inst_rep.get("human_feel") or evaluate_human_feel_and_triage(
         midi_path, out_dir=os.path.dirname(os.path.abspath(midi_path))
     )
-    hf_cell = feel_rep.get("human_flow_cell", f"{feel_rep.get('human_flow_score', 100.0):.1f}% (Riff: {feel_rep.get('riff_consistency_score', 100.0):.1f}%)")
-    rl_cell = feel_rep.get("riff_lock_cell", "0 locked / 0 smoothed (Clean)")
+    hf_cell = str(feel_rep.get("human_flow_cell") or feel_rep.get("status") or "unavailable")
+    rl_cell = str(feel_rep.get("riff_lock_cell") or feel_rep.get("status") or "unavailable")
     print(f"\n5. Human-Feel Coach & Riff-Lock Diagnostics:")
     print(f"   - Human Flow % : {hf_cell}")
     print(f"   - Riff Lock    : {rl_cell}")
@@ -2270,21 +2282,54 @@ def audit_instrument_chart_and_difficulties(
         all_errors.extend(instrument_errors[trk_k])
 
     feel_rep: dict = {
-        "human_flow_score": 100.0,
-        "riff_consistency_score": 100.0,
-        "human_flow_cell": "100.0% (Riff: 100.0%)",
-        "riff_lock_cell": "0 locked / 0 smoothed (Clean)",
+        "status": "unavailable",
+        "human_flow_score": None,
+        "riff_consistency_score": None,
+        "riff_consistency_status": "unavailable",
+        "strain_score": None,
+        "analyzed_notes": 0,
+        "musical_coverage": 0.0,
+        "total_repeating_riffs": 0,
+        "human_flow_cell": "unavailable",
+        "riff_lock_cell": "unavailable",
         "friction_points": [],
         "recommended_adjustments": [],
     }
-    if isinstance(score_or_path, str) and os.path.isfile(score_or_path):
+    if isinstance(score_or_path, str):
         try:
-            feel_rep = evaluate_human_feel_and_triage(
-                score_or_path, out_dir=os.path.dirname(os.path.abspath(score_or_path))
+            out_dir_eval = (
+                os.path.dirname(os.path.abspath(score_or_path))
+                if os.path.isfile(score_or_path)
+                else None
             )
-        except Exception:
-            pass
+            feel_rep = evaluate_human_feel_and_triage(
+                score_or_path, out_dir=out_dir_eval
+            )
+        except Exception as exc:
+            feel_rep = {
+                **feel_rep,
+                "status": "evaluation_failed",
+                "riff_consistency_status": "evaluation_failed",
+                "human_flow_cell": "evaluation_failed",
+                "riff_lock_cell": "evaluation_failed",
+                "error": str(exc),
+            }
+    else:
+        has_playable_notes = any(
+            isinstance(ev, pt.NoteEvent) and getattr(ev, "tk", 0) > 0 and 36 <= int(ev.n) <= 100
+            for ev in score
+        )
+        if not has_playable_notes:
+            feel_rep = {
+                **feel_rep,
+                "status": "insufficient_data",
+                "riff_consistency_status": "insufficient_data",
+                "human_flow_cell": "insufficient_data",
+                "riff_lock_cell": "insufficient_data",
+            }
 
+    hf_val = feel_rep.get("human_flow_score")
+    rc_val = feel_rep.get("riff_consistency_score")
     return {
         "all_ok": len(all_errors) == 0,
         "tpqn": tpqn,
@@ -2296,10 +2341,11 @@ def audit_instrument_chart_and_difficulties(
         "song_ini_tiers": tiers,
         "carv_scorecard": carv_rep,
         "human_feel": feel_rep,
-        "human_flow_score": float(feel_rep.get("human_flow_score", 100.0)),
-        "riff_consistency_score": float(feel_rep.get("riff_consistency_score", 100.0)),
-        "human_flow_cell": str(feel_rep.get("human_flow_cell", "100.0% (Riff: 100.0%)")),
-        "riff_lock_cell": str(feel_rep.get("riff_lock_cell", "0 locked / 0 smoothed (Clean)")),
+        "human_feel_status": str(feel_rep.get("status", "unavailable")),
+        "human_flow_score": float(hf_val) if hf_val is not None else None,
+        "riff_consistency_score": float(rc_val) if rc_val is not None else None,
+        "human_flow_cell": str(feel_rep.get("human_flow_cell", "unavailable")),
+        "riff_lock_cell": str(feel_rep.get("riff_lock_cell", "unavailable")),
     }
 
 

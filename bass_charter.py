@@ -1884,11 +1884,12 @@ def integrate_long_drought_bass_companion(
          - Mid-song Entry Breath: `>= 1,920` ticks (1 full bar) after last real bass note releases.
          - Exit Breath ("Bass Drop" Buffer): `>= 960` ticks (2 beats) before next real bass note enters.
     """
-    empty_stats = {
+    empty_stats: dict = {
         "upper_neck_notes": 0,
         "upper_neck_bars": 0,
         "companion_notes": 0,
         "companion_bars": 0,
+        "companion_bar_spans": [],
         "intro_drought_runs": 0,
         "mid_drought_runs": 0,
     }
@@ -2359,8 +2360,17 @@ def integrate_long_drought_bass_companion(
         ev_f.pop("_is_intro", None)
         comp_bars_set.add(int(ev_f["tick"]) // bar_ticks)
 
+    comp_spans_1idx: list[tuple[int, int]] = []
+    for b_idx_c in sorted(comp_bars_set):
+        b_1 = int(b_idx_c) + 1
+        if comp_spans_1idx and b_1 == comp_spans_1idx[-1][1] + 1:
+            comp_spans_1idx[-1] = (comp_spans_1idx[-1][0], b_1)
+        else:
+            comp_spans_1idx.append((b_1, b_1))
+
     empty_stats["companion_notes"] = len(all_companion_notes)
     empty_stats["companion_bars"] = len(comp_bars_set)
+    empty_stats["companion_bar_spans"] = comp_spans_1idx
 
     combined = sorted(working_bass + all_companion_notes, key=lambda e: int(e["tick"]))
     return combined, empty_stats

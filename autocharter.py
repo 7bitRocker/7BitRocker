@@ -124,6 +124,34 @@ def resolve_requested_instruments(
     }
 
 
+def _compute_multistem_ingest_manifest(
+    raw_stems_dir: str,
+    fold_keys_and_other_into_guitar: bool,
+) -> dict:
+    """Compute source-stem SHA-256 fingerprint + folding-routing manifest for `raw_stems_dir`."""
+    sources: dict[str, dict] = {}
+    if raw_stems_dir and os.path.isdir(raw_stems_dir):
+        for fname in sorted(os.listdir(raw_stems_dir)):
+            if not fname.lower().endswith((".mp3", ".wav", ".flac", ".ogg", ".m4a")):
+                continue
+            fpath = os.path.join(raw_stems_dir, fname)
+            if not os.path.isfile(fpath):
+                continue
+            try:
+                st = os.stat(fpath)
+                sources[fname] = {
+                    "size": int(st.st_size),
+                    "sha256": _file_sha256_short(fpath),
+                }
+            except Exception:
+                sources[fname] = {"size": 0, "sha256": ""}
+    return {
+        "version": 1,
+        "fold_keys_and_other_into_guitar": bool(fold_keys_and_other_into_guitar),
+        "sources": sources,
+    }
+
+
 def ingest_multistem_folder(
     raw_stems_dir: str,
     stem_dir: str,
@@ -326,43 +354,55 @@ def ingest_multistem_folder(
             if b_rms < 0.002 and sk_rms >= 0.002:
                 out_bass[w0:w1] += 1.15 * sk_sub[w0:w1]
 
-    _ = fold_keys_and_other_into_guitar  # Retained in signature; piano.wav is mixed into song.ogg in Stage 4 when keys_enabled=False
-    # 3. guitar.wav: 4 Guitar + horn/synth/string lead hooks (0.75x) in 2-second windows where 4 Guitar is quiet (< 35% of p90)
-    out_guitar = buckets["guitar"].copy()
-    lead_hook_mix = buckets["brass"] + 0.85 * buckets["synth"] + 0.75 * buckets["strings"]
-    if float(np.max(np.abs(lead_hook_mix))) > 1e-4:
-        win_len = 2 * target_sr
-        g_win_rms = np.array(
-            [
-                float(np.sqrt(np.mean(out_guitar[w0 : min(max_frames, w0 + win_len)] ** 2)))
-                for w0 in range(0, max_frames, win_len)
-            ]
+    if fold_keys_and_other_into_guitar:
+        out_guitar = (
+            buckets["guitar"]
+            + buckets["keyboard"]
+            + buckets["synth"]
+            + buckets["strings"]
+            + buckets["brass"]
+            + buckets["woodwinds"]
+            + buckets["other"]
         )
-        pos_gw = g_win_rms[g_win_rms > 1e-5]
-        p90_guitar = float(np.percentile(pos_gw, 90)) if pos_gw.size > 0 else 0.01
-        quiet_gtr_thresh = max(0.002, 0.35 * p90_guitar)
+        out_piano = zero_stem.copy()
+        out_other = zero_stem.copy()
+    else:
+        # 3. guitar.wav: 4 Guitar + horn/synth/string lead hooks (0.75x) in 2-second windows where 4 Guitar is quiet (< 35% of p90)
+        out_guitar = buckets["guitar"].copy()
+        lead_hook_mix = buckets["brass"] + 0.85 * buckets["synth"] + 0.75 * buckets["strings"]
+        if float(np.max(np.abs(lead_hook_mix))) > 1e-4:
+            win_len = 2 * target_sr
+            g_win_rms = np.array(
+                [
+                    float(np.sqrt(np.mean(out_guitar[w0 : min(max_frames, w0 + win_len)] ** 2)))
+                    for w0 in range(0, max_frames, win_len)
+                ]
+            )
+            pos_gw = g_win_rms[g_win_rms > 1e-5]
+            p90_guitar = float(np.percentile(pos_gw, 90)) if pos_gw.size > 0 else 0.01
+            quiet_gtr_thresh = max(0.002, 0.35 * p90_guitar)
 
-        for idx_w, w0 in enumerate(range(0, max_frames, win_len)):
-            w1 = min(max_frames, w0 + win_len)
-            g_rms = float(g_win_rms[idx_w])
-            lh_rms = float(np.sqrt(np.mean(lead_hook_mix[w0:w1] ** 2)))
-            if g_rms < quiet_gtr_thresh and lh_rms >= 0.0015:
-                out_guitar[w0:w1] += 0.75 * lead_hook_mix[w0:w1]
+            for idx_w, w0 in enumerate(range(0, max_frames, win_len)):
+                w1 = min(max_frames, w0 + win_len)
+                g_rms = float(g_win_rms[idx_w])
+                lh_rms = float(np.sqrt(np.mean(lead_hook_mix[w0:w1] ** 2)))
+                if g_rms < quiet_gtr_thresh and lh_rms >= 0.0015:
+                    out_guitar[w0:w1] += 0.75 * lead_hook_mix[w0:w1]
 
-    # 4. piano.wav: 5 Keyboard + 0.85 * 8 Synth
-    out_piano = buckets["keyboard"] + 0.85 * buckets["synth"]
+        # 4. piano.wav: 5 Keyboard + 0.85 * 8 Synth
+        out_piano = buckets["keyboard"] + 0.85 * buckets["synth"]
+
+        # 6. other.wav: 9 Other + 0.85 * 10 Brass + 0.75 * 7 Strings + 0.85 * 11 Woodwinds + 0.65 * 8 Synth
+        out_other = (
+            buckets["other"]
+            + 0.85 * buckets["brass"]
+            + 0.75 * buckets["strings"]
+            + 0.85 * buckets["woodwinds"]
+            + 0.65 * buckets["synth"]
+        )
 
     # 5. vocals.wav: 0 Lead Vocals + 0.85 * 1 Backing Vocals
     out_vocals = buckets["lead_vocals"] + 0.85 * buckets["backing_vocals"] + buckets["vocals"]
-
-    # 6. other.wav: 9 Other + 0.85 * 10 Brass + 0.75 * 7 Strings + 0.85 * 11 Woodwinds + 0.65 * 8 Synth
-    out_other = (
-        buckets["other"]
-        + 0.85 * buckets["brass"]
-        + 0.75 * buckets["strings"]
-        + 0.85 * buckets["woodwinds"]
-        + 0.65 * buckets["synth"]
-    )
 
     def _safe_peak(arr: np.ndarray, ceiling: float = 0.95) -> np.ndarray:
         pk = float(np.max(np.abs(arr))) if arr.size > 0 else 0.0
@@ -433,6 +473,18 @@ def ingest_multistem_folder(
 
     with open(os.path.join(stem_dir, ".stem_mode"), "w", encoding="utf-8") as f:
         f.write("multistem")
+    try:
+        import json as _ms_json
+
+        manifest_payload = _compute_multistem_ingest_manifest(
+            raw_stems_dir, bool(fold_keys_and_other_into_guitar)
+        )
+        _atomic_write_text(
+            os.path.join(stem_dir, "_multistem_ingest_manifest.json"),
+            _ms_json.dumps(manifest_payload, indent=2, sort_keys=True),
+        )
+    except Exception:
+        pass
 
 
 
@@ -943,12 +995,19 @@ def ensure_stems_and_mix(
         "mix_padded.wav",
         ".stem_analysis_cache.json",
         "_mms_fa_emissions.npy",
+        "_mms_fa_emissions.meta.json",
         "_drumscript_drums.mid",
         "_transkun_piano.mid",
+        "other_with_piano.wav",
+        "other_with_piano.wav.meta.json",
+        "other_with_folded_stems.wav",
+        "other_with_folded_stems.wav.meta.json",
     )
 
     raw_stems_dir = song_entry.get("raw_stems_dir")
     if raw_stems_dir and os.path.isdir(raw_stems_dir):
+        import json as _ms_chk_json
+
         has_lead_src = any(
             (
                 "lead vocal" in f.lower()
@@ -957,9 +1016,23 @@ def ensure_stems_and_mix(
             )
             for f in os.listdir(raw_stems_dir)
         )
+        expected_ms_manifest = _compute_multistem_ingest_manifest(
+            raw_stems_dir, bool(fold_keys_and_other_into_guitar)
+        )
+        ms_manifest_path = os.path.join(stem_dir, "_multistem_ingest_manifest.json")
+        ms_manifest_matches = False
+        if os.path.isfile(ms_manifest_path):
+            try:
+                with open(ms_manifest_path, "r", encoding="utf-8") as _mf:
+                    cached_ms_manifest = _ms_chk_json.load(_mf)
+                ms_manifest_matches = cached_ms_manifest == expected_ms_manifest
+            except Exception:
+                ms_manifest_matches = False
+
         if (
             reseparate
             or prev_mode != "multistem"
+            or not ms_manifest_matches
             or not os.path.exists(os.path.join(stem_dir, "drums.wav"))
             or not os.path.exists(mix_wav)
             or (has_lead_src and not os.path.exists(os.path.join(stem_dir, "vocals_lead.wav")))
@@ -1146,14 +1219,20 @@ def batch_preseparate_stems(
     reseparate: bool = False,
 ) -> None:
     """
-    When running a multi-song batch in 6-stem Demucs mode, separate all pending audio tracks
-    in a single `demucs -n htdemucs_6s` invocation so PyTorch and model weights load only once.
+    When running a multi-song batch in 6-stem Demucs mode, stage each pending track under an
+    isolated `song_id`-hashed token inside a temporary staging directory before invoking
+    `demucs -n htdemucs_6s`, then verify and move each track's separated stems into its exact
+    `s["stem_dir"]` so duplicate audio basenames across albums never collide.
     """
+    import hashlib
+    import shutil
+    import tempfile
+
     if stem_mode != "6s" or len(songs) < 2 or not os.path.isfile(DEMUCS_EXE):
         return
 
-    pending_entries = []
-    pending_srcs = []
+    pending_entries: list[dict] = []
+    pending_srcs: list[str] = []
     for s in songs:
         if s.get("raw_stems_dir") and os.path.isdir(s["raw_stems_dir"]):
             continue
@@ -1173,21 +1252,70 @@ def batch_preseparate_stems(
         f"\n=== Batch Pre-Separating {len(pending_srcs)} Tracks via Demucs (htdemucs_6s, -j {n_jobs}) ===",
         flush=True,
     )
-    subprocess.run(
-        [DEMUCS_EXE, "-n", "htdemucs_6s", "-j", str(n_jobs), "-o", DEMUCS_OUT_ROOT, *pending_srcs],
-        check=True,
-    )
-    for s in pending_entries:
-        s_dir = s["stem_dir"]
-        s["_preseparated_this_run"] = True
-        if os.path.isdir(s_dir):
+    os.makedirs(DEMUCS_OUT_ROOT, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".demucs_batch_stage_", dir=DEMUCS_OUT_ROOT) as stage_root:
+        stage_in_dir = os.path.join(stage_root, "inputs")
+        stage_out_dir = os.path.join(stage_root, "outputs")
+        os.makedirs(stage_in_dir, exist_ok=True)
+        os.makedirs(stage_out_dir, exist_ok=True)
+
+        staged_srcs: list[str] = []
+        entry_tokens: list[tuple[dict, str]] = []
+        for idx, (s, src_audio) in enumerate(zip(pending_entries, pending_srcs)):
+            sid_key = f"{idx:04d}:{s.get('id', '')}:{os.path.abspath(s['stem_dir'])}:{os.path.abspath(src_audio)}"
+            tok_hash = hashlib.sha256(sid_key.encode("utf-8")).hexdigest()[:12]
+            stage_token = f"s{idx:04d}_{tok_hash}"
+            ext = os.path.splitext(src_audio)[1] or ".wav"
+            staged_in = os.path.join(stage_in_dir, f"{stage_token}{ext}")
+            try:
+                os.link(src_audio, staged_in)
+            except Exception:
+                shutil.copy2(src_audio, staged_in)
+            staged_srcs.append(staged_in)
+            entry_tokens.append((s, stage_token))
+
+        subprocess.run(
+            [DEMUCS_EXE, "-n", "htdemucs_6s", "-j", str(n_jobs), "-o", stage_out_dir, *staged_srcs],
+            check=True,
+        )
+
+        # Verify every staged song produced its isolated output directory before moving into s["stem_dir"]
+        staged_model_root = os.path.join(stage_out_dir, "htdemucs_6s")
+        for s, stage_token in entry_tokens:
+            cand_sep_dir = os.path.join(staged_model_root, stage_token)
+            if not os.path.isfile(os.path.join(cand_sep_dir, "drums.wav")):
+                raise RuntimeError(
+                    f"Batch Demucs failed to produce isolated stems for '{s.get('id', stage_token)}' "
+                    f"(expected '{cand_sep_dir}/drums.wav')"
+                )
+
+        for s, stage_token in entry_tokens:
+            cand_sep_dir = os.path.join(staged_model_root, stage_token)
+            s_dir = s["stem_dir"]
+            os.makedirs(s_dir, exist_ok=True)
+            for fn_sep in os.listdir(cand_sep_dir):
+                src_sep = os.path.join(cand_sep_dir, fn_sep)
+                if not os.path.isfile(src_sep):
+                    continue
+                dst_sep = os.path.join(s_dir, fn_sep)
+                tmp_dst = f"{dst_sep}.{os.getpid()}.tmp"
+                shutil.move(src_sep, tmp_dst)
+                os.replace(tmp_dst, dst_sep)
+            if not os.path.isfile(os.path.join(s_dir, "drums.wav")):
+                raise RuntimeError(f"Missing '{s_dir}/drums.wav' after batch Demucs staging transfer")
+            s["_preseparated_this_run"] = True
             for stale_fn in (
                 ".lead_in_pad_sec",
                 "mix_padded.wav",
                 ".stem_analysis_cache.json",
                 "_mms_fa_emissions.npy",
+                "_mms_fa_emissions.meta.json",
                 "_drumscript_drums.mid",
                 "_transkun_piano.mid",
+                "other_with_piano.wav",
+                "other_with_piano.wav.meta.json",
+                "other_with_folded_stems.wav",
+                "other_with_folded_stems.wav.meta.json",
             ):
                 stale_p = os.path.join(s_dir, stale_fn)
                 if os.path.isfile(stale_p):
@@ -1449,7 +1577,7 @@ def run_pipeline_for_song(
     os.makedirs(out_dir, exist_ok=True)
     midi_out = os.path.join(out_dir, "notes.mid")
 
-    force_stage2 = bool(reseparate or mode_switched or refresh_grid)
+    force_stage2 = bool(reseparate or mode_switched or refresh_grid or no_cache_override)
     force_reencode_ogg = bool(reencode_audio or reseparate)
 
     hints_map = load_chart_hints(root_dir=ROOT_DIR, input_dir=custom_input_dir or None)
@@ -1478,7 +1606,11 @@ def run_pipeline_for_song(
         or vocals_only
         or no_cache_override
     )
-    from tempo_and_drums import DRUM_ENGINE_VERSION
+    from tempo_and_drums import (
+        BEAT_GRID_VERSION,
+        DRUM_ENGINE_VERSION,
+        is_cached_beat_grid_current,
+    )
 
     _manifest_modules = (
         "7br.py",
@@ -1523,6 +1655,7 @@ def run_pipeline_for_song(
     cur_build_opts = {
         "pipeline_version": PIPELINE_VERSION,
         "drum_engine_version": DRUM_ENGINE_VERSION,
+        "beat_grid_version": BEAT_GRID_VERSION,
         "module_hashes": _module_hashes,
         "hints_hash": _file_sha256_short(os.path.join(ROOT_DIR, "chart_hints.json")),
         "custom_hints_hash": _file_sha256_short(os.path.join(custom_input_dir, "chart_hints.json")) if custom_input_dir else "",
@@ -1804,7 +1937,17 @@ def run_pipeline_for_song(
                         _deferred_audit_rows.append(rec_row)
                     return bool(res.returncode == 0 and "Audit passed." in res.stdout)
                 return True
-    if force_stage2 or not os.path.exists(grid_npz):
+    _expected_grid_dur: float | None = None
+    try:
+        import soundfile as _sf_dur
+
+        _dur_src = os.path.join(stem_dir, "drums.wav") if os.path.isfile(os.path.join(stem_dir, "drums.wav")) else mix_wav
+        if _dur_src and os.path.isfile(_dur_src):
+            _expected_grid_dur = float(_sf_dur.info(_dur_src).duration)
+    except Exception:
+        _expected_grid_dur = None
+
+    if force_stage2 or not is_cached_beat_grid_current(grid_npz, expected_duration_sec=_expected_grid_dur):
         print(f"\n--- Stage 2: Extracting Beat Grid for '{song_id}' ---", flush=True)
         cmd_stage2 = [
             PYTHON_EXE,

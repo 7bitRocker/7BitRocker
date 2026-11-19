@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-7-Bit Rocker (v5.6.2): Web + Stem Instrument & Routing Discovery Tool (`fetch_instruments.py`)
+7-Bit Rocker (v5.6.3): Web + Stem Instrument & Routing Discovery Tool (`fetch_instruments.py`)
 
 Combines:
   1. Fast-Fail Web Metadata Lookup (MusicBrainz Recording/Instrument Relations + iTunes Search API

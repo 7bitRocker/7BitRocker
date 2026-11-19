@@ -13,6 +13,8 @@ Features:
    Single-Stem Demucs ('vocals.wav') routing into PART VOCALS, HARM1, and HARM2.
 """
 
+import hashlib
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -1252,6 +1254,56 @@ def _get_mms_fa_char_dict() -> Optional[Dict[str, int]]:
         return None
 
 
+def _compute_ctc_emissions_meta(
+    y_audio: np.ndarray,
+    sr: int,
+    char_dict: Dict[str, int],
+    model_id: str,
+) -> dict:
+    h_aud = hashlib.sha256()
+    h_aud.update(f"sr={int(sr)};len={len(y_audio)};".encode("utf-8"))
+    h_aud.update(np.ascontiguousarray(y_audio, dtype=np.float32).tobytes())
+    return {
+        "schema_version": 2,
+        "audio_sha256": h_aud.hexdigest(),
+        "preprocessing": {
+            "orig_sr": int(sr),
+            "target_sr": int(CTC_SAMPLE_RATE),
+            "hop_samples": int(CTC_HOP_SAMPLES),
+            "frame_sec": round(float(CTC_FRAME_SEC), 6),
+            "chunk_sec": 30,
+            "conv_lookahead": 80,
+        },
+        "model_id": str(model_id),
+        "vocab": [[str(k), int(v)] for k, v in sorted(char_dict.items(), key=lambda kv: (kv[1], kv[0]))],
+    }
+
+
+def _resolve_active_mms_fa_model_id() -> str:
+    if _get_mms_fa_bundle is not _ORIG_GET_MMS_FA_BUNDLE:
+        try:
+            m_obj, _ = _get_mms_fa_bundle()
+            if m_obj is not None:
+                return f"custom:{getattr(m_obj, '__module__', '')}.{getattr(m_obj, '__qualname__', getattr(m_obj, '__name__', type(m_obj).__name__))}"
+        except Exception:
+            pass
+    return "torchaudio.pipelines.MMS_FA"
+
+
+def _write_ctc_emissions_meta_atomic(meta_file: str, meta_dict: dict) -> None:
+    tmp_meta = f"{meta_file}.{os.getpid()}.tmp"
+    try:
+        with open(tmp_meta, "w", encoding="utf-8") as mf:
+            json.dump(meta_dict, mf, indent=2, sort_keys=True)
+        os.replace(tmp_meta, meta_file)
+    except Exception:
+        if os.path.exists(tmp_meta):
+            try:
+                os.remove(tmp_meta)
+            except Exception:
+                pass
+
+
 def _get_or_compute_ctc_emissions(
     y_audio: np.ndarray,
     sr: int = SR,
@@ -1259,16 +1311,15 @@ def _get_or_compute_ctc_emissions(
     min_duration_sec: float = 15.0,
 ) -> Tuple[Optional[np.ndarray], Optional[Dict[str, int]]]:
     """
-    Computes (or loads from `<stem_dir>/_mms_fa_emissions.npy`) the 20ms CTC character
-    log-probability emissions using `torchaudio.pipelines.MMS_FA` on 16 kHz vocal audio.
+    Computes (or loads from `<stem_dir>/_mms_fa_emissions.npy` + `_mms_fa_emissions.meta.json`)
+    the 20ms CTC character log-probability emissions using `torchaudio.pipelines.MMS_FA`.
 
-    Cache Validation & Colab GPU `.npy` Time-Axis Resampling (`v5.4.4`):
-      - `duration_diff <= 0.50s` and `emissions.shape[0] != expected_frames`:
-        Linearly resamples `emissions` along axis 0 to `expected_frames`, re-normalizes
-        log-probabilities (`log_softmax`), atomically overwrites `_mms_fa_emissions.npy`,
-        and returns immediately without invoking `MMS_FA` on CPU.
-      - `duration_diff > 0.50s` (or corrupt/unreadable `.npy`):
-        Invalidates the stale cache and recomputes `MMS_FA` with 80-sample conv lookahead.
+    Cache Validation (`v5.6.3`):
+      - Keys `_mms_fa_emissions.npy` by vocal audio SHA-256 fingerprint, preprocessing
+        parameters, model identity, and exact character vocabulary via `_mms_fa_emissions.meta.json`.
+      - Legacy/external Colab `.npy` files without `.meta.json` are accepted only when no vocal WAV
+        in `stem_dir` is newer than the `.npy`, vocabulary width matches `len(char_dict)` exactly,
+        and `duration_diff <= 0.50s` (resampling to `expected_frames` and writing `.meta.json` atomically).
     """
     if y_audio is None or len(y_audio) < int(sr * min_duration_sec):
         return None, None
@@ -1281,61 +1332,105 @@ def _get_or_compute_ctc_emissions(
             if (stem_dir and os.path.isdir(stem_dir))
             else None
         )
+        meta_file = f"{os.path.splitext(cache_file)[0]}.meta.json" if cache_file else None
 
         char_dict = _get_mms_fa_char_dict()
-        if cache_file and os.path.isfile(cache_file) and char_dict is not None:
+        active_model_id = _resolve_active_mms_fa_model_id()
+        expected_meta = (
+            _compute_ctc_emissions_meta(y_audio, sr, char_dict, active_model_id)
+            if char_dict is not None
+            else None
+        )
+
+        if cache_file and os.path.isfile(cache_file) and char_dict is not None and expected_meta is not None:
             try:
-                cached_em = np.load(cache_file)
-                if (
-                    isinstance(cached_em, np.ndarray)
-                    and cached_em.ndim == 2
-                    and cached_em.shape[0] >= 2
-                    and cached_em.shape[1] >= len(char_dict)
-                    and bool(np.all(np.isfinite(cached_em)))
-                ):
-                    src_n = int(cached_em.shape[0])
-                    npy_duration = float(src_n) * CTC_FRAME_SEC
-                    duration_diff = abs(npy_duration - audio_duration)
-                    if duration_diff <= 0.50:
-                        em_f32 = cached_em.astype(np.float32)
-                        if src_n != expected_frames:
-                            pos = np.linspace(0.0, float(src_n - 1), expected_frames, dtype=np.float64)
-                            idx0 = np.floor(pos).astype(np.int64)
-                            idx1 = np.minimum(idx0 + 1, src_n - 1)
-                            alpha = (pos - idx0.astype(np.float64)).astype(np.float32)[:, np.newaxis]
-                            resampled = (1.0 - alpha) * em_f32[idx0] + alpha * em_f32[idx1]
-                            row_max = np.max(resampled, axis=1, keepdims=True)
-                            log_sum_exp = row_max + np.log(
-                                np.sum(np.exp(resampled - row_max), axis=1, keepdims=True) + 1e-12
-                            )
-                            em_f32 = (resampled - log_sum_exp).astype(np.float32)
-                            tmp_cache = f"{cache_file}.{os.getpid()}.tmp.npy"
-                            try:
-                                np.save(tmp_cache, em_f32.astype(np.float16))
-                                os.replace(tmp_cache, cache_file)
-                            except Exception:
-                                if os.path.exists(tmp_cache):
-                                    try:
-                                        os.remove(tmp_cache)
-                                    except Exception:
-                                        pass
-                            print(
-                                f"   🔄 Resampled cached _mms_fa_emissions.npy "
-                                f"({src_n} -> {expected_frames} frames; diff={npy_duration - audio_duration:+.3f}s <= 0.50s)"
-                            )
-                        return em_f32, char_dict
-                    print(
-                        f"   ⚠️ Stale _mms_fa_emissions.npy invalidated "
-                        f"({npy_duration:.2f}s vs audio {audio_duration:.2f}s; diff={npy_duration - audio_duration:+.3f}s > 0.50s)"
+                meta_ok = False
+                is_legacy_external = False
+                if meta_file and os.path.isfile(meta_file):
+                    with open(meta_file, "r", encoding="utf-8") as mf:
+                        cached_meta = json.load(mf)
+                    meta_ok = (
+                        isinstance(cached_meta, dict)
+                        and cached_meta.get("audio_sha256") == expected_meta["audio_sha256"]
+                        and cached_meta.get("preprocessing") == expected_meta["preprocessing"]
+                        and cached_meta.get("model_id") == expected_meta["model_id"]
+                        and cached_meta.get("vocab") == expected_meta["vocab"]
                     )
+                    if not meta_ok:
+                        print(
+                            "   ⚠️ Stale _mms_fa_emissions.npy invalidated "
+                            "(vocal audio fingerprint, preprocessing, model, or vocabulary changed)"
+                        )
                 else:
-                    print("   ⚠️ Corrupt/incompatible _mms_fa_emissions.npy invalidated; recomputing...")
+                    npy_mtime = os.path.getmtime(cache_file)
+                    newer_vox_wav = False
+                    if stem_dir:
+                        for v_name in ("vocals_lead.wav", "vocals.wav"):
+                            vp = os.path.join(stem_dir, v_name)
+                            if os.path.isfile(vp) and os.path.getmtime(vp) > npy_mtime + 0.01:
+                                newer_vox_wav = True
+                                break
+                    if newer_vox_wav:
+                        print("   ⚠️ Stale legacy _mms_fa_emissions.npy invalidated (vocal WAV modified)")
+                    else:
+                        meta_ok = True
+                        is_legacy_external = True
+
+                if meta_ok:
+                    cached_em = np.load(cache_file)
+                    if (
+                        isinstance(cached_em, np.ndarray)
+                        and cached_em.ndim == 2
+                        and cached_em.shape[0] >= 2
+                        and int(cached_em.shape[1]) == len(char_dict)
+                        and bool(np.all(np.isfinite(cached_em)))
+                    ):
+                        src_n = int(cached_em.shape[0])
+                        npy_duration = float(src_n) * CTC_FRAME_SEC
+                        duration_diff = abs(npy_duration - audio_duration)
+                        if duration_diff <= 0.50:
+                            em_f32 = cached_em.astype(np.float32)
+                            if src_n != expected_frames:
+                                pos = np.linspace(0.0, float(src_n - 1), expected_frames, dtype=np.float64)
+                                idx0 = np.floor(pos).astype(np.int64)
+                                idx1 = np.minimum(idx0 + 1, src_n - 1)
+                                alpha = (pos - idx0.astype(np.float64)).astype(np.float32)[:, np.newaxis]
+                                resampled = (1.0 - alpha) * em_f32[idx0] + alpha * em_f32[idx1]
+                                row_max = np.max(resampled, axis=1, keepdims=True)
+                                log_sum_exp = row_max + np.log(
+                                    np.sum(np.exp(resampled - row_max), axis=1, keepdims=True) + 1e-12
+                                )
+                                em_f32 = (resampled - log_sum_exp).astype(np.float32)
+                                tmp_cache = f"{cache_file}.{os.getpid()}.tmp.npy"
+                                try:
+                                    np.save(tmp_cache, em_f32.astype(np.float16))
+                                    os.replace(tmp_cache, cache_file)
+                                except Exception:
+                                    if os.path.exists(tmp_cache):
+                                        try:
+                                            os.remove(tmp_cache)
+                                        except Exception:
+                                            pass
+                                print(
+                                    f"   🔄 Resampled cached _mms_fa_emissions.npy "
+                                    f"({src_n} -> {expected_frames} frames; diff={npy_duration - audio_duration:+.3f}s <= 0.50s)"
+                                )
+                            if is_legacy_external and meta_file:
+                                _write_ctc_emissions_meta_atomic(meta_file, expected_meta)
+                            return em_f32, char_dict
+                        print(
+                            f"   ⚠️ Stale _mms_fa_emissions.npy invalidated "
+                            f"({npy_duration:.2f}s vs audio {audio_duration:.2f}s; diff={npy_duration - audio_duration:+.3f}s > 0.50s)"
+                        )
+                    else:
+                        print("   ⚠️ Corrupt/incompatible _mms_fa_emissions.npy invalidated; recomputing...")
             except Exception:
                 print("   ⚠️ Unreadable _mms_fa_emissions.npy invalidated; recomputing...")
 
         model, char_dict = _get_mms_fa_bundle()
         if model is None or char_dict is None:
             return None, None
+        final_meta = _compute_ctc_emissions_meta(y_audio, sr, char_dict, _resolve_active_mms_fa_model_id())
 
         import torch
 
@@ -1375,6 +1470,8 @@ def _get_or_compute_ctc_emissions(
             try:
                 np.save(tmp_cache, full_em.astype(np.float16))
                 os.replace(tmp_cache, cache_file)
+                if meta_file:
+                    _write_ctc_emissions_meta_atomic(meta_file, final_meta)
             except Exception:
                 if os.path.exists(tmp_cache):
                     try:
@@ -3928,12 +4025,9 @@ def snap_harmony_to_lead_tubes(
             h.start_tick = int(best_lead.start_tick)
             h.end_tick = max(int(best_lead.end_tick), h.start_tick + GRID_128TH)
             h.phrase_id = best_lead.phrase_id
-            # Mirror lead syllable text on synchronized block harmonies
+            # Mirror lead syllable text on synchronized block harmonies; preserve genuine unisons backed by pitch evidence
             if not h.unpitched and best_lead.lyric != "+":
                 h.lyric = str(best_lead.lyric).rstrip("%")
-            # Avoid unison pitch collision on block harmony
-            if not h.unpitched and not best_lead.unpitched and h.midi_pitch == best_lead.midi_pitch:
-                h.midi_pitch = min(PITCH_MAX, h.midi_pitch + 3)
         else:
             h.end_tick = max(h.start_tick + GRID_128TH, h.end_tick)
             # Assign to nearest phrase_id and append '$' if overlapping with different lyric
@@ -3963,20 +4057,16 @@ def detect_parallel_duet_harmonies(
     lead_tubes: List[VocalNoteTube],
     sr: int = SR,
     hop_length: int = HOP_LENGTH,
+    is_independent_backing_stem: bool = False,
 ) -> List[VocalNoteTube]:
     """
-    General Parallel-Interval Vocal Duet Detector for HARM2 (v5.2):
+    General Parallel-Interval Vocal Duet Detector for HARM2:
       - Computes a 12-bins-per-octave CQT magnitude matrix on `y_vox` from `PITCH_MIN (36)`
         to `PITCH_MAX (83)`.
-      - For each pitched `tube` in `lead_tubes` with duration `>= 0.16s`:
-          1. Slices the CQT frames `[f_start : f_end]` corresponding to the vowel nucleus of `tube`.
-          2. Evaluates `b_lead = tube.midi_pitch - PITCH_MIN` and `e_lead = float(np.median(cqt_slice[b_lead]))`.
-          3. Searches diatonic parallel harmony intervals that cannot be single-voice octave/twelfth
-             overtones: `candidate_offsets = (+3, +4, +5, +8, +9, -3, -4, -5, -8, -9)` semitones.
-          4. Requires the strongest candidate offset `d_sem` (`b_harm = b_lead + d_sem` within `0..47`)
-             to be a local spectral peak (`cqt[b_harm] > cqt[b_harm - 1]` and `cqt[b_harm] > cqt[b_harm + 1]`)
-             with median energy `>= 0.34 * e_lead` across the syllable nucleus.
-          5. Emits a synchronized block-harmony `VocalNoteTube` on `HARM2`.
+      - On a composite vocal stem (`is_independent_backing_stem=False`), searches intervals
+        that cannot be single-voice upper harmonic overtones (`+3, +4, +5, +8, +9, -3, -4, -5, -8, -9, -12`).
+      - On an isolated `vocals_backing.wav` stem (`is_independent_backing_stem=True`), also
+        permits genuine unisons, octaves, and fifths (`0, +12, -12, +7, -7`).
     """
     if y_vox is None or len(y_vox) < hop_length * 4 or not lead_tubes:
         return []
@@ -3996,7 +4086,11 @@ def detect_parallel_duet_harmonies(
     if cqt_mag.size == 0 or cqt_mag.shape[1] < 2:
         return []
 
-    candidate_offsets = (3, 4, 5, 8, 9, -3, -4, -5, -8, -9)
+    candidate_offsets: Tuple[int, ...] = (
+        (0, 3, 4, 5, 7, 8, 9, 12, -3, -4, -5, -7, -8, -9, -12)
+        if is_independent_backing_stem
+        else (3, 4, 5, 8, 9, -3, -4, -5, -8, -9, -12)
+    )
     n_frames = cqt_mag.shape[1]
     duet_tubes: List[VocalNoteTube] = []
 
@@ -4017,11 +4111,13 @@ def detect_parallel_duet_harmonies(
         med_spec = np.median(cqt_slice, axis=1)
         b_lead = int(np.clip(int(tube.midi_pitch) - PITCH_MIN, 0, n_bins - 1))
         e_lead = float(med_spec[b_lead])
-        if e_lead <= 1e-6:
+        if e_lead <= 1e-6 and not is_independent_backing_stem:
             b_lo = max(0, b_lead - 1)
             b_hi = min(n_bins, b_lead + 2)
             e_lead = float(np.max(med_spec[b_lo:b_hi]))
-        if e_lead <= 1e-5:
+        spec_peak = float(np.max(med_spec))
+        ref_energy = (0.25 * spec_peak) if is_independent_backing_stem else e_lead
+        if ref_energy <= 1e-5:
             continue
 
         best_d_sem: Optional[int] = None
@@ -4035,7 +4131,8 @@ def detect_parallel_duet_harmonies(
                         best_e_harm = e_cand
                         best_d_sem = d_sem
 
-        if best_d_sem is not None and best_e_harm >= 0.34 * e_lead:
+        req_ratio = 0.50 if is_independent_backing_stem else 0.34
+        if best_d_sem is not None and best_e_harm >= req_ratio * ref_energy:
             harm_pitch = int(np.clip(int(tube.midi_pitch) + best_d_sem, PITCH_MIN, PITCH_MAX))
             duet_tubes.append(
                 VocalNoteTube(
@@ -4372,19 +4469,110 @@ def transcribe_stem_to_tubes(
 
     paren_harm_tubes: List[VocalNoteTube] = []
     if backing_words:
-        paren_harm_tubes = _words_to_quantized_tubes(
-            backing_words,
-            formatter,
-            extractor,
-            f0_hz,
-            voiced_probs,
-            flatness,
-            rms_env,
-            beat_times,
-            beat_ticks,
-            global_bpm,
-            pitch_shift_semitones=3,
+        back_stem_path = (
+            os.path.join(stem_dir, "vocals_backing.wav")
+            if (stem_dir and os.path.isdir(stem_dir))
+            else None
         )
+        has_separate_backing = bool(
+            back_stem_path
+            and os.path.isfile(back_stem_path)
+            and os.path.abspath(wav_path) != os.path.abspath(back_stem_path)
+        )
+        if has_separate_backing and back_stem_path is not None:
+            gate_b_paren = evaluate_vocal_activity_gate(
+                back_stem_path, stem_dir, force_instrumental=False, is_backing_stem=True
+            )
+            if gate_b_paren.get("active"):
+                b_spans = [
+                    (float(w.start_sec), float(w.end_sec)) for w in backing_words
+                ]
+                f0_b, vp_b, flat_b = extractor.extract_clean_f0(
+                    gate_b_paren["y_vox"], phrase_spans=b_spans
+                )
+                rms_b = librosa.feature.rms(
+                    y=gate_b_paren["y_formant"], frame_length=1024, hop_length=HOP_LENGTH
+                )[0]
+                raw_paren = _words_to_quantized_tubes(
+                    backing_words,
+                    formatter,
+                    extractor,
+                    f0_b,
+                    vp_b,
+                    flat_b,
+                    rms_b,
+                    beat_times,
+                    beat_ticks,
+                    global_bpm,
+                    pitch_shift_semitones=0,
+                )
+                for pt_cand in raw_paren:
+                    if pt_cand.unpitched:
+                        continue
+                    f0_i = max(0, int(round(pt_cand.start_sec / FRAME_SEC)))
+                    f1_i = min(len(rms_b), max(f0_i + 1, int(round(pt_cand.end_sec / FRAME_SEC))))
+                    if f1_i > f0_i:
+                        loc_vp = float(np.max(vp_b[f0_i:f1_i])) if f1_i <= len(vp_b) else 0.0
+                        loc_rms = float(np.median(rms_b[f0_i:f1_i]))
+                        if loc_vp >= 0.25 and loc_rms >= 1e-4:
+                            paren_harm_tubes.append(pt_cand)
+        else:
+            raw_paren = _words_to_quantized_tubes(
+                backing_words,
+                formatter,
+                extractor,
+                f0_hz,
+                voiced_probs,
+                flatness,
+                rms_env,
+                beat_times,
+                beat_ticks,
+                global_bpm,
+                pitch_shift_semitones=0,
+            )
+            active_rms_vals = rms_env[rms_env > 1e-4]
+            active_med_rms = float(np.median(active_rms_vals)) if active_rms_vals.size > 0 else 1e-3
+            for pt_cand in raw_paren:
+                if pt_cand.unpitched:
+                    continue
+                f0_i = max(0, int(round(pt_cand.start_sec / FRAME_SEC)))
+                f1_i = min(len(rms_env), max(f0_i + 1, int(round(pt_cand.end_sec / FRAME_SEC))))
+                if f1_i <= f0_i:
+                    continue
+                loc_vp = float(np.max(voiced_probs[f0_i:f1_i])) if f1_i <= len(voiced_probs) else 0.0
+                loc_rms = float(np.median(rms_env[f0_i:f1_i]))
+                if loc_vp < 0.25 or loc_rms < 1e-4:
+                    continue
+                overlapping_leads = [
+                    l_t
+                    for l_t in lead_tubes
+                    if l_t.start_tick < pt_cand.end_tick and pt_cand.start_tick < l_t.end_tick
+                ]
+                if not overlapping_leads:
+                    # Genuine call-and-response / echo syllable with independent acoustic span
+                    paren_harm_tubes.append(pt_cand)
+                else:
+                    # Require independent secondary harmonic CQT peak for pitched non-unison harmonies;
+                    # otherwise preserve genuine unison on explicit parenthetical backing lyrics only when
+                    # backed by strong voiced stem evidence (never inventing a +3 semitone shift), and omit uncertain notes.
+                    duet_ev = detect_parallel_duet_harmonies(
+                        y_vox, overlapping_leads, sr=SR, hop_length=HOP_LENGTH
+                    )
+                    if duet_ev:
+                        best_d = min(
+                            duet_ev,
+                            key=lambda d_t: abs(int(d_t.start_tick) - int(pt_cand.start_tick)),
+                        )
+                        pt_cand.midi_pitch = int(best_d.midi_pitch)
+                        paren_harm_tubes.append(pt_cand)
+                    elif loc_vp >= 0.50 and loc_rms >= max(1e-3, 0.20 * active_med_rms):
+                        nearest_ol = min(
+                            overlapping_leads,
+                            key=lambda l_t: abs(int(l_t.start_tick) - int(pt_cand.start_tick)),
+                        )
+                        if abs(int(pt_cand.midi_pitch) - int(nearest_ol.midi_pitch)) <= 1:
+                            pt_cand.midi_pitch = int(nearest_ol.midi_pitch)
+                            paren_harm_tubes.append(pt_cand)
 
     return lead_tubes, paren_harm_tubes, section_markers, False
 
@@ -4530,13 +4718,16 @@ def build_vocals_and_harmonies_tracks(
         )
         if gate_back["active"]:
             if resolved_lyrics_path is not None:
-                # When real lyrics (.lrc/.txt) are active, extract synchronized block harmonies
-                # without hallucinating unaligned Tier-4 'La la da da$' vocables in phrase gaps
+                # Extract synchronized harmonies and pitched countermelodies backed by real pitch evidence
                 duet_from_lead = detect_parallel_duet_harmonies(
                     gate_lead["y_vox"], lead_tubes, sr=SR, hop_length=HOP_LENGTH
                 )
                 duet_from_back = detect_parallel_duet_harmonies(
-                    gate_back["y_vox"], lead_tubes, sr=SR, hop_length=HOP_LENGTH
+                    gate_back["y_vox"],
+                    lead_tubes,
+                    sr=SR,
+                    hop_length=HOP_LENGTH,
+                    is_independent_backing_stem=True,
                 )
                 raw_harm2, _, _, _ = transcribe_stem_to_tubes(
                     wav_path=backing_wav,
@@ -4550,16 +4741,28 @@ def build_vocals_and_harmonies_tracks(
                     use_whisper=False,
                     resolved_lyrics_path=None,
                 )
-                # Keep only backing stem notes that synchronize within ±60 ticks of a lead vocal syllable
+                min_lead_tk = min(int(l.start_tick) for l in lead_tubes)
+                max_lead_tk = max(int(l.end_tick) for l in lead_tubes)
                 synced_raw_harm2 = [
                     h
                     for h in raw_harm2
-                    if any(abs(int(l.start_tick) - int(h.start_tick)) <= 60 for l in lead_tubes)
+                    if not h.unpitched
+                    and any(abs(int(l.start_tick) - int(h.start_tick)) <= 60 for l in lead_tubes)
                 ]
+                counter_raw_harm2 = [
+                    h
+                    for h in raw_harm2
+                    if not h.unpitched
+                    and (min_lead_tk - 240) <= int(h.start_tick) <= (max_lead_tk + 480)
+                    and not any(abs(int(l.start_tick) - int(h.start_tick)) <= 60 for l in lead_tubes)
+                ]
+                for ch_t in counter_raw_harm2:
+                    if not str(ch_t.lyric).endswith("$") and ch_t.lyric != "+":
+                        ch_t.lyric = "Ah$"
                 # Prioritize authentic separated backing-vocal pitches over lead-stem duet CQT guesses
                 cand_harm2: List[VocalNoteTube] = []
                 claimed_lead_ticks: set[int] = set()
-                for src_group in (synced_raw_harm2, list(duet_from_back), list(duet_from_lead)):
+                for src_group in (synced_raw_harm2, list(duet_from_back), counter_raw_harm2, list(duet_from_lead)):
                     for h_cand in src_group:
                         if lead_tubes:
                             nearest_l = min(lead_tubes, key=lambda l_t: abs(int(l_t.start_tick) - int(h_cand.start_tick)))

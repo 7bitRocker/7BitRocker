@@ -2558,6 +2558,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
     print(f"\n=== FULL 4-DIFFICULTY RB3 CUSTOMS CHART SUMMARY ({args.title} | {genre_key}) ===", flush=True)
 
     built_tracks_by_inst: dict[str, EventList] = {}
+    companion_bass_bar_spans: list[tuple[int, int]] = []
     raw_guitar_events_for_bass = []
     rescued_gtr_box: dict = {}
     guitar_playable_gems: int | None = None
@@ -2731,6 +2732,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                 current_dial=g_dial,
                 instrument="GUITAR",
                 duration_sec=song_dur_est,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
             )
             if new_g_dial != g_dial:
                 auto_dial_adjustments.append(
@@ -2882,6 +2885,9 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                     guitar_gem_count=guitar_playable_gems,
                     y_guitar_composite=rescued_gtr_box.get("y_guitar_composite"),
                 )
+                companion_bass_bar_spans = [
+                    (int(s[0]), int(s[1])) for s in drought_stats.get("companion_bar_spans", [])
+                ]
                 if drought_stats["upper_neck_notes"] > 0 or drought_stats["companion_notes"] > 0:
                     print(
                         f"  [BassDroughtCompanion] PART BASS: +{drought_stats['upper_neck_notes']} upper-neck bass notes "
@@ -3058,6 +3064,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                     current_dial=b_dial,
                     instrument="BASS",
                     duration_sec=song_dur_est,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
                 )
                 if new_b_dial != b_dial:
                     auto_dial_adjustments.append(
@@ -3087,7 +3095,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                             bass_dial=b_dial,
                         )
                         if not getattr(args, "no_bass_drought_companion", False) and not getattr(args, "allow_bass_guitar_crossover", False):
-                            bass_events, _ = integrate_long_drought_bass_companion(
+                            bass_events, drought_stats_re = integrate_long_drought_bass_companion(
                                 bass_events=bass_events,
                                 guitar_events=raw_guitar_events_for_bass,
                                 beat_times=beat_times,
@@ -3100,6 +3108,9 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                                 guitar_gem_count=guitar_playable_gems,
                                 y_guitar_composite=rescued_gtr_box.get("y_guitar_composite"),
                             )
+                            companion_bass_bar_spans = [
+                                (int(s[0]), int(s[1])) for s in drought_stats_re.get("companion_bar_spans", [])
+                            ]
                         bass_events, _, _ = recover_low_synth_bass_notes(
                             bass_events=bass_events,
                             beat_times=beat_times,
@@ -3193,6 +3204,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                 current_dial=d_dial,
                 instrument="DRUMS",
                 duration_sec=song_dur_est,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
             )
             if new_d_dial != d_dial:
                 auto_dial_adjustments.append(
@@ -3306,6 +3319,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                 duration_sec=song_dur_est,
                 keys_mode=routing["keys_mode"],
                 raw_midi_path=args.stem_dir,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
             )
             if new_k_dial != k_dial:
                 auto_dial_adjustments.append(
@@ -3533,6 +3548,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         "by_instrument": polish_summary_by_inst,
         "per_instrument": polish_summary_by_inst,
         "auto_dial_adjustments": auto_dial_adjustments,
+        "companion_bass_bar_spans": [list(sp) for sp in companion_bass_bar_spans],
     }
     if use_auto_polish or use_auto_dial:
         print(

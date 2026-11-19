@@ -3633,12 +3633,16 @@ def test_v5_4_3_long_drought_bass_companion_and_velvet_handoff(tmp_path, monkeyp
     for o_nm in ("guitar.ogg", "bass.ogg", "drums.ogg", "vocals.ogg", "song.ogg"):
         (wrong_neighbor / o_nm).write_bytes(b"FAKE_NEIGHBOR_OGG")
 
+    fresh_ogg_ref = tmp_path / "_fresh_encoded_ref.ogg"
+    sf.write(str(fresh_ogg_ref), y_piano_sig, sr_ogg, format="OGG", subtype="VORBIS")
+    fresh_encoded_ogg_bytes = fresh_ogg_ref.read_bytes()
+
     copied_sources: list[str] = []
 
     def _fake_subproc_run(cmd, check=True, **kw):
         copied_sources.append(os.path.basename(cmd[-6]))
         with open(cmd[-1], "wb") as f_out:
-            f_out.write(b"FRESH_ENCODED_OGG")
+            f_out.write(fresh_encoded_ogg_bytes)
 
     monkeypatch.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")
     monkeypatch.setattr(pkg.subprocess, "run", _fake_subproc_run)
@@ -3652,7 +3656,7 @@ def test_v5_4_3_long_drought_bass_companion_and_velvet_handoff(tmp_path, monkeyp
         fold_skipped_piano_into_song=True,
     )
     assert "other_with_piano.wav" in copied_sources
-    assert (target_home / "song.ogg").read_bytes() == b"FRESH_ENCODED_OGG"
+    assert (target_home / "song.ogg").read_bytes() == fresh_encoded_ogg_bytes
     y_folded, _ = sf.read(str(ogg_stems / "other_with_piano.wav"), always_2d=True, dtype="float32")
     assert float(np.sqrt(np.mean(y_folded ** 2))) > 0.20
 
@@ -3707,7 +3711,7 @@ def test_v544_upgrades_1_through_7(tmp_path, monkeypatch, capsys):
     import package_song as pkg
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v5.6.2"
+    assert ac.PIPELINE_VERSION == "v5.6.3"
 
     # ------------------------------------------------------------------
     # Upgrade 1: chart_hints.json loader, merger, profiles & zero-config stem ratio detection
@@ -4148,11 +4152,28 @@ def test_v544_upgrades_1_through_7(tmp_path, monkeypatch, capsys):
     u7_stems.mkdir()
     u7_out.mkdir()
     sr_u7 = 44100
-    y_u7 = np.zeros((sr_u7, 2), dtype=np.float32)
-    for w_nm in ("guitar.wav", "bass.wav", "drums.wav", "piano.wav", "vocals.wav", "other.wav"):
+    rng_u7 = np.random.default_rng(7)
+    t_u7 = np.linspace(0.0, 2.5, int(2.5 * sr_u7), endpoint=False, dtype=np.float32)
+    y_u7 = np.column_stack(
+        [
+            0.12 * np.sin(2.0 * np.pi * 440.0 * t_u7) + 0.02 * rng_u7.standard_normal(len(t_u7), dtype=np.float32),
+            0.12 * np.sin(2.0 * np.pi * 554.37 * t_u7) + 0.02 * rng_u7.standard_normal(len(t_u7), dtype=np.float32),
+        ]
+    ).astype(np.float32)
+    y_u7_silent = np.zeros((len(t_u7), 2), dtype=np.float32)
+    for w_nm in ("guitar.wav", "bass.wav", "piano.wav", "vocals.wav", "other.wav"):
         sf.write(str(u7_stems / w_nm), y_u7, sr_u7, subtype="PCM_16")
+    sf.write(str(u7_stems / "drums.wav"), y_u7_silent, sr_u7, subtype="PCM_16")
 
-    big_ogg_payload = b"OggS" + (b"\x00" * 12000)  # > 10 KB (12,004 bytes)
+    ref_u7_ogg = tmp_path / "_ref_u7.ogg"
+    sf.write(str(ref_u7_ogg), y_u7, sr_u7, format="OGG", subtype="VORBIS")
+    big_ogg_payload = ref_u7_ogg.read_bytes()
+    assert len(big_ogg_payload) > 10240
+    ref_u7_reenc = tmp_path / "_ref_u7_reenc.ogg"
+    sf.write(str(ref_u7_reenc), (0.85 * y_u7).astype(np.float32), sr_u7, format="OGG", subtype="VORBIS")
+    reencoded_ogg_payload = ref_u7_reenc.read_bytes()
+    assert reencoded_ogg_payload != big_ogg_payload
+
     for o_nm in ("guitar.ogg", "bass.ogg", "drums.ogg", "keys.ogg", "vocals.ogg", "song.ogg"):
         (u7_out / o_nm).write_bytes(big_ogg_payload)
 
@@ -4161,7 +4182,7 @@ def test_v544_upgrades_1_through_7(tmp_path, monkeypatch, capsys):
     def _spy_ffmpeg(cmd, check=True, **kw):
         ffmpeg_calls.append(list(cmd))
         with open(cmd[-1], "wb") as f_o:
-            f_o.write(b"REENCODED_" + big_ogg_payload)
+            f_o.write(reencoded_ogg_payload)
 
     monkeypatch.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")
     monkeypatch.setattr(pkg.subprocess, "run", _spy_ffmpeg)
@@ -4197,7 +4218,7 @@ def test_v544_upgrades_1_through_7(tmp_path, monkeypatch, capsys):
         reencode_audio=True,
     )
     assert len(ffmpeg_calls) == 2  # guitar.ogg + song.ogg
-    assert (u7_out / "guitar.ogg").read_bytes().startswith(b"REENCODED_")
+    assert (u7_out / "guitar.ogg").read_bytes() == reencoded_ogg_payload
 
     # Verify CLI flags `--profile`, `--reencode-audio`, `--workers` on `autocharter.parse_args()`
     monkeypatch.setattr(
@@ -4433,21 +4454,29 @@ def test_v544_colab_npy_resampling_and_vocals_false_hints(tmp_path, monkeypatch)
     assert "PART VOCALS" not in summary["active_tracks"]
     assert summary["vocal_summary"]["active"] is False
 
+    rng_inst = np.random.default_rng(19)
+    y_inst_ogg = (y_short + 0.015 * rng_inst.standard_normal(len(y_short), dtype=np.float32)).astype(np.float32)
+    ref_inst_ogg = tmp_path / "_ref_inst.ogg"
+    sf.write(str(ref_inst_ogg), y_inst_ogg, sr_w, format="OGG", subtype="VORBIS")
+    valid_inst_ogg_bytes = ref_inst_ogg.read_bytes()
+    assert len(valid_inst_ogg_bytes) > 10240
     stale_vox_ogg = inst_out / "vocals.ogg"
-    stale_vox_ogg.write_bytes(b"OggS" + b"\x00" * 16384)
+    stale_vox_ogg.write_bytes(valid_inst_ogg_bytes)
     for keep_ogg in ("guitar.ogg", "song.ogg"):
-        (inst_out / keep_ogg).write_bytes(b"OggS" + b"\x00" * 16384)
-    pkg.convert_stems_to_ogg(
-        stem_dir=str(inst_stems),
-        out_dir=str(inst_out),
-        song_id="99 - Unlisted Instrumental",
-        include_keys=False,
-        include_vocals=routing_ms["vocals_enabled"],
-        include_guitar=True,
-        include_bass=False,
-        include_drums=False,
-        reencode_audio=False,
-    )
+        (inst_out / keep_ogg).write_bytes(valid_inst_ogg_bytes)
+    with monkeypatch.context() as mp_inst:
+        mp_inst.setattr(pkg, "find_ffmpeg_executable", lambda: None)
+        pkg.convert_stems_to_ogg(
+            stem_dir=str(inst_stems),
+            out_dir=str(inst_out),
+            song_id="99 - Unlisted Instrumental",
+            include_keys=False,
+            include_vocals=routing_ms["vocals_enabled"],
+            include_guitar=True,
+            include_bass=False,
+            include_drums=False,
+            reencode_audio=False,
+        )
     assert not stale_vox_ogg.exists()
     assert (inst_out / "guitar.ogg").exists()
     assert (inst_out / "song.ogg").exists()
@@ -4598,7 +4627,7 @@ def test_v550_complete_rbn_c3_overhaul(tmp_path):
     import tempo_and_drums as td
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v5.6.2"
+    assert ac.PIPELINE_VERSION == "v5.6.3"
     assert td.DRUM_ENGINE_VERSION == "v5.6.1"
 
     # ==================================================================
@@ -5017,7 +5046,7 @@ def test_v551_melody_first_piano_charter():
     import keys_and_synths as ks
     import librosa
 
-    assert ac.PIPELINE_VERSION == "v5.6.2"
+    assert ac.PIPELINE_VERSION == "v5.6.3"
 
     # 1. Verify `auto_calibrate_keys_onsets` delta floors and [1.35, 2.15] target cap
     sr = 22050
@@ -5433,7 +5462,7 @@ def test_v553_biomechanical_rhythm_preserving_keys_reduction():
     import pytakt as pt
     import tempo_and_drums as td
 
-    assert ac.PIPELINE_VERSION == "v5.6.2"
+    assert ac.PIPELINE_VERSION == "v5.6.3"
 
     # Build a 32-active-measure rubato piano ballad at 178.0 BPM starting at bar 5 (tick 9600 >= 2.50s)
     bpm = 178.0
@@ -5952,14 +5981,14 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     import package_song as pkg
     import difficulty_reducer as dr
 
-    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.2"
+    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.3"
 
     # 1. Version formatting & subtitle-preserving tag stripping
-    assert pkg.format_versioned_name("05 - Cry", "v5.6.2") == "05 - Cry (v5.6.2)"
-    assert pkg.format_versioned_name("05 - Cry (v5.6.2)", "v5.6.2") == "05 - Cry (v5.6.2)"
-    assert pkg.strip_version_and_build_tags("23 - Homesick (Piano) (v5.6.2)") == "23 - Homesick (Piano)"
+    assert pkg.format_versioned_name("05 - Cry", "v5.6.3") == "05 - Cry (v5.6.3)"
+    assert pkg.format_versioned_name("05 - Cry (v5.6.3)", "v5.6.3") == "05 - Cry (v5.6.3)"
+    assert pkg.strip_version_and_build_tags("23 - Homesick (Piano) (v5.6.3)") == "23 - Homesick (Piano)"
     assert (
-        pkg.strip_version_and_build_tags("06 - Song [Instrumental Version] (v5.6.2)")
+        pkg.strip_version_and_build_tags("06 - Song [Instrumental Version] (v5.6.3)")
         == "06 - Song [Instrumental Version]"
     )
     assert (
@@ -5967,7 +5996,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
         == "B02- Fairy [Cover]"
     )
 
-    # 2. Instant .ogg + album.png seeding from un-suffixed base folder + versioned song.ini `name = ... (v5.5.5)`
+    # 2. Instant .ogg + album.png seeding from un-suffixed base folder + versioned song.ini `name = ... (v5.6.3)`
     sr = 22050
     rng = np.random.default_rng(42)
     t_arr = np.linspace(0.0, 4.0, int(4.0 * sr), dtype=np.float32)
@@ -5999,7 +6028,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     monkeypatch.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")
     monkeypatch.setattr(pkg.subprocess, "run", _forbid_ffmpeg)
 
-    ver_dir = out_root / "05 - Cry (v5.6.2)"
+    ver_dir = out_root / "05 - Cry (v5.6.3)"
     dur_ms = pkg.convert_stems_to_ogg(
         stem_dir=str(stem_dir),
         out_dir=str(ver_dir),
@@ -6037,7 +6066,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
         tag="keys_indie",
     )
     ini_txt = open(ini_p, "r", encoding="utf-8").read()
-    assert "name = Cry (v5.6.2)\n" in ini_txt
+    assert "name = Cry (v5.6.3)\n" in ini_txt
 
     # 3. Verify `Hard > Medium >= int(1.15 * Easy)` Drum Monotonicity Guard on mixed-phase loud-chorus drums (~65% mod 240 == 120)
     mixed_exp: list[pt.NoteEvent] = []
@@ -6390,12 +6419,21 @@ def test_v562_audit_fixes_and_cli_enhancements(tmp_path, monkeypatch):
         b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x01\x1e\x01vorbis" + b"\xff" * 16000
     )
     (corrupt_out / "song.ogg").write_bytes(b"CORRUPT_PAYLOAD_" * 1024)
+    ref_corrupt_valid_ogg = tmp_path / "_ref_corrupt_valid.ogg"
+    sf.write(
+        str(ref_corrupt_valid_ogg),
+        np.zeros(22050 * 4, dtype=np.float32),
+        22050,
+        format="OGG",
+        subtype="VORBIS",
+    )
+    valid_reenc_ogg_bytes = ref_corrupt_valid_ogg.read_bytes()
     reencoded_targets: list[str] = []
 
     def _spy_corrupt_reencode(cmd, check=True, **kw):
         reencoded_targets.append(os.path.basename(cmd[-1]))
         with open(cmd[-1], "wb") as _fo:
-            _fo.write(b"OggS" + b"\x00" * 16000)
+            _fo.write(valid_reenc_ogg_bytes)
 
     with monkeypatch.context() as mp:
         mp.setattr(pkg, "find_ffmpeg_executable", lambda: "fake_ffmpeg")

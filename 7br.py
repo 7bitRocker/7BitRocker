@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-7-Bit Rocker (`v5.6.2`) -- Unified CLI Entry Point (`7br.py`).
+7-Bit Rocker (`v5.6.3`) -- Unified CLI Entry Point (`7br.py`).
 
 Subcommands:
   - `python 7br.py chart "<song>" [--dial N] [--no-keys] [--instrumental] [--no-auto-dial] [--no-auto-polish] [--verbose]`
@@ -31,6 +31,10 @@ from typing import Any
 from charting_rules_and_profiles import (
     PIPELINE_VERSION,
     SongChartJob,
+)
+from human_feel_coach import (
+    _triage_worker,
+    write_playtest_triage_md,
 )
 from package_song import (
     format_versioned_name,
@@ -333,49 +337,66 @@ def cmd_queue(args: argparse.Namespace) -> int:
 
 
 def cmd_triage(args: argparse.Namespace) -> int:
-    """Scan the compiled library and print the top priority songs for YARG playtesting."""
+    """Scan the compiled library, refresh `benchmarks/PLAYTEST_TRIAGE.md`, and print top YARG playtest priorities."""
+    from concurrent.futures import ProcessPoolExecutor
+
     output_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
     top_n = max(1, int(getattr(args, "top", 15) or 15))
     if not os.path.isdir(output_root):
         print(f"[7br triage] Output directory not found: '{output_root}'", file=sys.stderr)
         return 1
 
-    candidates: list[dict[str, Any]] = []
+    def _extract_ver_tuple(dir_name: str) -> tuple[int, int, int]:
+        m_v = re.search(r"\(v(\d+)\.(\d+)\.(\d+)\)", dir_name)
+        if m_v:
+            return (int(m_v.group(1)), int(m_v.group(2)), int(m_v.group(3)))
+        return (0, 0, 0)
+
+    latest_by_song: dict[str, tuple[tuple[int, int, int], str]] = {}
     for entry in sorted(os.listdir(output_root)):
-        if f"({PIPELINE_VERSION})" not in entry:
+        full_dir = os.path.join(output_root, entry)
+        if not os.path.isdir(full_dir) or not os.path.isfile(os.path.join(full_dir, "notes.mid")):
             continue
+        song_id = strip_version_and_build_tags(entry)
+        ver_t = _extract_ver_tuple(entry)
+        prev = latest_by_song.get(song_id)
+        if prev is None or ver_t >= prev[0]:
+            latest_by_song[song_id] = (ver_t, entry)
+
+    cand_entries = [latest_by_song[k][1] for k in sorted(latest_by_song)]
+    cand_dirs = [os.path.join(output_root, e) for e in cand_entries]
+    if len(cand_dirs) > 1:
+        with ProcessPoolExecutor(max_workers=min(4, len(cand_dirs))) as pool:
+            triage_results = list(pool.map(_triage_worker, cand_dirs))
+    else:
+        triage_results = [_triage_worker(d) for d in cand_dirs]
+
+    triage_md_path = os.path.join(ROOT_DIR, "benchmarks", "PLAYTEST_TRIAGE.md")
+    if triage_results:
+        write_playtest_triage_md(triage_results, triage_md_path)
+
+    candidates: list[dict[str, Any]] = []
+    for entry, tr_res in zip(cand_entries, triage_results):
         full_dir = os.path.join(output_root, entry)
         audit_p = os.path.join(full_dir, "audit_report.txt")
-        notes_p = os.path.join(full_dir, "CHARTER_NOTES.md")
-        if not os.path.isfile(audit_p):
-            continue
+        song_id = str(tr_res.get("song_title") or strip_version_and_build_tags(entry))
+        parsed: dict[str, Any] = {}
+        if os.path.isfile(audit_p):
+            audit_txt = open(audit_p, "r", encoding="utf-8", errors="replace").read()
+            parsed = _parse_scorecard_text(audit_txt, fallback_song_id=song_id)
 
-        audit_txt = open(audit_p, "r", encoding="utf-8", errors="replace").read()
-        song_id = strip_version_and_build_tags(entry)
-        parsed = _parse_scorecard_text(audit_txt, fallback_song_id=song_id)
+        raw_flow = tr_res.get("human_flow_score")
+        flow_pct = float(raw_flow) if isinstance(raw_flow, (int, float)) else None
+        raw_riff = tr_res.get("riff_consistency_score")
+        riff_pct = float(raw_riff) if isinstance(raw_riff, (int, float)) else None
 
-        hf_cell = str(parsed.get("human_flow_cell", ""))
-        m_flow = re.search(r"([0-9.]+)%", hf_cell)
-        flow_pct = float(m_flow.group(1)) if m_flow else float(parsed.get("transition_familiarity", 1.0)) * 100.0
-        m_riff = re.search(r"Riff:\s*([0-9.]+)%", hf_cell, flags=re.IGNORECASE)
-        riff_pct = float(m_riff.group(1)) if m_riff else 96.5
-
-        checkpoints_count = 0
-        if os.path.isfile(notes_p):
-            try:
-                checkpoints_count = sum(
-                    1
-                    for ln in open(notes_p, "r", encoding="utf-8", errors="replace").splitlines()
-                    if ln.strip().startswith("- **`")
-                )
-            except Exception:
-                checkpoints_count = 0
-
+        checkpoints_count = len(tr_res.get("friction_points") or [])
         spike = float(parsed.get("density_spike_ratio", 1.0))
-        # Priority score: lower human flow / lower riff consistency / more checkpoints / higher spike = higher priority
+        eff_flow = flow_pct if flow_pct is not None else 0.0
+        eff_riff_pen = (100.0 - riff_pct) * 1.5 if riff_pct is not None else 0.0
         priority_score = (
-            (100.0 - flow_pct) * 2.5
-            + (100.0 - riff_pct) * 1.5
+            (100.0 - eff_flow) * 2.5
+            + eff_riff_pen
             + checkpoints_count * 1.2
             + max(0.0, spike - 1.5) * 4.0
         )
@@ -387,12 +408,19 @@ def cmd_triage(args: argparse.Namespace) -> int:
                 "riff_pct": riff_pct,
                 "checkpoints": checkpoints_count,
                 "spike": spike,
-                "polish": str(parsed.get("riff_lock_cell", "")),
+                "polish": str(tr_res.get("riff_lock_cell") or parsed.get("riff_lock_cell", "")),
                 "priority": priority_score,
             }
         )
 
-    candidates.sort(key=lambda x: (-x["priority"], x["flow_pct"], x["riff_pct"], x["song"]))
+    candidates.sort(
+        key=lambda x: (
+            -x["priority"],
+            x["flow_pct"] if x["flow_pct"] is not None else -1.0,
+            x["riff_pct"] if x["riff_pct"] is not None else 101.0,
+            x["song"],
+        )
+    )
     selected = candidates[:top_n]
 
     print(
@@ -404,10 +432,14 @@ def cmd_triage(args: argparse.Namespace) -> int:
     print("-" * 108)
     for idx, item in enumerate(selected, start=1):
         s_disp = item["song"][:42]
+        fl_s = f"{item['flow_pct']:>6.1f}%" if item["flow_pct"] is not None else "    n/a"
+        rf_s = f"{item['riff_pct']:>6.1f}%" if item["riff_pct"] is not None else "    n/a"
         print(
-            f"#{idx:<4} | {s_disp:<42} | {item['bpm']:>5.1f} | {item['flow_pct']:>6.1f}% | "
-            f"{item['riff_pct']:>6.1f}% | {item['checkpoints']:>6} | {item['spike']:>5.2f}x | {item['polish']}"
+            f"#{idx:<4} | {s_disp:<42} | {item['bpm']:>5.1f} | {fl_s} | "
+            f"{rf_s} | {item['checkpoints']:>6} | {item['spike']:>5.2f}x | {item['polish']}"
         )
+    if triage_results:
+        print(f"\nRefreshed '{triage_md_path}' ({len(triage_results)} unique songs).")
     return 0
 
 

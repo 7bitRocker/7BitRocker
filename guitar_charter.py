@@ -2248,7 +2248,10 @@ def enforce_riff_consistency(
 
     bar_ticks = 4 * int(ticks_per_beat)
     grid_16th = max(1, int(ticks_per_beat) // 4)
-    working_notes = [dict(n) for n in sorted(notes, key=lambda e: int(e["tick"]))]
+    working_notes = [
+        {**dict(n), "_riff_ev_id": ev_uid}
+        for ev_uid, n in enumerate(sorted(notes, key=lambda e: int(e["tick"])))
+    ]
 
     def _primary_pitch(ev: dict) -> int:
         p = ev.get("pitches", [60])
@@ -2338,6 +2341,8 @@ def enforce_riff_consistency(
             slot_maps[p_idx] = s_map
 
         assigned = set()
+        drop_event_ids: set[int] = set()
+        first_note_tick = int(working_notes[0]["tick"]) if working_notes else 0
         for i, p_anchor in enumerate(valid_p_indices):
             if p_anchor in assigned:
                 continue
@@ -2451,18 +2456,17 @@ def enforce_riff_consistency(
                     return set()
 
                 # Stabilize member notes toward consensus and lock 5-fret lanes
-                first_note_tick = int(working_notes[0]["tick"])
-                drop_note_indices = set()
                 for cluster_pos, p_idx in enumerate(cluster):
                     p_start = p_idx * phrase_ticks
                     member_items = phrases_by_idx[p_idx]
                     exempt_bars = _is_bass_turnaround_bar(p_idx, cluster_pos, member_items)
-                    med_rms = float(np.median([ev.get("attack_rms", 1.0) for _, ev in member_items]))
+                    med_rms = float(np.median([float(ev.get("attack_rms", 1.0)) for _, ev in member_items]))
+                    med_strength = float(np.median([float(ev.get("strength", 1.0)) for _, ev in member_items]))
                     occupied_slots = {
                         int(round((int(ev["tick"]) - p_start) / float(grid_16th)))
                         for _, ev in member_items
                     }
-                    for idx_n, ev in member_items:
+                    for _idx_n, ev in member_items:
                         if (int(ev["tick"]) // bar_ticks) in exempt_bars:
                             ev["is_turnaround_exempt"] = True
                             continue
@@ -2480,11 +2484,26 @@ def enforce_riff_consistency(
                         if matched_slot in consensus_slots:
                             cons_p = consensus_slots[matched_slot]
                             cur_p = _primary_pitch(ev)
-                            should_snap_pitch = (
-                                (abs(cur_p - cons_p) == 12)
-                                if is_bass_role
-                                else (abs(cur_p - cons_p) == 12 or abs(cur_p - cons_p) <= 2)
+                            p_diff_abs = abs(cur_p - cons_p)
+                            has_explicit_low_conf = (
+                                ("pitch_confidence" in ev and float(ev["pitch_confidence"]) < 0.55)
+                                or ("confidence" in ev and float(ev["confidence"]) < 0.55)
+                                or ("prominence" in ev and float(ev["prominence"]) < 0.60)
+                                or ("attack_prominence" in ev and float(ev["attack_prominence"]) < 0.60)
+                                or ("attack_rms" in ev and float(ev["attack_rms"]) < 0.65 * max(med_rms, 1e-9))
+                                or ("strength" in ev and float(ev["strength"]) < 0.60 * max(med_strength, 1e-9))
                             )
+                            has_explicit_high_conf = (
+                                ("pitch_confidence" in ev or "confidence" in ev)
+                                and float(ev.get("pitch_confidence", ev.get("confidence", 0.0))) >= 0.80
+                                and float(ev.get("prominence", ev.get("attack_prominence", 1.0))) >= 0.85
+                            )
+                            if p_diff_abs == 12:
+                                should_snap_pitch = not has_explicit_high_conf
+                            elif 1 <= p_diff_abs <= 2 and not is_bass_role:
+                                should_snap_pitch = has_explicit_low_conf
+                            else:
+                                should_snap_pitch = False
                             if (
                                 not ev.get("is_overtone_step", False)
                                 and len(ev.get("pitches", [cur_p])) == 1
@@ -2492,8 +2511,8 @@ def enforce_riff_consistency(
                             ):
                                 ev["pitches"] = [cons_p]
                             c_lane = canonical_lanes[matched_slot]
-                            # On bass, do NOT force root locked_lane onto preserved 1-2 semitone steps
-                            can_lock_lane = (not is_bass_role) or (_primary_pitch(ev) == cons_p)
+                            # Only lock canonical lane when primary pitch matches consensus (preserving turnarounds)
+                            can_lock_lane = _primary_pitch(ev) == cons_p
                             if not ev.get("is_overtone_step", False) and can_lock_lane:
                                 ev["riff_cluster_id"] = c_id
                                 ev["riff_slot"] = matched_slot
@@ -2504,11 +2523,15 @@ def enforce_riff_consistency(
                                     ev["lanes"] = [c_lane]
                         elif len(cluster) >= 3 and float(len(slot_pitch_lists.get(slot, []))) / float(len(cluster)) <= 0.25:
                             if float(ev.get("attack_rms", 1.0)) < 0.75 * med_rms and len(member_items) > 2:
-                                drop_note_indices.add(idx_n)
+                                drop_event_ids.add(int(ev["_riff_ev_id"]))
 
-                if drop_note_indices:
-                    working_notes = [ev for idx_n, ev in enumerate(working_notes) if idx_n not in drop_note_indices]
+        if drop_event_ids:
+            working_notes = [
+                ev for ev in working_notes if int(ev["_riff_ev_id"]) not in drop_event_ids
+            ]
 
+    for ev_clean in working_notes:
+        ev_clean.pop("_riff_ev_id", None)
     working_notes.sort(key=lambda e: int(e["tick"]))
     if beat_times is not None and len(beat_times) >= 2:
         for _ev_b in working_notes:
@@ -5201,6 +5224,22 @@ def extract_guitar_cqt_notes(
             int(p_m): float(mag_slice[int(np.clip(int(p_m) - midi_min, 0, n_bins - 1))])
             for p_m in pitches
         }
+        dom_b_ev = int(np.clip(int(pitches[0]) - midi_min, 0, n_bins - 1))
+        dom_e_ev = float(bin_vec_for_hyst[dom_b_ev]) if 0 <= dom_b_ev < len(bin_vec_for_hyst) else float(primary_val)
+        adj_e_ev = max(
+            (
+                float(bin_vec_for_hyst[b_adj])
+                for b_adj in (dom_b_ev - 2, dom_b_ev - 1, dom_b_ev + 1, dom_b_ev + 2)
+                if 0 <= b_adj < len(bin_vec_for_hyst)
+            ),
+            default=0.0,
+        )
+        pitch_conf_ev = float(dom_e_ev / max(dom_e_ev + adj_e_ev, 1e-12))
+        attack_prom_ev = (
+            float(fl_pk_ev / max(fl_med_ev, 1e-9))
+            if role_name == "guitar"
+            else float(peak_rms / max(stem_floor * 2.0, 1e-7))
+        )
 
         raw_events.append(
             {
@@ -5211,6 +5250,8 @@ def extract_guitar_cqt_notes(
                 "rel_offset": rel_offset,
                 "strength": primary_val,
                 "attack_rms": float(peak_rms),
+                "pitch_confidence": pitch_conf_ev,
+                "attack_prominence": attack_prom_ev,
                 "sub_rms": sub_r_val,
                 "pluck_ratio": plk_r_val,
                 "is_banjo_or_trill": is_banjo_active,

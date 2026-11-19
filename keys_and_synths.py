@@ -710,9 +710,15 @@ def schedule_pro_keys_viewports_viterbi(
     dp = np.full((n_win, n_vp), np.inf, dtype=np.float64)
     ptr = np.zeros((n_win, n_vp), dtype=np.int64)
 
+    def _ev_pitch_end_tick(ev_obj: KeyEvent, p_val: int) -> int:
+        if ev_obj.pro_pitch_ends and int(p_val) in ev_obj.pro_pitch_ends:
+            return max(int(ev_obj.tick_start) + TAP_GATE_TICKS, int(ev_obj.pro_pitch_ends[int(p_val)]))
+        return max(int(ev_obj.tick_start) + TAP_GATE_TICKS, int(ev_obj.tick_end))
+
     def _window_unary_cost(ev_indices: List[int], vp_note: int) -> float:
         lo, hi, tier_bias = PRO_KEYS_VIEWPORTS[vp_note]
         cost = tier_bias
+        w_start_t = int(events[ev_indices[0]].tick_start) if ev_indices else 0
         for e_i in ev_indices:
             p_src = events[e_i].pitches
             for p in p_src:
@@ -722,6 +728,18 @@ def schedule_pro_keys_viewports_viterbi(
                     cost += 6.5
                 else:
                     cost += 85.0
+        # Penalize viewports that cut off an earlier sustained note still sounding across w_start_t
+        if ev_indices:
+            first_e_i = ev_indices[0]
+            for prev_i in range(first_e_i - 1, -1, -1):
+                ev_prv = events[prev_i]
+                if max(int(ev_prv.tick_end), max(ev_prv.pro_pitch_ends.values(), default=0)) <= w_start_t:
+                    if (w_start_t - int(ev_prv.tick_start)) > 4 * TICKS_PER_MEASURE:
+                        break
+                    continue
+                for p_prv in ev_prv.pitches:
+                    if _ev_pitch_end_tick(ev_prv, p_prv) > w_start_t and not (lo <= int(p_prv) <= hi):
+                        cost += 28.0
         return cost
 
     for v_i, vp_n in enumerate(vp_keys):
@@ -841,24 +859,50 @@ def schedule_pro_keys_viewports_viterbi(
         t_change = int(events[idx_e].tick_start)
         lo_n, hi_n, _ = PRO_KEYS_VIEWPORTS[nxt_vp]
 
-        # Walk backward up to ~1 bar (1920 ticks) while intermediate events fit inside BOTH viewports
+        # Walk backward across earlier held notes using actual per-pitch sustain release ticks
         earliest_t = max(last_shift_tick + GRID_8TH, t_change - TICKS_PER_MEASURE)
-        k_back = idx_e - 1
         incompatible_end = earliest_t
-        while k_back >= 0 and events[k_back].tick_start >= earliest_t - TICKS_PER_MEASURE:
+        overlapping_incompatible: List[Tuple[KeyEvent, List[int]]] = []
+        for k_back in range(idx_e - 1, -1, -1):
             ev_b = events[k_back]
-            fits_new = all(lo_n <= p <= hi_n for p in ev_b.pitches)
-            if not fits_new:
-                incompatible_end = max(incompatible_end, min(t_change, int(ev_b.tick_start) + GRID_8TH))
+            ev_b_max_end = max(int(ev_b.tick_end), max(ev_b.pro_pitch_ends.values(), default=0))
+            if ev_b_max_end <= earliest_t and (earliest_t - int(ev_b.tick_start)) > 4 * TICKS_PER_MEASURE:
                 break
-            k_back -= 1
+            incomp_ps = [int(p) for p in ev_b.pitches if not (lo_n <= int(p) <= hi_n)]
+            if not incomp_ps:
+                continue
+            incomp_rel = max(_ev_pitch_end_tick(ev_b, p_i) for p_i in incomp_ps)
+            if incomp_rel <= earliest_t:
+                continue
+            if incomp_rel <= t_change:
+                incompatible_end = max(incompatible_end, incomp_rel)
+            else:
+                incompatible_end = t_change
+                overlapping_incompatible.append((ev_b, incomp_ps))
 
         raw_shift_t = max(earliest_t, incompatible_end)
-        snapped_t = int((raw_shift_t // GRID_8TH) * GRID_8TH)
+        if incompatible_end > earliest_t:
+            snapped_t = int(min(t_change, ((raw_shift_t + GRID_16TH - 1) // GRID_16TH) * GRID_16TH))
+            snapped_t = max(snapped_t, min(t_change, incompatible_end))
+        else:
+            snapped_t = int((raw_shift_t // GRID_8TH) * GRID_8TH)
         if snapped_t <= last_shift_tick:
             snapped_t = min(t_change, last_shift_tick + GRID_16TH)
         if snapped_t > t_change:
             snapped_t = t_change
+
+        # Clamp any incompatible earlier sustain that would cross `snapped_t` outside `[lo_n, hi_n]`
+        for ev_ov, incomp_ps in overlapping_incompatible:
+            clamp_rel = max(int(ev_ov.tick_start) + 30, int(snapped_t) - 30)
+            if (clamp_rel - int(ev_ov.tick_start)) <= 240:
+                clamp_rel = max(int(ev_ov.tick_start) + 30, min(clamp_rel, int(ev_ov.tick_start) + TAP_GATE_TICKS))
+            for p_ov in incomp_ps:
+                prev_end_ov = _ev_pitch_end_tick(ev_ov, p_ov)
+                if prev_end_ov > clamp_rel:
+                    ev_ov.pro_pitch_ends[int(p_ov)] = int(clamp_rel)
+            if all(int(p) in incomp_ps for p in ev_ov.pitches) and int(ev_ov.tick_end) > clamp_rel:
+                ev_ov.tick_end = int(clamp_rel)
+
         if snapped_t == 0:
             shifts[0] = (0, nxt_vp)
         else:
@@ -2597,9 +2641,20 @@ def build_pro_keys_tracks(
             p_end = int(ev.pro_pitch_ends.get(int(p), t0 + TAP_GATE_TICKS))
             if max_tick > 0:
                 p_end = min(p_end, max_tick - 15)
-            dur = max(30, p_end - t0)
+            # Clamp sustain tail prior to any upcoming range shift whose viewport excludes pitch `p`
+            for sh_t, sh_vp in shifts_x:
+                if int(sh_t) <= t0:
+                    continue
+                if int(sh_t) >= p_end:
+                    break
+                lo_s, hi_s, _ = PRO_KEYS_VIEWPORTS[int(sh_vp)]
+                if not (lo_s <= int(p) <= hi_s):
+                    p_end = min(p_end, int(sh_t) - 30)
+                    break
+            max_allowed_dur = max(30, p_end - t0)
+            dur = max_allowed_dur
             if 120 < dur <= 240:
-                dur = TAP_GATE_TICKS
+                dur = min(TAP_GATE_TICKS, max_allowed_dur)
             evs_x.append(NoteEvent(t=t0, n=Pitch(int(p)), L=int(dur), v=NOTE_VELOCITY, tk=1, ch=ch))
             x_gems += 1
 

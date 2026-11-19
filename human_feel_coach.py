@@ -1,5 +1,5 @@
 """
-Stage 3.5 / 4.5 -- Human-Feel Coach & Closed-Loop Auto-Polish (`v5.6.2`).
+Stage 3.5 / 4.5 -- Human-Feel Coach & Closed-Loop Auto-Polish (`v5.6.3`).
 
 Provides:
   1. `lock_repeating_riffs`: Pre-reducer 4-bar phrase Riff-Locking that snaps drifted
@@ -419,14 +419,41 @@ def lock_repeating_riffs(
     total_ticks: int | None = None,
     instrument: str = "GUITAR",
     audio_chroma: np.ndarray | None = None,
+    protected_ranges: list[tuple[int, int]] | None = None,
 ) -> tuple[list[Any], dict[str, Any]]:
     """
     Segment `events` into 4-bar windows (`7680` ticks at `TPQN = 480`), identify repeating
     4-bar phrases (`>= 8` onsets, relative onset Jaccard `>= 0.88`, pitch/chroma cosine
-    similarity `>= 0.92`, and charted lane similarity in `[0.60, 0.90]`), and snap matching
-    single notes and dyads in drifted repeats to the lowest-strain canonical 4-bar template.
+    similarity `>= 0.92`, matching chord cardinality/intervals, and charted lane similarity
+    in `[0.60, 0.90]`), and snap matching single notes and dyads in drifted repeats to the
+    lowest-strain canonical 4-bar template while respecting `protected_ranges`.
     """
     del tempo_bpm  # Kept in signature for caller uniformity
+    prot_spans = [(min(int(a), int(b)), max(int(a), int(b))) for a, b in (protected_ranges or [])]
+
+    def _is_protected_tick(tick_val: int) -> bool:
+        tv = int(tick_val)
+        return any(pa <= tv <= pb for pa, pb in prot_spans)
+
+    def _chord_cardinality_compatible(
+        wa: list[dict[str, Any]], wb: list[dict[str, Any]], prs: list[tuple[int, int]]
+    ) -> bool:
+        if not prs:
+            return False
+        same_card = 0
+        for ia, ib in prs:
+            pa = wa[ia]["pitches"]
+            pb = wb[ib]["pitches"]
+            if pa and pb:
+                if len(pa) == len(pb) and len(wa[ia]["lanes"]) == len(wb[ib]["lanes"]):
+                    iv_a = [int(p) - int(min(pa)) for p in sorted(set(int(x) for x in pa))]
+                    iv_b = [int(p) - int(min(pb)) for p in sorted(set(int(x) for x in pb))]
+                    if iv_a == iv_b:
+                        same_card += 1
+            elif len(wa[ia]["lanes"]) == len(wb[ib]["lanes"]):
+                same_card += 1
+        return (float(same_card) / float(len(prs))) >= 0.88
+
     rule_key, track_name = _normalize_instrument_key(instrument)
     empty_log: dict[str, Any] = {
         "instrument": rule_key,
@@ -531,6 +558,8 @@ def lock_repeating_riffs(
             jaccard, pairs = _match_window_onsets(win_a, start_a, win_b, start_b)
             if jaccard < RHYTHM_JACCARD_MIN:
                 continue
+            if not _chord_cardinality_compatible(win_a, win_b, pairs):
+                continue
             p_sim = _compute_pitch_or_chroma_similarity(
                 win_a, start_a, win_b, start_b, pairs, audio_chroma, eff_total_ticks
             )
@@ -565,6 +594,8 @@ def lock_repeating_riffs(
                 jaccard, pairs = _match_window_onsets(win_canon, start_canon, win_target, start_target)
                 if jaccard < RHYTHM_JACCARD_MIN:
                     continue
+                if not _chord_cardinality_compatible(win_canon, win_target, pairs):
+                    continue
                 p_sim = _compute_pitch_or_chroma_similarity(
                     win_canon, start_canon, win_target, start_target, pairs, audio_chroma, eff_total_ticks
                 )
@@ -580,15 +611,37 @@ def lock_repeating_riffs(
             if not (LANE_SIM_DRIFT_MIN <= eff_lsim <= LANE_SIM_DRIFT_MAX):
                 continue
 
+            pitch_root_diffs = [
+                int(min(win_target[it]["pitches"])) - int(min(win_canon[ic]["pitches"]))
+                for ic, it in pairs
+                if win_canon[ic]["pitches"] and win_target[it]["pitches"]
+            ]
+            phrase_transpose: int | None = (
+                int(round(float(np.median(pitch_root_diffs)))) if pitch_root_diffs else None
+            )
+            if phrase_transpose is not None and abs(phrase_transpose) not in (0, 12):
+                continue
+
             win_snapped = 0
             for idx_c, idx_t in pairs:
+                if _is_protected_tick(int(win_target[idx_t]["tick"])):
+                    continue
                 src_lanes = win_canon[idx_c]["lanes"]
                 dst_lanes = win_target[idx_t]["lanes"]
                 if src_lanes == dst_lanes:
                     continue
-                # Only snap single notes and dyads
-                if len(src_lanes) > 2 or len(dst_lanes) > 2:
+                # Require matching chord cardinality and only snap single notes and dyads
+                if len(src_lanes) != len(dst_lanes) or len(src_lanes) > 2:
                     continue
+                src_p = sorted(set(int(p) for p in win_canon[idx_c]["pitches"]))
+                dst_p = sorted(set(int(p) for p in win_target[idx_t]["pitches"]))
+                if src_p and dst_p:
+                    if len(src_p) != len(dst_p):
+                        continue
+                    if [p - src_p[0] for p in src_p] != [p - dst_p[0] for p in dst_p]:
+                        continue
+                    if phrase_transpose is not None and (dst_p[0] - src_p[0]) != phrase_transpose:
+                        continue
                 valid_lanes = _sanitize_snapped_lanes_for_instrument(src_lanes, rule_key, track_name)
                 if valid_lanes is None:
                     continue
@@ -1072,6 +1125,7 @@ def apply_auto_polish_pass(
         total_ticks=total_ticks,
         instrument=instrument,
         audio_chroma=audio_chroma,
+        protected_ranges=protected_ranges,
     )
     smoothed_evs, smooth_log = smooth_biomechanical_micro_stutters(
         events=locked_evs,
@@ -1177,6 +1231,92 @@ def _load_transkun_note_onset_secs(midi_or_dir: str | None) -> list[float] | Non
         return None
 
 
+def _build_conductor_tick_to_sec_fn(
+    tempo_map_or_bpm: float | Callable[[int], float] | list[tuple[int, float]] | None = None,
+    beat_times: np.ndarray | list[float] | None = None,
+    beat_ticks: np.ndarray | list[int] | None = None,
+    compiled_events: list[Any] | None = None,
+    tpqn: int = TPQN,
+    max_horizon_ticks: int = 400_000,
+) -> Callable[[int], float]:
+    """
+    Build a deterministic Track-0 `CONDUCTOR` `tick -> seconds` converter without normalizing by
+    final charted note ticks. Supports `(beat_times, beat_ticks)`, piecewise `[(tick, bpm), ...]`,
+    embedded `TempoEvent` / `set_tempo` markers, callable `tick -> bpm`, or constant BPM.
+    """
+    tpqn_f = float(max(1, int(tpqn)))
+    if beat_times is not None and beat_ticks is not None:
+        bt_s = np.asarray(beat_times, dtype=np.float64).ravel()
+        bt_k = np.asarray(beat_ticks, dtype=np.float64).ravel()
+        if bt_s.size >= 2 and bt_s.size == bt_k.size:
+            tail_dt = max(1e-6, float(bt_s[-1] - bt_s[-2]))
+            tail_dk = max(1.0, float(bt_k[-1] - bt_k[-2]))
+            tail_slope = tail_dt / tail_dk
+
+            def _interp_bt(tick_val: int) -> float:
+                tf = float(max(0, int(tick_val)))
+                if tf <= float(bt_k[-1]):
+                    return float(np.interp(tf, bt_k, bt_s))
+                return float(bt_s[-1]) + (tf - float(bt_k[-1])) * tail_slope
+
+            return _interp_bt
+
+    seg_pairs: list[tuple[int, float]] = []
+    if isinstance(tempo_map_or_bpm, (list, tuple)) and tempo_map_or_bpm:
+        for item in tempo_map_or_bpm:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                seg_pairs.append((max(0, int(item[0])), float(np.clip(float(item[1]), 40.0, 300.0))))
+    elif tempo_map_or_bpm is None and compiled_events:
+        for ev in compiled_events:
+            if isinstance(ev, dict):
+                if "tempo_bpm" in ev or "bpm" in ev:
+                    t_ev = max(0, int(ev.get("tick", ev.get("t", 0))))
+                    b_ev = float(ev.get("tempo_bpm", ev.get("bpm", 120.0)))
+                    seg_pairs.append((t_ev, float(np.clip(b_ev, 40.0, 300.0))))
+            elif hasattr(ev, "value") and getattr(ev, "__class__", type(ev)).__name__ == "TempoEvent":
+                t_ev = max(0, int(getattr(ev, "t", 0)))
+                seg_pairs.append((t_ev, float(np.clip(float(getattr(ev, "value", 120.0)), 40.0, 300.0))))
+            elif getattr(ev, "type", None) == "set_tempo" and hasattr(ev, "tempo"):
+                t_ev = max(0, int(getattr(ev, "tick", getattr(ev, "time", 0))))
+                us = max(1, int(getattr(ev, "tempo", 500000)))
+                seg_pairs.append((t_ev, float(np.clip(60_000_000.0 / float(us), 40.0, 300.0))))
+    elif callable(tempo_map_or_bpm):
+        step_tk = max(1, int(tpqn))
+        horizon = max(step_tk * 8, int(max_horizon_ticks))
+        for tk_c in range(0, horizon + step_tk, step_tk):
+            seg_pairs.append((tk_c, float(np.clip(float(tempo_map_or_bpm(tk_c)), 40.0, 300.0))))
+
+    if seg_pairs:
+        seg_pairs.sort(key=lambda x: x[0])
+        if seg_pairs[0][0] > 0:
+            seg_pairs.insert(0, (0, seg_pairs[0][1]))
+        seg_ticks: list[int] = []
+        seg_secs: list[float] = []
+        seg_bpms: list[float] = []
+        cur_t = 0
+        cur_s = 0.0
+        cur_b = seg_pairs[0][1]
+        for t_ev, b_ev in seg_pairs:
+            if t_ev > cur_t:
+                cur_s += ((float(t_ev - cur_t) / tpqn_f) * (60.0 / cur_b))
+                cur_t = t_ev
+            cur_b = b_ev
+            seg_ticks.append(cur_t)
+            seg_secs.append(cur_s)
+            seg_bpms.append(cur_b)
+
+        def _piecewise_sec(tick_val: int) -> float:
+            tv = max(0, int(tick_val))
+            idx = max(0, int(np.searchsorted(seg_ticks, tv, side="right")) - 1)
+            return seg_secs[idx] + ((float(tv - seg_ticks[idx]) / tpqn_f) * (60.0 / seg_bpms[idx]))
+
+        return _piecewise_sec
+
+    const_bpm = float(np.clip(float(tempo_map_or_bpm if isinstance(tempo_map_or_bpm, (int, float)) else 120.0), 40.0, 300.0))
+    sec_per_tick = 60.0 / (const_bpm * tpqn_f)
+    return lambda tick_val: float(max(0, int(tick_val))) * sec_per_tick
+
+
 def calibrate_instrument_dial_closed_loop(
     stem_rms_env: np.ndarray | list[float] | None,
     other_rms_env: np.ndarray | list[float] | None,
@@ -1186,10 +1326,16 @@ def calibrate_instrument_dial_closed_loop(
     duration_sec: float = 180.0,
     keys_mode: str = "",
     raw_midi_path: str | None = None,
+    tempo_map_or_bpm: float | Callable[[int], float] | list[tuple[int, float]] | None = None,
+    beat_times: np.ndarray | list[float] | None = None,
+    beat_ticks: np.ndarray | list[int] | None = None,
 ) -> _DialCalibrationResult:
     """
     Closed-loop `--auto-dial` perceptual calibrator (`4..7`):
-      - Steps down (`5 -> 4`) if genuine Phantom Grind (`>= 2` four-bar windows with `> 3.5` NPS
+      - Converts note ticks to seconds via the Track 0 conductor (`beat_times`/`beat_ticks` or
+        `tempo_map_or_bpm`) rather than normalizing by the final charted note, comparing note
+        density and whole-song `stem_rms_env` / `other_rms_env` inside identical `[start_sec, end_sec]` windows.
+      - Steps down (`5 -> 4`) if genuine Phantom Grind (`>= 2` windows with `> 3.5` NPS
         while stem RMS `< 0.30x` active median) or un-smoothed Anchor Whiplash (`>= 3` anchor
         whiplashes in a 4-bar window) is detected (or sustained 1X kick fatigue `>= 3.2 kicks/sec` on `DRUMS`).
       - Steps up (`5 -> 6` or `7`) if Missing Hooks (`stem/other RMS >= 1.8x` active median while
@@ -1201,30 +1347,37 @@ def calibrate_instrument_dial_closed_loop(
     _, slices = _extract_5lane_onset_slices(compiled_events)
     overall_nps = float(len(slices)) / eff_dur
 
+    max_slice_tick = max((int(s["tick"]) + max(0, int(s.get("L", 0))) for s in slices), default=WINDOW_4BAR_TICKS)
+    tick_to_sec = _build_conductor_tick_to_sec_fn(
+        tempo_map_or_bpm=tempo_map_or_bpm,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        compiled_events=compiled_events,
+        tpqn=TPQN,
+        max_horizon_ticks=max(max_slice_tick + WINDOW_4BAR_TICKS, int(eff_dur * 5.0 * TPQN)),
+    )
+
     stem_arr = np.asarray(stem_rms_env if stem_rms_env is not None else [], dtype=np.float64).ravel()
     other_arr = np.asarray(other_rms_env if other_rms_env is not None else [], dtype=np.float64).ravel()
     med_stem, stem_active_ratio = _compute_active_stem_median(stem_arr)
     med_other, _ = _compute_active_stem_median(other_arr)
 
-    n_windows = max(4, int(round(eff_dur / 4.0)))
-    max_tick = max((int(s["tick"]) for s in slices), default=int(eff_dur * 2.0 * TPQN))
-    max_tick = max(max_tick, WINDOW_4BAR_TICKS)
-
     # Check PART DRUMS sustained 1X kick fatigue (>= 3.20 kicks/sec and >= 60 kicks over an 8-bar window)
     if rule_key == "DRUMS":
         if slices:
-            total_bars_d = max(8, (max_tick // TICKS_BAR_4_4) + 1)
+            total_bars_d = max(8, (max_slice_tick // TICKS_BAR_4_4) + 1)
             kicks_by_bar_d: dict[int, int] = {}
             for s in slices:
                 if 0 in s["lanes"]:
                     b_i = int(s["tick"]) // TICKS_BAR_4_4
                     kicks_by_bar_d[b_i] = kicks_by_bar_d.get(b_i, 0) + 1
-            sec_per_bar_d = eff_dur / float(max(1, total_bars_d))
-            win_8bar_sec_d = max(1.0, 8.0 * sec_per_bar_d)
             max_k_nps = 0.0
             max_k_sum = 0
             for b_start in range(0, max(1, total_bars_d - 7), 4):
                 k_sum = sum(kicks_by_bar_d.get(b_start + off, 0) for off in range(8))
+                t0_d = b_start * TICKS_BAR_4_4
+                t1_d = (b_start + 8) * TICKS_BAR_4_4
+                win_8bar_sec_d = max(1.0, tick_to_sec(t1_d) - tick_to_sec(t0_d))
                 k_nps = float(k_sum) / win_8bar_sec_d
                 if k_sum >= 60 and k_nps > max_k_nps:
                     max_k_nps = k_nps
@@ -1236,12 +1389,30 @@ def calibrate_instrument_dial_closed_loop(
                 )
         return _DialCalibrationResult(cur_d, "Balanced")
 
+    n_windows = max(4, int(round(eff_dur / 8.0)))
     eff_n_wins = min(n_windows, int(stem_arr.size)) if stem_arr.size >= 4 else n_windows
+    win_dur_sec = eff_dur / float(eff_n_wins)
+    win_bounds_sec: list[tuple[float, float]] = [
+        (float(w_i) * win_dur_sec, float(w_i + 1) * win_dur_sec) for w_i in range(eff_n_wins)
+    ]
+
     win_onsets = np.zeros(eff_n_wins, dtype=np.float64)
+    win_active = np.zeros(eff_n_wins, dtype=np.float64)
     for s in slices:
-        w_i = int(np.clip(int((float(s["tick"]) / float(max_tick)) * eff_n_wins), 0, eff_n_wins - 1))
-        win_onsets[w_i] += 1.0
-    win_nps = win_onsets / (eff_dur / float(eff_n_wins))
+        t_on_s = tick_to_sec(int(s["tick"]))
+        t_end_s = tick_to_sec(int(s["tick"]) + max(0, int(s.get("L", 0))))
+        if 0.0 <= t_on_s <= eff_dur:
+            w_on = min(eff_n_wins - 1, max(0, int(t_on_s / win_dur_sec)))
+            win_onsets[w_on] += 1.0
+            win_active[w_on] += 1.0
+        if t_end_s > t_on_s + 1e-4:
+            w_lo = max(0, int(max(0.0, t_on_s) / win_dur_sec))
+            w_hi = min(eff_n_wins - 1, int(min(eff_dur - 1e-6, t_end_s) / win_dur_sec))
+            for w_sus in range(w_lo, w_hi + 1):
+                ws0, ws1 = win_bounds_sec[w_sus]
+                if min(t_end_s, ws1) > max(t_on_s, ws0):
+                    win_active[w_sus] = max(win_active[w_sus], 1.0)
+    win_nps = win_onsets / win_dur_sec
 
     transkun_secs = (
         _load_transkun_note_onset_secs(raw_midi_path)
@@ -1250,27 +1421,30 @@ def calibrate_instrument_dial_closed_loop(
     )
     allow_keys_missing_hook = (rule_key != "KEYS_5LANE") or (stem_active_ratio >= 0.15)
 
-    def _window_has_raw_keys_notes(w_idx: int, total_w: int) -> bool:
+    def _window_has_raw_keys_notes(w_idx: int) -> bool:
         if rule_key != "KEYS_5LANE" or str(keys_mode).strip().lower() == "synth_lead":
             return True
         if transkun_secs is None:
             return True
-        s0 = (float(w_idx) / float(max(1, total_w))) * eff_dur
-        s1 = (float(w_idx + 1) / float(max(1, total_w))) * eff_dur
+        s0, s1 = win_bounds_sec[w_idx]
         return any(s0 <= ts < s1 for ts in transkun_secs)
+
+    def _mean_env_in_windows(env_arr: np.ndarray) -> np.ndarray:
+        if env_arr.size < eff_n_wins:
+            return np.zeros(eff_n_wins, dtype=np.float64)
+        out_w = np.zeros(eff_n_wins, dtype=np.float64)
+        n_env = float(env_arr.size)
+        for w_idx, (ws0, ws1) in enumerate(win_bounds_sec):
+            i0 = int(np.clip(np.floor((ws0 / eff_dur) * n_env), 0, env_arr.size - 1))
+            i1 = int(np.clip(np.ceil((ws1 / eff_dur) * n_env), i0 + 1, env_arr.size))
+            out_w[w_idx] = float(np.mean(env_arr[i0:i1]))
+        return out_w
 
     phantom_grind_wins = 0
     missing_hook_wins = 0
     if stem_arr.size >= 4 and med_stem > 1e-4:
-        win_stem = np.array(
-            [float(np.mean(sec)) for sec in np.array_split(stem_arr, eff_n_wins)],
-            dtype=np.float64,
-        )
-        win_other = (
-            np.array([float(np.mean(sec)) for sec in np.array_split(other_arr, eff_n_wins)], dtype=np.float64)
-            if other_arr.size >= eff_n_wins
-            else np.zeros(eff_n_wins, dtype=np.float64)
-        )
+        win_stem = _mean_env_in_windows(stem_arr)
+        win_other = _mean_env_in_windows(other_arr)
         # Exclude the final fade-out window when checking per-window Phantom Grind on an otherwise active stem
         grind_end_w = (eff_n_wins - 1) if (med_stem >= 0.008 and eff_n_wins > 4) else eff_n_wins
         for w_i in range(grind_end_w):
@@ -1278,22 +1452,7 @@ def calibrate_instrument_dial_closed_loop(
                 phantom_grind_wins += 1
         if allow_keys_missing_hook:
             for w_i in range(1, eff_n_wins - 1):
-                if win_onsets[w_i] == 0 and _window_has_raw_keys_notes(w_i, eff_n_wins):
-                    if (win_stem[w_i] >= 0.008 and win_stem[w_i] >= 1.8 * med_stem) or (
-                        rule_key in ("GUITAR", "KEYS_5LANE")
-                        and med_other > 1e-4
-                        and win_other[w_i] >= 0.008
-                        and win_other[w_i] >= 1.8 * med_other
-                    ):
-                        missing_hook_wins += 1
-            # Also check exact 4-bar MIDI windows (`w_i * WINDOW_4BAR_TICKS`) when stem_arr matches 4-bar grid
-            for w_i in range(1, eff_n_wins - 1):
-                w_t0 = w_i * WINDOW_4BAR_TICKS
-                w_t1 = (w_i + 1) * WINDOW_4BAR_TICKS
-                if w_t0 >= max_tick:
-                    break
-                n_in_4b = sum(1 for s in slices if w_t0 <= int(s["tick"]) < w_t1)
-                if n_in_4b == 0 and _window_has_raw_keys_notes(w_i, eff_n_wins):
+                if win_active[w_i] == 0 and _window_has_raw_keys_notes(w_i):
                     if (win_stem[w_i] >= 0.008 and win_stem[w_i] >= 1.8 * med_stem) or (
                         rule_key in ("GUITAR", "KEYS_5LANE")
                         and med_other > 1e-4
@@ -1301,7 +1460,7 @@ def calibrate_instrument_dial_closed_loop(
                         and win_other[w_i] >= 1.8 * med_other
                         and win_stem[w_i] < 0.35 * med_stem
                     ):
-                        missing_hook_wins = max(missing_hook_wins, 1)
+                        missing_hook_wins += 1
 
     # Also detect global Phantom Grind (near-silent stem with dense >3.5 NPS chart)
     if med_stem < 0.002 and overall_nps > 3.5:
@@ -1462,16 +1621,43 @@ def evaluate_human_feel_and_triage(
 
     if not midi_path or not os.path.isfile(midi_path):
         return {
-            "human_flow_score": 95.0,
-            "riff_consistency_score": 96.0,
-            "human_flow_cell": "95.0% (Riff: 96.0%)",
-            "riff_lock_cell": "0 locked / 0 smoothed (Clean)",
+            "status": "unavailable",
+            "riff_consistency_status": "unavailable",
+            "human_flow_score": None,
+            "strain_score": None,
+            "riff_consistency_score": None,
+            "analyzed_notes": 0,
+            "musical_coverage": 0.0,
+            "human_flow_cell": "unavailable",
+            "riff_lock_cell": "unavailable",
             "friction_points": [],
-            "recommended_adjustments": ["No dial changes needed (all tracks balanced at current dials)."],
+            "recommended_adjustments": [],
+            "total_repeating_riffs": 0,
+            "matched_repeating_riffs": 0,
             "polish_summary": polish_metadata or {},
         }
 
-    mf = mido.MidiFile(midi_path)
+    try:
+        mf = mido.MidiFile(midi_path)
+    except Exception as exc:
+        return {
+            "status": "evaluation_failed",
+            "error": str(exc),
+            "riff_consistency_status": "evaluation_failed",
+            "human_flow_score": None,
+            "strain_score": None,
+            "riff_consistency_score": None,
+            "analyzed_notes": 0,
+            "musical_coverage": 0.0,
+            "human_flow_cell": "evaluation_failed",
+            "riff_lock_cell": "evaluation_failed",
+            "friction_points": [],
+            "recommended_adjustments": [],
+            "total_repeating_riffs": 0,
+            "matched_repeating_riffs": 0,
+            "polish_summary": polish_metadata or {},
+        }
+
     tpqn = max(1, int(mf.ticks_per_beat))
 
     # 1. Build Track 0 tempo map (tick -> sec and tick -> bpm)
@@ -1514,6 +1700,8 @@ def evaluate_human_feel_and_triage(
     tracks_onsets: dict[str, dict[int, list[int]]] = {}
     drum_toms: dict[int, set[int]] = {}
     pro_keys_shifts: list[tuple[int, int]] = []
+    vocal_onset_ticks: list[int] = []
+    active_bars_set: set[int] = set()
     max_song_tick = 0
 
     for trk in mf.tracks:
@@ -1533,19 +1721,54 @@ def evaluate_human_feel_and_triage(
                 max_song_tick = abs_t
             if msg.type == "note_on" and int(msg.velocity) > 0:
                 p = int(msg.note)
-                if trk_name in ("PART GUITAR", "PART BASS", "PART KEYS", "PART DRUMS"):
-                    if 96 <= p <= 100:
-                        tracks_onsets.setdefault(trk_name, {}).setdefault(abs_t, []).append(p - 96)
-                    elif trk_name == "PART DRUMS" and 110 <= p <= 112:
+                if trk_name in ("PART GUITAR", "PART BASS", "PART KEYS", "PART DRUMS", "PART DRUMS_2X"):
+                    eff_trk = (
+                        "PART DRUMS"
+                        if trk_name == "PART DRUMS_2X" and "PART DRUMS" not in tracks_onsets
+                        else trk_name
+                    )
+                    if 96 <= p <= 100 and eff_trk in ("PART GUITAR", "PART BASS", "PART KEYS", "PART DRUMS"):
+                        tracks_onsets.setdefault(eff_trk, {}).setdefault(abs_t, []).append(p - 96)
+                        active_bars_set.add(abs_t // TICKS_BAR_4_4)
+                    elif eff_trk == "PART DRUMS" and 110 <= p <= 112:
                         drum_toms.setdefault(abs_t, set()).add(p)
                 elif trk_name == "PART REAL_KEYS_X":
                     if 48 <= p <= 72:
                         tracks_onsets.setdefault(trk_name, {}).setdefault(abs_t, []).append(p)
+                        active_bars_set.add(abs_t // TICKS_BAR_4_4)
                     elif p in PRO_KEYS_VALID_WHITE_KEY_SHIFTS or p in (0, 2, 4, 5, 7, 9):
                         pro_keys_shifts.append((abs_t, p))
+                elif trk_name in ("PART VOCALS", "HARM1", "HARM2"):
+                    if 36 <= p <= 84 or p in (96, 97):
+                        vocal_onset_ticks.append(abs_t)
+                        active_bars_set.add(abs_t // TICKS_BAR_4_4)
+
+    analyzed_notes = (
+        sum(len(v) for k, v in tracks_onsets.items() if k in ("PART GUITAR", "PART BASS", "PART KEYS", "PART DRUMS"))
+        + len(tracks_onsets.get("PART REAL_KEYS_X", {}))
+        + len(set(vocal_onset_ticks))
+    )
+    if analyzed_notes == 0:
+        return {
+            "status": "insufficient_data",
+            "riff_consistency_status": "insufficient_data",
+            "human_flow_score": None,
+            "strain_score": None,
+            "riff_consistency_score": None,
+            "analyzed_notes": 0,
+            "musical_coverage": 0.0,
+            "human_flow_cell": "insufficient_data",
+            "riff_lock_cell": "insufficient_data",
+            "friction_points": [],
+            "recommended_adjustments": [],
+            "total_repeating_riffs": 0,
+            "matched_repeating_riffs": 0,
+            "polish_summary": polish_metadata or {},
+        }
 
     duration_sec = max(10.0, _tick_to_sec(max_song_tick))
     total_bars = max(1, (max_song_tick // TICKS_BAR_4_4) + 1)
+    musical_coverage = round(min(1.0, float(len(active_bars_set)) / float(max(1, total_bars))), 4)
 
     # 3. Riff Consistency & Biomechanical Smoothness evaluation
     riff_scores: list[float] = []
@@ -1786,14 +2009,23 @@ def evaluate_human_feel_and_triage(
     if not recommendations:
         recommendations.append("No dial changes needed (all tracks balanced at current dials).")
 
-    riff_consistency_score = float(np.mean(riff_scores)) if riff_scores else 96.5
-    riff_consistency_score = float(np.clip(riff_consistency_score, 0.0, 100.0))
-
-    whiplash_rate = float(whiplash_total + drum_stutters) / float(max(1, total_5lane_onsets))
+    whiplash_denom = max(1, total_5lane_onsets + len(drum_onsets))
+    whiplash_rate = float(whiplash_total + drum_stutters) / float(whiplash_denom)
     ergo_score = float(np.clip(100.0 - (whiplash_rate * 450.0) - (len(top_friction) * 1.15), 65.0, 100.0))
-    human_flow_score = float(np.clip(0.60 * ergo_score + 0.40 * riff_consistency_score, 0.0, 100.0))
+    strain_score = round(ergo_score, 2)
 
-    human_flow_cell = f"{human_flow_score:.1f}% (Riff: {riff_consistency_score:.1f}%)"
+    if riff_scores:
+        riff_consistency_val = float(np.clip(np.mean(riff_scores), 0.0, 100.0))
+        riff_consistency_score: float | None = round(riff_consistency_val, 2)
+        riff_consistency_status = "ok"
+        human_flow_val = float(np.clip(0.60 * ergo_score + 0.40 * riff_consistency_val, 0.0, 100.0))
+        human_flow_score = round(human_flow_val, 2)
+        human_flow_cell = f"{human_flow_score:.1f}% (Riff: {riff_consistency_score:.1f}%)"
+    else:
+        riff_consistency_score = None
+        riff_consistency_status = "insufficient_data"
+        human_flow_score = round(ergo_score, 2)
+        human_flow_cell = f"{human_flow_score:.1f}% (Riff: insufficient_data)"
 
     if isinstance(polish_metadata, dict) and any(
         k in polish_metadata
@@ -1826,11 +2058,16 @@ def evaluate_human_feel_and_triage(
         if total_riffs_found > 0:
             riff_lock_cell = f"{matched_riffs_found}/{total_riffs_found} riffs"
         else:
-            riff_lock_cell = "0 locked / 0 smoothed (Clean)"
+            riff_lock_cell = "insufficient_data"
 
     return {
-        "human_flow_score": round(human_flow_score, 2),
-        "riff_consistency_score": round(riff_consistency_score, 2),
+        "status": "ok",
+        "riff_consistency_status": riff_consistency_status,
+        "human_flow_score": human_flow_score,
+        "strain_score": strain_score,
+        "riff_consistency_score": riff_consistency_score,
+        "analyzed_notes": analyzed_notes,
+        "musical_coverage": musical_coverage,
         "human_flow_cell": human_flow_cell,
         "riff_lock_cell": riff_lock_cell,
         "friction_points": top_friction,
@@ -1903,20 +2140,46 @@ def write_charter_notes_md(
                     details_list.append(f"**{inst_k.upper()}**: {d_line}")
 
     auto_dial_adj = pol.get("auto_dial_adjustments", {})
+    comp_bass_spans = pol.get("companion_bass_bar_spans") or []
+
+    hf_score = feel_report.get("human_flow_score")
+    strain_sc = feel_report.get("strain_score")
+    rc_score = feel_report.get("riff_consistency_score")
+    hf_str = f"{float(hf_score):.1f}%" if isinstance(hf_score, (int, float)) else str(feel_report.get("status", "unavailable"))
+    strain_str = f"{float(strain_sc):.1f}%" if isinstance(strain_sc, (int, float)) else str(feel_report.get("status", "unavailable"))
+    rc_str = (
+        f"{float(rc_score):.1f}%"
+        if isinstance(rc_score, (int, float))
+        else str(feel_report.get("riff_consistency_status") or feel_report.get("status") or "insufficient_data")
+    )
+    analyzed_n = int(feel_report.get("analyzed_notes", 0))
+    cov_pct = float(feel_report.get("musical_coverage", 0.0)) * 100.0
+    rep_motifs = int(feel_report.get("total_repeating_riffs", 0))
 
     lines = [
         f"# Charter Notes & Human-Feel Report — {song_title}",
         "",
         "## 1. Human-Feel & Complexity Summary",
-        f"- **Human Flow %:** `{feel_report.get('human_flow_score', 95.0):.1f}%`",
-        f"- **Riff Consistency:** `{feel_report.get('riff_consistency_score', 96.0):.1f}%`",
-        f"- **Scoreboard Summary (Human Flow % | Riff Lock):** `{feel_report.get('human_flow_cell', '95.0% (Riff: 96.0%)')}` | `{feel_report.get('riff_lock_cell', '0 locked / 0 smoothed (Clean)')}`",
+        f"- **Evaluation Status:** `{feel_report.get('status', 'ok')}` (`{analyzed_n}` analyzed onsets, `{cov_pct:.1f}%` bar coverage, `{rep_motifs}` repeated motif pairs)",
+        f"- **Human Flow %:** `{hf_str}` (Biomechanical Strain Score: `{strain_str}`)",
+        f"- **Riff Consistency:** `{rc_str}`",
+        f"- **Scoreboard Summary (Human Flow % | Riff Lock):** `{feel_report.get('human_flow_cell', 'unavailable')}` | `{feel_report.get('riff_lock_cell', 'unavailable')}`",
         f"- **Computed `song.ini` Tiers (`0..6`):** {tiers_str}",
-        "",
-        "## 2. Closed-Loop Auto-Polish Actions Applied",
-        f"- **Repeating 4-Bar Riffs Locked:** `{locked_n}` window(s) (`{snapped_n}` note/chord lane assignments snapped)",
-        f"- **Biomechanical Micro-Stutters / Whiplashes Smoothed:** `{smoothed_n}` note(s)",
     ]
+    if comp_bass_spans:
+        spans_fmt = ", ".join(
+            f"Bar {int(b0)}" if int(b0) == int(b1) else f"Bars {int(b0)}–{int(b1)}"
+            for b0, b1 in comp_bass_spans
+        )
+        lines.append(f"- **Companion Bass Handoff Bars:** `{spans_fmt}`")
+    lines.extend(
+        [
+            "",
+            "## 2. Closed-Loop Auto-Polish Actions Applied",
+            f"- **Repeating 4-Bar Riffs Locked:** `{locked_n}` window(s) (`{snapped_n}` note/chord lane assignments snapped)",
+            f"- **Biomechanical Micro-Stutters / Whiplashes Smoothed:** `{smoothed_n}` note(s)",
+        ]
+    )
     if auto_dial_adj:
         lines.append(f"- **Closed-Loop `--auto-dial` Adjustments:** `{auto_dial_adj}`")
     if details_list:
@@ -1988,8 +2251,9 @@ def _triage_worker(folder_path: str) -> dict[str, Any]:
         "folder": folder_name,
         "song_title": song_title,
         "out_dir": folder_path,
-        "human_flow_score": float(feel["human_flow_score"]),
-        "riff_consistency_score": float(feel["riff_consistency_score"]),
+        "status": str(feel.get("status", "ok")),
+        "human_flow_score": feel.get("human_flow_score"),
+        "riff_consistency_score": feel.get("riff_consistency_score"),
         "human_flow_cell": str(feel["human_flow_cell"]),
         "riff_lock_cell": str(feel["riff_lock_cell"]),
         "friction_points": list(feel.get("friction_points", [])),
@@ -2002,7 +2266,11 @@ def write_playtest_triage_md(results: list[dict[str, Any]], out_md_path: str) ->
     os.makedirs(os.path.dirname(os.path.abspath(out_md_path)), exist_ok=True)
     ranked = sorted(
         results,
-        key=lambda r: (float(r["human_flow_score"]), -len(r.get("friction_points", [])), r["song_title"]),
+        key=lambda r: (
+            float(r["human_flow_score"]) if isinstance(r.get("human_flow_score"), (int, float)) else -1.0,
+            -len(r.get("friction_points", [])),
+            r["song_title"],
+        ),
     )
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     lines = [
