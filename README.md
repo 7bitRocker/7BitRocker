@@ -10,7 +10,7 @@ Unlike naive 1-to-1 acoustic MIDI transcribers, 7-Bit Rocker enforces **Rock Ban
 
 ## Key Highlights (`v5.7.0`)
 
-* **100% CARV / Magma Pass Rate & 94-Test Regression Suite:** Validated across the [10-Song Multi-Genre Official Benchmark Suite](benchmarks/SCOREBOARD.md) (`10/10 PASS`, `98.02%` Mean Familiarity, `89.9%` Mean Human Flow %), [Playtest Library](benchmarks/PLAYTEST_SONGS.md), and `94` deterministic `pytest` invariant & outcome-driven regression tests across 6 test modules.
+* **100% CARV / Magma Pass Rate & 97-Test Regression Suite:** Validated across the [10-Song Multi-Genre Official Benchmark Suite](benchmarks/SCOREBOARD.md) (`10/10 PASS`, `98.00%` Mean Familiarity, `89.2%` Mean Human Flow %), [Playtest Library](benchmarks/PLAYTEST_SONGS.md), and `97` deterministic `pytest` invariant & outcome-driven regression tests across 6 test modules.
 * **User-Selectable Output Target (`--target rb3|yarg|clonehero`):** Strict Magma/RB3/YARG compliance by default (`rb3` emits zero Clone Hero lyric/phrase `EVENTS` strings; `yarg` adds clean YARG target metadata; `clonehero` enables Clone Hero `[lyric ...]` / `[phrase_start]` / `[phrase_end]` mirroring).
 * **Strictly Acyclic 16-Module DAG (`0` Import Cycles):** Verified via full `ast.walk` in `python 7br.py doctor` and auto-documented in [`ARCHITECTURE_MAP.md`](ARCHITECTURE_MAP.md).
 * **Full Band + Pro Keys + Harmonies (`EMHX`):**
@@ -115,7 +115,7 @@ pytest -q
 * [`benchmarks/SCOREBOARD.md`](benchmarks/SCOREBOARD.md) — Official `B01–B10` multi-genre benchmark table and linked Stage 3/4/5 CARV scorecards.
 * [`benchmarks/SCOREBOARD_HISTORY.md`](benchmarks/SCOREBOARD_HISTORY.md) — Chronological progression across versions (`v4.1` -> `v5.7.0`) with archived snapshots in [`benchmarks/history/`](benchmarks/history/).
 * [`benchmarks/PLAYTEST_SONGS.md`](benchmarks/PLAYTEST_SONGS.md) & [`benchmarks/PLAYTEST_TRIAGE.md`](benchmarks/PLAYTEST_TRIAGE.md) — Playtest library audit results and ranked YARG playtest triage queue.
-* [`tests/`](tests/) — `94` deterministic unit, CARV auditor, Human-Feel Coach, and outcome-driven regression tests across [`test_autocharter.py`](tests/test_autocharter.py) (`55`), [`test_instrument_rules_and_profiles.py`](tests/test_instrument_rules_and_profiles.py) (`9`), [`test_human_feel_coach.py`](tests/test_human_feel_coach.py) (`9`), [`test_v563_phase_a_regressions.py`](tests/test_v563_phase_a_regressions.py) (`10`), [`test_v564_audit_fixes.py`](tests/test_v564_audit_fixes.py) (`5`), and [`test_v570_meter_crowd_playability.py`](tests/test_v570_meter_crowd_playability.py) (`6`).
+* [`tests/`](tests/) — `97` deterministic unit, CARV auditor, Human-Feel Coach, and outcome-driven regression tests across [`test_autocharter.py`](tests/test_autocharter.py) (`55`), [`test_instrument_rules_and_profiles.py`](tests/test_instrument_rules_and_profiles.py) (`9`), [`test_human_feel_coach.py`](tests/test_human_feel_coach.py) (`9`), [`test_v563_phase_a_regressions.py`](tests/test_v563_phase_a_regressions.py) (`10`), [`test_v564_audit_fixes.py`](tests/test_v564_audit_fixes.py) (`5`), and [`test_v570_meter_crowd_playability.py`](tests/test_v570_meter_crowd_playability.py) (`9`).
 * [`requirements.txt`](requirements.txt) & [`requirements-lock.txt`](requirements-lock.txt) — Top-level and exact pinned Conda/pip dependency specifications.
 * [`research_report.md`](research_report.md) & [`AGENTS.md`](AGENTS.md) — Playability-First MIR research, official RB3 / C3 / RBN 2.0 authoring specifications, and AI agent engineering rules.
 

@@ -1,4 +1,5 @@
 import importlib.util
+import math
 import os
 import shutil
 import subprocess
@@ -3243,6 +3244,8 @@ def compile_key_events_to_guitar_mirror_track(
 
         bpm = float(tick_to_bpm_fn(t_cur))
         req_gap = 60 if bpm <= 70.0 else (120 if bpm <= 160.0 else 240)
+        min_gap_75ms = int(math.ceil(0.075 * bpm * float(TICKS_PER_BEAT) / 60.0))
+        req_gap = max(req_gap, min_gap_75ms)
         min_sustain = 240 if bpm <= 70.0 else (360 if bpm <= 160.0 else 600)
         next_t = int(cloned[i + 1].tick_start) if (i + 1) < n_ev else (int(ev.tick_end) + 960)
 

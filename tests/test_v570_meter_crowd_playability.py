@@ -422,3 +422,161 @@ def test_v570_easy_drums_subbar_fill_never_mixes_kick_and_hat_cymbal():
     assert not (easy_kicks and easy_hat_ride), (
         f"Easy Drums mixed Kick {easy_kicks} and Hat/Ride Cymbal {easy_hat_ride} in the same measure!"
     )
+
+
+def test_v571_macro_crescendo_rejects_intro_fadein_climax():
+    """Verify detect_macro_crescendo_arc rejects an Agape-like intro fade-in climax while keeping real late climaxes."""
+    # 1. Agape-like 100-bar envelope: silent lead-in bars 0..2, rising 3..6, solo intro peak 7..22, steady verse 23..99
+    bar_rms_intro = np.full(100, 0.62, dtype=np.float64)
+    bar_rms_intro[0:3] = 0.0
+    bar_rms_intro[3:7] = np.array([0.25, 0.45, 0.65, 0.85])
+    bar_rms_intro[7:23] = 1.00
+    arc_intro = gc.detect_macro_crescendo_arc(bar_rms_intro)
+    assert arc_intro["has_macro_arc"] is False, (
+        f"Opening intro peak must NOT be classified as a rock macro-crescendo climax: {arc_intro}"
+    )
+
+    # 2. Genuine late-song macro-crescendo: active 0..55 (0.55), quiet valley 56..68 (0.20->0.48), plateau 69..75 (0.72), climax 76..92 (0.98)
+    bar_rms_late = np.full(100, 0.55, dtype=np.float64)
+    bar_rms_late[56:64] = 0.22
+    bar_rms_late[64:69] = np.linspace(0.30, 0.50, 5)
+    bar_rms_late[69:76] = 0.72
+    bar_rms_late[76:93] = 0.98
+    bar_rms_late[93:100] = 0.45
+    arc_late = gc.detect_macro_crescendo_arc(bar_rms_late)
+    assert arc_late["has_macro_arc"] is True
+    assert arc_late["climax_bars"] and arc_late["climax_bars"][0] >= 76
+
+
+def test_v571_medium_fast_chord_switch_cooldown():
+    """Verify Medium retains repeated identical chords at 150 BPM but collapses rapid <960t alternating chord shapes."""
+    # (a) Repeated identical [0, 2] chords every 480t at 150 BPM -> Medium preserves chords
+    rep_evs = [
+        {"tick": 3840 + i * 480, "lanes": [0, 2], "L": 60, "local_bpm": 150.0, "pitches": [52, 59]}
+        for i in range(12)
+    ]
+    red_rep, _ = dr.reduce_5lane_difficulties(rep_evs, 360, 120, tk=1, ch=0, medium_mode="quarter", global_bpm=150.0)
+    med_rep_by_t: dict[int, list[int]] = {}
+    for ev in red_rep:
+        if isinstance(ev, NoteEvent) and 72 <= int(ev.n) <= 76:
+            med_rep_by_t.setdefault(int(ev.t), []).append(int(ev.n) - 72)
+    rep_chords = sum(1 for lns in med_rep_by_t.values() if len(lns) > 1)
+    assert rep_chords >= 8, f"Expected repeated same-shape Medium chords to stay intact, got {rep_chords}"
+
+    # (b) Alternating different chord shapes every 480t at 150 BPM -> Medium enforces >= 960t switch cooldown
+    alt_shapes = [[0, 2], [1, 3], [2, 4], [0, 2], [1, 3], [2, 4], [0, 2], [1, 3]]
+    alt_evs = [
+        {
+            "tick": 3840 + i * 480,
+            "lanes": list(alt_shapes[i]),
+            "L": 60,
+            "local_bpm": 150.0,
+            "pitches": [52 + alt_shapes[i][0] * 2, 59 + alt_shapes[i][0] * 2],
+        }
+        for i in range(len(alt_shapes))
+    ]
+    red_alt, _ = dr.reduce_5lane_difficulties(alt_evs, 360, 120, tk=1, ch=0, medium_mode="quarter", global_bpm=150.0)
+    med_alt_by_t: dict[int, list[int]] = {}
+    for ev in red_alt:
+        if isinstance(ev, NoteEvent) and 72 <= int(ev.n) <= 76:
+            med_alt_by_t.setdefault(int(ev.t), []).append(int(ev.n) - 72)
+    med_alt_chords = sorted((t, tuple(sorted(lns))) for t, lns in med_alt_by_t.items() if len(lns) > 1)
+    for idx_c in range(1, len(med_alt_chords)):
+        t_prev_c, sh_prev = med_alt_chords[idx_c - 1]
+        t_cur_c, sh_cur = med_alt_chords[idx_c]
+        if sh_cur != sh_prev:
+            assert (t_cur_c - t_prev_c) >= 960, (
+                f"Medium different-shape chord switch too fast ({t_cur_c - t_prev_c}t < 960t): {med_alt_chords}"
+            )
+
+
+def test_v571_other_dominated_rhythm_split_and_synth_mirror_gap():
+    """Verify local flux normalization keeps other-dominated rhythm_split steady and synth mirror honors >= 75ms gaps."""
+    import bass_charter as bc
+    import keys_and_synths as ks
+
+    # 1. Synthetic other-dominated stream: 0..12s clean sharp plucks, 12..24s plucks + loud sustained pad
+    sr = 22050
+    dur = 26.0
+    t_arr = np.arange(int(round(dur * sr)), dtype=np.float32) / float(sr)
+    y_gtr = np.zeros_like(t_arr)  # near-silent guitar stem
+    y_oth = np.zeros_like(t_arr)
+    for k, tk_s in enumerate(np.arange(1.0, 24.0, 0.40)):
+        i0 = int(round(tk_s * sr))
+        env_len = min(int(0.32 * sr), len(t_arr) - i0)
+        if env_len <= 0:
+            continue
+        loc_t = np.arange(env_len, dtype=np.float32) / float(sr)
+        f0 = 130.81 if (k % 2 == 0) else 196.00  # C3 / G3
+        pluck = 0.50 * np.exp(-loc_t / 0.12) * (
+            np.sin(2.0 * np.pi * f0 * loc_t) + 0.6 * np.sin(2.0 * np.pi * 2.0 * f0 * loc_t)
+        )
+        y_oth[i0 : i0 + env_len] += pluck.astype(np.float32)
+    # Sustained orchestral pad across 12..24s raising the spectral floor without drowning pluck RMS
+    s_pad0, s_pad1 = int(12.0 * sr), int(24.0 * sr)
+    t_pad = t_arr[s_pad0:s_pad1]
+    y_oth[s_pad0:s_pad1] += (
+        0.13 * np.sin(2.0 * np.pi * 523.25 * t_pad) + 0.11 * np.sin(2.0 * np.pi * 659.25 * t_pad)
+    ).astype(np.float32)
+
+    beat_times = np.arange(0.0, 26.0, 0.5, dtype=np.float64)
+    beat_ticks = np.arange(len(beat_times), dtype=np.int64) * 480
+    _, lo_evs, _, _ = bc.extract_dual_guitar_rhythm_split(
+        y_guitar=y_gtr,
+        y_other=y_oth,
+        sr=sr,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        reclaim_drums_transients=False,
+    )
+    lo_first_half = sum(1 for e in lo_evs if int(e["tick"]) < 24 * 480)
+    lo_second_half = sum(1 for e in lo_evs if int(e["tick"]) >= 24 * 480)
+    assert lo_first_half >= 4 and lo_second_half >= 0.45 * lo_first_half, (
+        f"Lower voice starved when pad entered: first_half={lo_first_half}, second_half={lo_second_half}"
+    )
+
+    # 2. compile_key_events_to_guitar_mirror_track enforces >= 75ms sustain gap at 155 BPM (>= 93t, grid 120t) and passes CARV
+    k_evs = [
+        ks.KeyEvent(
+            tick_start=3840 + i * 960,
+            tick_end=3840 + (i + 1) * 960,
+            pitches=[60 + (i % 5)],
+            raw_pitches=[60 + (i % 5)],
+            melody_pitch=60 + (i % 5),
+            attack_rms=0.6,
+        )
+        for i in range(12)
+    ]
+    bt_k = np.arange(0, 65, dtype=np.int64) * 480
+    bt_s = bt_k.astype(np.float64) * (60.0 / (155.0 * 480.0))
+    m_trk, _, _, m_stats = ks.compile_key_events_to_guitar_mirror_track(
+        key_events=k_evs,
+        beat_ticks=bt_k,
+        global_bpm=155.0,
+        tk=1,
+        ch=1,
+    )
+    assert m_stats["playable_gems"] > 0
+    exp_notes = sorted(
+        [(int(ev.t), int(ev.t) + int(ev.L)) for ev in m_trk if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100]
+    )
+    for j in range(1, len(exp_notes)):
+        gap_t = exp_notes[j][0] - exp_notes[j - 1][1]
+        assert gap_t >= 93, f"Sustain gap {gap_t}t < 75ms floor (93t at 155 BPM)!"
+    # CARV + Profile track check via auditor
+    cond = td.build_dynamic_conductor(bt_s, 155.0, song_title="MirrorTest", track_headers=[("PART GUITAR", 1, 1)])
+    base_sc = cond & m_trk
+    final_sc, _ = pkg.build_drum_fills_events_and_beat(
+        base_sc,
+        bt_s,
+        bt_k,
+        stem_dir=None,
+        global_bpm=155.0,
+        song_title="MirrorTest",
+        force_instrumental=True,
+        target="rb3",
+    )
+    carv = auditor.compute_carv_scorecard(final_sc, target="rb3")
+    assert carv["all_ok"], f"Synth mirror PART GUITAR failed CARV: {carv}"
+    prof = auditor.audit_instrument_chart_and_difficulties(final_sc, target="rb3")
+    assert prof["all_ok"], f"Synth mirror PART GUITAR failed Profile audit: {prof}"

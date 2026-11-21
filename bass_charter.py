@@ -3249,6 +3249,9 @@ def extract_dual_guitar_rhythm_split(
             yo, _ = librosa.load(other_wav, sr=sr, mono=True)
         except Exception:
             yo = None
+    yg_raw_rms = float(np.sqrt(np.mean(yg ** 2))) if yg.size > 0 else 0.0
+    yo_raw_rms = float(np.sqrt(np.mean(yo ** 2))) if (yo is not None and yo.size > 0) else 0.0
+    other_dominates = bool(yg_raw_rms < 0.005 and yo_raw_rms >= 4.0 * max(yg_raw_rms, 1e-6))
     if yo is not None and yo.size >= 512:
         if yo.ndim == 2:
             yo = 0.5 * (yo[0] + yo[1]) if yo.shape[0] <= 4 else np.mean(yo, axis=1)
@@ -3372,6 +3375,47 @@ def extract_dual_guitar_rhythm_split(
     b_dial_clamped = clamp_instrument_dial(bass_dial)
     g_split_params = resolve_instrument_dial_params("GUITAR", g_dial_clamped)
     split_cqt_chord_thresh = float(g_split_params["cqt_chord_thresh"])
+
+    def _local_norm_flux(env: np.ndarray) -> np.ndarray:
+        arr_e = np.asarray(env, dtype=np.float64)
+        n_e = len(arr_e)
+        if n_e < 16:
+            return arr_e
+        n_r = len(rms_raw_poly)
+        if n_r >= n_e:
+            act_rms = rms_raw_poly[:n_e] >= raw_poly_rest_floor
+        else:
+            act_rms = np.ones(n_e, dtype=bool)
+        act_vals = arr_e[act_rms]
+        if act_vals.size < 8 or float(np.max(act_vals)) <= 1e-7:
+            return arr_e
+        global_p95 = max(float(np.percentile(act_vals, 95)), 1e-6)
+        half_w = max(8, int(round(4.0 * float(sr) / float(HOP_LENGTH))))  # ~8.0s sliding window
+        stride = max(1, half_w // 8)
+        centers = np.arange(0, n_e, stride, dtype=np.int64)
+        if centers[-1] != n_e - 1:
+            centers = np.append(centers, n_e - 1)
+        p95_vals = np.empty(len(centers), dtype=np.float64)
+        for ci, c in enumerate(centers):
+            w0 = max(0, int(c) - half_w)
+            w1 = min(n_e, int(c) + half_w + 1)
+            seg = arr_e[w0:w1]
+            seg_act = act_rms[w0:w1]
+            if int(np.count_nonzero(seg_act)) >= 12:
+                p95_vals[ci] = float(np.percentile(seg[seg_act], 95))
+            else:
+                p95_vals[ci] = global_p95
+        local_p95 = np.maximum(
+            np.interp(np.arange(n_e, dtype=np.float64), centers.astype(np.float64), p95_vals),
+            max(0.35 * global_p95, 1e-6),
+        )
+        local_norm = np.where(act_rms, arr_e / local_p95, 0.0)
+        global_norm = np.where(act_rms, arr_e / global_p95, 0.0)
+        return (0.55 * local_norm + 0.45 * global_norm) * global_p95
+
+    if other_dominates:
+        oenv_hi = _local_norm_flux(oenv_hi)
+        oenv_lo = _local_norm_flux(oenv_lo)
 
     upper_frames, _, up_prof = auto_calibrate_onsets(
         onset_env=oenv_hi,

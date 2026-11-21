@@ -2893,6 +2893,7 @@ def detect_macro_crescendo_arc(
         return empty_res
 
     p90_rms = float(max(np.percentile(pos, 90), 0.92 * np.percentile(pos, 95)))
+    first_active_bar = next((m for m in range(n_bars) if arr[m] >= 0.15 * p90_rms), 0)
     win = 6 if n_bars >= 32 else 3
     pad_l = win // 2
     pad_r = win - 1 - pad_l
@@ -2921,6 +2922,13 @@ def detect_macro_crescendo_arc(
     if len(cur) >= 2:
         climax_runs.append(cur)
 
+    min_climax_bar = (
+        max(first_active_bar + 12, int(0.30 * n_bars))
+        if n_bars >= 32
+        else max(first_active_bar + 4, int(0.30 * n_bars))
+    )
+    climax_runs = [r for r in climax_runs if r[0] >= min_climax_bar]
+
     if not climax_runs:
         return empty_res
 
@@ -2936,7 +2944,7 @@ def detect_macro_crescendo_arc(
     # Scan backward from climax_start - 1 to identify Stage B (First Plateau: 0.65 * p90 <= bar/smooth < 0.82 * p90)
     plateau_start = climax_start
     m_scan = climax_start - 1
-    while m_scan >= 0:
+    while m_scan >= first_active_bar:
         if arr[m_scan] >= 0.65 * p90_rms and smooth_rms[m_scan] >= 0.65 * p90_rms:
             plateau_start = m_scan
             m_scan -= 1
@@ -2946,13 +2954,13 @@ def detect_macro_crescendo_arc(
 
     # Scan backward from plateau_start - 1 through the rising build and into the dynamic valley (< 0.55 * p90_rms)
     build_end = plateau_start - 1
-    if build_end < 0:
+    if build_end < first_active_bar:
         return empty_res
 
     build_start = build_end
     entered_valley = (smooth_rms[build_end] < 0.55 * p90_rms) or (arr[build_end] < 0.45 * p90_rms)
     m_b = build_end - 1
-    while m_b >= 0:
+    while m_b >= first_active_bar:
         if not entered_valley:
             if smooth_rms[m_b] <= smooth_rms[m_b + 1] + 0.04 * p90_rms and arr[m_b] < 0.72 * p90_rms:
                 build_start = m_b
@@ -2966,7 +2974,7 @@ def detect_macro_crescendo_arc(
             # and stop right when the preceding measure was significantly louder (start of the valley drop)
             if arr[m_b] < 0.35 * p90_rms:
                 build_start = m_b
-                if m_b > 0 and arr[m_b - 1] >= arr[m_b] + 0.08 * p90_rms:
+                if m_b > first_active_bar and arr[m_b - 1] >= arr[m_b] + 0.08 * p90_rms:
                     break
                 m_b -= 1
                 continue
@@ -2988,6 +2996,7 @@ def detect_macro_crescendo_arc(
         and (len(build_bars) + len(plateau_bars) + len(climax_bars)) >= min_total_arc
         and (min_build_smooth < 0.55 * p90_rms or min_build_rms < 0.40 * p90_rms)
         and (min_build_rms < 0.32 * p90_rms if n_bars >= 60 else True)
+        and (build_start > first_active_bar or min_build_rms >= 0.05 * p90_rms)
     )
     if not has_arc:
         return empty_res
@@ -4806,8 +4815,8 @@ def extract_guitar_cqt_notes(
             sr=sr,
             hop_length=HOP_LENGTH,
             backtrack=False,
-            delta=0.085,
-            wait=2,
+            delta=0.135,
+            wait=3,
             units="frames",
         )
 
@@ -5702,7 +5711,7 @@ def extract_guitar_cqt_notes(
         deduped_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role=role_name
     )
 
-    if role_name == "guitar" and arc_info.get("has_macro_arc", False):
+    if role_name == "guitar" and (not banjo_mode) and arc_info.get("has_macro_arc", False):
         deduped_events, arc_stats = apply_macro_crescendo_subdivision(
             deduped_events,
             arc_info=arc_info,

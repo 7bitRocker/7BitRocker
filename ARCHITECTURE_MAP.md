@@ -2,7 +2,7 @@
 
 Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_architecture_map_md()` / `python 7br.py map`).
 - **Active Root Modules:** `16` (Topological Leaf -> Orchestrator -> CLI Order)
-- **Total Pipeline Source Lines:** `49,053` lines
+- **Total Pipeline Source Lines:** `49,131` lines
 - **Internal Import Graph Verification:** **`0` import cycles (`100%` Strictly Acyclic DAG)**
 
 ---
@@ -33,14 +33,14 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L2421-L2445`** `write_playtest_triage_md(results, out_md_path)` — Write `benchmarks/PLAYTEST_TRIAGE.md` ranked by friction priority (real friction & lowest score first).
 - **`L2448-L2488`** `main()` — Top-level function `main`.
 
-## 3. [`difficulty_reducer.py`](difficulty_reducer.py) (`3,965` lines) — Internal Imports: `charting_rules_and_profiles` *(showing `7/11` top-level defs)*
+## 3. [`difficulty_reducer.py`](difficulty_reducer.py) (`3,975` lines) — Internal Imports: `charting_rules_and_profiles` *(showing `7/11` top-level defs)*
 - **`L52-L121`** `compute_cat_sustain_duration(raw_dur, dt_to_next, local_bpm, difficulty)` — v5.5.0 CAT / RBN 2.0 Sustain Eligibility, 75 ms-Floored Sustain Gap & <= 120-Tick Unsustained Clamp:
 - **`L206-L273`** `_rewrap_monotonic_single_notes(candidates, allowed_lanes, max_step_dt, max_jump)` — Re-wrap linear monotonic single-note motion after thinning (e.g. 16ths -> 8ths on Hard,
 - **`L276-L448`** `_enforce_rbn_lane_consistency(candidates, expert_used_lanes, lanes_key, max_window_span, min_shift_rest_ticks)` — RBN / Magma 5-Lane Color Consistency Rule (4-Tier Priority List):
-- **`L451-L1368`** `reduce_5lane_difficulties(resolved_events, min_sustain_ticks, sustain_gap_ticks, tk, ch, medium_mode, ...)` — v5.5.0 Unified RBN / C3 Multi-Difficulty Reducer for PART GUITAR & PART BASS:
-- **`L1371-L2430`** `reduce_keys_difficulties(resolved_events, global_bpm, tk, ch, profile_mode, dial)` — v5.5.3 Biomechanical & Rhythm-Preserving RBN / C3 5-Lane PART KEYS Multi-Difficulty Reducer:
-- **`L2433-L3308`** `reduce_drum_difficulties(expert_note_events, tk, ch, global_bpm, dial, tick_to_bpm_fn)` — RBN / C3 Multi-Difficulty Reducer for PART DRUMS:
-- **`L3311-L3965`** `reduce_pro_keys_difficulties(work_evs, shifts_x, max_tick, global_bpm, tick_to_bpm_fn, ch, ...)` — RBN / C3 25-Key Pro Keys Multi-Difficulty Reducer (`PRO_KEYS_25` -> `PART REAL_KEYS_H/M/E`):
+- **`L451-L1378`** `reduce_5lane_difficulties(resolved_events, min_sustain_ticks, sustain_gap_ticks, tk, ch, medium_mode, ...)` — v5.5.0 Unified RBN / C3 Multi-Difficulty Reducer for PART GUITAR & PART BASS:
+- **`L1381-L2440`** `reduce_keys_difficulties(resolved_events, global_bpm, tk, ch, profile_mode, dial)` — v5.5.3 Biomechanical & Rhythm-Preserving RBN / C3 5-Lane PART KEYS Multi-Difficulty Reducer:
+- **`L2443-L3318`** `reduce_drum_difficulties(expert_note_events, tk, ch, global_bpm, dial, tick_to_bpm_fn)` — RBN / C3 Multi-Difficulty Reducer for PART DRUMS:
+- **`L3321-L3975`** `reduce_pro_keys_difficulties(work_evs, shifts_x, max_tick, global_bpm, tick_to_bpm_fn, ch, ...)` — RBN / C3 25-Key Pro Keys Multi-Difficulty Reducer (`PRO_KEYS_25` -> `PART REAL_KEYS_H/M/E`):
 
 ## 4. [`tempo_and_drums.py`](tempo_and_drums.py) (`4,924` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach` *(showing `11/39` top-level defs)*
 - **`L478-L716`** `detect_meter_and_downbeats(y_track, sr, core_beats, global_bpm, stem_dir, mix_wav)` — Pure-DSP Dynamic Meter & Downbeat Phase Estimator (v5.7.0):
@@ -55,7 +55,7 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L4601-L4730`** `load_cached_drums_from_npz(grid_out, tk, ch, required_version, drums_dial, auto_polish)` — Load cached Stage 2 drum NoteEvents and counts from `<song>_beat_grid.npz` if `beat_grid_version`, `drum_engine_version`, and `Dru...
 - **`L4802-L4920`** `main()` — Top-level function `main`.
 
-## 5. [`guitar_charter.py`](guitar_charter.py) (`6,899` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach`, `tempo_and_drums` *(showing `11/47` top-level defs)*
+## 5. [`guitar_charter.py`](guitar_charter.py) (`6,908` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach`, `tempo_and_drums` *(showing `11/47` top-level defs)*
 - **`L817-L957`** `mask_vocal_guitar_bleed(notes, y_vocals, guitar_onset_env, sr, hop_length, section_bounds_sec, ...)` — Pure-DSP CQT Hygiene — Vocal-Guitar Bleed Masking:
 - **`L1331-L1606`** `auto_calibrate_onsets(onset_env, sr, hop_length, beat_times, role, intensity, ...)` — 100% offline, local CPU Auto-Calibrating Stem Profiler:
 - **`L1609-L1720`** `route_lead_dominance(guitar_events, hook_events, beat_times, ticks_per_beat, min_gap_sec, salience_ratio)` — Symbolic Note-Event Lead Dominance Router:
@@ -63,12 +63,12 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L2127-L2239`** `synthesize_ai_rhythm_pocket(guitar_events, bass_events, ticks_per_beat, beat_times, kick_ticks)` — Strategy 4 -- "Rhythm Pocket" Root-Chug Fallback for AI Midrange Dropouts:
 - **`L2242-L2554`** `enforce_riff_consistency(notes, beat_times, ticks_per_beat, role)` — Measure-Level Riff Consistency / Self-Similarity Locking:
 - **`L2613-L2755`** `detect_legato_guitar_pitch_shifts(cqt_mag, rms_frames, midi_min, f_start, f_rel, f_next, ...)` — Legato Pitch-Shift Sustain Splitter for PART GUITAR:
-- **`L2861-L3003`** `detect_macro_crescendo_arc(bar_rms, beat_times)` — Long-Horizon Macro-Crescendo & 3-Stage Climax Detector (v4.7):
-- **`L3006-L3252`** `apply_macro_crescendo_subdivision(events, arc_info, cqt_mag, cqt_ghost_piano, midi_min, sr, ...)` — 3-Stage Macro-Crescendo & Climax Subdivision Engine (v4.7):
-- **`L4096-L5784`** `extract_guitar_cqt_notes(wav_path, midi_min, midi_max, delta, wait, polyphonic_chords, ...)` — Extract CQT note events with:
-- **`L5827-L6897`** `build_guitar_5lane_track(events, beat_ticks, global_bpm, tk, ch, medium_mode, ...)` — Build 5-lane PART GUITAR / PART BASS track with upgraded playability:
+- **`L2861-L3012`** `detect_macro_crescendo_arc(bar_rms, beat_times)` — Long-Horizon Macro-Crescendo & 3-Stage Climax Detector (v4.7):
+- **`L3015-L3261`** `apply_macro_crescendo_subdivision(events, arc_info, cqt_mag, cqt_ghost_piano, midi_min, sr, ...)` — 3-Stage Macro-Crescendo & Climax Subdivision Engine (v4.7):
+- **`L4105-L5793`** `extract_guitar_cqt_notes(wav_path, midi_min, midi_max, delta, wait, polyphonic_chords, ...)` — Extract CQT note events with:
+- **`L5836-L6906`** `build_guitar_5lane_track(events, beat_ticks, global_bpm, tk, ch, medium_mode, ...)` — Build 5-lane PART GUITAR / PART BASS track with upgraded playability:
 
-## 6. [`bass_charter.py`](bass_charter.py) (`4,360` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `guitar_charter`, `human_feel_coach`, `tempo_and_drums` *(showing `11/18` top-level defs)*
+## 6. [`bass_charter.py`](bass_charter.py) (`4,404` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `guitar_charter`, `human_feel_coach`, `tempo_and_drums` *(showing `11/18` top-level defs)*
 - **`L189-L367`** `compute_dual_band_bass_envelopes(y_raw, sr, stem_floor)` — Sub-180 Hz Fundamental-Gated Dual-Band Bass Envelope Extractor (v5.4.2):
 - **`L416-L600`** `detect_legato_bass_pitch_shifts(cqt_mag, rms_sub, midi_min, n_fund_bins, f_start, f_end, ...)` — Legato Bass Pitch-Shift Scanner (v5.4.2):
 - **`L723-L923`** `apply_bass_pocket_and_crescendo_subdivision(events, arc_info, kick_ticks, rms_sub, pluck_valley_ratio, cqt_mag, ...)` — Authentic Pocket Sustain Re-Plucking Engine (v5.4.2):
@@ -78,23 +78,23 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L1843-L2377`** `integrate_long_drought_bass_companion(bass_events, guitar_events, beat_times, beat_ticks, bass_wav, guitar_wav, ...)` — v5.4.3 4-Stage "True Bass First + Long-Drought Companion + Velvet Handoff":
 - **`L2380-L2982`** `extract_bass_f0_notes(wav_path, midi_min, midi_max, delta, wait, beat_times, ...)` — Dedicated Authentic Bass Fundamental (`f0`) Extractor (v5.4.2):
 - **`L3003-L3201`** `enrich_bass_long_sustain_chords(events, cqt_mag, midi_min, sr, beat_times, beat_ticks, ...)` — Upgrade 3 (v5.4.4): Long-Sustain Double-Stop Enricher for Expert `PART BASS`
-- **`L3204-L3604`** `extract_dual_guitar_rhythm_split(guitar_wav, other_wav, drums_wav, mix_wav, y_guitar, y_other, ...)` — Upgrade 2 (v5.4.4): Dual-Guitar Voice Split for Drumless/Bassless Acoustic Duos (`bass_mode == "rhythm_split"`).
-- **`L3673-L4360`** `build_bass_5lane_track(events, beat_ticks, global_bpm, tk, ch, medium_mode, ...)` — Monophonic Pocket-Locked 5-Lane PART BASS Compiler (v5.4.2+):
+- **`L3204-L3648`** `extract_dual_guitar_rhythm_split(guitar_wav, other_wav, drums_wav, mix_wav, y_guitar, y_other, ...)` — Upgrade 2 (v5.4.4): Dual-Guitar Voice Split for Drumless/Bassless Acoustic Duos (`bass_mode == "rhythm_split"`).
+- **`L3717-L4404`** `build_bass_5lane_track(events, beat_ticks, global_bpm, tk, ch, medium_mode, ...)` — Monophonic Pocket-Locked 5-Lane PART BASS Compiler (v5.4.2+):
 
-## 7. [`keys_and_synths.py`](keys_and_synths.py) (`4,317` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach` *(showing `11/27` top-level defs)*
-- **`L98-L117`** `class KeyEvent` — Class definition.
-- **`L161-L288`** `detect_synth_lead_mode(piano_wav, other_wav, guitar_wav, y_piano, y_other, y_guitar, ...)` — Detect whether `other.wav` carries a primary pitched synth lead / brass /
-- **`L533-L674`** `auto_calibrate_keys_onsets(onset_env, sr, hop_length, active_frame_mask, keys_mode, fold_guitar_into_keys, ...)` — v5.5.1 Breathable Melody-First Piano Density Calibrator:
-- **`L677-L913`** `schedule_pro_keys_viewports_viterbi(events, trans_cost, rbn_strict, max_notes_override, max_span_override)` — Part 1C (v5.5.0): Viterbi 10-White-Key Viewport Lane Shift Scheduler (`MIDI 0, 2, 4, 5, 7, 9`).
-- **`L1146-L1863`** `extract_playable_keys_cqt(y_keys, sr, time_to_tick_fn, tick_to_bpm_fn, y_guitar, y_other, ...)` — v5.5.1 Melody-First Piano & Synth Extractor:
-- **`L1893-L2207`** `map_pro_to_5lane_keys(events)` — v5.5.2 Full RBN 5-Lane `PART KEYS` Chord & Voice-Leading Viterbi Compiler:
-- **`L2462-L2820`** `build_pro_keys_tracks(key_events, beat_ticks, global_bpm, tick_to_bpm_fn, overdrive_spans, solo_spans, ...)` — Part 1C (v5.5.0): Build RB3 Multi-Difficulty 25-Key Pro Keys & Avatar Animation Tracks:
-- **`L2823-L3150`** `compile_key_events_to_5lane_track(key_events, beat_ticks, global_bpm, tick_to_bpm_fn, tk, ch, ...)` — Compile a list of `KeyEvent` objects into a 4-difficulty RB3/YARG `PART KEYS` Pytakt `EventList`
-- **`L3153-L3404`** `compile_key_events_to_guitar_mirror_track(key_events, beat_ticks, global_bpm, tick_to_bpm_fn, tk, ch, ...)` — Mirror a `synth_lead` `KeyEvent` list onto `PART GUITAR` (`tk=1, ch=0`)
-- **`L3477-L4024`** `load_transkun_midi_events(midi_path, time_to_tick_fn, tick_to_bpm_fn, pad_sec, y_piano, sr, ...)` — v5.5.2 Expert-Faithful Transkun Polyphonic Piano MIDI Compiler:
-- **`L4112-L4317`** `transcribe_and_build_keys_track(piano_wav, beat_times, beat_ticks, global_bpm, tk, ch, ...)` — End-to-end Stage 3 Harmonix Pro-Keys-First Keyboard & Synth Pipeline (v5.5.0):
+## 7. [`keys_and_synths.py`](keys_and_synths.py) (`4,320` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach` *(showing `11/27` top-level defs)*
+- **`L99-L118`** `class KeyEvent` — Class definition.
+- **`L162-L289`** `detect_synth_lead_mode(piano_wav, other_wav, guitar_wav, y_piano, y_other, y_guitar, ...)` — Detect whether `other.wav` carries a primary pitched synth lead / brass /
+- **`L534-L675`** `auto_calibrate_keys_onsets(onset_env, sr, hop_length, active_frame_mask, keys_mode, fold_guitar_into_keys, ...)` — v5.5.1 Breathable Melody-First Piano Density Calibrator:
+- **`L678-L914`** `schedule_pro_keys_viewports_viterbi(events, trans_cost, rbn_strict, max_notes_override, max_span_override)` — Part 1C (v5.5.0): Viterbi 10-White-Key Viewport Lane Shift Scheduler (`MIDI 0, 2, 4, 5, 7, 9`).
+- **`L1147-L1864`** `extract_playable_keys_cqt(y_keys, sr, time_to_tick_fn, tick_to_bpm_fn, y_guitar, y_other, ...)` — v5.5.1 Melody-First Piano & Synth Extractor:
+- **`L1894-L2208`** `map_pro_to_5lane_keys(events)` — v5.5.2 Full RBN 5-Lane `PART KEYS` Chord & Voice-Leading Viterbi Compiler:
+- **`L2463-L2821`** `build_pro_keys_tracks(key_events, beat_ticks, global_bpm, tick_to_bpm_fn, overdrive_spans, solo_spans, ...)` — Part 1C (v5.5.0): Build RB3 Multi-Difficulty 25-Key Pro Keys & Avatar Animation Tracks:
+- **`L2824-L3151`** `compile_key_events_to_5lane_track(key_events, beat_ticks, global_bpm, tick_to_bpm_fn, tk, ch, ...)` — Compile a list of `KeyEvent` objects into a 4-difficulty RB3/YARG `PART KEYS` Pytakt `EventList`
+- **`L3154-L3407`** `compile_key_events_to_guitar_mirror_track(key_events, beat_ticks, global_bpm, tick_to_bpm_fn, tk, ch, ...)` — Mirror a `synth_lead` `KeyEvent` list onto `PART GUITAR` (`tk=1, ch=0`)
+- **`L3480-L4027`** `load_transkun_midi_events(midi_path, time_to_tick_fn, tick_to_bpm_fn, pad_sec, y_piano, sr, ...)` — v5.5.2 Expert-Faithful Transkun Polyphonic Piano MIDI Compiler:
+- **`L4115-L4320`** `transcribe_and_build_keys_track(piano_wav, beat_times, beat_ticks, global_bpm, tk, ch, ...)` — End-to-end Stage 3 Harmonix Pro-Keys-First Keyboard & Synth Pipeline (v5.5.0):
 
-## 8. [`guitar_and_bass.py`](guitar_and_bass.py) (`3,639` lines) — Internal Imports: `bass_charter`, `charting_rules_and_profiles`, `guitar_charter`, `human_feel_coach`, `keys_and_synths`, `tempo_and_drums` *(showing `11/17` top-level defs)*
+## 8. [`guitar_and_bass.py`](guitar_and_bass.py) (`3,651` lines) — Internal Imports: `bass_charter`, `charting_rules_and_profiles`, `guitar_charter`, `human_feel_coach`, `keys_and_synths`, `tempo_and_drums` *(showing `11/17` top-level defs)*
 - **`L281-L417`** `resolve_song_chart_hints(song_id, title, hints_map, cli_profile, cli_parts, artist, ...)` — Upgrade 1.1:
 - **`L420-L672`** `detect_preflight_stem_routing(stem_dir, mix_wav, stem_info, resolved_hints)` — Upgrade 1.2 & 1.3 (Pre-Flight Stem Ratio Detection & Disabled-Part Energy Re-Routing):
 - **`L675-L893`** `inspect_stem_activity(stem_dir)` — Preliminary Acoustic Song Analyzer:
@@ -105,7 +105,7 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L1600-L1692`** `extract_cqt_notes(wav_path, midi_min, midi_max, delta, wait, polyphonic_chords, ...)` — Backward-compatible CQT dispatcher:
 - **`L1780-L1965`** `parse_args()` — Top-level function `parse_args`.
 - **`L1978-L2265`** `coordinate_band_overdrive_and_unisons(built_tracks_by_inst, beat_ticks, pro_keys_tracks, ticks_per_measure)` — Part 3.5 — Master Band Unison & Overdrive Coordinator (v5.7.0, Meter-Aware):
-- **`L2268-L3630`** `generate_guitar_and_bass_tracks(args)` — Orchestrate Stage-3 transcription & compilation across Guitar, Bass, Drums, and Keys.
+- **`L2268-L3642`** `generate_guitar_and_bass_tracks(args)` — Orchestrate Stage-3 transcription & compilation across Guitar, Bass, Drums, and Keys.
 
 ## 9. [`fetch_lyrics.py`](fetch_lyrics.py) (`550` lines) — Internal Imports: `charting_rules_and_profiles`, `package_song`, `vocals_and_harmonies` *(showing `8/10` top-level defs)*
 - **`L52-L65`** `_tokens_match(query_str, candidate_str)` — Verify normalized substring containment or >= 50% alphanumeric token overlap.

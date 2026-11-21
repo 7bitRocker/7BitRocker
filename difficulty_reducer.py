@@ -1209,7 +1209,9 @@ def reduce_5lane_difficulties(
         )
 
     # Retain Hard 2-note chords as narrow 1-2/1-3 shapes below 170 BPM; collapse chords at >= 170 BPM or dt < 480t
+    # (and enforce >= 960t cooldown between DIFFERENT chord shapes at >= 135 BPM so Medium stays ergonomic)
     prev_med_chord_t = -999999
+    prev_med_chord_lanes: list[int] | None = None
     for mev in med_candidates:
         t = int(mev["tick"])
         lanes = mev["lanes"]
@@ -1218,8 +1220,16 @@ def reduce_5lane_difficulties(
             dt_c = t - prev_med_chord_t
             if loc_bpm >= 170.0 or dt_c < GRID_4TH:
                 mev["lanes"] = [int(lanes[0])]
+            elif (
+                loc_bpm >= 135.0
+                and prev_med_chord_lanes is not None
+                and list(lanes) != prev_med_chord_lanes
+                and dt_c < GRID_HALF
+            ):
+                mev["lanes"] = [int(lanes[0])]
             else:
                 prev_med_chord_t = t
+                prev_med_chord_lanes = list(lanes)
 
     # Enforce 4-Tier RBN Lane Consistency on Medium
     _enforce_rbn_lane_consistency(

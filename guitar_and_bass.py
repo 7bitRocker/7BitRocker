@@ -3289,6 +3289,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
     if "keys" in tk_lookup:
         from keys_and_synths import (
             compile_key_events_to_guitar_mirror_track,
+            make_tempo_interpolators,
             transcribe_and_build_keys_track,
         )
 
@@ -3412,7 +3413,15 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
             flush=True,
         )
 
-        # Upgrade 4.2: Mirror synth-lead chart onto PART GUITAR when guitar.wav has 0 active chartable sections (or synth_to_guitar=True)
+        # Upgrade 4.2: Mirror synth-lead chart onto PART GUITAR when guitar.wav has 0 active chartable sections,
+        # when synth_to_guitar=True, or when other.wav completely dominates a near-silent guitar.wav in synth_lead mode
+        g_rms_mirror = float(stem_info.get("guitar", {}).get("rms", 0.0))
+        o_rms_mirror = float(stem_info.get("other", {}).get("rms", 0.0))
+        auto_synth_guitar_mirror = bool(
+            (routing["keys_mode"] == "synth_lead" or keys_stats.get("synth_lead", False))
+            and g_rms_mirror < 0.005
+            and o_rms_mirror >= 4.0 * max(g_rms_mirror, 1e-6)
+        )
         can_mirror_guitar = bool(
             key_events_list
             and (routing["keys_mode"] == "synth_lead" or keys_stats.get("synth_lead", False) or routing["synth_to_guitar"])
@@ -3425,6 +3434,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                     routing["synth_to_guitar"]
                     and float(stem_info.get("guitar", {}).get("rms", 0.0)) < 0.0025
                 )
+                or auto_synth_guitar_mirror
             )
         )
         if can_mirror_guitar:
@@ -3432,10 +3442,12 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                 active_insts = ["guitar"] + [ik for ik in active_insts if ik != "guitar"]
                 track_headers, tk_lookup = _build_headers_and_lookup(active_insts)
             mg_tk, mg_ch = tk_lookup["guitar"]
+            _, mirror_tick_to_bpm_fn = make_tempo_interpolators(beat_times, beat_ticks, global_bpm)
             mirror_trk, mirror_hopos, mirror_fstrums, mirror_stats = compile_key_events_to_guitar_mirror_track(
                 key_events=key_events_list,
                 beat_ticks=beat_ticks,
                 global_bpm=global_bpm,
+                tick_to_bpm_fn=mirror_tick_to_bpm_fn,
                 tk=mg_tk,
                 ch=mg_ch,
                 medium_mode=medium_mode,
