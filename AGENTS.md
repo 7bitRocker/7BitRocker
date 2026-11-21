@@ -1,7 +1,7 @@
 # AutoCharter Workspace Rules (Google Antigravity & GitHub Jules)
 
 ## 1. Project Overview & Philosophy
-AutoCharter (**7-Bit Rocker**, `v5.6.3`) is an automated Python rhythm-game charting pipeline in `C:\AutoCharter` targeting **Rock Band 3 Customs (Magma/CARV)**, **Clone Hero**, and **YARG** Format-1 Standard MIDI Files (`notes.mid` at `480` ticks per quarter note).
+AutoCharter (**7-Bit Rocker**, `v5.7.0`) is an automated Python rhythm-game charting pipeline in `C:\AutoCharter` targeting **Rock Band 3 Customs (Magma/CARV)** (default `--target rb3`), **YARG** (`--target yarg`), and **Clone Hero** (`--target clonehero`) Format-1 Standard MIDI Files (`notes.mid` at `480` ticks per quarter note).
 Our primary engineering goal is **ergonomic human playability and strict RB3/C3 authoring compliance**, never naive 1-to-1 acoustic transcription.
 
 **Mandatory Domain & Architecture Reference:**
@@ -33,10 +33,10 @@ Always consult @[AutoCharter Playability & RB3/C3 Authoring Reference](research_
 
 ## 2. Active 16-Module Acyclic Architecture (Root Directory)
 Keep all `16` active pipeline, discovery, reporting, auditing, and CLI modules in `C:\AutoCharter` (see [`ARCHITECTURE_MAP.md`](ARCHITECTURE_MAP.md)):
-1. **`charting_rules_and_profiles.py`:** Pure stdlib leaf (`PIPELINE_VERSION = "v5.6.3"`, `TPQN = 480`, `EXPERT_CHARTING_RULES`, `DIFFICULTY_REDUCTION_PROFILES`, `1..10` dial resolvers, `SongChartJob`).
+1. **`charting_rules_and_profiles.py`:** Pure stdlib leaf (`PIPELINE_VERSION = "v5.7.0"`, `TPQN = 480`, `EXPERT_CHARTING_RULES`, `DIFFICULTY_REDUCTION_PROFILES`, `1..10` dial resolvers, `SongChartJob`).
 2. **`human_feel_coach.py`:** Stage 3.5 / 4.5 Auto-Polish (`lock_repeating_riffs`, `smooth_biomechanical_micro_stutters`), Track-0 conductor-synced `calibrate_instrument_dial_closed_loop`, honest `Human Flow %` / coverage reporting (`unavailable` / `insufficient_data` / `evaluation_failed`), `CHARTER_NOTES.md`, and `PLAYTEST_TRIAGE.md`.
 3. **`difficulty_reducer.py`:** Unified RBN/C3/CAT EMHX reducer across Guitar/Bass, Drums, 5-Lane Keys, and sustain-aware 25-Key Pro Keys.
-4. **`tempo_and_drums.py`:** Stage 2 causal rising-edge beat grid (`extract_beat_grid`, `BEAT_GRID_VERSION = "v5.6.3"`, centered `[0.25, 0.50, 0.25]` period smoothing + trusted-anchor pinning + single-beat dropout repair + bar-aligned `core_beats[0]` preservation), dynamic `CONDUCTOR`, and 3-Way Pro Drums + `PART DRUMS_2X` (`DRUM_ENGINE_VERSION = "v5.6.1"`).
+4. **`tempo_and_drums.py`:** Stage 2 causal rising-edge beat grid (`extract_beat_grid`, `BEAT_GRID_VERSION = "v5.7.0"`, dynamic pure-DSP meter/downbeat detection `4/4|3/4|6/8|2/4`, exact-tempo bar-aligned count-in, native `2x` re-tracking, centered `[0.25, 0.50, 0.25]` period smoothing + clamped trusted-anchor pinning + single-beat dropout repair), dynamic `CONDUCTOR` with tempo coalescing, and 3-Way Pro Drums + `PART DRUMS_2X` (`DRUM_ENGINE_VERSION = "v5.7.0"`).
 5. **`guitar_charter.py`:** Stage 3a pure-DSP `PART GUITAR` compiler, pick-attack rising-edge phase lock, cluster-safe `enforce_riff_consistency`, Viterbi 5-lane solver, and `MIDI 40–59` fret-hand animations.
 6. **`bass_charter.py`:** Stage 3a pure-DSP `PART BASS` compiler, `< 180 Hz` fundamental-gated extraction, `enrich_bass_long_sustain_chords`, `rhythm_split` acoustic duo split, and Velvet Handoff companion bass.
 7. **`keys_and_synths.py`:** Stage 3b sustain-aware 25-Key Pro Keys (`PART REAL_KEYS_X/H/M/E` + `PART KEYS_ANIM_RH/LH`) & decoupled 25-state Viterbi 5-Lane `PART KEYS` compiler (`Transkun` + CQT fallback).
@@ -47,7 +47,7 @@ Keep all `16` active pipeline, discovery, reporting, auditing, and CLI modules i
 12. **`package_song.py`:** Stage 4 RB3/Clone Hero/YARG packager, Drum Fills (`120–124`), `EVENTS` & `BEAT`, uncharted-stem-preserving `song.ogg` mixing, strict Vorbis validation with v2 `.ogg_manifest.json`, CSC `song.ini` tiers, and `prune_old_song_outputs(keep_versions=2)`.
 13. **`scoreboard_reporter.py`:** Acyclic scorecard parser, `SCOREBOARD.md` / `PLAYTEST_SONGS.md` / `SCOREBOARD_HISTORY.md` generator, Charter's Dashboard Summary Card, and `ARCHITECTURE_MAP.md` generator.
 14. **`auditor.py`:** RB3/Magma/CARV + ChartGenEval validator (`audit_chart`, full-sustain `audit_pro_keys_tracks`, `audit_vocal_tracks`, `audit_instrument_chart_and_difficulties`, `compute_song_ini_difficulty_tiers`).
-15. **`autocharter.py`:** Stage 1–5 master orchestrator (MP3 pre-conditioning, `song_id`-isolated batch Demucs staging, `_multistem_ingest_manifest.json`, `2.70s` lead-in normalizer, `.build_manifest.json` fast-reuse).
+15. **`autocharter.py`:** Stage 1–5 master orchestrator (MP3 pre-conditioning, `song_id`-isolated batch Demucs staging, `_multistem_ingest_manifest.json`, `3.65s` lead-in normalizer (`>= 3.50s` RB3/YARG/CH rule), `--target rb3|yarg|clonehero`, `.build_manifest.json` fast-reuse).
 16. **`7br.py`:** Unified CLI (`chart`, `benchmark`, `queue --wave 1..4`, `triage`, `instruments`, `lyrics`, `clean`, `map`, `doctor`, `diff`).
 
 * **Ignored Legacy Folder (`legacy/`):** Do not modify or import from `legacy/` unless explicitly instructed.

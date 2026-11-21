@@ -49,6 +49,7 @@ from tempo_and_drums import (
     build_dynamic_conductor,
     build_drums_2x_track,
     detect_multiband_drums,
+    load_beat_grid_meter,
     load_cached_drums_from_npz,
     save_drums_to_grid_npz,
 )
@@ -693,8 +694,18 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
         except Exception:
             stem_mode_val = "6s"
 
+    lead_in_pad_sec = 0.0
+    if stem_dir:
+        pad_file = os.path.join(stem_dir, ".lead_in_pad_sec")
+        if os.path.exists(pad_file):
+            try:
+                lead_in_pad_sec = max(0.0, float(open(pad_file, "r", encoding="utf-8").read().strip()))
+            except Exception:
+                lead_in_pad_sec = 0.0
+
     stem_sig = {
         "stem_mode": stem_mode_val,
+        "lead_in_pad_sec": round(lead_in_pad_sec, 4),
         "module_mtime": round(float(os.path.getmtime(os.path.abspath(__file__))), 3),
     }
     has_any_real_wav = False
@@ -717,7 +728,7 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
                 cached_payload = json.load(cf)
             if (
                 isinstance(cached_payload, dict)
-                and cached_payload.get("cache_version") == "v5.5.0"
+                and cached_payload.get("cache_version") == "v5.7.0"
                 and cached_payload.get("stem_sig") == stem_sig
                 and isinstance(cached_payload.get("info"), dict)
             ):
@@ -728,6 +739,7 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
     info = {}
     win_samples = 2 * 11025
     loaded_waves: dict[str, np.ndarray] = {}
+    lead_in_pad_samples = int(round(lead_in_pad_sec * 11025.0))
 
     for stem_name in stem_names:
         wav_p = os.path.join(stem_dir, f"{stem_name}.wav") if stem_dir else ""
@@ -742,6 +754,9 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
                     if _attempt == 2:
                         raise
                     time.sleep(0.15 * (_attempt + 1))
+            # Strip synthetic lead-in silence so global RMS/crest/genre thresholds are 100% invariant to pad length
+            if lead_in_pad_samples > 0 and y_s.size > lead_in_pad_samples + sr_s:
+                y_s = y_s[lead_in_pad_samples:]
             if stem_name in ("guitar", "piano", "bass", "drums"):
                 loaded_waves[stem_name] = y_s
             abs_y = np.abs(y_s)
@@ -862,7 +877,7 @@ def inspect_stem_activity(stem_dir: str) -> dict[str, dict]:
                 try:
                     with open(tmp_cf, "w", encoding="utf-8") as cf:
                         json.dump(
-                            {"cache_version": "v5.5.0", "stem_sig": stem_sig, "info": info},
+                            {"cache_version": "v5.7.0", "stem_sig": stem_sig, "info": info},
                             cf,
                         )
                     os.replace(tmp_cf, cache_file)
@@ -1964,21 +1979,16 @@ def coordinate_band_overdrive_and_unisons(
     built_tracks_by_inst: dict[str, EventList],
     beat_ticks: np.ndarray | None = None,
     pro_keys_tracks: dict[str, EventList] | None = None,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ) -> tuple[dict[str, EventList], dict]:
     """
-    Part 3.5 — Master Band Unison & Overdrive Coordinator (v5.5.0):
+    Part 3.5 — Master Band Unison & Overdrive Coordinator (v5.7.0, Meter-Aware):
       Coordinates Overdrive (`MIDI 116`) across active instrument tracks
-      (`PART GUITAR`, `PART BASS`, `PART DRUMS`, `PART KEYS` + `PART REAL_KEYS_X`):
-        - Targets ~1 phrase per 40 active beats (~10 active measures in 4/4).
-        - Zero phrases in the last 8 measures (`total_measures - 8`) and zero Unison
-          Phrases in the last 12 measures (`total_measures - 12`).
-        - Avoids Drum Fill / Drum Solo measures (`120-124`, `103`, and primary 4-bar fill slots).
-        - Alternates between Synchronized Full-Band Unison Phrases (`1920` ticks shared across
-          all active instruments, or a 3-instrument `guitar+bass+drums` Subset Unison if Keys
-          has `< 2` notes in that measure) and strictly Non-Overlapping Single-Instrument Phrases
-          (eliminating accidental 2-instrument partial overlaps).
-        - Mirrors `PART KEYS` Overdrive phrases 100% tick-identically onto `PART REAL_KEYS_X`.
+      (`PART GUITAR`, `PART BASS`, `PART DRUMS`, `PART KEYS` + `PART REAL_KEYS_X`)
+      using dynamic `ticks_per_measure` (`1440` in `3/4`/`6/8`, `1920` in `4/4`, `960` in `2/4`).
     """
+    bar_ticks = max(2 * TICKS_PER_BEAT, int(ticks_per_measure))
+    beats_per_bar_od = max(2.0, float(bar_ticks) / float(TICKS_PER_BEAT))
     primary_order = [ik for ik in ("guitar", "bass", "drums", "keys") if ik in built_tracks_by_inst]
     if not primary_order:
         return built_tracks_by_inst, {"unison_bars": [], "solo_bars_by_inst": {}, "counts_by_inst": {}}
@@ -1988,7 +1998,7 @@ def coordinate_band_overdrive_and_unisons(
         if (beat_ticks is not None and len(beat_ticks) > 0)
         else max((int(getattr(trk, "duration", 0)) for trk in built_tracks_by_inst.values()), default=0)
     )
-    total_measures = max(1, max_tick // TICKS_PER_MEASURE)
+    total_measures = max(1, max_tick // bar_ticks)
     if total_measures >= 20:
         solo_cutoff_bar = max(3, total_measures - 8)
         unison_cutoff_bar = max(3, total_measures - 12)
@@ -2014,11 +2024,11 @@ def coordinate_band_overdrive_and_unisons(
             if isinstance(ev, NoteEvent):
                 p = int(ev.n)
                 t0 = int(ev.t)
-                m_idx = t0 // TICKS_PER_MEASURE
+                m_idx = t0 // bar_ticks
                 if 96 <= p <= 100 and 0 <= m_idx < total_measures:
                     onset_ticks_by_m.setdefault(m_idx, set()).add(t0)
                 elif ik == "drums" and (p == 103 or 120 <= p <= 124):
-                    m_end = max(m_idx, (t0 + max(1, int(ev.L)) - 1) // TICKS_PER_MEASURE)
+                    m_end = max(m_idx, (t0 + max(1, int(ev.L)) - 1) // bar_ticks)
                     for mb in range(max(0, m_idx - 1), min(total_measures, m_end + 2)):
                         drum_blocked_bars.add(mb)
         tk_ch_by_inst[ik] = (found_tk, found_ch)
@@ -2035,8 +2045,8 @@ def coordinate_band_overdrive_and_unisons(
         if not act_m:
             target_count[ik] = 0
         else:
-            # ~1 phrase per 40 active beats (10 active measures in 4/4)
-            est = int(round((4.0 * len(act_m)) / 40.0))
+            # ~1 phrase per 40 active beats
+            est = int(round((beats_per_bar_od * len(act_m)) / 40.0))
             max_cap = max(1, min(10, max(1, (solo_cutoff_bar - 2) // 5)))
             target_count[ik] = max(1, min(max_cap, est))
 
@@ -2197,9 +2207,9 @@ def coordinate_band_overdrive_and_unisons(
         for m in sorted(assigned_by_inst[ik]):
             kept_evs.append(
                 NoteEvent(
-                    t=int(m * TICKS_PER_MEASURE),
+                    t=int(m * bar_ticks),
                     n=PITCH_OVERDRIVE,
-                    L=TICKS_PER_MEASURE,
+                    L=bar_ticks,
                     v=NOTE_VELOCITY,
                     tk=tk_cur,
                     ch=ch_cur,
@@ -2228,9 +2238,9 @@ def coordinate_band_overdrive_and_unisons(
         for m in sorted(assigned_by_inst["keys"]):
             rkx_kept.append(
                 NoteEvent(
-                    t=int(m * TICKS_PER_MEASURE),
+                    t=int(m * bar_ticks),
                     n=PITCH_OVERDRIVE,
-                    L=TICKS_PER_MEASURE,
+                    L=bar_ticks,
                     v=NOTE_VELOCITY,
                     tk=rkx_tk,
                     ch=rkx_ch,
@@ -3458,19 +3468,22 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                     flush=True,
                 )
 
-    # Part 3.5: Master Band Unison & Overdrive Coordinator across active instruments
+    # Part 3.5: Master Band Unison & Overdrive Coordinator across active instruments (meter-aware)
+    ts_num, ts_den, beats_per_bar_dyn = load_beat_grid_meter(getattr(args, "grid_in", None))
+    bar_ticks_dyn = max(2 * TICKS_PER_BEAT, int(beats_per_bar_dyn) * TICKS_PER_BEAT)
     active_insts = [ik for ik in active_insts if ik in built_tracks_by_inst]
     built_tracks_by_inst, od_coord_stats = coordinate_band_overdrive_and_unisons(
         built_tracks_by_inst=built_tracks_by_inst,
         beat_ticks=beat_ticks,
         pro_keys_tracks=pro_keys_tracks_map,
+        ticks_per_measure=bar_ticks_dyn,
     )
     if od_coord_stats.get("counts_by_inst"):
         coord_od_summary = ", ".join(
             f"{ik.upper()}={cnt}" for ik, cnt in od_coord_stats["counts_by_inst"].items()
         )
         print(
-            f"  [OverdriveCoordinator {PIPELINE_VERSION}] unisons={len(od_coord_stats['unison_bars'])} "
+            f"  [OverdriveCoordinator {PIPELINE_VERSION}] meter={ts_num}/{ts_den} | unisons={len(od_coord_stats['unison_bars'])} "
             f"(bars={od_coord_stats['unison_bars']}) | final Overdrive (116): {coord_od_summary}",
             flush=True,
         )
@@ -3511,7 +3524,12 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         next_extra_tk += 1
 
     conductor_track = build_dynamic_conductor(
-        beat_times, global_bpm, song_title=args.title, track_headers=track_headers
+        beat_times,
+        global_bpm,
+        song_title=args.title,
+        track_headers=track_headers,
+        time_sig_num=ts_num,
+        time_sig_den=ts_den,
     )
     full_chart = conductor_track
     for inst_k in active_insts:
@@ -3533,6 +3551,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
                 {
                     **routing,
                     "target": out_target,
+                    "time_signature": f"{ts_num}/{ts_den}",
+                    "beats_per_bar": int(beats_per_bar_dyn),
                     "active_insts": active_insts,
                     "mirrored_synth_to_guitar": mirrored_synth_to_guitar,
                 },

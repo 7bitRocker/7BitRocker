@@ -63,8 +63,8 @@ DRUMS_TRACK = 3
 DRUMS_CHANNEL = 10
 
 # Expert Drum Gems & Pro Drum / Overdrive Markers
-DRUM_ENGINE_VERSION = "v5.6.1"
-BEAT_GRID_VERSION = "v5.6.3"
+DRUM_ENGINE_VERSION = "v5.7.0"
+BEAT_GRID_VERSION = "v5.7.0"
 
 PITCH_KICK = Pitch(96)
 PITCH_SNARE = Pitch(97)
@@ -215,7 +215,21 @@ def verify_half_time_via_snare(
         y=y_snare, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
     )
     if len(snare_times) < 8:
-        return bool(global_bpm < 88.0)
+        # Guard against blindly doubling slow drumless acoustic/piano ballads (`< 88 BPM`):
+        # require clear half-beat onset clustering on `y_drums` (which is `y_track` when called from `extract_beat_grid`)
+        if global_bpm >= 88.0:
+            return False
+        oenv_fb = librosa.onset.onset_strength(y=y_drums, sr=sr, hop_length=HOP_LENGTH)
+        fb_times = librosa.onset.onset_detect(
+            onset_envelope=oenv_fb, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=False, delta=0.14, wait=3
+        )
+        if len(fb_times) < 8:
+            return bool(global_bpm < 68.0)
+        fb_pos = np.interp(fb_times, beat_times, np.arange(len(beat_times), dtype=np.float64))
+        fb_frac = fb_pos % 1.0
+        fb_on = int(np.sum((fb_frac <= 0.18) | (fb_frac >= 0.82)))
+        fb_half = int(np.sum((fb_frac >= 0.32) & (fb_frac <= 0.68)))
+        return bool(fb_half >= 0.85 * max(fb_on, 1) and fb_half >= 6)
 
     beat_pos = np.interp(snare_times, beat_times, np.arange(len(beat_times), dtype=np.float64))
     frac = beat_pos % 1.0
@@ -461,6 +475,267 @@ def _subdivide_isolated_single_beat_dropouts(
     return np.asarray(out, dtype=np.float64)
 
 
+def detect_meter_and_downbeats(
+    y_track: np.ndarray,
+    sr: int,
+    core_beats: np.ndarray,
+    global_bpm: float = 120.0,
+    stem_dir: str | None = None,
+    mix_wav: str | None = None,
+) -> dict:
+    """
+    Pure-DSP Dynamic Meter & Downbeat Phase Estimator (v5.7.0):
+      - Evaluates beat-synchronous low-band kick/bass punch (`<= 145 Hz`), mid-band snare
+        backbeat (`200-2200 Hz`), total transient energy, and harmonic chroma chord-change
+        novelty across candidate meters (`4/4`, `3/4`, `6/8`, `2/4`).
+      - Returns `{time_sig_num, time_sig_den, beats_per_bar, downbeat_offset, meter_confidence,
+        meter_scores}` with zero hardcoded `4/4` assumptions while keeping conservative priors
+        so standard 4/4 rock/pop songs never false-flip to 3/4.
+    """
+    default_res = {
+        "time_sig_num": 4,
+        "time_sig_den": 4,
+        "beats_per_bar": 4,
+        "downbeat_offset": 0,
+        "meter_confidence": 0.0,
+        "meter_scores": {"4/4": 1.0, "3/4": 0.0, "6/8": 0.0, "2/4": 0.0},
+    }
+    cb = np.asarray(core_beats, dtype=np.float64)
+    n_b = len(cb)
+    if n_b < 8 or y_track is None or len(y_track) < max(sr // 2, 1024):
+        return default_res
+
+    y_arr = np.asarray(y_track, dtype=np.float32)
+    if y_arr.ndim > 1:
+        y_arr = np.mean(y_arr, axis=1).astype(np.float32)
+
+    y_low_src = y_arr
+    y_harm_src = y_arr
+    harm_sr = sr
+    if stem_dir and os.path.isdir(stem_dir):
+        bass_p = os.path.join(stem_dir, "bass.wav")
+        if os.path.isfile(bass_p):
+            try:
+                yb, _ = librosa.load(bass_p, sr=sr, mono=True)
+                if yb.size > 0 and float(np.sqrt(np.mean(yb ** 2))) > 1e-4:
+                    m_len = min(len(y_arr), len(yb))
+                    y_low_src = y_arr.copy()
+                    y_low_src[:m_len] = (
+                        0.65 * (y_arr[:m_len] / max(float(np.max(np.abs(y_arr[:m_len]))), 1e-5))
+                        + 0.35 * (yb[:m_len] / max(float(np.max(np.abs(yb[:m_len]))), 1e-5))
+                    ).astype(np.float32)
+            except Exception:
+                pass
+    if mix_wav and os.path.isfile(mix_wav):
+        try:
+            ym, _ = librosa.load(mix_wav, sr=min(sr, 22050), mono=True)
+            if ym.size > 0 and float(np.sqrt(np.mean(ym ** 2))) > 1e-4:
+                y_harm_src = ym
+                harm_sr = min(sr, 22050)
+        except Exception:
+            pass
+
+    y_low = filter_drum_band(y_low_src, sr, "lowpass", 145.0)
+    y_snare = filter_drum_band(y_arr, sr, "bandpass", [200.0, 2200.0])
+
+    med_per = float(np.median(np.diff(cb))) if n_b >= 2 else 0.5
+    win_low = min(0.22, max(0.08, 0.52 * med_per))
+    win_sn = min(0.10, max(0.05, 0.25 * med_per))
+    pre_pad = min(0.035, 0.12 * med_per)
+
+    e_low = np.zeros(n_b, dtype=np.float64)
+    e_snare = np.zeros(n_b, dtype=np.float64)
+    e_tot = np.zeros(n_b, dtype=np.float64)
+    n_y = min(len(y_arr), len(y_low), len(y_snare))
+    for k in range(n_b):
+        t0 = float(cb[k])
+        s0 = max(0, int(round((t0 - pre_pad) * sr)))
+        if s0 >= n_y:
+            continue
+        s1_low = min(n_y, max(s0 + 1, int(round((t0 + win_low) * sr))))
+        s1_sn = min(n_y, max(s0 + 1, int(round((t0 + win_sn) * sr))))
+        if s1_low > s0:
+            e_low[k] = float(np.sqrt(np.mean(y_low[s0:s1_low] ** 2)))
+            e_tot[k] = float(np.sqrt(np.mean(y_arr[s0:s1_low] ** 2)))
+        if s1_sn > s0:
+            e_snare[k] = float(np.sqrt(np.mean(y_snare[s0:s1_sn] ** 2)))
+
+    chroma_nov = np.zeros(n_b, dtype=np.float64)
+    try:
+        hop_c = 1024 if harm_sr >= 22050 else 512
+        chroma = librosa.feature.chroma_stft(y=y_harm_src, sr=harm_sr, n_fft=4096, hop_length=hop_c)
+        if chroma.shape[1] >= 4:
+            beat_fr = np.clip(
+                librosa.time_to_frames(cb, sr=harm_sr, hop_length=hop_c), 0, chroma.shape[1] - 1
+            )
+            b_chr = np.zeros((12, n_b), dtype=np.float64)
+            for k in range(n_b):
+                f0 = int(beat_fr[k])
+                f1 = (
+                    int(beat_fr[k + 1])
+                    if (k + 1 < n_b)
+                    else min(chroma.shape[1], f0 + max(2, int(round(med_per * harm_sr / hop_c))))
+                )
+                f1 = max(f0 + 1, min(chroma.shape[1], f1))
+                vec = np.mean(chroma[:, f0:f1], axis=1)
+                nrm = float(np.linalg.norm(vec))
+                b_chr[:, k] = vec / nrm if nrm > 1e-8 else 0.0
+            for k in range(1, n_b):
+                chroma_nov[k] = float(np.linalg.norm(b_chr[:, k] - b_chr[:, k - 1]))
+            if n_b >= 2:
+                chroma_nov[0] = float(np.median(chroma_nov[1:]))
+    except Exception:
+        pass
+
+    def _zpos(vec: np.ndarray) -> np.ndarray:
+        v_clean = np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
+        s = float(np.std(v_clean))
+        if not np.isfinite(s) or s <= 1e-8:
+            return np.zeros_like(v_clean)
+        return np.clip((v_clean - float(np.mean(v_clean))) / s, -2.5, 4.0)
+
+    z_low = _zpos(e_low)
+    z_sn = _zpos(e_snare)
+    z_tot = _zpos(e_tot)
+    z_chr = _zpos(chroma_nov)
+
+    accent = 0.50 * z_low + 0.30 * z_chr + 0.20 * z_tot
+    if float(np.std(accent)) < 0.08 and float(np.std(z_sn)) < 0.08:
+        return default_res
+
+    def _lag_corr(sig: np.ndarray, lag: int) -> float:
+        if lag <= 0 or len(sig) <= lag + 2:
+            return 0.0
+        a = sig[:-lag] - float(np.mean(sig[:-lag]))
+        b = sig[lag:] - float(np.mean(sig[lag:]))
+        denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+        return float(np.dot(a, b) / denom) if denom > 1e-9 else 0.0
+
+    def _meter_profile(period: int) -> tuple[float, int, float, float]:
+        ac1 = _lag_corr(accent, period)
+        ac2 = _lag_corr(accent, 2 * period) if n_b > 2 * period + 3 else ac1
+        sn1 = _lag_corr(z_sn, period)
+        phase_acc = np.array(
+            [float(np.mean(accent[phi::period])) for phi in range(period)], dtype=np.float64
+        )
+        phase_chr = np.array(
+            [float(np.mean(z_chr[phi::period])) for phi in range(period)], dtype=np.float64
+        )
+        phase_sn = np.array(
+            [float(np.mean(z_sn[phi::period])) for phi in range(period)], dtype=np.float64
+        )
+        phase_low = np.array(
+            [float(np.mean(z_low[phi::period])) for phi in range(period)], dtype=np.float64
+        )
+
+        phase_scores = np.zeros(period, dtype=np.float64)
+        for phi in range(period):
+            base_s = 0.50 * phase_acc[phi] + 0.30 * phase_chr[phi] + 0.20 * phase_low[phi]
+            if period == 4:
+                bb = 0.5 * (phase_sn[(phi + 1) % 4] + phase_sn[(phi + 3) % 4]) - 0.5 * (
+                    phase_sn[phi] + phase_sn[(phi + 2) % 4]
+                )
+                base_s += 0.22 * max(0.0, bb)
+            elif period == 3:
+                waltz_sep = phase_low[phi] - 0.5 * (phase_low[(phi + 1) % 3] + phase_low[(phi + 2) % 3])
+                base_s += 0.18 * max(0.0, waltz_sep)
+            phase_scores[phi] = base_s
+
+        best_phi = int(np.argmax(phase_scores))
+        other_acc = [phase_acc[p] for p in range(period) if p != best_phi]
+        contrast = float(phase_acc[best_phi] - (float(np.mean(other_acc)) if other_acc else 0.0))
+        comp = 0.45 * ac1 + 0.20 * ac2 + 0.15 * sn1 + 0.35 * max(0.0, contrast)
+        return float(comp), best_phi, float(ac1), float(contrast)
+
+    sc4, phi4, ac4, con4 = _meter_profile(4)
+    sc3, phi3, ac3, con3 = _meter_profile(3)
+    sc2, phi2, ac2, con2 = _meter_profile(2)
+
+    ac6 = _lag_corr(accent, 6) if n_b > 10 else 0.0
+    sn6 = _lag_corr(z_sn, 6) if n_b > 10 else 0.0
+    is_compound_68 = False
+    if n_b >= 14:
+        p6_low = np.array([float(np.mean(z_low[phi::6])) for phi in range(6)])
+        p6_sn = np.array([float(np.mean(z_sn[phi::6])) for phi in range(6)])
+        best_p6 = int(np.argmax(p6_low))
+        backbeat_4_contrast = float(
+            p6_sn[(best_p6 + 3) % 6] - np.mean([p6_sn[(best_p6 + o) % 6] for o in (0, 1, 2, 4, 5)])
+        )
+        if (
+            sc3 > sc4 + 0.15
+            and ac6 >= ac3 - 0.05
+            and (global_bpm >= 140.0 or (backbeat_4_contrast >= 0.45 and sn6 > 0.25))
+        ):
+            is_compound_68 = True
+
+    time_sig_num, time_sig_den, beats_per_bar = 4, 4, 4
+    chosen_phi = phi4
+    chosen_score = sc4
+    runner_up = max(sc3, sc2)
+
+    if sc3 > sc4 + 0.18 and ac3 > ac4 + 0.10 and con3 > con4 + 0.12:
+        if is_compound_68:
+            time_sig_num, time_sig_den, beats_per_bar = 6, 8, 3
+        else:
+            time_sig_num, time_sig_den, beats_per_bar = 3, 4, 3
+        chosen_phi = phi3
+        chosen_score = sc3
+        runner_up = max(sc4, sc2)
+    else:
+        p4_acc = [float(np.mean(accent[p::4])) for p in range(4)]
+        b1_vs_b3 = abs(p4_acc[phi4] - p4_acc[(phi4 + 2) % 4])
+        if sc2 > sc4 + 0.24 and ac2 > max(0.35, ac4 + 0.14) and b1_vs_b3 < 0.08:
+            time_sig_num, time_sig_den, beats_per_bar = 2, 4, 2
+            chosen_phi = phi2
+            chosen_score = sc2
+            runner_up = max(sc4, sc3)
+
+    p_acc_final = np.array(
+        [float(np.mean(accent[phi::beats_per_bar])) for phi in range(beats_per_bar)], dtype=np.float64
+    )
+    p_chr_final = np.array(
+        [float(np.mean(z_chr[phi::beats_per_bar])) for phi in range(beats_per_bar)], dtype=np.float64
+    )
+    p_comb = 0.65 * p_acc_final + 0.35 * p_chr_final
+    if chosen_phi != 0 and float(p_comb[chosen_phi] - p_comb[0]) < 0.22:
+        chosen_phi = 0
+
+    conf = float(np.clip(chosen_score - runner_up, 0.0, 1.0))
+    return {
+        "time_sig_num": int(time_sig_num),
+        "time_sig_den": int(time_sig_den),
+        "beats_per_bar": int(beats_per_bar),
+        "downbeat_offset": int(chosen_phi % beats_per_bar),
+        "meter_confidence": round(conf, 4),
+        "meter_scores": {
+            "4/4": round(sc4, 4),
+            "3/4": round(sc3, 4),
+            "6/8": round(0.5 * (sc3 + ac6), 4),
+            "2/4": round(sc2, 4),
+        },
+    }
+
+
+def load_beat_grid_meter(grid_out: str | None) -> tuple[int, int, int]:
+    """Read `(time_sig_num, time_sig_den, beats_per_bar)` from `<song>_beat_grid.npz` (default `(4, 4, 4)`)."""
+    if not grid_out or not os.path.isfile(grid_out):
+        return 4, 4, 4
+    try:
+        with np.load(grid_out, allow_pickle=False) as gdata:
+            num = int(gdata["time_sig_num"].item()) if "time_sig_num" in gdata else 4
+            den = int(gdata["time_sig_den"].item()) if "time_sig_den" in gdata else 4
+            bpb = (
+                int(gdata["beats_per_bar"].item())
+                if "beats_per_bar" in gdata
+                else max(2, int(round(num * 4 / max(1, den))))
+            )
+            if num < 2 or den not in (2, 4, 8):
+                return 4, 4, 4
+            return num, den, max(2, bpb)
+    except Exception:
+        return 4, 4, 4
+
+
 def extract_beat_grid(
     y: np.ndarray,
     sr: int,
@@ -470,11 +745,11 @@ def extract_beat_grid(
     y_fallback: np.ndarray | None = None,
 ):
     """
-    Extract beat grid with start_bpm=148.0, verify half-time vs slow ballad via snare backbeat
-    phase (`verify_half_time_via_snare`), refine BPM and beat phase via causal percussive attack
-    timestamps, smooth beat periods with boundary-safe centered smoothing while preserving trusted
-    transient anchors (zero cumulative period drift), extrapolate bar-aligned lead-in beats to 0.0s
-    and trailing beats past track end, and save `.npz` tagged with `BEAT_GRID_VERSION`.
+    Extract beat grid with start_bpm=148.0, verify half-time via snare backbeat phase + native 2x
+    re-tracking (`tightness=180`), refine BPM and beat phase via causal percussive attack
+    timestamps, smooth beat periods with strictly bounded anchor pinning, detect dynamic meter
+    and downbeat phase (`4/4`, `3/4`, `6/8`, `2/4`), generate exact-tempo bar-aligned count-in
+    beats to 0.0s and trailing beats past track end, and save `.npz` tagged with `BEAT_GRID_VERSION`.
     """
     if stem_dir is not None or mix_wav is not None or y_fallback is not None:
         y_track, fb_info = select_beat_tracking_audio(
@@ -510,16 +785,36 @@ def extract_beat_grid(
         except Exception:
             pass
 
-    # 1. Fix half-time tempo via snare backbeat phase verification (subdivide beat intervals with midpoints)
+    # 1. Fix half-time tempo via snare backbeat phase verification (fed `y_track`, not silent `y`):
+    #    Re-track natively at `2 * global_bpm` (`tightness=180`) to eliminate paired-midpoint sawtooths!
     if len(core_beats) >= 2 and verify_half_time_via_snare(
-        y, sr, core_beats, global_bpm, stem_dir=stem_dir, mix_wav=mix_wav
+        y_track, sr, core_beats, global_bpm, stem_dir=stem_dir, mix_wav=mix_wav
     ):
-        global_bpm = min(MAX_BPM, global_bpm * 2.0)
-        midpoints = 0.5 * (core_beats[:-1] + core_beats[1:])
-        doubled = np.empty(2 * len(core_beats) - 1, dtype=np.float64)
-        doubled[0::2] = core_beats
-        doubled[1::2] = midpoints
-        core_beats = doubled
+        target_2x_bpm = float(min(MAX_BPM, global_bpm * 2.0))
+        retracked_ok = False
+        try:
+            t_2x, bt_2x = librosa.beat.beat_track(
+                y=y_track, sr=sr, start_bpm=target_2x_bpm, tightness=180, units="time", trim=False
+            )
+            bpm_2x = float(np.atleast_1d(t_2x)[0])
+            bt_2x_arr = np.asarray(bt_2x, dtype=np.float64)
+            if (
+                np.isfinite(bpm_2x)
+                and (0.85 * target_2x_bpm <= bpm_2x <= 1.15 * target_2x_bpm)
+                and len(bt_2x_arr) >= int(1.60 * len(core_beats))
+            ):
+                global_bpm = float(np.clip(bpm_2x, MIN_BPM, MAX_BPM))
+                core_beats = bt_2x_arr
+                retracked_ok = True
+        except Exception:
+            retracked_ok = False
+        if not retracked_ok:
+            global_bpm = target_2x_bpm
+            midpoints = 0.5 * (core_beats[:-1] + core_beats[1:])
+            doubled = np.empty(2 * len(core_beats) - 1, dtype=np.float64)
+            doubled[0::2] = core_beats
+            doubled[1::2] = midpoints
+            core_beats = doubled
 
     # 2. Causal Attack-Onset BPM, Phase & Anchor-Pinned Centered Smoothing
     oenv = librosa.onset.onset_strength(y=y_track, sr=sr, hop_length=HOP_LENGTH)
@@ -542,7 +837,6 @@ def extract_beat_grid(
         if len(peak_times) > 0:
             first_transient_sec = float(peak_times[0])
 
-        # Trim unanchored leading/trailing silence beats outside the active transient span
         active_lo = float(peak_times[0]) - 0.12
         active_hi = float(peak_times[-1]) + 0.12
         trimmed = core_beats[(core_beats >= active_lo) & (core_beats <= active_hi)]
@@ -584,9 +878,6 @@ def extract_beat_grid(
                             core_beats + phase_shift_sec, 0.0, max(1e-3, track_duration)
                         )
 
-                # Snap beats to refined transient attacks with bounded local-period drift tracking:
-                # `|drift_offset| <= 0.12 * loc_per` and `win_tol <= 0.125 * loc_per`, so `expected_t +- win_tol`
-                # never exceeds `0.245 * loc_per` (cannot walk onto off-beat 16ths/8ths).
                 med_pw = float(np.median(peak_weights))
                 snapped = core_beats.copy()
                 anchor_mask = np.zeros(len(core_beats), dtype=bool)
@@ -631,7 +922,6 @@ def extract_beat_grid(
                 else:
                     anchor_mask[:] = False
 
-                # Subdivide any isolated 1.75x..2.25x single-beat dropout before smoothing/pinning
                 subdivided_post = _subdivide_isolated_single_beat_dropouts(core_beats, min_period)
                 if len(subdivided_post) != len(core_beats):
                     new_anchor_mask = np.zeros(len(subdivided_post), dtype=bool)
@@ -644,46 +934,51 @@ def extract_beat_grid(
                     anchor_mask = new_anchor_mask
 
                 target_period = 60.0 / max(global_bpm, 1e-6)
-                rubato_min_period = max(min_period, target_period / 1.30)
-                rubato_max_period = min(max_period, target_period / 0.75)
+                rubato_min_period = max(min_period, target_period / 1.25)
+                rubato_max_period = min(max_period, target_period / 0.78)
 
-                # Boundary-safe centered `[0.25, 0.50, 0.25]` period smoothing within tempo-coherent
-                # segments clamped to live-rubato bounds `[target_period / 1.30, target_period / 0.75]`
-                # + exact trusted-anchor pinning so smoothed periods never accumulate timing drift.
                 periods = np.diff(core_beats)
                 n_p = len(periods)
-                smooth_p = periods.copy()
+                smooth_p = np.clip(periods.copy(), rubato_min_period, rubato_max_period)
                 if n_p >= 3:
                     step_breaks = [0]
                     for k_p in range(1, n_p):
-                        if abs(float(periods[k_p] - periods[k_p - 1])) > max(0.018, 0.04 * float(periods[k_p - 1])):
+                        if abs(float(periods[k_p] - periods[k_p - 1])) > max(0.022, 0.055 * float(periods[k_p - 1])):
                             step_breaks.append(k_p)
                     step_breaks.append(n_p)
                     kernel_c = np.array([0.25, 0.50, 0.25], dtype=np.float64)
                     for sb_i in range(len(step_breaks) - 1):
                         s0_p, s1_p = step_breaks[sb_i], step_breaks[sb_i + 1]
-                        seg = periods[s0_p:s1_p]
+                        seg = np.clip(periods[s0_p:s1_p], rubato_min_period, rubato_max_period)
                         if len(seg) >= 3:
                             left_pad = float(np.clip(2.0 * seg[0] - seg[1], rubato_min_period, rubato_max_period))
                             right_pad = float(np.clip(2.0 * seg[-1] - seg[-2], rubato_min_period, rubato_max_period))
                             padded_seg = np.concatenate([[left_pad], seg, [right_pad]])
                             smooth_p[s0_p:s1_p] = np.convolve(padded_seg, kernel_c, mode="valid")
+                        else:
+                            smooth_p[s0_p:s1_p] = seg
                 smooth_p = np.clip(smooth_p, rubato_min_period, rubato_max_period)
 
-                # Select trusted phase-pinning anchors: first/last anchors, section-step boundaries,
-                # bar-spaced anchors (every 4 beats), and clean anchors whose adjacent periods match smooth_p
+                # Accept phase-pinning anchors ONLY when mean span period stays inside rubato bounds
+                # (prevents unclamped single-beat spikes on `a1 - a0 == 1`!).
                 pin_mask = np.zeros(len(core_beats), dtype=bool)
                 raw_anchors = np.where(anchor_mask)[0]
                 if len(raw_anchors) >= 2:
                     pin_mask[int(raw_anchors[0])] = True
-                    pin_mask[int(raw_anchors[-1])] = True
                     last_pin = int(raw_anchors[0])
-                    for a_idx in raw_anchors[1:-1]:
+                    for a_idx in raw_anchors[1:]:
                         ai = int(a_idx)
+                        span_n = ai - last_pin
+                        if span_n <= 0:
+                            continue
+                        mean_span_p = float(core_beats[ai] - core_beats[last_pin]) / float(span_n)
+                        if not (rubato_min_period <= mean_span_p <= rubato_max_period):
+                            continue
+                        is_last_anc = (ai == int(raw_anchors[-1]))
                         p_prev_clean = abs(float(periods[ai - 1] - smooth_p[ai - 1])) <= 0.0035
                         p_next_clean = (ai >= n_p) or (abs(float(periods[ai] - smooth_p[ai])) <= 0.0035)
-                        is_step_edge = (ai < n_p and abs(float(periods[ai] - periods[ai - 1])) > 0.018)
-                        if (ai - last_pin >= 4) or is_step_edge or (p_prev_clean and p_next_clean):
+                        is_step_edge = (ai < n_p and abs(float(periods[ai] - periods[ai - 1])) > 0.022)
+                        if is_last_anc or (span_n >= 4) or (is_step_edge and span_n >= 2) or (p_prev_clean and p_next_clean):
                             pin_mask[ai] = True
                             last_pin = ai
 
@@ -706,6 +1001,9 @@ def extract_beat_grid(
                                 scaled_p = seg_p * (span_sec / seg_sum)
                                 if np.all((scaled_p >= rubato_min_period) & (scaled_p <= rubato_max_period)):
                                     reconstructed[a0 + 1 : a1] = core_beats[a0] + np.cumsum(scaled_p[:-1])
+                                else:
+                                    uniform_p = span_sec / float(a1 - a0)
+                                    reconstructed[a0 + 1 : a1] = core_beats[a0] + np.arange(1, a1 - a0, dtype=np.float64) * uniform_p
                     last_a = int(pin_indices[-1])
                     for k in range(last_a + 1, len(reconstructed)):
                         reconstructed[k] = reconstructed[k - 1] + smooth_p[k - 1]
@@ -718,14 +1016,30 @@ def extract_beat_grid(
     else:
         core_beats = _subdivide_isolated_single_beat_dropouts(core_beats, min_period)
 
-    # 3. Proper Bar-Aligned Lead-In (to 0.0s) & Outro Extrapolation (past track_duration)
-    # Never advance `anchor_idx` onto non-downbeat indices 1, 2, 3 or delete `core_beats[0]`.
+    # 2b. Pure-DSP Dynamic Meter & Downbeat Phase Detection (4/4, 3/4, 6/8, 2/4)
+    meter_info = detect_meter_and_downbeats(
+        y_track, sr, core_beats, global_bpm=global_bpm, stem_dir=stem_dir, mix_wav=mix_wav
+    )
+    time_sig_num = int(meter_info["time_sig_num"])
+    time_sig_den = int(meter_info["time_sig_den"])
+    beats_per_bar = max(2, int(meter_info["beats_per_bar"]))
+    downbeat_offset = int(meter_info["downbeat_offset"]) % beats_per_bar
+    if (time_sig_num, time_sig_den) != (4, 4) or downbeat_offset != 0:
+        print(
+            f"  [MeterDSP] Detected {time_sig_num}/{time_sig_den} ({beats_per_bar} beats/bar, "
+            f"downbeat_offset={downbeat_offset}, conf={meter_info['meter_confidence']:.3f}, "
+            f"scores={meter_info['meter_scores']})",
+            flush=True,
+        )
+
+    # 3. Exact-Tempo Bar-Aligned Count-In (to 0.0s) & Outro Extrapolation (past track_duration)
     default_period = float(np.clip(60.0 / max(global_bpm, 1e-6), min_period, max_period))
-    rubato_min_out = max(min_period, default_period / 1.30)
-    rubato_max_out = min(max_period, default_period / 0.75)
+    rubato_min_out = max(min_period, default_period / 1.25)
+    rubato_max_out = min(max_period, default_period / 0.78)
+    rem_pickup = (beats_per_bar - downbeat_offset) % beats_per_bar
 
     if core_beats.size == 0:
-        n_total = max(4, int(np.ceil(track_duration / default_period)) + 1)
+        n_total = max(beats_per_bar, int(np.ceil(track_duration / default_period)) + 1)
         full_beat_times = np.arange(n_total, dtype=np.float64) * default_period
     else:
         lead_slice = core_beats[: min(len(core_beats), 9)]
@@ -736,67 +1050,75 @@ def extract_beat_grid(
         )
 
         anchor_time = float(core_beats[0])
-        pre_end_s = max(0, int(round(max(0.0, anchor_time - 0.12) * sr)))
-        act_end_s = min(len(y_track), int(round((anchor_time + 2.0) * sr)))
-        pre_rms = (
-            float(np.sqrt(np.mean(y_track[:pre_end_s] ** 2)))
-            if pre_end_s >= int(0.25 * sr)
-            else 0.0
-        )
-        act_rms = (
-            float(np.sqrt(np.mean(y_track[pre_end_s:act_end_s] ** 2)))
-            if act_end_s > pre_end_s
-            else 1e-4
-        )
-        has_silent_lead_in = (pre_end_s >= int(0.50 * sr)) and (
-            (first_transient_sec is not None and first_transient_sec >= anchor_time - 0.15)
-            or (pre_rms < 0.08 * max(act_rms, 1e-5))
-        )
-
-        n_lead_beats = 0
-        if abs(anchor_time) <= 0.025:
-            n_lead_beats = 0
-        elif anchor_time >= 3.5 * lead_period or (has_silent_lead_in and anchor_time >= 4.0 * min_period):
-            min_n_meas = max(1, int(np.ceil((anchor_time / (4.0 * max_period)) - 1e-9)))
-            max_n_meas = max(min_n_meas, int(np.floor((anchor_time / (4.0 * min_period)) + 1e-9)))
-            n_meas = int(
-                np.clip(
-                    max(1, int(round(anchor_time / (4.0 * lead_period)))),
-                    min_n_meas,
-                    max_n_meas,
-                )
-            )
-            n_lead_beats = 4 * n_meas
-        else:
-            k_pick = int(round(anchor_time / max(lead_period, 1e-6)))
-            if (
-                k_pick in (1, 2, 3)
-                and abs((anchor_time / float(k_pick)) - lead_period) <= 0.22 * lead_period
-                and min_period <= (anchor_time / float(k_pick)) <= max_period
-            ):
-                n_lead_beats = k_pick
-            elif anchor_time >= 4.0 * min_period:
-                min_n_meas = max(1, int(np.ceil((anchor_time / (4.0 * max_period)) - 1e-9)))
-                max_n_meas = max(min_n_meas, int(np.floor((anchor_time / (4.0 * min_period)) + 1e-9)))
-                n_meas = int(
-                    np.clip(
-                        max(1, int(round(anchor_time / (4.0 * lead_period)))),
-                        min_n_meas,
-                        max_n_meas,
-                    )
-                )
-                n_lead_beats = 4 * n_meas
-            elif anchor_time >= min_period:
-                n_lead_beats = max(1, min(3, int(np.floor((anchor_time / min_period) + 1e-9))))
-            else:
-                n_lead_beats = 0
-
-        if n_lead_beats > 0 and anchor_time > 0.0:
-            lead_in_beats = np.linspace(0.0, anchor_time, n_lead_beats, endpoint=False, dtype=np.float64)
-            full_beat_times = np.concatenate([lead_in_beats, core_beats])
-        else:
+        if abs(anchor_time) <= 0.025 and rem_pickup == 0:
             full_beat_times = core_beats.copy()
             full_beat_times[0] = 0.0
+        else:
+            lead_in_beats: np.ndarray | None = None
+            max_k_cand = max(1, int(np.ceil(anchor_time / max(beats_per_bar * min_period, 1e-6))) + 1)
+
+            # Case A: `anchor_time` already within <= 4% of an exact bar-aligned count-in
+            best_exact_n: int | None = None
+            best_exact_rel = 1e9
+            for k_b in range(0, max_k_cand + 1):
+                n_cand = k_b * beats_per_bar + rem_pickup
+                if n_cand <= 0:
+                    continue
+                per_c = anchor_time / float(n_cand)
+                if min_period <= per_c <= max_period:
+                    rel_err = abs(per_c - lead_period) / max(lead_period, 1e-6)
+                    if rel_err <= 0.04 and rel_err < best_exact_rel:
+                        best_exact_rel = rel_err
+                        best_exact_n = n_cand
+
+            if best_exact_n is not None:
+                lead_in_beats = np.linspace(0.0, anchor_time, best_exact_n, endpoint=False, dtype=np.float64)
+            else:
+                # Case B: Run the final count-in bar(s) leading into `anchor_time` at EXACT `lead_period`
+                # (0.00 BPM jump on song entry) while silent Bar 1 `[0.0, bar1_dur)` absorbs fractional pad.
+                best_split: tuple[int, float] | None = None
+                best_log_err = 1e9
+                for k_exact in range(1, max_k_cand + 1):
+                    n_tail_ex = k_exact * beats_per_bar + rem_pickup
+                    tail_dur = float(n_tail_ex) * lead_period
+                    bar1_dur = anchor_time - tail_dur
+                    if bar1_dur <= 0.0:
+                        break
+                    bar1_per = bar1_dur / float(beats_per_bar)
+                    if min_period <= bar1_per <= max_period:
+                        log_err = abs(float(np.log(bar1_per / max(lead_period, 1e-6))))
+                        if log_err < best_log_err:
+                            best_log_err = log_err
+                            best_split = (n_tail_ex, bar1_dur)
+
+                if best_split is not None:
+                    n_tail_ex, bar1_dur = best_split
+                    bar1_beats = np.linspace(0.0, bar1_dur, beats_per_bar, endpoint=False, dtype=np.float64)
+                    exact_beats = bar1_dur + np.arange(n_tail_ex, dtype=np.float64) * lead_period
+                    lead_in_beats = np.concatenate([bar1_beats, exact_beats])
+                else:
+                    best_short_n = 0
+                    best_short_err = 1e9
+                    for k_b in range(0, max_k_cand + 1):
+                        n_cand = k_b * beats_per_bar + rem_pickup
+                        if n_cand <= 0:
+                            continue
+                        per_c = anchor_time / float(n_cand)
+                        if min_period <= per_c <= max_period:
+                            err_c = abs(per_c - lead_period)
+                            if err_c < best_short_err:
+                                best_short_err = err_c
+                                best_short_n = n_cand
+                    if best_short_n == 0 and anchor_time >= min_period:
+                        best_short_n = max(1, int(np.floor((anchor_time / min_period) + 1e-9)))
+                    if best_short_n > 0:
+                        lead_in_beats = np.linspace(0.0, anchor_time, best_short_n, endpoint=False, dtype=np.float64)
+
+            if lead_in_beats is not None and len(lead_in_beats) > 0 and anchor_time > 0.0:
+                full_beat_times = np.concatenate([lead_in_beats, core_beats])
+            else:
+                full_beat_times = core_beats.copy()
+                full_beat_times[0] = 0.0
 
         tail_slice = full_beat_times[-min(len(full_beat_times), 9) :]
         tail_period = (
@@ -811,7 +1133,6 @@ def extract_beat_grid(
             tail_beats = float(full_beat_times[-1]) + np.arange(1, n_tail + 1, dtype=np.float64) * tail_period
             full_beat_times = np.concatenate([full_beat_times, tail_beats])
 
-    # Enforce hard Magma [40.0, 300.0] BPM period bounds without overwriting interior anchors unless violated
     if len(full_beat_times) >= 2:
         diffs = np.diff(full_beat_times)
         if np.any((diffs < min_period) | (diffs > max_period)):
@@ -825,15 +1146,22 @@ def extract_beat_grid(
         tail_beats = float(full_beat_times[-1]) + np.arange(1, n_tail + 1, dtype=np.float64) * default_period
         full_beat_times = np.concatenate([full_beat_times, tail_beats])
 
-    # Quantize beat timestamps to exact integer microseconds so SMF 24-bit integer tempo events integrate with 0 drift
     full_beat_times = np.round(full_beat_times * 1e6) / 1e6
     full_beat_times[0] = 0.0
     for i in range(1, len(full_beat_times)):
         if full_beat_times[i] <= full_beat_times[i - 1]:
             full_beat_times[i] = full_beat_times[i - 1] + 0.001
     full_beat_ticks = np.arange(len(full_beat_times), dtype=np.int64) * TICKS_PER_BEAT
+    downbeat_beat_indices = np.arange(0, len(full_beat_times), beats_per_bar, dtype=np.int64)
 
     if grid_out:
+        import json as _bg_json
+
+        align_stats = {}
+        try:
+            align_stats = measure_transient_to_grid_alignment(y_track, sr, full_beat_times)
+        except Exception:
+            align_stats = {}
         os.makedirs(os.path.dirname(os.path.abspath(grid_out)), exist_ok=True)
         np.savez(
             grid_out,
@@ -841,6 +1169,12 @@ def extract_beat_grid(
             beat_ticks=full_beat_ticks,
             global_bpm=np.float64(global_bpm),
             beat_grid_version=np.array(BEAT_GRID_VERSION),
+            time_sig_num=np.int64(time_sig_num),
+            time_sig_den=np.int64(time_sig_den),
+            beats_per_bar=np.int64(beats_per_bar),
+            downbeat_offset=np.int64(downbeat_offset),
+            downbeat_beat_indices=downbeat_beat_indices,
+            transient_align_json=np.array(_bg_json.dumps(align_stats)),
         )
     return full_beat_times, full_beat_ticks, global_bpm
 
@@ -854,11 +1188,13 @@ def build_dynamic_conductor(
     global_bpm: float,
     song_title: str = DEFAULT_TITLE,
     track_headers: list[tuple[str, int, int]] | None = None,
+    time_sig_num: int = 4,
+    time_sig_den: int = 4,
 ) -> EventList:
     """
-    Build Pytakt Track 0 conductor score with headers and exact integrable tempo events
-    computed directly from the microsecond-aligned dt of beat_times (60.0 / dt) so that
-    integrating Track 0's tempo map matches np.interp(t_sec, beat_times, beat_ticks) with <1ms drift.
+    Build Pytakt Track 0 conductor score with dynamic `timesig(num, den)` and exact integrable
+    coalesced tempo events computed directly from microsecond-aligned `beat_times` (`6e7 / step_us`)
+    so integrating Track 0's tempo map matches `np.interp(t_sec, beat_times, beat_ticks)` with <1ms drift.
     """
     if track_headers is None:
         track_headers = [
@@ -867,7 +1203,9 @@ def build_dynamic_conductor(
             ("PART DRUMS", 3, 10),
             ("PART KEYS", 4, 3),
         ]
-    headers = title(song_title) & timesig(4, 4)
+    ts_num = max(2, int(time_sig_num))
+    ts_den = int(time_sig_den) if int(time_sig_den) in (2, 4, 8) else 4
+    headers = title(song_title) & timesig(ts_num, ts_den)
     for t_name, tk_num, ch_num in track_headers:
         headers = headers & trackname(t_name, tk=tk_num, ch=ch_num)
 
@@ -879,9 +1217,9 @@ def build_dynamic_conductor(
     min_us = int(round(6e7 / high_bpm))
     max_us = int(round(6e7 / low_bpm))
 
-    # Track cumulative SMF integer microseconds across beats so even 1us rounding never accumulates
     cum_target_us = 0
     cum_actual_us = 0
+    runs: list[tuple[int, int]] = []
     for i in range(num_intervals):
         dt = float(beat_times[i + 1] - beat_times[i])
         target_step_us = int(round(dt * 1e6))
@@ -890,9 +1228,14 @@ def build_dynamic_conductor(
 
         step_us = int(np.clip(needed_us, min_us, max_us))
         cum_actual_us += step_us
+        if runs and runs[-1][0] == step_us:
+            runs[-1] = (step_us, runs[-1][1] + 1)
+        else:
+            runs.append((step_us, 1))
 
+    for step_us, beat_cnt in runs:
         local_bpm = 6e7 / float(step_us) if step_us > 0 else clamped_global
-        tempo_score += tempo(local_bpm, duration=TICKS_PER_BEAT)
+        tempo_score += tempo(local_bpm, duration=beat_cnt * TICKS_PER_BEAT)
 
     return headers & tempo_score
 
@@ -2663,6 +3006,7 @@ def detect_multiband_drums(
 
     y_kick = filter_drum_band(y, sr, "lowpass", 120.0)
     y_snare = filter_drum_band(y, sr, "bandpass", [180.0, 2500.0])
+    y_snare_crack = filter_drum_band(y, sr, "bandpass", [600.0, 2500.0])
     y_tom = filter_drum_band(y, sr, "bandpass", [110.0, 600.0])
     y_ride = filter_drum_band(y, sr, "bandpass", [2400.0, 4800.0])
     y_hat = filter_drum_band(y, sr, "bandpass", [5500.0, 12000.0])
@@ -2670,6 +3014,7 @@ def detect_multiband_drums(
 
     rms_kick = librosa.feature.rms(y=y_kick, hop_length=HOP_LENGTH)[0]
     rms_snare = librosa.feature.rms(y=y_snare, hop_length=HOP_LENGTH)[0]
+    rms_snare_crack = librosa.feature.rms(y=y_snare_crack, hop_length=HOP_LENGTH)[0]
     rms_tom = librosa.feature.rms(y=y_tom, hop_length=HOP_LENGTH)[0]
     # Short-window (11.6 ms) sub-band RMS envelopes so 50-180 ms decay tails are free of attack-window smearing
     short_win = max(256, HOP_LENGTH)
@@ -2821,27 +3166,26 @@ def detect_multiband_drums(
         f1 = min(len(rms_tom), f0 + 4)
 
         e_tom = float(np.max(rms_tom[f0:f1]))
+        e_sn_crack = float(np.max(rms_snare_crack[f0 : min(len(rms_snare_crack), f1)])) if len(rms_snare_crack) > 0 else 0.0
         e_cym = float(np.max(rms_cym[f0:f1])) if len(rms_cym) > 0 else 0.0
         e_hat = float(np.max(rms_hat_short[f0:f1])) if len(rms_hat_short) > 0 else 0.0
         flat_val = float(np.mean(flatness_snare[f0:f1])) if len(flatness_snare) > 0 else 0.0
+        c_hz = float(np.mean(centroid_tom[f0:f1]))
         q_tick = int(round(float(np.interp(t_sec, beat_times, beat_ticks)) / GRID_16TH) * GRID_16TH)
 
-        if q_tick in kick_tick_set:
+        # Veto simultaneous Kick ONLY on low Floor Tom (< 175 Hz); allow Rack Toms (Yellow/Blue) over Kick!
+        if q_tick in kick_tick_set and c_hz < 175.0:
             continue
 
-        # Snare vs. Tom Wire-Sizzle & Spectral Flatness Disambiguation (v5.2):
-        # Allow a resonant rack/floor tom to override a false-positive snare trigger when tonal
-        # energy (`110-600 Hz`) dominates snare band energy and lacks high-frequency wire sizzle.
+        # Snare vs. Tom separation using non-overlapping 600-2500 Hz snare-crack band (`e_sn_crack`)
         if q_tick in strong_snare_ticks:
-            sn_e = float(raw_snare_by_tick.get(q_tick, 0.0))
-            if not (e_tom >= 1.85 * sn_e and e_hat < 0.35 * e_tom and flat_val < 0.12):
+            if not (e_tom >= 1.45 * max(e_sn_crack, 1e-6) and e_hat < 0.38 * e_tom and flat_val < 0.13):
                 continue
 
         norm_tom = e_tom / max(med_tom, 1e-8)
         norm_cym = e_cym / max(med_cym, 1e-8)
 
         if e_tom >= tom_prominence_thresh and norm_tom > 1.35 * norm_cym:
-            c_hz = float(np.mean(centroid_tom[f0:f1]))
             tom_hits.append((q_tick, c_hz, e_tom))
 
     tom_by_tick = {}
@@ -3024,12 +3368,14 @@ def detect_multiband_drums(
     )
     drums_track = EventList(all_events, duration=max_tick)
 
+    final_exp_gems = [ev for ev in expert_note_events if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100]
+    final_exp_onsets = sorted({int(ev.t) for ev in final_exp_gems})
     gem_counts = {
         "Drum_Engine_Version": DRUM_ENGINE_VERSION,
         "Drum_Dial": d_dial_clamped,
-        "Onsets": len(all_playable_ticks),
+        "Onsets": len(final_exp_onsets),
         "Drums_RMS": drums_rms,
-        "Kick": len(filtered_kick_ticks),
+        "Kick": sum(1 for ev in final_exp_gems if int(ev.n) == 96),
         "Kick_Fatigue_Dropped": fatigue_dropped,
         "Snare": len(snare_ticks),
         "Snare_Ghost_Dropped": snare_ghost_dropped,
@@ -3047,15 +3393,8 @@ def detect_multiband_drums(
         "Overdrive_Phrases": od_count,
         "Roll_Lanes": len(roll_events),
         "Veto_Stats": veto_stats,
-        "Playable_Gems": (
-            len(filtered_kick_ticks)
-            + len(snare_ticks)
-            + len(hihat_ticks)
-            + len(ride_ticks)
-            + len(crash_ticks)
-            + len(tom_assignments)
-        ),
-        "Kick_Ticks": [int(t) for t in filtered_kick_ticks],
+        "Playable_Gems": len(final_exp_gems),
+        "Kick_Ticks": sorted({int(ev.t) for ev in final_exp_gems if int(ev.n) == 96}),
         "Kick_Ticks_2X": [int(t) for t in raw_kick_ticks],
         "Difficulties": diff_counts,
         "Polish_Summary": drum_polish_log,
@@ -3305,6 +3644,7 @@ def build_hybrid_drums_from_midi(
     # Sub-band filtering & acoustic envelopes
     y_kick = filter_drum_band(y_arr, sr, "lowpass", 120.0)
     y_snare = filter_drum_band(y_arr, sr, "bandpass", [180.0, 2500.0])
+    y_snare_crack = filter_drum_band(y_arr, sr, "bandpass", [600.0, 2500.0])
     y_tom = filter_drum_band(y_arr, sr, "bandpass", [110.0, 600.0])
     y_ride = filter_drum_band(y_arr, sr, "bandpass", [2400.0, 4800.0])
     y_hat = filter_drum_band(y_arr, sr, "bandpass", [5500.0, 12000.0])
@@ -3312,6 +3652,7 @@ def build_hybrid_drums_from_midi(
 
     rms_kick = librosa.feature.rms(y=y_kick, hop_length=HOP_LENGTH)[0]
     rms_snare = librosa.feature.rms(y=y_snare, hop_length=HOP_LENGTH)[0]
+    rms_snare_crack = librosa.feature.rms(y=y_snare_crack, hop_length=HOP_LENGTH)[0]
     rms_tom = librosa.feature.rms(y=y_tom, hop_length=HOP_LENGTH)[0]
     short_win = max(256, HOP_LENGTH)
     rms_ride_short = librosa.feature.rms(y=y_ride, frame_length=short_win, hop_length=HOP_LENGTH)[0]
@@ -3565,31 +3906,39 @@ def build_hybrid_drums_from_midi(
     dsp_tom_times = librosa.onset.onset_detect(
         y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
     )
+    eff_tom_prom = (
+        float(np.percentile(rms_tom[rms_tom > 1e-5], 68))
+        if (len(tom_by_tick) < 4 and np.any(rms_tom > 1e-5))
+        else tom_prom_thresh
+    )
     for tt_s in dsp_tom_times:
         tt_s = float(tt_s)
         if not is_onset_audible(tt_s, sr, mix_rms, mix_floor, rms_tom, floor_tom):
             continue
         q_tk = _snap_sec(tt_s)
-        if q_tk in tom_by_tick or q_tk in raw_kick_tick_set or q_tk in midi_kick_only_ticks:
+        if q_tk in tom_by_tick:
             continue
         fr = int(librosa.time_to_frames(tt_s, sr=sr, hop_length=HOP_LENGTH))
         f0 = max(0, min(fr, len(rms_tom) - 1))
         f1 = min(len(rms_tom), f0 + 4)
+        c_hz = float(np.mean(centroid_tom[f0:f1]))
+        # Veto simultaneous Kick ONLY on low Floor Tom (< 175 Hz); allow Rack Tom fills over Kick!
+        if (q_tk in raw_kick_tick_set or q_tk in midi_kick_only_ticks) and c_hz < 175.0:
+            continue
         e_tom = float(np.max(rms_tom[f0:f1]))
         e_cym = float(np.max(rms_cym[f0 : min(len(rms_cym), f1)])) if len(rms_cym) > 0 else 0.0
         e_hat = float(np.max(rms_hat_short[f0 : min(len(rms_hat_short), f1)])) if len(rms_hat_short) > 0 else 0.0
-        e_sn = float(np.max(rms_snare[f0 : min(len(rms_snare), f1)])) if len(rms_snare) > 0 else 0.0
+        e_sn_crack = float(np.max(rms_snare_crack[f0 : min(len(rms_snare_crack), f1)])) if len(rms_snare_crack) > 0 else 0.0
         flat_v = float(np.mean(flatness_snare[f0 : min(len(flatness_snare), f1)])) if len(flatness_snare) > 0 else 0.0
         norm_tom = e_tom / max(med_tom_pos, 1e-8)
         norm_cym = e_cym / max(med_cym_pos, 1e-8)
         if (
-            e_tom >= tom_prom_thresh
-            and norm_tom > 1.50 * norm_cym
-            and e_tom >= 1.55 * e_sn
-            and e_hat < 0.32 * e_tom
-            and flat_v < 0.10
+            e_tom >= eff_tom_prom
+            and norm_tom > 1.38 * norm_cym
+            and e_tom >= 1.40 * max(e_sn_crack, 1e-6)
+            and e_hat < 0.36 * e_tom
+            and flat_v < 0.12
         ):
-            c_hz = float(np.mean(centroid_tom[f0:f1]))
             if q_tk not in tom_by_tick or e_tom > tom_by_tick[q_tk][1]:
                 tom_by_tick[q_tk] = (c_hz, e_tom)
 
@@ -3814,12 +4163,27 @@ def build_hybrid_drums_from_midi(
                 or (t in raw_kick_tick_set)
                 or (t in kept_snare_by_tick)
             )
-            req_spike = (1.55 * local_med) if bar_crash_cnt >= 3 else (1.30 * min(med_8th_cym, local_med))
+            req_spike = (1.38 * local_med) if bar_crash_cnt >= 3 else (1.16 * min(med_8th_cym, local_med))
+            broadband_decay_ok = (
+                (r["peak_rms"] >= req_spike and r["post80_ratio"] >= 0.25)
+                or (
+                    bar_crash_cnt <= 2
+                    and is_crash_cand
+                    and r["peak_rms"] >= 1.02 * min(med_8th_cym, local_med)
+                    and r["post80_ratio"] >= 0.34
+                )
+                or (
+                    bar_crash_cnt <= 2
+                    and is_crash_cand
+                    and int(r.get("vel", 0)) >= 90
+                    and r["tail_ratio"] >= 0.28
+                    and r["peak_rms"] >= 0.92 * med_8th_cym
+                )
+            )
             if (
                 is_accent_pos
                 and (t - last_crash_tick) >= min_crash_spacing
-                and r["peak_rms"] >= req_spike
-                and r["post80_ratio"] >= 0.28
+                and broadband_decay_ok
             ):
                 crash_ticks.append(t)
                 last_crash_tick = t
@@ -4085,6 +4449,8 @@ def build_hybrid_drums_from_midi(
     )
     drums_track = EventList(all_events, duration=max_tick)
 
+    final_hyb_gems = [ev for ev in expert_note_events if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100]
+    final_hyb_onsets = sorted({int(ev.t) for ev in final_hyb_gems})
     gem_counts = {
         "Drum_Engine_Version": DRUM_ENGINE_VERSION,
         "Drum_Dial": d_dial_clamped,
@@ -4105,9 +4471,9 @@ def build_hybrid_drums_from_midi(
         "Open_Hat_Blue_Accents": open_hat_blue_accents,
         "Open_Wash_Chorus_Blue": open_wash_chorus_blue,
         "Drum_8th_Phase": drum_8th_phase,
-        "Onsets": len(all_playable_ticks),
+        "Onsets": len(final_hyb_onsets),
         "Drums_RMS": drums_rms,
-        "Kick": len(filtered_kick_ticks),
+        "Kick": sum(1 for ev in final_hyb_gems if int(ev.n) == 96),
         "Kick_Fatigue_Dropped": fatigue_dropped,
         "Snare": len(snare_ticks),
         "Snare_Ghost_Dropped": snare_ghost_dropped,
@@ -4125,15 +4491,8 @@ def build_hybrid_drums_from_midi(
         "Overdrive_Phrases": od_count,
         "Roll_Lanes": len(roll_events),
         "Veto_Stats": veto_stats,
-        "Playable_Gems": (
-            len(filtered_kick_ticks)
-            + len(snare_ticks)
-            + len(hihat_ticks)
-            + len(ride_ticks)
-            + len(crash_ticks)
-            + len(tom_assignments)
-        ),
-        "Kick_Ticks": [int(t) for t in filtered_kick_ticks],
+        "Playable_Gems": len(final_hyb_gems),
+        "Kick_Ticks": sorted({int(ev.t) for ev in final_hyb_gems if int(ev.n) == 96}),
         "Kick_Ticks_2X": [int(t) for t in raw_kick_ticks],
         "Difficulties": diff_counts,
         "Polish_Summary": drum_polish_log,
@@ -4206,6 +4565,23 @@ def save_drums_to_grid_npz(
     counts_copy["Drum_Dial"] = eff_dial
     counts_copy["Disco_Mix_Events"] = disco_mix_rows
     counts_json = json.dumps(counts_copy)
+    # Preserve existing meter / downbeat / transient-alignment metadata saved by `extract_beat_grid`
+    preserved_meter: dict[str, np.ndarray] = {}
+    if os.path.isfile(grid_out):
+        try:
+            with np.load(grid_out, allow_pickle=False) as prev_npz:
+                for mk in (
+                    "time_sig_num",
+                    "time_sig_den",
+                    "beats_per_bar",
+                    "downbeat_offset",
+                    "downbeat_beat_indices",
+                    "transient_align_json",
+                ):
+                    if mk in prev_npz:
+                        preserved_meter[mk] = np.array(prev_npz[mk], copy=True)
+        except Exception:
+            preserved_meter = {}
     os.makedirs(os.path.dirname(os.path.abspath(grid_out)), exist_ok=True)
     np.savez(
         grid_out,
@@ -4218,6 +4594,7 @@ def save_drums_to_grid_npz(
         drum_events_arr=drum_events_arr,
         drum_counts_json=np.array(counts_json),
         kick_ticks=kick_ticks_arr,
+        **preserved_meter,
     )
 
 
@@ -4236,35 +4613,35 @@ def load_cached_drums_from_npz(
         return None, None
     req_dial = clamp_instrument_dial(drums_dial)
     try:
-        data = np.load(grid_out, allow_pickle=False)
-        if "drum_events_arr" not in data or "drum_counts_json" not in data:
-            return None, None
-        if required_version == DRUM_ENGINE_VERSION:
-            cached_grid_ver = (
-                str(data["beat_grid_version"].item()) if "beat_grid_version" in data else ""
-            )
-            if cached_grid_ver != BEAT_GRID_VERSION:
+        with np.load(grid_out, allow_pickle=False) as data:
+            if "drum_events_arr" not in data or "drum_counts_json" not in data:
                 return None, None
-        counts = json.loads(str(data["drum_counts_json"].item()))
-        cached_ver = (
-            str(data["drum_engine_version"].item())
-            if "drum_engine_version" in data
-            else str(counts.get("Drum_Engine_Version", ""))
-        )
-        cached_dial = (
-            clamp_instrument_dial(int(data["drum_dial"].item()))
-            if "drum_dial" in data
-            else clamp_instrument_dial(counts.get("Drum_Dial", DEFAULT_INSTRUMENT_DIAL))
-        )
-        if cached_dial != req_dial:
-            return None, None
-        if required_version is not None and cached_ver != required_version:
-            return None, None
-        counts["Drum_Dial"] = cached_dial
-        arr = data["drum_events_arr"]
-        beat_ticks = data["beat_ticks"]
-        beat_times = data["beat_times"] if "beat_times" in data else None
-        global_bpm_val = float(data["global_bpm"].item()) if "global_bpm" in data else 120.0
+            if required_version == DRUM_ENGINE_VERSION:
+                cached_grid_ver = (
+                    str(data["beat_grid_version"].item()) if "beat_grid_version" in data else ""
+                )
+                if cached_grid_ver != BEAT_GRID_VERSION:
+                    return None, None
+            counts = json.loads(str(data["drum_counts_json"].item()))
+            cached_ver = (
+                str(data["drum_engine_version"].item())
+                if "drum_engine_version" in data
+                else str(counts.get("Drum_Engine_Version", ""))
+            )
+            cached_dial = (
+                clamp_instrument_dial(int(data["drum_dial"].item()))
+                if "drum_dial" in data
+                else clamp_instrument_dial(counts.get("Drum_Dial", DEFAULT_INSTRUMENT_DIAL))
+            )
+            if cached_dial != req_dial:
+                return None, None
+            if required_version is not None and cached_ver != required_version:
+                return None, None
+            counts["Drum_Dial"] = cached_dial
+            arr = np.array(data["drum_events_arr"], copy=True)
+            beat_ticks = np.array(data["beat_ticks"], copy=True)
+            beat_times = np.array(data["beat_times"], copy=True) if "beat_times" in data else None
+            global_bpm_val = float(data["global_bpm"].item()) if "global_bpm" in data else 120.0
         max_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
         evs: list = [
             NoteEvent(t=int(r[0]), n=Pitch(int(r[1])), L=int(r[2]), v=int(r[3]), tk=tk, ch=ch)
@@ -4289,7 +4666,7 @@ def load_cached_drums_from_npz(
             other_evs = [
                 ev for ev in evs
                 if isinstance(ev, NoteEvent)
-                and not (60 <= int(ev.n) <= 88 or 96 <= int(ev.n) <= 100 or 110 <= int(ev.n) <= 112)
+                and not (24 <= int(ev.n) <= 51 or 60 <= int(ev.n) <= 88 or 96 <= int(ev.n) <= 100 or 110 <= int(ev.n) <= 112)
             ]
             if disco_raw is None and cached_ver != DRUM_ENGINE_VERSION:
                 expert_core, disco_meta, _ = apply_disco_flip_to_expert_drums(expert_core, tk=tk, ch=ch)
@@ -4314,7 +4691,11 @@ def load_cached_drums_from_npz(
                 drum_polish_log["smoothed_notes_count"] = int(sm_log.get("smoothed_notes_count", 0))
                 drum_polish_log["stutters_smoothed"] = int(sm_log.get("smoothed_notes_count", 0))
                 drum_polish_log["details"] = list(sm_log.get("details", []))
+            avatar_evs = generate_drum_avatar_animations(expert_core, tk=tk, ch=ch)
             counts["Polish_Summary"] = drum_polish_log
+            final_core_gems = [ev for ev in expert_core if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100]
+            counts["Playable_Gems"] = len(final_core_gems)
+            counts["Onsets"] = len({int(ev.t) for ev in final_core_gems})
             reduced_evs, new_diff_counts = reduce_drum_difficulties(
                 expert_core + disco_meta,
                 tk=tk,
@@ -4325,7 +4706,7 @@ def load_cached_drums_from_npz(
             )
             counts["Difficulties"] = new_diff_counts
             counts["Drum_Engine_Version"] = DRUM_ENGINE_VERSION
-            evs = other_evs + expert_core + reduced_evs
+            evs = other_evs + avatar_evs + expert_core + reduced_evs
         if evs or disco_meta:
             header_evs = build_drum_mix_text_events(tk=tk, ch=ch)
             if any(int(m.t) == 360 for m in disco_meta):
@@ -4435,21 +4816,21 @@ def main():
     reused_beats = False
     if args.refresh_drums and args.grid_out and is_cached_beat_grid_current(args.grid_out):
         try:
-            gdata = np.load(args.grid_out, allow_pickle=False)
-            if "beat_times" in gdata and "beat_ticks" in gdata and "global_bpm" in gdata:
-                beat_times = gdata["beat_times"]
-                beat_ticks = gdata["beat_ticks"]
-                global_bpm = float(gdata["global_bpm"])
-                reused_beats = True
-                print(
-                    f"Reused cached beat grid from '{args.grid_out}' ({len(beat_times)} beat anchors, Global BPM: {global_bpm:.2f})",
-                    flush=True,
-                )
+            with np.load(args.grid_out, allow_pickle=False) as gdata:
+                if "beat_times" in gdata and "beat_ticks" in gdata and "global_bpm" in gdata:
+                    beat_times = np.array(gdata["beat_times"], copy=True)
+                    beat_ticks = np.array(gdata["beat_ticks"], copy=True)
+                    global_bpm = float(gdata["global_bpm"])
+                    reused_beats = True
+                    print(
+                        f"Reused cached beat grid from '{args.grid_out}' ({len(beat_times)} beat anchors, Global BPM: {global_bpm:.2f})",
+                        flush=True,
+                    )
         except Exception:
             reused_beats = False
 
     if not reused_beats:
-        print("Extracting beat grid (start_bpm=148.0, half-time auto-doubling)...", flush=True)
+        print("Extracting beat grid (start_bpm=148.0, half-time auto-doubling, dynamic meter DSP)...", flush=True)
         beat_times, beat_ticks, global_bpm = extract_beat_grid(
             y, sr, grid_out=args.grid_out, stem_dir=args.stem_dir, mix_wav=args.mix_wav
         )
@@ -4458,8 +4839,11 @@ def main():
             flush=True,
         )
 
-    print(f"Building Track 0 dynamic conductor score for '{args.title}'...", flush=True)
-    conductor_track = build_dynamic_conductor(beat_times, global_bpm, song_title=args.title)
+    ts_num, ts_den, _bpb = load_beat_grid_meter(args.grid_out)
+    print(f"Building Track 0 dynamic conductor score for '{args.title}' ({ts_num}/{ts_den})...", flush=True)
+    conductor_track = build_dynamic_conductor(
+        beat_times, global_bpm, song_title=args.title, time_sig_num=ts_num, time_sig_den=ts_den
+    )
 
     print("Filtering drum bands, separating Pro Toms/Cymbals (3-Way v5.0), and reducing difficulties...", flush=True)
     # Check if stem_dir has AI stem dominance signature so Stage 2 drums apply AI cymbal hiss gate

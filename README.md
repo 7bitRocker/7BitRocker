@@ -1,23 +1,24 @@
-# 7-Bit Rocker (`AutoCharter v5.6.3`)
+# 7-Bit Rocker (`AutoCharter v5.7.0`)
 
 **Playability-First Automated Rhythm-Game Charting Pipeline for Rock Band 3 Customs (Magma/CARV), YARG, and Clone Hero**
 
-7-Bit Rocker (`AutoCharter v5.6.3`) transforms full-mix songs or multi-stem folders into ergonomic, human-playable, 4-difficulty (`EMHX`) multi-instrument rhythm-game packages (`notes.mid` at `480` PPQN, multi-track `.ogg` Vorbis stems, cover art `album.png`, `CHARTER_NOTES.md`, and `song.ini`).
+7-Bit Rocker (`AutoCharter v5.7.0`) transforms full-mix songs or multi-stem folders into ergonomic, human-playable, 4-difficulty (`EMHX`) multi-instrument rhythm-game packages (`notes.mid` at `480` PPQN, multi-track `.ogg` Vorbis stems, cover art `album.png`, `CHARTER_NOTES.md`, and `song.ini`) with user-selectable output targets (`--target rb3|yarg|clonehero`, defaulting to strict Rock Band 3 / Magma / YARG compliance).
 
-Unlike naive 1-to-1 acoustic MIDI transcribers, 7-Bit Rocker enforces **Rock Band 3 / RBN 2.0 / C3 / CARV authoring invariants** end-to-end: causal transient-anchored beat grids with zero-bias centered period smoothing (`BEAT_GRID_VERSION = "v5.6.3"`), zero-drift dynamic Track 0 `CONDUCTOR` tempo maps, universal `2.70s` first-gem clearance, stateful Viterbi 5-lane fretboard path planning, 3-Way Pro Cymbals + Pro Toms + `PART DRUMS_2X`, sustain-aware 25-key Pro Keys (`PART REAL_KEYS_X/H/M/E`) + 5-lane `PART KEYS`, offline `MMS_FA` CTC forced-aligned `PART VOCALS` + stem-verified `HARM1`/`HARM2`, closed-loop Human-Feel Auto-Polish & Track-0 Auto-Dial calibration, and deterministic Hard/Medium/Easy CAT difficulty reductions.
+Unlike naive 1-to-1 acoustic MIDI transcribers, 7-Bit Rocker enforces **Rock Band 3 / RBN 2.0 / C3 / CARV authoring invariants** end-to-end: causal transient-anchored beat grids with dynamic pure-DSP meter/downbeat detection (`4/4`, `3/4`, `6/8`, `2/4`) and exact-tempo bar-aligned count-ins (`BEAT_GRID_VERSION = "v5.7.0"`), tempo-coalesced Track 0 `CONDUCTOR` maps, universal `3.65s` first-gem clearance (`>= 3.50s` RB3 Audition / YARG / CH rule), beat-normalized stateful Viterbi 5-lane fretboard path planning, 3-Way Pro Cymbals + Pro Toms + `PART DRUMS_2X`, sustain-aware 25-key Pro Keys (`PART REAL_KEYS_X/H/M/E`) + 5-lane `PART KEYS`, offline `MMS_FA` CTC forced-aligned `PART VOCALS` + stem-verified `HARM1`/`HARM2`, energy- & groove-aware `[crowd_*]` choreography + audio-segmented `[prc_*]` sections, closed-loop Human-Feel Auto-Polish & Track-0 Auto-Dial calibration, and deterministic Hard/Medium/Easy CAT difficulty reductions.
 
 ---
 
-## Key Highlights (`v5.6.3`)
+## Key Highlights (`v5.7.0`)
 
-* **100% CARV / Magma Pass Rate & 83-Test Regression Suite:** Validated across the [10-Song Multi-Genre Official Benchmark Suite](benchmarks/SCOREBOARD.md) (`10/10 PASS`), [Playtest Library](benchmarks/PLAYTEST_SONGS.md), and `83` deterministic `pytest` invariant & outcome-driven regression tests across 4 test modules.
+* **100% CARV / Magma Pass Rate & 94-Test Regression Suite:** Validated across the [10-Song Multi-Genre Official Benchmark Suite](benchmarks/SCOREBOARD.md) (`10/10 PASS`, `98.02%` Mean Familiarity, `89.9%` Mean Human Flow %), [Playtest Library](benchmarks/PLAYTEST_SONGS.md), and `94` deterministic `pytest` invariant & outcome-driven regression tests across 6 test modules.
+* **User-Selectable Output Target (`--target rb3|yarg|clonehero`):** Strict Magma/RB3/YARG compliance by default (`rb3` emits zero Clone Hero lyric/phrase `EVENTS` strings; `yarg` adds clean YARG target metadata; `clonehero` enables Clone Hero `[lyric ...]` / `[phrase_start]` / `[phrase_end]` mirroring).
 * **Strictly Acyclic 16-Module DAG (`0` Import Cycles):** Verified via full `ast.walk` in `python 7br.py doctor` and auto-documented in [`ARCHITECTURE_MAP.md`](ARCHITECTURE_MAP.md).
 * **Full Band + Pro Keys + Harmonies (`EMHX`):**
-  * `PART GUITAR` & `PART BASS` — Pick-attack rising-edge phase lock, stateful Viterbi 5-lane pitch-to-fret solver (`0` forbidden `G+O` triads), confidence-gated riff consistency, sub-180 Hz fundamental-gated bass pocket with secondary-harmonic-verified long-sustain double-stops (`enrich_bass_long_sustain_chords`) and Velvet Handoff long-drought companion bass, tempo-scaled CAT sustain gaps, and HOPO/strum markers (`101`/`102`).
-  * `PART DRUMS` & `PART DRUMS_2X` — Causal rising-edge transient beat grids, 3-Way Pro Cymbals (`98` Yellow Hi-Hat, `99` Blue Ride, `100` Green Crash), exact-tick Pro Tom markers (`110–112`), Disco Flip (`[mix 3 drums0d]`), single-pedal vs. 2x kick pacing, kit avatar animations (`MIDI 24–51`), and non-overlapping Drum Fill lanes (`120–124`).
-  * `PART REAL_KEYS_X/H/M/E` & `PART KEYS` — Sustain-aware Viterbi 10-white-key Pro Keys viewport scheduling (`MIDI 0, 2, 4, 5, 7, 9`, zero mid-sustain viewport clipping), optional local `Transkun` polyphonic piano ingestion + melody-first CQT fallback, and decoupled 25-state Viterbi 5-lane `PART KEYS` with BPM-scaled chord release gaps.
-  * `PART VOCALS`, `HARM1` & `HARM2` — 4-tier lyric alignment (`.lrc` synced -> `.txt`/ID3 + offline `torchaudio` `MMS_FA` CTC forced alignment -> optional Whisper -> acoustic vowel-nucleus fallback), SHA-256 fingerprinted `_mms_fa_emissions.npy` caching, melismas (`+`), talkies (`#`/`^`), genuine stem-backed unisons, and pitch-verified parallel harmonies/countermelodies (zero invented `+3`-semitone shifts).
-  * **Backing-Mix Fidelity & Fingerprinted Caches:** Disabled/uncharted instrument stems (`guitar.wav`, `bass.wav`, `drums.wav`, `piano.wav`) are preserved once at unity gain inside `song.ogg`; `.ogg_manifest.json`, `_multistem_ingest_manifest.json`, `_mms_fa_emissions.meta.json`, and `.build_manifest.json` track SHA-256 content & routing options with rolling 2-version `Output/` retention (`keep_versions=2`).
+  * `PART GUITAR` & `PART BASS` — Pick-attack rising-edge phase lock, beat-normalized stateful Viterbi 5-lane pitch-to-fret solver with narrow-span lane windowing (`0` forbidden `G+O` triads), confidence-gated riff consistency, sub-180 Hz fundamental-gated bass pocket with secondary-harmonic-verified long-sustain double-stops (`enrich_bass_long_sustain_chords`) and Velvet Handoff long-drought companion bass, tempo-scaled CAT sustain gaps, and explicit HOPO/Force Strum markers (`101`/`102`).
+  * `PART DRUMS` & `PART DRUMS_2X` — Causal rising-edge transient beat grids with dynamic meter detection (`4/4|3/4|6/8|2/4`), exact-tempo bar-aligned count-ins, 3-Way Pro Cymbals (`98` Yellow Hi-Hat, `99` Blue Ride, `100` Green Crash) with snare-crack-gated tom rescue & hybrid crash verification, exact-tick Pro Tom markers (`110–112`), Disco Flip (`[mix 3 drums0d]`), single-pedal vs. 2x kick pacing, kit avatar animations (`MIDI 24–51`), and non-overlapping Drum Fill lanes (`120–124`, preserving Hard/Medium/Easy groove kicks).
+  * `PART REAL_KEYS_X/H/M/E` & `PART KEYS` — Sustain-aware Viterbi 10-white-key Pro Keys viewport scheduling (`MIDI 0, 2, 4, 5, 7, 9`, zero mid-sustain viewport clipping), optional local `Transkun` polyphonic piano ingestion + melody-first CQT fallback, and decoupled 25-state beat-normalized Viterbi 5-lane `PART KEYS` with BPM-scaled chord release gaps.
+  * `PART VOCALS`, `HARM1` & `HARM2` — 4-tier lyric alignment (`.lrc` synced -> `.txt`/ID3 + offline `torchaudio` `MMS_FA` CTC forced alignment -> optional Whisper -> acoustic vowel-nucleus fallback), SHA-256 fingerprinted `_mms_fa_emissions.npy` caching, melismas (`+`), talkies (`#`/`^`), `>= 0.60s` OD-to-next-phrase gap enforcement, genuine stem-backed unisons, and pitch-verified parallel harmonies/countermelodies (zero invented `+3`-semitone shifts).
+  * **Musical `EVENTS` Choreography & Backing-Mix Fidelity:** Energy- & groove-aware `[crowd_mellow]`/`[crowd_normal]`/`[crowd_intense]`/`[crowd_clap]`/`[crowd_noclap]` (zero clapping on quiet ballads/intros), bar-synchronous chroma/energy novelty `[prc_*]` sections, backing-mix unity routing for omitted stems inside `song.ogg`, and rolling 2-version `Output/` retention (`keep_versions=2`).
 
 ---
 
@@ -27,22 +28,22 @@ All `16` active pipeline, auditing, discovery, and CLI modules live in the repos
 
 | # | Module | Architectural Role |
 | :---: | :--- | :--- |
-| 1 | [`charting_rules_and_profiles.py`](charting_rules_and_profiles.py) | Pure stdlib leaf defining `PIPELINE_VERSION = "v5.6.3"`, `TPQN = 480`, `EXPERT_CHARTING_RULES`, `DIFFICULTY_REDUCTION_PROFILES`, `1..10` instrument dial resolvers, and `SongChartJob`. |
-| 2 | [`human_feel_coach.py`](human_feel_coach.py) | Stage 3.5 / 4.5 Auto-Polish (`lock_repeating_riffs` with `protected_ranges` & chord-cardinality guards, `smooth_biomechanical_micro_stutters`), Track-0 conductor-synced `--auto-dial` (`calibrate_instrument_dial_closed_loop`), honest `Human Flow %` / coverage reporting, `CHARTER_NOTES.md`, and `PLAYTEST_TRIAGE.md`. |
-| 3 | [`difficulty_reducer.py`](difficulty_reducer.py) | Unified RBN / C3 / CAT EMHX difficulty reducer across Guitar/Bass, Drums, 5-Lane Keys, and sustain-aware 25-Key Pro Keys. |
-| 4 | [`tempo_and_drums.py`](tempo_and_drums.py) | Stage 2 causal transient beat-grid extractor (`extract_beat_grid`, `BEAT_GRID_VERSION = "v5.6.3"`), Track 0 dynamic `CONDUCTOR`, 3-Way Pro Drums + `PART DRUMS_2X`, and `DrumScript` transient re-anchoring (`DRUM_ENGINE_VERSION = "v5.6.1"`). |
-| 5 | [`guitar_charter.py`](guitar_charter.py) | Stage 3a pure-DSP `PART GUITAR` compiler: stereo spotlighting, pick-attack rising-edge phase lock, cluster-safe `enforce_riff_consistency`, Viterbi 5-lane fretboard solver, and `MIDI 40–59` fret-hand animations. |
-| 6 | [`bass_charter.py`](bass_charter.py) | Stage 3a pure-DSP `PART BASS` compiler: `35–180 Hz` fundamental-gated extraction, long-sustain harmonic double-stops (`enrich_bass_long_sustain_chords`), `rhythm_split` acoustic duo split, and Velvet Handoff long-drought companion bass. |
-| 7 | [`keys_and_synths.py`](keys_and_synths.py) | Stage 3b sustain-aware 25-Key Pro Keys (`PART REAL_KEYS_X/H/M/E` + `PART KEYS_ANIM_RH/LH`) & 25-state Viterbi 5-Lane `PART KEYS` compiler (`Transkun` + CQT fallback). |
-| 8 | [`guitar_and_bass.py`](guitar_and_bass.py) | Stage 3 cross-stem orchestrator, specificity-ordered `chart_hints.json` resolver, pre-flight stem router, ghost-piano bleed detector, and Master Band Unison & Overdrive Coordinator. |
+| 1 | [`charting_rules_and_profiles.py`](charting_rules_and_profiles.py) | Pure stdlib leaf defining `PIPELINE_VERSION = "v5.7.0"`, `TPQN = 480`, `VALID_TARGETS`, `EXPERT_CHARTING_RULES`, `DIFFICULTY_REDUCTION_PROFILES`, `1..10` instrument dial resolvers, and `SongChartJob`. |
+| 2 | [`human_feel_coach.py`](human_feel_coach.py) | Stage 3.5 / 4.5 Auto-Polish (`lock_repeating_riffs` with `+-2st`/octave CQT jitter tolerance, `protected_ranges` & chord-cardinality guards, `smooth_biomechanical_micro_stutters`), Track-0 conductor-synced `--auto-dial` (`calibrate_instrument_dial_closed_loop`), 1-bar-strided bar-chroma-verified `Human Flow %` / `Riff Consistency %`, `CHARTER_NOTES.md`, and `PLAYTEST_TRIAGE.md`. |
+| 3 | [`difficulty_reducer.py`](difficulty_reducer.py) | Unified RBN / C3 / CAT EMHX difficulty reducer across Guitar/Bass, Drums (sub-bar fill detection, strict Easy 2-limb separation, `110` Expert-cymbal protection), 5-Lane Keys, and sustain-aware 25-Key Pro Keys. |
+| 4 | [`tempo_and_drums.py`](tempo_and_drums.py) | Stage 2 causal transient beat-grid extractor (`extract_beat_grid`, `BEAT_GRID_VERSION = "v5.7.0"`), pure-DSP `detect_meter_and_downbeats` (`4/4|3/4|6/8|2/4`), exact-tempo bar-aligned count-in, Track 0 tempo-coalesced dynamic `CONDUCTOR`, 3-Way Pro Drums + `PART DRUMS_2X` (`DRUM_ENGINE_VERSION = "v5.7.0"`), and `DrumScript` transient re-anchoring. |
+| 5 | [`guitar_charter.py`](guitar_charter.py) | Stage 3a pure-DSP `PART GUITAR` compiler: stereo spotlighting, pick-attack rising-edge phase lock, peak-relative vocal-bleed masking, cluster-safe `enforce_riff_consistency`, beat-normalized Viterbi 5-lane fretboard solver with narrow-span windowing, explicit `MIDI 102` Force Strums, and `MIDI 40–59` fret-hand animations. |
+| 6 | [`bass_charter.py`](bass_charter.py) | Stage 3a pure-DSP `PART BASS` compiler: `35–180 Hz` fundamental-gated extraction, beat-normalized Viterbi 5-lane solver, long-sustain harmonic double-stops (`enrich_bass_long_sustain_chords`), `rhythm_split` acoustic duo split, and Velvet Handoff long-drought companion bass. |
+| 7 | [`keys_and_synths.py`](keys_and_synths.py) | Stage 3b sustain-aware 25-Key Pro Keys (`PART REAL_KEYS_X/H/M/E` + `PART KEYS_ANIM_RH/LH`) & 25-state beat-normalized Viterbi 5-Lane `PART KEYS` compiler (`Transkun` + CQT fallback). |
+| 8 | [`guitar_and_bass.py`](guitar_and_bass.py) | Stage 3 cross-stem orchestrator, lead-in-invariant `inspect_stem_activity`, specificity-ordered `chart_hints.json` resolver, pre-flight stem router, ghost-piano bleed detector, and meter-aware Master Band Unison & Overdrive Coordinator. |
 | 9 | [`fetch_lyrics.py`](fetch_lyrics.py) | Standalone LRCLIB synced `.lrc` / plain `.txt` lyric sidecar fetcher with token & duration-sync guards (`evaluate_lrclib_version_sync_guard`). |
 | 10 | [`fetch_instruments.py`](fetch_instruments.py) | Standalone Web (MusicBrainz + iTunes + ID3) + local Stereo/Sub-Bass Stem Fingerprint instrument & routing discovery utility. |
-| 11 | [`vocals_and_harmonies.py`](vocals_and_harmonies.py) | Pure leaf Stage 5 `PART VOCALS`, `HARM1`, and `HARM2` compiler (`MIDI 36–83`, 4-tier `MMS_FA` CTC alignment, SHA-256 emission cache metadata, stem-backed unisons & pitch-verified harmonies). |
-| 12 | [`package_song.py`](package_song.py) | Stage 4 RB3/Clone Hero/YARG packager: Drum Fills (`120–124`), `EVENTS` & `BEAT`, backing-preserving `.ogg` Vorbis encoding with v2 `.ogg_manifest.json`, `album.png`, CSC `song.ini` tiers, and `prune_old_song_outputs`. |
+| 11 | [`vocals_and_harmonies.py`](vocals_and_harmonies.py) | Pure leaf Stage 5 `PART VOCALS`, `HARM1`, and `HARM2` compiler (`MIDI 36–83`, 4-tier `MMS_FA` CTC alignment, SHA-256 emission cache metadata, `>= 0.60s` OD phrase spacing, `<= 5760t` phrase splitting, stem-backed unisons & pitch-verified harmonies). |
+| 12 | [`package_song.py`](package_song.py) | Stage 4 RB3/YARG/Clone Hero packager (`--target rb3|yarg|clonehero`): meter-aware Drum Fills (`120–124`, preserving H/M/E kicks), musical `[crowd_*]` choreography & audio-segmented `[prc_*]` `EVENTS` + `BEAT`, backing-preserving `.ogg` Vorbis encoding with v2 `.ogg_manifest.json`, `album.png`, CSC `song.ini` tiers, and `prune_old_song_outputs`. |
 | 13 | [`scoreboard_reporter.py`](scoreboard_reporter.py) | Acyclic scorecard parser, `SCOREBOARD.md` / `PLAYTEST_SONGS.md` / `SCOREBOARD_HISTORY.md` generator, Charter's Dashboard Summary Card, and AST `ARCHITECTURE_MAP.md` builder. |
-| 14 | [`auditor.py`](auditor.py) | Comprehensive RB3/Magma/CARV + ChartGenEval validator (`audit_chart`, `audit_pro_keys_tracks` mid-sustain viewport checks, `audit_vocal_tracks`, and `audit_instrument_chart_and_difficulties`). |
-| 15 | [`autocharter.py`](autocharter.py) | Stage 1–5 master orchestrator: MP3 pre-conditioning, `song_id`-isolated batch `htdemucs_6s` separation, manifest-tracked multistem ingestion, `2.70s` lead-in normalization, and `.build_manifest.json` fast-reuse. |
-| 16 | [`7br.py`](7br.py) | Unified CLI entrypoint (`chart`, `benchmark`, `queue`, `triage`, `instruments`, `lyrics`, `clean`, `map`, `doctor`, `diff`). |
+| 14 | [`auditor.py`](auditor.py) | Comprehensive target-aware RB3/Magma/CARV + ChartGenEval validator (`audit_chart`, dynamic Track-0 `M_TIMESIG`, real-audio transient sync telemetry, `audit_pro_keys_tracks`, `audit_vocal_tracks`, `audit_instrument_chart_and_difficulties`). |
+| 15 | [`autocharter.py`](autocharter.py) | Stage 1–5 master orchestrator: MP3 pre-conditioning, `song_id`-isolated batch `htdemucs_6s` separation, manifest-tracked multistem ingestion, `3.65s` lead-in normalization (`>= 3.50s` rule), `--target rb3|yarg|clonehero`, and `.build_manifest.json` fast-reuse. |
+| 16 | [`7br.py`](7br.py) | Unified CLI entrypoint (`chart`, `benchmark`, `queue`, `triage`, `instruments`, `lyrics`, `clean`, `map`, `doctor`, `diff`) with `--target rb3|yarg|clonehero`. |
 
 For deep domain specifications and MIR design rationale, see [`research_report.md`](research_report.md), [`AGENTS.md`](AGENTS.md), and [`STATE.md`](STATE.md).
 
@@ -73,12 +74,13 @@ For deep domain specifications and MIR design rationale, see [`research_report.m
 # 1. Verify dependencies, binaries, chart_hints.json, and 0 AST import cycles
 python 7br.py doctor
 
-# 2. Chart & CARV-audit a single song (with optional part, dial, or lyric overrides)
+# 2. Chart & CARV-audit a single song (with optional target, part, dial, or lyric overrides)
 python 7br.py chart "06 - Campus"
-python 7br.py chart "My Song" --parts guitar,bass,drums --instrumental --dial 6
+python 7br.py chart "My Song" --target rb3 --parts guitar,bass,drums --instrumental --dial 6
+python 7br.py chart "My Song" --target clonehero
 
 # 3. Run the 10-song official benchmark suite (updates benchmarks/SCOREBOARD.md)
-python 7br.py benchmark --workers 4 --tag v5.6.3
+python 7br.py benchmark --workers 4 --tag v5.7.0
 
 # 4. Run the non-benchmark playtest queue in safe chunked waves (15-21 songs/wave)
 python 7br.py queue --workers 4 --wave 1
@@ -109,11 +111,11 @@ pytest -q
 ## Repository Layout
 
 * [`ARCHITECTURE_MAP.md`](ARCHITECTURE_MAP.md) — Auto-generated 16-module AST dependency & line-range map (`python 7br.py map`).
-* [`STATE.md`](STATE.md) — Current `v5.6.3` baseline state baton, architectural guardrails, graveyard rules, and benchmark/triage summary tables.
+* [`STATE.md`](STATE.md) — Current `v5.7.0` baseline state baton, architectural guardrails, graveyard rules, and benchmark/triage summary tables.
 * [`benchmarks/SCOREBOARD.md`](benchmarks/SCOREBOARD.md) — Official `B01–B10` multi-genre benchmark table and linked Stage 3/4/5 CARV scorecards.
-* [`benchmarks/SCOREBOARD_HISTORY.md`](benchmarks/SCOREBOARD_HISTORY.md) — Chronological progression across versions (`v4.1` -> `v5.6.3`) with archived snapshots in [`benchmarks/history/`](benchmarks/history/).
+* [`benchmarks/SCOREBOARD_HISTORY.md`](benchmarks/SCOREBOARD_HISTORY.md) — Chronological progression across versions (`v4.1` -> `v5.7.0`) with archived snapshots in [`benchmarks/history/`](benchmarks/history/).
 * [`benchmarks/PLAYTEST_SONGS.md`](benchmarks/PLAYTEST_SONGS.md) & [`benchmarks/PLAYTEST_TRIAGE.md`](benchmarks/PLAYTEST_TRIAGE.md) — Playtest library audit results and ranked YARG playtest triage queue.
-* [`tests/`](tests/) — `83` deterministic unit, CARV auditor, Human-Feel Coach, and outcome-driven regression tests across [`test_autocharter.py`](tests/test_autocharter.py) (`55`), [`test_instrument_rules_and_profiles.py`](tests/test_instrument_rules_and_profiles.py) (`9`), [`test_human_feel_coach.py`](tests/test_human_feel_coach.py) (`9`), and [`test_v563_phase_a_regressions.py`](tests/test_v563_phase_a_regressions.py) (`10`).
+* [`tests/`](tests/) — `94` deterministic unit, CARV auditor, Human-Feel Coach, and outcome-driven regression tests across [`test_autocharter.py`](tests/test_autocharter.py) (`55`), [`test_instrument_rules_and_profiles.py`](tests/test_instrument_rules_and_profiles.py) (`9`), [`test_human_feel_coach.py`](tests/test_human_feel_coach.py) (`9`), [`test_v563_phase_a_regressions.py`](tests/test_v563_phase_a_regressions.py) (`10`), [`test_v564_audit_fixes.py`](tests/test_v564_audit_fixes.py) (`5`), and [`test_v570_meter_crowd_playability.py`](tests/test_v570_meter_crowd_playability.py) (`6`).
 * [`requirements.txt`](requirements.txt) & [`requirements-lock.txt`](requirements-lock.txt) — Top-level and exact pinned Conda/pip dependency specifications.
 * [`research_report.md`](research_report.md) & [`AGENTS.md`](AGENTS.md) — Playability-First MIR research, official RB3 / C3 / RBN 2.0 authoring specifications, and AI agent engineering rules.
 

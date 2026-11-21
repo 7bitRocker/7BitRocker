@@ -973,19 +973,50 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
             forbidden_5lane_pitches += 1
             inst_forbidden_5lane[m_tname] += 1
 
+    # Extract Track-0 time signature dynamically so 3/4, 6/8, 2/4, and 4/4 charts validate on true barlines
+    ts_num_aud, ts_den_aud, bar_ticks_aud = 4, 4, TICKS_PER_MEASURE
+    for ev in score.stream():
+        if getattr(ev, "mtype", None) == pt.M_TIMESIG:
+            try:
+                n_ts: int | None = None
+                d_ts: int | None = None
+                if callable(getattr(ev, "numerator", None)) and callable(getattr(ev, "denominator", None)):
+                    n_ts = int(ev.numerator())
+                    d_ts = int(ev.denominator())
+                else:
+                    val_ts = getattr(ev, "value", None)
+                    if isinstance(val_ts, (bytes, bytearray)) and len(val_ts) >= 2:
+                        n_ts = int(val_ts[0])
+                        d_ts = 1 << int(val_ts[1])
+                    elif isinstance(val_ts, (tuple, list)) and len(val_ts) >= 2:
+                        n_ts = int(val_ts[0])
+                        rd_ts = int(val_ts[1])
+                        d_ts = (
+                            (1 << rd_ts)
+                            if (0 <= rd_ts <= 5 and len(val_ts) >= 4)
+                            else (rd_ts if rd_ts in (2, 4, 8, 16) else (1 << max(0, min(5, rd_ts))))
+                        )
+                if n_ts is not None and d_ts is not None and n_ts >= 2 and d_ts in (2, 4, 8, 16):
+                    ts_num_aud = n_ts
+                    ts_den_aud = d_ts
+                    bar_ticks_aud = max(2 * TICKS_PER_BEAT, int(round(n_ts * (4.0 * TICKS_PER_BEAT / float(d_ts)))))
+                    break
+            except Exception:
+                pass
+
     endgame_od_violations = 0
-    if end_tick is not None and (end_tick // TICKS_PER_MEASURE) >= 20:
-        total_measures = end_tick // TICKS_PER_MEASURE
-        solo_od_cutoff = (total_measures - 8) * TICKS_PER_MEASURE
-        unison_od_cutoff = (total_measures - 12) * TICKS_PER_MEASURE
+    if end_tick is not None and (end_tick // bar_ticks_aud) >= 20:
+        total_measures = end_tick // bar_ticks_aud
+        solo_od_cutoff = (total_measures - 8) * bar_ticks_aud
+        unison_od_cutoff = (total_measures - 12) * bar_ticks_aud
         od_by_measure: dict[int, set[str]] = {}
         for i_name, od_ticks in inst_od_starts.items():
             for t_od in od_ticks:
                 if t_od >= solo_od_cutoff:
                     endgame_od_violations += 1
-                od_by_measure.setdefault(t_od // TICKS_PER_MEASURE, set()).add(i_name)
+                od_by_measure.setdefault(t_od // bar_ticks_aud, set()).add(i_name)
         for m_idx, i_set in od_by_measure.items():
-            if len(i_set) >= 2 and (m_idx * TICKS_PER_MEASURE) >= unison_od_cutoff:
+            if len(i_set) >= 2 and (m_idx * bar_ticks_aud) >= unison_od_cutoff:
                 endgame_od_violations += 1
 
     if playable_gem_ticks:
@@ -1255,6 +1286,8 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
         "all_ok": all_ok,
         "target": out_target,
         "tempo_stats": {
+            "time_signature": f"{ts_num_aud}/{ts_den_aud}",
+            "ticks_per_measure": bar_ticks_aud,
             "bpm_min": bpm_min,
             "bpm_max": bpm_max,
             "bpm_ok": bpm_ok,

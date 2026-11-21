@@ -927,6 +927,17 @@ def mask_vocal_guitar_bleed(
             return True
         return False
 
+    # Compute peak-relative 35th-percentile onset flux across detected notes so soft vocal bleed
+    # on `onset_detect` peaks is compared against real guitar pick strengths (not raw background floor).
+    note_flux_vals: list[float] = []
+    for n in notes:
+        fp, _sm = _lookup_flux_peak_and_section_median(
+            float(n["start_sec"]), guitar_onset_env, sr, hop_length, sec_medians, global_med, note_dict=n
+        )
+        if np.isfinite(fp) and fp > 0.0:
+            note_flux_vals.append(float(fp))
+    note_flux_p35 = float(np.percentile(note_flux_vals, 35)) if len(note_flux_vals) >= 6 else 0.0
+
     kept: list[dict] = []
     pruned = 0
     for n in notes:
@@ -937,7 +948,8 @@ def mask_vocal_guitar_bleed(
             flux_pk, sec_med = _lookup_flux_peak_and_section_median(
                 t_s, guitar_onset_env, sr, hop_length, sec_medians, global_med, note_dict=n
             )
-            if flux_pk < sec_med and _coincides_with_high_conf_vocal(t_s, t_e, p):
+            soft_bleed_thresh = max(sec_med, note_flux_p35)
+            if flux_pk < soft_bleed_thresh and _coincides_with_high_conf_vocal(t_s, t_e, p):
                 pruned += 1
                 continue
         kept.append(dict(n))
@@ -6008,9 +6020,29 @@ def build_guitar_5lane_track(
         section_pitches.setdefault(sec_idx, []).extend(ev["pitches"])
 
     section_quantiles = {}
+    narrow_section_maps: dict[int, dict[int, int]] = {}
     for sec_idx, p_list in section_pitches.items():
         if len(p_list) >= 4:
-            section_quantiles[sec_idx] = np.quantile(p_list, q_probs)
+            p10_s, p90_s = float(np.percentile(p_list, 10)), float(np.percentile(p_list, 90))
+            uniq_s = sorted(set(int(p) for p in p_list))
+            if (p90_s - p10_s) <= 5.0 and 1 <= len(uniq_s) <= 4:
+                # Compact 2-to-3 lane window anchored on this section's global pitch rank
+                # (prevents stretching a narrow <= 5st pedal/riff across all 5 lanes G..O!)
+                sec_med_p = float(np.median(p_list))
+                anchor_l = int(np.clip(np.searchsorted(global_quantiles, sec_med_p, side="right"), 1, 3))
+                win_w = min(3, max(1, len(uniq_s)))
+                lo_l = max(0, min(4 - (win_w - 1), anchor_l - (win_w // 2)))
+                if len(uniq_s) == 1:
+                    narrow_section_maps[sec_idx] = {uniq_s[0]: anchor_l}
+                else:
+                    p_lo_u, p_hi_u = uniq_s[0], uniq_s[-1]
+                    narrow_section_maps[sec_idx] = {
+                        p_u: int(np.clip(round(lo_l + (win_w - 1) * float(p_u - p_lo_u) / max(1.0, float(p_hi_u - p_lo_u))), 0, 4))
+                        for p_u in uniq_s
+                    }
+                section_quantiles[sec_idx] = global_quantiles
+            else:
+                section_quantiles[sec_idx] = np.quantile(p_list, q_probs)
         else:
             section_quantiles[sec_idx] = global_quantiles
 
@@ -6081,6 +6113,12 @@ def build_guitar_5lane_track(
                     bass_event_priors[idx_s] = 1 if float(p0) <= global_median_pitch else 2
 
     def pitch_to_section_lane(midi_p: int, sec_idx: int) -> int:
+        if sec_idx in narrow_section_maps:
+            nm = narrow_section_maps[sec_idx]
+            if int(midi_p) in nm:
+                return nm[int(midi_p)]
+            closest_k = min(nm.keys(), key=lambda k_p: abs(k_p - int(midi_p)))
+            return nm[closest_k]
         q_edges = section_quantiles.get(sec_idx, global_quantiles)
         return int(np.clip(np.searchsorted(q_edges, midi_p, side="right"), 0, 4))
 
@@ -6089,13 +6127,13 @@ def build_guitar_5lane_track(
             return bass_event_priors[ev_idx]
         return pitch_to_section_lane(midi_p, tick // SECTION_WINDOW_TICKS)
 
-    # Apply Viterbi
+    # Apply Beat-Normalized Viterbi Ergonomics (v5.7.0)
     n_events = len(events)
     if n_events > 0:
         dp = np.full((n_events, 5), np.inf)
         ptr = np.zeros((n_events, 5), dtype=int)
-        alpha = 1.5 if is_bass_track else 16.0
-        wrap_discount = 0.4
+        alpha_beat = 0.40 if is_bass_track else 0.45
+        wrap_beat = 0.65
         epsilon = 60.0
 
         for s in range(5):
@@ -6111,7 +6149,7 @@ def build_guitar_5lane_track(
 
         for t in range(1, n_events):
             dt = events[t]["tick"] - events[t-1]["tick"]
-            dt_pen = max(dt, epsilon)
+            dt_beats = max(float(dt), epsilon) / float(TICKS_PER_BEAT)
             is_ignore_gap = ignore_gap_flags[t]
             
             pitches = events[t]["pitches"]
@@ -6158,15 +6196,16 @@ def build_guitar_5lane_track(
                         continue
                         
                     dist_scale = 0.25 if is_ignore_gap else 1.0
-                    trans_cost = (dist_scale * alpha) * ((s - prev_s)**2) / dt_pen
+                    trans_cost = (dist_scale * alpha_beat) * ((s - prev_s) ** 2) / dt_beats
                     is_clean_wrap = (
-                        (dp_pitch > 0 and prev_s == 4 and s in (1, 2))
-                        or (dp_pitch < 0 and prev_s == 0 and s in (2, 3))
+                        local_span <= 5
+                        and (
+                            (dp_pitch > 0 and prev_s == 4 and s in (1, 2))
+                            or (dp_pitch < 0 and prev_s == 0 and s in (2, 3))
+                        )
                     )
                     
                     if is_ignore_gap:
-                        # Across a >= 480-tick rest gap on PART BASS, pitch memory resets to the new
-                        # local window while still stepping off prev_s whenever pitch changed.
                         if dp_pitch != 0 and is_single and prev_is_single and s == prev_s:
                             trans_cost += 1e6
                     elif is_trill_step:
@@ -6182,16 +6221,16 @@ def build_guitar_5lane_track(
                             trans_cost += 1000.0
                     elif dp_pitch > 0:
                         if s <= prev_s:
-                            if prev_s == 4 and s in [1, 2]:
-                                trans_cost = wrap_discount * ((s - prev_s)**2) / dt_pen
+                            if prev_s == 4 and s in [1, 2] and local_span <= 5:
+                                trans_cost = wrap_beat * float(abs(s - prev_s)) / max(dt_beats, 0.25)
                             else:
                                 trans_cost += 50.0 
                                 if s == prev_s:
                                     trans_cost += 1e6 if is_bass_track else 500.0
                     elif dp_pitch < 0:
                         if s >= prev_s:
-                            if prev_s == 0 and s in [2, 3]:
-                                trans_cost = wrap_discount * ((s - prev_s)**2) / dt_pen
+                            if prev_s == 0 and s in [2, 3] and local_span <= 5:
+                                trans_cost = wrap_beat * float(abs(s - prev_s)) / max(dt_beats, 0.25)
                             else:
                                 trans_cost += 50.0
                                 if s == prev_s:
@@ -6618,6 +6657,21 @@ def build_guitar_5lane_track(
                 ):
                     is_hopo = False
                     consec_hopos = 0
+                    # Emit explicit Force Strum (`MIDI 102`) inside RB3's <= 160t auto-HOPO window
+                    # so the game engine honors the broken HOPO chain instead of re-forcing a HOPO!
+                    if dt <= 160:
+                        is_force_strum = True
+                        note_events.append(
+                            NoteEvent(
+                                t=t_cur,
+                                n=PITCH_FORCE_STRUM,
+                                L=final_L,
+                                v=NOTE_VELOCITY,
+                                tk=tk,
+                                ch=ch,
+                            )
+                        )
+                        force_strum_count += 1
                 else:
                     is_hopo = True
                     consec_hopos += 1

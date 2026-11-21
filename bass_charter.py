@@ -3879,8 +3879,8 @@ def build_bass_5lane_track(
     if n_events > 0:
         dp = np.full((n_events, 5), np.inf)
         ptr = np.zeros((n_events, 5), dtype=int)
-        alpha = 1.5
-        wrap_discount = 0.4
+        alpha_beat = 0.40
+        wrap_beat = 0.65
         epsilon = 60.0
 
         first_is_comp = bool(events[0].get("is_guitar_crossover", False))
@@ -3894,7 +3894,7 @@ def build_bass_5lane_track(
 
         for t in range(1, n_events):
             dt = int(events[t]["tick"]) - int(events[t - 1]["tick"])
-            dt_pen = max(float(dt), epsilon)
+            dt_beats = max(float(dt), epsilon) / float(TICKS_PER_BEAT)
             is_ignore_gap = ignore_gap_flags[t]
             p_t = int(events[t]["pitches"][0])
             p_prev = int(events[t - 1]["pitches"][0])
@@ -3917,10 +3917,13 @@ def build_bass_5lane_track(
                     if dp[t - 1, prev_s] == np.inf:
                         continue
                     dist_scale = 0.25 if is_ignore_gap else 1.0
-                    trans_cost = (dist_scale * alpha) * ((s - prev_s) ** 2) / dt_pen
+                    trans_cost = (dist_scale * alpha_beat) * ((s - prev_s) ** 2) / dt_beats
                     is_clean_wrap = (
-                        (dp_pitch > 0 and prev_s == 4 and s in (1, 2))
-                        or (dp_pitch < 0 and prev_s == 0 and s in (2, 3))
+                        local_span <= 5
+                        and (
+                            (dp_pitch > 0 and prev_s == 4 and s in (1, 2))
+                            or (dp_pitch < 0 and prev_s == 0 and s in (2, 3))
+                        )
                     )
 
                     if is_ignore_gap:
@@ -3933,16 +3936,16 @@ def build_bass_5lane_track(
                             trans_cost += 1e6
                     elif dp_pitch > 0:
                         if s <= prev_s:
-                            if prev_s == 4 and s in (1, 2):
-                                trans_cost = wrap_discount * ((s - prev_s) ** 2) / dt_pen
+                            if prev_s == 4 and s in (1, 2) and local_span <= 5:
+                                trans_cost = wrap_beat * float(abs(s - prev_s)) / max(dt_beats, 0.25)
                             else:
                                 trans_cost += 50.0
                                 if s == prev_s:
                                     trans_cost += 1e6
                     else:
                         if s >= prev_s:
-                            if prev_s == 0 and s in (2, 3):
-                                trans_cost = wrap_discount * ((s - prev_s) ** 2) / dt_pen
+                            if prev_s == 0 and s in (2, 3) and local_span <= 5:
+                                trans_cost = wrap_beat * float(abs(s - prev_s)) / max(dt_beats, 0.25)
                             else:
                                 trans_cost += 50.0
                                 if s == prev_s:

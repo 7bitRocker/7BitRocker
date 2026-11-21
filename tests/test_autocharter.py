@@ -1109,7 +1109,7 @@ def test_v50_3way_cymbal_routing_and_measure_cohesion(tmp_path):
         DRUM_ENGINE_VERSION,
     )
 
-    assert DRUM_ENGINE_VERSION == "v5.6.1"
+    assert DRUM_ENGINE_VERSION == "v5.7.0"
 
     cym_candidates = {}
     snare_by_tick = {
@@ -1217,7 +1217,7 @@ def test_v50_3way_cymbal_routing_and_measure_cohesion(tmp_path):
 
     loaded_trk, loaded_cnts = load_cached_drums_from_npz(npz_path)
     assert loaded_trk is not None and loaded_cnts is not None
-    assert loaded_cnts["Drum_Engine_Version"] == "v5.6.1"
+    assert loaded_cnts["Drum_Engine_Version"] == "v5.7.0"
 
     # Simulate an older cache version -> load_cached_drums_from_npz must return (None, None)
     stale_trk, stale_cnts = load_cached_drums_from_npz(npz_path, required_version="v99.9")
@@ -3734,7 +3734,7 @@ def test_v544_upgrades_1_through_7(tmp_path, monkeypatch, capsys):
     import package_song as pkg
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v5.6.4"
+    assert ac.PIPELINE_VERSION == "v5.7.0"
 
     # ------------------------------------------------------------------
     # Upgrade 1: chart_hints.json loader, merger, profiles & zero-config stem ratio detection
@@ -4653,8 +4653,8 @@ def test_v550_complete_rbn_c3_overhaul(tmp_path):
     import tempo_and_drums as td
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v5.6.4"
-    assert td.DRUM_ENGINE_VERSION == "v5.6.1"
+    assert ac.PIPELINE_VERSION == "v5.7.0"
+    assert td.DRUM_ENGINE_VERSION == "v5.7.0"
 
     # ==================================================================
     # PART 1: Harmonix Pro-Keys-First Piano & Skyline 5-Lane Compiler
@@ -5072,7 +5072,7 @@ def test_v551_melody_first_piano_charter():
     import keys_and_synths as ks
     import librosa
 
-    assert ac.PIPELINE_VERSION == "v5.6.4"
+    assert ac.PIPELINE_VERSION == "v5.7.0"
 
     # 1. Verify `auto_calibrate_keys_onsets` delta floors and [1.35, 2.15] target cap
     sr = 22050
@@ -5488,7 +5488,7 @@ def test_v553_biomechanical_rhythm_preserving_keys_reduction():
     import pytakt as pt
     import tempo_and_drums as td
 
-    assert ac.PIPELINE_VERSION == "v5.6.4"
+    assert ac.PIPELINE_VERSION == "v5.7.0"
 
     # Build a 32-active-measure rubato piano ballad at 178.0 BPM starting at bar 5 (tick 9600 >= 2.50s)
     bpm = 178.0
@@ -6007,7 +6007,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     import package_song as pkg
     import difficulty_reducer as dr
 
-    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.6.4"
+    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v5.7.0"
 
     # 1. Version formatting & subtitle-preserving tag stripping
     assert pkg.format_versioned_name("05 - Cry", "v5.6.4") == "05 - Cry (v5.6.4)"
@@ -6092,7 +6092,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
         tag="keys_indie",
     )
     ini_txt = open(ini_p, "r", encoding="utf-8").read()
-    assert "name = Cry (v5.6.4)\n" in ini_txt
+    assert "name = Cry (v5.7.0)\n" in ini_txt
 
     # 3. Verify `Hard > Medium >= int(1.15 * Easy)` Drum Monotonicity Guard on mixed-phase loud-chorus drums (~65% mod 240 == 120)
     mixed_exp: list[pt.NoteEvent] = []

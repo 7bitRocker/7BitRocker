@@ -980,6 +980,537 @@ def export_album_art(
     return None
 
 
+def _extract_meter_from_score(score: EventList) -> tuple[int, int, int, int]:
+    """
+    Extract Track-0 time signature `(time_sig_num, time_sig_den, beats_per_bar, ticks_per_measure)`
+    from `M_TIMESIG` (handling pytakt `TimeSignatureEvent` with `numerator()`/`denominator()` or
+    `bytes` `b'\\x03\\x02\\x18\\x08'` as well as tuple/list meta payloads).
+    Defaults to `(4, 4, 4, 1920)` when no time signature meta event is present.
+    """
+    for ev in score.stream():
+        if getattr(ev, "mtype", None) == pt.M_TIMESIG:
+            try:
+                num: int | None = None
+                den: int | None = None
+                if callable(getattr(ev, "numerator", None)) and callable(getattr(ev, "denominator", None)):
+                    num = int(ev.numerator())
+                    den = int(ev.denominator())
+                else:
+                    val = getattr(ev, "value", None)
+                    if isinstance(val, (bytes, bytearray)) and len(val) >= 2:
+                        num = int(val[0])
+                        den = 1 << int(val[1])
+                    elif isinstance(val, (tuple, list)) and len(val) >= 2:
+                        num = int(val[0])
+                        raw_d = int(val[1])
+                        den = (
+                            (1 << raw_d)
+                            if (0 <= raw_d <= 5 and len(val) >= 4)
+                            else (raw_d if raw_d in (2, 4, 8, 16) else (1 << max(0, min(5, raw_d))))
+                        )
+                if num is not None and den is not None and num >= 2 and den in (2, 4, 8, 16):
+                    ticks_per_m = max(2 * TICKS_PER_BEAT, int(round(num * (4.0 * TICKS_PER_BEAT / float(den)))))
+                    beats_per_b = max(2, int(round(ticks_per_m / float(TICKS_PER_BEAT))))
+                    return num, den, beats_per_b, ticks_per_m
+            except Exception:
+                pass
+    return 4, 4, 4, TICKS_PER_MEASURE
+
+
+def build_musical_crowd_and_sections(
+    beat_times: np.ndarray,
+    beat_ticks: np.ndarray,
+    total_measures: int,
+    first_measure_idx: int,
+    last_active_measure_idx: int,
+    ticks_per_measure: int,
+    beats_per_bar: int,
+    time_sig_num: int,
+    time_sig_den: int,
+    playable_notes: list,
+    drums_tk: int | None,
+    active_tracks: set[str],
+    vocal_summary: dict,
+    stem_dir: str | None = None,
+    audio_path: str | None = None,
+) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """
+    v5.7.0 Energy- & Groove-Aware Crowd Choreography Director + Audio-Segmented `[prc_*]` Sections:
+      1. Computes bar-aligned full-band RMS energy, per-stem RMS (`drums`, `guitar`, `piano`, `vocals`),
+         drum backbeat/groove regularity, local tempo stability, and bar-synchronous 12-bin chroma.
+      2. Emits `[crowd_mellow]` / `[crowd_normal]` / `[crowd_intense]` dynamically at structural
+         boundaries, and gates `[crowd_clap]` STRICTLY inside sustained (`>= 4` bars), high-energy,
+         steady-drum-groove chorus/climax sections (outside intro/outro and rubato/quiet/drumless
+         passages), immediately cutting back to `[crowd_noclap]` at every exit barline!
+      3. When lyric `[Section]` markers are absent, segments structural boundaries via bar-synchronous
+         chroma + energy checkerboard novelty and assigns stem-verified official RB3 tags
+         (`[prc_intro]`, `[prc_verse_*]`, `[prc_chorus_*]`, `[prc_bridge]`, `[prc_gtr_solo]`,
+         `[prc_keys_solo]`, `[prc_drum_solo]`, `[prc_main_riff]`, `[prc_outro]`).
+    Returns: `(crowd_events, section_events)` as sorted `(tick, text_marker)` lists.
+    """
+    n_bars = max(1, int(total_measures))
+    bar_ticks = max(2 * TICKS_PER_BEAT, int(ticks_per_measure))
+    first_m = max(0, min(int(first_measure_idx), n_bars - 1))
+    last_m = max(first_m, min(int(last_active_measure_idx), n_bars - 1))
+
+    # Map bar boundaries to seconds via beat_times / beat_ticks
+    bar_start_ticks = np.arange(n_bars + 1, dtype=np.float64) * float(bar_ticks)
+    if len(beat_times) >= 2 and len(beat_ticks) >= 2:
+        bar_start_secs = np.interp(bar_start_ticks, beat_ticks.astype(np.float64), beat_times.astype(np.float64))
+    else:
+        bar_start_secs = bar_start_ticks / float(TICKS_PER_BEAT) * 0.5
+
+    # Local bar tempo stability (detects rubato / ritardando / accelerando bars where clapping feels awkward)
+    bar_tempo_stable = np.ones(n_bars, dtype=bool)
+    if len(beat_times) >= 3:
+        bt_diffs = np.diff(beat_times)
+        bt_bpms = 60.0 / np.maximum(bt_diffs, 1e-4)
+        for m in range(n_bars):
+            b0 = int(round((m * bar_ticks) / float(TICKS_PER_BEAT)))
+            b1 = int(round(((m + 1) * bar_ticks) / float(TICKS_PER_BEAT)))
+            lo_i = max(0, min(b0, len(bt_bpms) - 1))
+            hi_i = max(lo_i + 1, min(b1, len(bt_bpms)))
+            seg_bpms = bt_bpms[lo_i:hi_i]
+            if seg_bpms.size >= 2 and (float(np.max(seg_bpms) - np.min(seg_bpms)) > 12.0):
+                bar_tempo_stable[m] = False
+
+    # Inspect per-bar MIDI note activity & drum groove stability
+    bar_note_density = np.zeros(n_bars, dtype=np.float64)
+    drum_kicks_bar = np.zeros(n_bars, dtype=np.int32)
+    drum_snares_bar = np.zeros(n_bars, dtype=np.int32)
+    drum_toms_bar = np.zeros(n_bars, dtype=np.int32)
+    drum_total_bar = np.zeros(n_bars, dtype=np.int32)
+    for ev in playable_notes:
+        if not isinstance(ev, NoteEvent):
+            continue
+        t_ev = int(ev.t)
+        m_i = t_ev // bar_ticks
+        if not (0 <= m_i < n_bars):
+            continue
+        p_ev = int(ev.n)
+        tk_ev = int(getattr(ev, "tk", -1))
+        if 96 <= p_ev <= 100 or (48 <= p_ev <= 72 and tk_ev != drums_tk):
+            bar_note_density[m_i] += 1.0
+        if drums_tk is not None and tk_ev == drums_tk:
+            if p_ev == 96:
+                drum_kicks_bar[m_i] += 1
+                drum_total_bar[m_i] += 1
+            elif p_ev == 97:
+                drum_snares_bar[m_i] += 1
+                drum_total_bar[m_i] += 1
+            elif 98 <= p_ev <= 100:
+                drum_total_bar[m_i] += 1
+            elif 110 <= p_ev <= 112:
+                drum_toms_bar[m_i] += 1
+
+    # Bar-aligned audio RMS & chroma (fast 11025 Hz read directly from stem_dir / mix)
+    bar_rms = np.zeros(n_bars, dtype=np.float64)
+    stem_bar_rms: dict[str, np.ndarray] = {}
+    bar_chroma = np.zeros((12, n_bars), dtype=np.float64)
+    audio_loaded = False
+
+    def _bar_rms_from_wav(wav_p: str) -> tuple[np.ndarray | None, np.ndarray | None, int]:
+        if not wav_p or not os.path.isfile(wav_p):
+            return None, None, 0
+        try:
+            info_w = sf.info(wav_p)
+            sr_orig = int(info_w.samplerate)
+            step = max(1, sr_orig // 11025)
+            y_full, _ = sf.read(wav_p, dtype="float32", always_2d=True)
+            mono = np.mean(y_full[::step], axis=1).astype(np.float32)
+            sr_ds = float(sr_orig) / float(step)
+            out_r = np.zeros(n_bars, dtype=np.float64)
+            n_m = len(mono)
+            for m in range(n_bars):
+                i0 = max(0, min(n_m, int(round(bar_start_secs[m] * sr_ds))))
+                i1 = max(i0, min(n_m, int(round(bar_start_secs[m + 1] * sr_ds))))
+                if i1 > i0:
+                    out_r[m] = float(np.sqrt(np.mean(mono[i0:i1] ** 2)))
+            return out_r, mono, int(round(sr_ds))
+        except Exception:
+            return None, None, 0
+
+    mix_mono: np.ndarray | None = None
+    mix_sr_ds = 0
+    if stem_dir and os.path.isdir(stem_dir):
+        for s_key, s_fn in (
+            ("drums", "drums.wav"),
+            ("guitar", "guitar.wav"),
+            ("bass", "bass.wav"),
+            ("piano", "piano.wav"),
+            ("vocals", "vocals.wav"),
+            ("other", "other.wav"),
+        ):
+            r_arr, y_ds, sr_d = _bar_rms_from_wav(os.path.join(stem_dir, s_fn))
+            if r_arr is not None:
+                stem_bar_rms[s_key] = r_arr
+        mix_cand = os.path.join(stem_dir, "mix_padded.wav")
+        if not os.path.isfile(mix_cand) and audio_path and os.path.isfile(audio_path):
+            mix_cand = audio_path
+        r_mix, y_mix_ds, sr_mix_ds = _bar_rms_from_wav(mix_cand)
+        if r_mix is not None and float(np.max(r_mix)) > 1e-5:
+            bar_rms = r_mix
+            mix_mono = y_mix_ds
+            mix_sr_ds = sr_mix_ds
+            audio_loaded = True
+        elif stem_bar_rms:
+            sum_sq = np.zeros(n_bars, dtype=np.float64)
+            for r_s in stem_bar_rms.values():
+                sum_sq += r_s ** 2
+            bar_rms = np.sqrt(sum_sq)
+            if float(np.max(bar_rms)) > 1e-5:
+                audio_loaded = True
+
+    if not audio_loaded:
+        # Fallback cleanly to MIDI playable note density when no audio stems are provided (e.g. unit tests)
+        bar_rms = bar_note_density.copy()
+
+    if mix_mono is not None and mix_sr_ds >= 4000 and len(mix_mono) >= 4096:
+        try:
+            import librosa
+
+            hop_c = 1024
+            chroma_mat = librosa.feature.chroma_stft(y=mix_mono, sr=mix_sr_ds, n_fft=4096, hop_length=hop_c)
+            if chroma_mat.shape[1] >= 4:
+                fr_b = np.clip(
+                    librosa.time_to_frames(bar_start_secs, sr=mix_sr_ds, hop_length=hop_c),
+                    0,
+                    chroma_mat.shape[1] - 1,
+                )
+                for m in range(n_bars):
+                    f0 = int(fr_b[m])
+                    f1 = max(f0 + 1, min(chroma_mat.shape[1], int(fr_b[m + 1])))
+                    v_c = np.mean(chroma_mat[:, f0:f1], axis=1)
+                    nrm = float(np.linalg.norm(v_c))
+                    if nrm > 1e-8:
+                        bar_chroma[:, m] = v_c / nrm
+        except Exception:
+            pass
+
+    active_slice = bar_rms[first_m : last_m + 1]
+    pos_rms = active_slice[active_slice > 1e-5]
+    p85_rms = float(np.percentile(pos_rms, 85)) if pos_rms.size > 0 else 1.0
+    p50_rms = float(np.percentile(pos_rms, 50)) if pos_rms.size > 0 else 0.5 * p85_rms
+    rel_energy = bar_rms / max(p85_rms, 1e-8)
+
+    # Vocal activity per bar (MIDI phrases + vocal stem RMS)
+    bar_has_vocals = np.zeros(n_bars, dtype=bool)
+    if vocal_summary.get("active") and vocal_summary.get("phrase_spans"):
+        for sp in vocal_summary["phrase_spans"]:
+            m0 = max(0, int(sp.start_tick) // bar_ticks)
+            m1 = min(n_bars - 1, max(m0, int(sp.end_tick) // bar_ticks))
+            bar_has_vocals[m0 : m1 + 1] = True
+    elif "vocals" in stem_bar_rms:
+        v_arr = stem_bar_rms["vocals"]
+        v_pos = v_arr[v_arr > 1e-5]
+        if v_pos.size > 0:
+            v_thr = max(0.004, 0.30 * float(np.percentile(v_pos, 85)))
+            bar_has_vocals = v_arr >= v_thr
+
+    # Drum groove steadiness per bar (required for musical `[crowd_clap]`)
+    drums_rms_arr = stem_bar_rms.get("drums")
+    drums_rms_p80 = (
+        float(np.percentile(drums_rms_arr[drums_rms_arr > 1e-5], 80))
+        if (drums_rms_arr is not None and np.any(drums_rms_arr > 1e-5))
+        else 0.0
+    )
+    bar_has_steady_groove = np.zeros(n_bars, dtype=bool)
+    has_drum_track = drums_tk is not None and int(np.sum(drum_total_bar)) >= 8
+    for m in range(n_bars):
+        if not bar_tempo_stable[m]:
+            continue
+        if has_drum_track:
+            steady_midi = (
+                drum_kicks_bar[m] >= 1
+                and drum_snares_bar[m] >= 1
+                and drum_total_bar[m] >= max(2, beats_per_bar)
+                and drum_toms_bar[m] < 3
+            )
+            steady_audio = (
+                True
+                if (drums_rms_arr is None or drums_rms_p80 <= 1e-5)
+                else (float(drums_rms_arr[m]) >= 0.45 * drums_rms_p80)
+            )
+            bar_has_steady_groove[m] = bool(steady_midi and steady_audio)
+
+    # ------------------------------------------------------------------
+    # 1. Audio-Segmented Structural Practice Sections (`[prc_*]`)
+    # ------------------------------------------------------------------
+    section_events: list[tuple[int, str]] = []
+    lyric_sec_markers = vocal_summary.get("section_markers") or []
+    section_boundaries: list[int] = [first_m]
+
+    if lyric_sec_markers:
+        seen_m: set[int] = set()
+        tag_counts: dict[str, int] = {}
+        for sec_time_s, raw_tag in lyric_sec_markers:
+            raw_tick = float(np.interp(sec_time_s, beat_times, beat_ticks))
+            m_int = max(first_m, min(last_m, int(round(raw_tick / float(bar_ticks)))))
+            while m_int in seen_m and m_int < last_m:
+                m_int += 1
+            seen_m.add(m_int)
+            base_tag = raw_tag.strip("[]")
+            tag_counts[base_tag] = tag_counts.get(base_tag, 0) + 1
+            if tag_counts[base_tag] > 1 and not base_tag[-1].isdigit():
+                final_sec = f"[{base_tag}_{tag_counts[base_tag]}]"
+            else:
+                final_sec = f"[{base_tag}]"
+            section_events.append((m_int * bar_ticks, final_sec))
+            if m_int not in section_boundaries:
+                section_boundaries.append(m_int)
+        section_boundaries = sorted(set(section_boundaries))
+    else:
+        span_bars = max(1, last_m - first_m + 1)
+        if span_bars <= 12:
+            # Very short fixture / song: clean 2-4 sections
+            n_sec_short = min(4, max(2, span_bars // 4))
+            b_pts = sorted({int(x) for x in np.linspace(first_m, max(first_m + 1, last_m - 1), n_sec_short, dtype=int)})
+            section_boundaries = b_pts
+        else:
+            # Build bar-synchronous feature matrix: [12 chroma + 2 energy + 4 stem ratios]
+            feat_rows = [bar_chroma]
+            feat_rows.append(np.clip(rel_energy, 0.0, 2.0)[None, :] * 0.75)
+            feat_rows.append(bar_has_vocals.astype(np.float64)[None, :] * 0.60)
+            for s_k in ("drums", "guitar", "piano", "vocals"):
+                if s_k in stem_bar_rms:
+                    sv = stem_bar_rms[s_k]
+                    sp = float(np.percentile(sv[sv > 1e-5], 85)) if np.any(sv > 1e-5) else 1.0
+                    feat_rows.append(np.clip(sv / max(sp, 1e-6), 0.0, 1.5)[None, :] * 0.45)
+            F = np.vstack(feat_rows)
+            norms = np.linalg.norm(F, axis=0, keepdims=True)
+            F_norm = F / np.maximum(norms, 1e-8)
+            S = np.clip(F_norm.T @ F_norm, -1.0, 1.0)
+
+            # 4-bar Gaussian-tapered checkerboard novelty kernel
+            L_k = 4
+            g_1d = np.exp(-0.5 * (np.arange(-L_k, L_k) / (0.6 * L_k)) ** 2)
+            sign_1d = np.concatenate([-np.ones(L_k), np.ones(L_k)])
+            K_chk = np.outer(sign_1d * g_1d, sign_1d * g_1d)
+            K_chk = K_chk / max(float(np.sum(np.abs(K_chk))), 1e-8)
+
+            nov = np.zeros(n_bars, dtype=np.float64)
+            for m in range(first_m + L_k, max(first_m + L_k, last_m - L_k + 1)):
+                patch = S[m - L_k : m + L_k, m - L_k : m + L_k]
+                if patch.shape == K_chk.shape:
+                    nov[m] = float(np.sum(patch * K_chk))
+            nov = np.maximum(0.0, nov)
+
+            # Pick peaks with >= 4-bar spacing (target ~6..11 boundaries across full song)
+            target_bounds = int(np.clip(round(span_bars / 12.0), 5, 11))
+            cand_peaks: list[tuple[float, int]] = []
+            for m in range(first_m + 4, max(first_m + 4, last_m - 3)):
+                if nov[m] >= nov[m - 1] and nov[m] >= nov[m + 1] and nov[m] > 1e-4:
+                    # Gentle preference for 4-bar hypermeter offsets from first_m
+                    hyper_bonus = 1.12 if ((m - first_m) % 4 == 0) else 1.0
+                    cand_peaks.append((float(nov[m]) * hyper_bonus, m))
+            cand_peaks.sort(reverse=True)
+            chosen_b = [first_m]
+            for _sc, m_pk in cand_peaks:
+                if len(chosen_b) >= target_bounds:
+                    break
+                if all(abs(m_pk - prev_b) >= 4 for prev_b in chosen_b) and (last_m - m_pk) >= 3:
+                    chosen_b.append(m_pk)
+            # Ensure a clean outro anchor near the end when song is long enough
+            outro_m = max(first_m + 4, last_m - max(4, min(8, span_bars // 10)))
+            if all(abs(outro_m - prev_b) >= 4 for prev_b in chosen_b) and outro_m > chosen_b[-1]:
+                chosen_b.append(outro_m)
+            # Ensure no segment exceeds 24 bars by bisecting long spans on 4-bar grid
+            chosen_b.sort()
+            filled_b = [chosen_b[0]]
+            for nxt_b in chosen_b[1:] + [last_m + 1]:
+                while nxt_b - filled_b[-1] > 24:
+                    mid_b = filled_b[-1] + ((nxt_b - filled_b[-1]) // 8) * 4
+                    if mid_b <= filled_b[-1] + 3 or nxt_b - mid_b <= 3:
+                        break
+                    filled_b.append(mid_b)
+                if nxt_b <= last_m:
+                    filled_b.append(nxt_b)
+            section_boundaries = sorted(set(filled_b))
+
+        # Label each segment using real stem dominance, energy, vocal presence & self-similarity
+        segs: list[tuple[int, int]] = []
+        for idx_s, b0 in enumerate(section_boundaries):
+            b1 = section_boundaries[idx_s + 1] if (idx_s + 1 < len(section_boundaries)) else (last_m + 1)
+            segs.append((b0, max(b0 + 1, b1)))
+
+        def _stem_norm_mean(sk: str, s0: int, s1: int) -> float:
+            arr_s = stem_bar_rms.get(sk)
+            if arr_s is None:
+                return 0.0
+            pos_s = arr_s[arr_s > 1e-5]
+            ref_s = float(np.percentile(pos_s, 85)) if pos_s.size > 0 else 1.0
+            return float(np.mean(arr_s[s0:s1])) / max(ref_s, 1e-6)
+
+        n_segs = len(segs)
+        tag_counts_auto: dict[str, int] = {}
+        seg_energies = [float(np.mean(rel_energy[s0:s1])) for s0, s1 in segs]
+        med_seg_e = float(np.median(seg_energies)) if seg_energies else 0.75
+
+        for idx_s, (s0, s1) in enumerate(segs):
+            seg_e = seg_energies[idx_s]
+            vox_frac = float(np.mean(bar_has_vocals[s0:s1]))
+            gtr_e = _stem_norm_mean("guitar", s0, s1)
+            key_e = _stem_norm_mean("piano", s0, s1)
+            drm_e = _stem_norm_mean("drums", s0, s1)
+            pos_frac = float(s0 - first_m) / float(max(1, last_m - first_m))
+
+            if idx_s == 0:
+                base_tag = "prc_intro" if (vox_frac < 0.65 or n_segs >= 3) else "prc_verse"
+            elif idx_s == n_segs - 1 and n_segs >= 2:
+                base_tag = "prc_outro"
+            elif vox_frac < 0.25 and vocal_summary.get("active"):
+                # Instrumental break / solo in a vocal track -> pick true leading stem
+                if "PART KEYS" in active_tracks and key_e >= max(0.75, 1.15 * gtr_e):
+                    base_tag = "prc_keys_solo"
+                elif "PART GUITAR" in active_tracks and gtr_e >= 0.72 and pos_frac >= 0.40:
+                    base_tag = "prc_gtr_solo"
+                elif has_drum_track and drm_e >= 0.80 and gtr_e < 0.35 and key_e < 0.35:
+                    base_tag = "prc_drum_solo"
+                elif pos_frac >= 0.45:
+                    base_tag = "prc_bridge"
+                else:
+                    base_tag = "prc_main_riff"
+            elif not vocal_summary.get("active"):
+                # Pure instrumental song -> energy & leading-stem structure
+                if seg_e >= max(0.84, med_seg_e * 1.10):
+                    if "PART KEYS" in active_tracks and key_e > 1.20 * max(gtr_e, 0.2):
+                        base_tag = "prc_keys_solo"
+                    elif "PART GUITAR" in active_tracks and pos_frac >= 0.50 and tag_counts_auto.get("prc_gtr_solo", 0) == 0:
+                        base_tag = "prc_gtr_solo"
+                    else:
+                        base_tag = "prc_main_riff"
+                elif pos_frac >= 0.50 and tag_counts_auto.get("prc_bridge", 0) == 0:
+                    base_tag = "prc_bridge"
+                else:
+                    base_tag = "prc_verse"
+            else:
+                # Vocal segment: high-energy chorus vs lower-energy verse vs contrasting late bridge
+                if seg_e >= max(0.80, med_seg_e * 1.05):
+                    base_tag = "prc_chorus"
+                elif (
+                    0.52 <= pos_frac <= 0.82
+                    and tag_counts_auto.get("prc_bridge", 0) == 0
+                    and tag_counts_auto.get("prc_chorus", 0) >= 1
+                ):
+                    base_tag = "prc_bridge"
+                else:
+                    base_tag = "prc_verse"
+
+            tag_counts_auto[base_tag] = tag_counts_auto.get(base_tag, 0) + 1
+            cnt_t = tag_counts_auto[base_tag]
+            if base_tag in ("prc_verse", "prc_chorus", "prc_main_riff"):
+                sec_name = f"[{base_tag}_{cnt_t}]"
+            elif cnt_t > 1:
+                sec_name = f"[{base_tag}_{cnt_t}]"
+            else:
+                sec_name = f"[{base_tag}]"
+            section_events.append((s0 * bar_ticks, sec_name))
+
+    # ------------------------------------------------------------------
+    # 2. Energy- & Groove-Aware Crowd Director (`[crowd_*]`)
+    # ------------------------------------------------------------------
+    crowd_events: list[tuple[int, str]] = []
+    # Initial crowd mood at first_m (always starts `[crowd_noclap]`)
+    intro_e = float(np.mean(rel_energy[first_m : min(n_bars, first_m + 2)]))
+    init_mood = "[crowd_mellow]" if (intro_e < 0.62 or not has_drum_track) else "[crowd_normal]"
+    crowd_events.append((first_m * bar_ticks, init_mood))
+    crowd_events.append((first_m * bar_ticks, "[crowd_noclap]"))
+    cur_mood = init_mood
+
+    # Dynamic crowd mood changes evaluated strictly at clean section boundaries
+    for idx_s, s0 in enumerate(section_boundaries):
+        s1 = section_boundaries[idx_s + 1] if (idx_s + 1 < len(section_boundaries)) else (last_m + 1)
+        if s0 <= first_m:
+            continue
+        seg_e = float(np.mean(rel_energy[s0 : max(s0 + 1, s1)]))
+        seg_steady_frac = float(np.mean(bar_has_steady_groove[s0 : max(s0 + 1, s1)]))
+        if seg_e < 0.56 or (not has_drum_track and seg_e < 0.72):
+            want_mood = "[crowd_mellow]"
+        elif seg_e >= 0.86 and (seg_steady_frac >= 0.50 or not has_drum_track):
+            want_mood = "[crowd_intense]"
+        else:
+            want_mood = "[crowd_normal]"
+        if want_mood != cur_mood:
+            crowd_events.append((s0 * bar_ticks, want_mood))
+            cur_mood = want_mood
+
+    # Strict Musical `[crowd_clap]` Gate:
+    # ONLY allow clapping inside sustained (>= 4 bars), high-energy, steady-drum-groove chorus/climax
+    # windows strictly outside the intro (>= first_m + 4) and outro (<= last_m - 4).
+    # Quiet verses, ballads, rubato sections, breakdowns, and drumless tracks get ZERO `[crowd_clap]`.
+    is_triple_meter = (time_sig_num == 3 and time_sig_den == 4)
+    bar_clap_floor = 0.88 if is_triple_meter else 0.80
+    mean_clap_floor = 0.92 if is_triple_meter else 0.86
+    min_clap_start = first_m + 4
+    max_clap_end = last_m - 4  # exclusive bar index
+
+    clap_windows: list[tuple[int, int]] = []
+    if has_drum_track and (max_clap_end - min_clap_start) >= 4:
+        # Check global groove stability & energy floor (reject sparse/quiet songs wholesale)
+        eligible = np.zeros(n_bars, dtype=bool)
+        for m in range(min_clap_start, max_clap_end):
+            if bar_has_steady_groove[m] and rel_energy[m] >= bar_clap_floor:
+                eligible[m] = True
+
+        # Extract maximal contiguous eligible runs >= 4 bars
+        cand_runs: list[tuple[float, int, int]] = []
+        m_cur = min_clap_start
+        while m_cur < max_clap_end:
+            if not eligible[m_cur]:
+                m_cur += 1
+                continue
+            r0 = m_cur
+            while m_cur < max_clap_end and eligible[m_cur]:
+                m_cur += 1
+            r1 = m_cur
+            if (r1 - r0) >= 4:
+                # Snap run entry to a structural boundary or 4-bar phrase boundary when possible
+                snapped_r0 = r0
+                for sb in section_boundaries:
+                    if r0 <= sb <= r1 - 4:
+                        snapped_r0 = sb
+                        break
+                else:
+                    rem4 = (snapped_r0 - first_m) % 4
+                    if rem4 != 0 and (snapped_r0 + (4 - rem4)) <= r1 - 4:
+                        snapped_r0 += 4 - rem4
+                # Cap individual clap window to 8 bars (or 12 if long chorus) so clapping never drags on
+                snapped_r1 = min(r1, snapped_r0 + 8)
+                for sb in section_boundaries:
+                    if snapped_r0 + 4 <= sb < snapped_r1:
+                        snapped_r1 = sb
+                        break
+                run_mean_e = float(np.mean(rel_energy[snapped_r0:snapped_r1]))
+                if (snapped_r1 - snapped_r0) >= 4 and run_mean_e >= mean_clap_floor:
+                    cand_runs.append((run_mean_e * float(snapped_r1 - snapped_r0), snapped_r0, snapped_r1))
+
+        # Select up to 3 non-overlapping chorus/climax clap windows spaced >= 8 bars apart
+        cand_runs.sort(reverse=True)
+        chosen_runs: list[tuple[int, int]] = []
+        for _sc, r0, r1 in cand_runs:
+            if len(chosen_runs) >= 3:
+                break
+            if all((r1 + 8 <= cr0 or r0 >= cr1 + 8) for cr0, cr1 in chosen_runs):
+                chosen_runs.append((r0, r1))
+        chosen_runs.sort()
+        clap_windows = chosen_runs
+
+    for r0, r1 in clap_windows:
+        crowd_events.append((r0 * bar_ticks, "[crowd_clap]"))
+        crowd_events.append((r1 * bar_ticks, "[crowd_noclap]"))
+
+    # Deduplicate identical (tick, text) pairs while preserving chronological order
+    seen_ce: set[tuple[int, str]] = set()
+    clean_crowd: list[tuple[int, str]] = []
+    for t_c, txt_c in sorted(crowd_events, key=lambda x: (x[0], 0 if "noclap" in x[1] else 1)):
+        if (t_c, txt_c) not in seen_ce:
+            seen_ce.add((t_c, txt_c))
+            clean_crowd.append((t_c, txt_c))
+
+    section_events.sort(key=lambda x: x[0])
+    return clean_crowd, section_events
+
+
 def build_drum_fills_events_and_beat(
     base_score: EventList,
     beat_times: np.ndarray,
@@ -998,14 +1529,17 @@ def build_drum_fills_events_and_beat(
     hints_dir: str | None = None,
 ) -> tuple[EventList, dict]:
     """
-    Dynamically detect active instrument tracks (PART GUITAR, PART BASS, PART DRUMS, PART KEYS)
-    in `base_score`, add Drum Fill lanes (Pitches 120-124) if PART DRUMS is present, run Stage 5
-    Vocals & Harmonies (`PART VOCALS`, `HARM1`, `HARM2`), and append EVENTS and BEAT tracks.
+    Dynamically detect meter (`M_TIMESIG`) and active instrument tracks (PART GUITAR, PART BASS,
+    PART DRUMS, PART KEYS) in `base_score`, add meter-aligned Drum Fill lanes (Pitches 120-124),
+    run Stage 5 Vocals & Harmonies (`PART VOCALS`, `HARM1`, `HARM2`), and append musical EVENTS
+    (energy-/groove-aware `[crowd_*]` + audio-segmented `[prc_*]`) and meter-aligned BEAT tracks.
     """
     out_target = normalize_output_target(target)
     target_prof = OUTPUT_TARGET_PROFILES[out_target]
     emit_ch_events_lyrics = bool(target_prof["emit_clonehero_events_lyrics"])
     keep_yarg_ld_shift = bool(target_prof["emit_yarg_ld_range_shift"])
+
+    time_sig_num, time_sig_den, beats_per_bar, bar_ticks = _extract_meter_from_score(base_score)
 
     beat_times = np.asarray(beat_times, dtype=np.float64)
     beat_ticks = np.asarray(beat_ticks, dtype=np.int64)
@@ -1022,14 +1556,14 @@ def build_drum_fills_events_and_beat(
     ext_period = 60.0 / max(float(global_bpm), 40.0)
     if len(beat_times) >= 2 and full_stem_duration_sec > 0.0 and float(beat_times[-1]) < full_stem_duration_sec + 1.0:
         rem_sec = (full_stem_duration_sec + 1.0) - float(beat_times[-1])
-        n_ext_beats = max(4, int(np.ceil(rem_sec / ext_period / 4.0)) * 4)
+        n_ext_beats = max(beats_per_bar, int(np.ceil(rem_sec / ext_period / float(beats_per_bar))) * beats_per_bar)
         ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
         ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
         beat_times = np.concatenate([beat_times, ext_times])
         beat_ticks = np.concatenate([beat_ticks, ext_ticks])
 
     end_tick = int(beat_ticks[-1])
-    total_measures = end_tick // TICKS_PER_MEASURE
+    total_measures = max(1, end_tick // bar_ticks)
 
     # 1. Discover track names and track numbers from base_score
     track_name_by_tk = {}
@@ -1125,12 +1659,12 @@ def build_drum_fills_events_and_beat(
             if isinstance(ev, NoteEvent) and int(ev.n) == int(PITCH_OVERDRIVE):
                 tk_num = int(getattr(ev, "tk", 0))
                 if tk_num in primary_inst_tks and int(ev.t) < end_tick:
-                    m_idx = int(ev.t) // TICKS_PER_MEASURE
+                    m_idx = int(ev.t) // bar_ticks
                     od_tracks_by_measure.setdefault(m_idx, set()).add(tk_num)
         unison_od_measures = {m for m, tks in od_tracks_by_measure.items() if len(tks) >= 2}
 
-    unison_cutoff_tick = (total_measures - 12) * TICKS_PER_MEASURE
-    solo_od_cutoff_tick = (total_measures - 8) * TICKS_PER_MEASURE
+    unison_cutoff_tick = (total_measures - 12) * bar_ticks
+    solo_od_cutoff_tick = (total_measures - 8) * bar_ticks
 
     cleaned_events = []
     playable_notes = []
@@ -1172,7 +1706,7 @@ def build_drum_fills_events_and_beat(
             p = int(ev.n)
             # Enforce 12-measure Unison OD cutoff & 8-measure Solo OD cutoff on full-length songs (>= 20 measures)
             if total_measures >= 20 and tk_num in all_stage3_tks and p == int(PITCH_OVERDRIVE):
-                m_idx = int(ev.t) // TICKS_PER_MEASURE
+                m_idx = int(ev.t) // bar_ticks
                 if int(ev.t) >= solo_od_cutoff_tick:
                     continue
                 if m_idx in unison_od_measures and int(ev.t) >= unison_cutoff_tick:
@@ -1199,7 +1733,7 @@ def build_drum_fills_events_and_beat(
             if (tk_num in inst_tks and 60 <= p <= 100) or (tk_num in pro_keys_tks and 48 <= p <= 72):
                 playable_notes.append(ev)
             if tk_num in all_stage3_tks and p == int(PITCH_OVERDRIVE):
-                m_od = int(ev.t) // TICKS_PER_MEASURE
+                m_od = int(ev.t) // bar_ticks
                 if (drums_tk is not None and tk_num == drums_tk) or (m_od in unison_od_measures):
                     drum_od_intervals.append((int(ev.t), int(ev.t + ev.L)))
             elif drums_tk is not None and tk_num == drums_tk and p == 103:
@@ -1239,8 +1773,8 @@ def build_drum_fills_events_and_beat(
         target_drum_tks = [drums_tk] + ([drums_2x_tk] if drums_2x_tk is not None else [])
         fill_spans: list[tuple[int, int]] = []
         for m in range(8, max(8, total_measures - 4), 4):
-            fill_start = m * TICKS_PER_MEASURE
-            bar_limit = min(end_tick, fill_start + TICKS_PER_MEASURE)
+            fill_start = m * bar_ticks
+            bar_limit = min(end_tick, fill_start + bar_ticks)
             if bar_limit - fill_start < TICKS_PER_BEAT:
                 continue
 
@@ -1249,7 +1783,7 @@ def build_drum_fills_events_and_beat(
             else:
                 interior_crashes = [
                     t for t in crash_activation_ticks
-                    if (fill_start + 2 * TICKS_PER_BEAT) <= t <= bar_limit
+                    if (fill_start + min(2 * TICKS_PER_BEAT, bar_ticks - TICKS_PER_BEAT)) <= t <= bar_limit
                 ]
                 if interior_crashes:
                     fill_end = max(interior_crashes)
@@ -1260,7 +1794,7 @@ def build_drum_fills_events_and_beat(
             if all_drum_gem_ticks:
                 has_fill_hits = any(fill_start <= t < fill_end for t in all_drum_gem_ticks)
                 has_post_fill_activity = any(
-                    fill_end <= t < (fill_end + 2 * TICKS_PER_MEASURE) for t in all_drum_gem_ticks
+                    fill_end <= t < (fill_end + 2 * bar_ticks) for t in all_drum_gem_ticks
                 )
                 if not has_fill_hits or not has_post_fill_activity:
                     continue
@@ -1351,15 +1885,15 @@ def build_drum_fills_events_and_beat(
     events_tk = next_tk
     beat_tk = next_tk + 1
 
-    # 3. EVENTS Track (tk=events_tk, ch=1)
+    # 3. EVENTS Track (tk=events_tk, ch=1) — Dynamic Meter + Musical Crowd Choreography + Audio-Segmented `[prc_*]`
     if playable_notes:
         first_note_tick = min(int(ev.t) for ev in playable_notes)
         last_note_start_tick = max(int(ev.t) for ev in playable_notes)
         last_note_end_tick = max(int(ev.t + ev.L) for ev in playable_notes)
     else:
-        first_note_tick = TICKS_PER_MEASURE
-        last_note_start_tick = end_tick - 2 * TICKS_PER_MEASURE
-        last_note_end_tick = end_tick - TICKS_PER_MEASURE
+        first_note_tick = bar_ticks
+        last_note_start_tick = max(bar_ticks, end_tick - 2 * bar_ticks)
+        last_note_end_tick = max(bar_ticks, end_tick - bar_ticks)
 
     if vocal_summary["active"] and vocal_summary["phrase_spans"]:
         first_vox_tick = min(int(sp.start_tick) for sp in vocal_summary["phrase_spans"])
@@ -1373,40 +1907,43 @@ def build_drum_fills_events_and_beat(
     target_end_sec = max(last_playable_note_sec + 1.0, full_stem_duration_sec)
     if len(beat_times) >= 2 and float(beat_times[-1]) < target_end_sec:
         rem_sec = target_end_sec - float(beat_times[-1])
-        n_ext_beats = max(4, int(np.ceil(rem_sec / ext_period / 4.0)) * 4)
+        n_ext_beats = max(beats_per_bar, int(np.ceil(rem_sec / ext_period / float(beats_per_bar))) * beats_per_bar)
         ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
         ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
         beat_times = np.concatenate([beat_times, ext_times])
         beat_ticks = np.concatenate([beat_ticks, ext_ticks])
         end_tick = int(beat_ticks[-1])
-    if last_note_end_tick + TICKS_PER_MEASURE > end_tick:
-        extra_m = int(np.ceil((last_note_end_tick + TICKS_PER_MEASURE - end_tick) / float(TICKS_PER_MEASURE)))
-        n_ext_beats = max(4, extra_m * 4)
+    if last_note_end_tick + bar_ticks > end_tick:
+        extra_m = int(np.ceil((last_note_end_tick + bar_ticks - end_tick) / float(bar_ticks)))
+        n_ext_beats = max(beats_per_bar, extra_m * beats_per_bar)
         if len(beat_times) >= 2:
             ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
             ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
             beat_times = np.concatenate([beat_times, ext_times])
             beat_ticks = np.concatenate([beat_ticks, ext_ticks])
-        end_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else (last_note_end_tick + TICKS_PER_MEASURE)
+        end_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else (last_note_end_tick + bar_ticks)
 
     # Align `end_tick` cleanly to a full measure boundary so the final BEAT bar always contains
     # both Downbeat (12) and Upbeats (13) (never a lone Downbeat 12 before `[end]`).
-    if end_tick % TICKS_PER_MEASURE != 0:
-        end_tick = ((end_tick // TICKS_PER_MEASURE) + 1) * TICKS_PER_MEASURE
+    if end_tick % bar_ticks != 0:
+        end_tick = ((end_tick // bar_ticks) + 1) * bar_ticks
 
+    final_total_measures = max(1, end_tick // bar_ticks)
     # Ensure `[music_start]` lands on an exact barline at or before `first_note_tick` (never after the first gem!)
-    first_measure_tick = min(first_note_tick, (first_note_tick // TICKS_PER_MEASURE) * TICKS_PER_MEASURE)
+    first_measure_tick = min(first_note_tick, (first_note_tick // bar_ticks) * bar_ticks)
+    first_prc_m = max(0, first_measure_tick // bar_ticks)
+    last_active_m = max(first_prc_m, min(final_total_measures - 2, last_note_start_tick // bar_ticks))
 
     crowd_noclap_tick = max(
-        first_measure_tick + TICKS_PER_MEASURE,
-        ((last_note_start_tick // TICKS_PER_MEASURE) - 1) * TICKS_PER_MEASURE,
+        first_measure_tick + bar_ticks,
+        ((last_note_start_tick // bar_ticks) - 1) * bar_ticks,
     )
+    crowd_noclap_tick = min(crowd_noclap_tick, max(first_measure_tick, end_tick - bar_ticks))
     music_end_tick = min(end_tick - 60, max(crowd_noclap_tick + 120, last_note_end_tick))
 
     events_track = [
         MetaEvent(0, M_TRACKNAME, "EVENTS", tk=events_tk, ch=EVENTS_CHANNEL),
         MetaEvent(first_measure_tick, M_TEXT, "[music_start]", tk=events_tk, ch=EVENTS_CHANNEL),
-        MetaEvent(first_measure_tick, M_TEXT, "[crowd_normal]", tk=events_tk, ch=EVENTS_CHANNEL),
     ]
 
     if vocal_summary["active"]:
@@ -1431,60 +1968,51 @@ def build_drum_fills_events_and_beat(
                         MetaEvent(int(tube.start_tick), M_TEXT, f"[lyric {clean_ch_lyric}]", tk=events_tk)
                     )
 
-    first_prc_m = first_measure_tick // TICKS_PER_MEASURE
-    last_prc_m = max(first_prc_m + len(PRACTICE_SECTIONS), (music_end_tick // TICKS_PER_MEASURE) - 2)
-    seen_prc_m = set()
-    lyric_sec_markers = vocal_summary.get("section_markers") or []
+    crowd_ev_pairs, section_ev_pairs = build_musical_crowd_and_sections(
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        total_measures=final_total_measures,
+        first_measure_idx=first_prc_m,
+        last_active_measure_idx=last_active_m,
+        ticks_per_measure=bar_ticks,
+        beats_per_bar=beats_per_bar,
+        time_sig_num=time_sig_num,
+        time_sig_den=time_sig_den,
+        playable_notes=playable_notes,
+        drums_tk=drums_tk,
+        active_tracks=active_tracks,
+        vocal_summary=vocal_summary,
+        stem_dir=stem_dir,
+        audio_path=audio_path,
+    )
+    for t_c, txt_c in crowd_ev_pairs:
+        safe_tc = max(first_measure_tick, min(end_tick - TICKS_PER_BEAT, int(t_c)))
+        events_track.append(MetaEvent(safe_tc, M_TEXT, txt_c, tk=events_tk, ch=EVENTS_CHANNEL))
+    for t_s, txt_s in section_ev_pairs:
+        safe_ts = max(first_measure_tick, min(end_tick - bar_ticks, int(t_s)))
+        events_track.append(MetaEvent(safe_ts, M_TEXT, txt_s, tk=events_tk, ch=EVENTS_CHANNEL))
+    prc_count = len(section_ev_pairs)
+    crowd_clap_count = sum(1 for _, tx in crowd_ev_pairs if tx == "[crowd_clap]")
 
-    if lyric_sec_markers:
-        tag_counts: dict[str, int] = {}
-        prc_count = 0
-        for sec_time_s, raw_tag in lyric_sec_markers:
-            raw_tick = float(np.interp(sec_time_s, beat_times, beat_ticks))
-            m_int = max(first_prc_m, int(round(raw_tick / float(TICKS_PER_MEASURE))))
-            while m_int in seen_prc_m:
-                m_int += 1
-            seen_prc_m.add(m_int)
-            sec_tick = min(end_tick - TICKS_PER_MEASURE, m_int * TICKS_PER_MEASURE)
-            base_tag = raw_tag.strip("[]")
-            tag_counts[base_tag] = tag_counts.get(base_tag, 0) + 1
-            if tag_counts[base_tag] > 1 and not base_tag[-1].isdigit():
-                final_sec_name = f"[{base_tag}_{tag_counts[base_tag]}]"
-            else:
-                final_sec_name = f"[{base_tag}]"
-            events_track.append(
-                MetaEvent(sec_tick, M_TEXT, final_sec_name, tk=events_tk, ch=EVENTS_CHANNEL)
-            )
-            prc_count += 1
-    else:
-        prc_measures = np.linspace(first_prc_m, last_prc_m, len(PRACTICE_SECTIONS), dtype=int)
-        for sec_name, m_idx in zip(PRACTICE_SECTIONS, prc_measures):
-            m_int = int(m_idx)
-            while m_int in seen_prc_m:
-                m_int += 1
-            seen_prc_m.add(m_int)
-            sec_tick = min(end_tick - TICKS_PER_MEASURE, m_int * TICKS_PER_MEASURE)
-            events_track.append(
-                MetaEvent(sec_tick, M_TEXT, sec_name, tk=events_tk, ch=EVENTS_CHANNEL)
-            )
-        prc_count = len(PRACTICE_SECTIONS)
-
+    # Guarantee final `[crowd_noclap]` before `[music_end]` (unless already emitted at or after `crowd_noclap_tick`)
+    if not any(tx == "[crowd_noclap]" and t_c >= crowd_noclap_tick for t_c, tx in crowd_ev_pairs):
+        events_track.append(
+            MetaEvent(crowd_noclap_tick, M_TEXT, "[crowd_noclap]", tk=events_tk, ch=EVENTS_CHANNEL)
+        )
     events_track.extend(
         [
-            MetaEvent(crowd_noclap_tick, M_TEXT, "[crowd_noclap]", tk=events_tk, ch=EVENTS_CHANNEL),
             MetaEvent(music_end_tick, M_TEXT, "[music_end]", tk=events_tk, ch=EVENTS_CHANNEL),
             MetaEvent(end_tick, M_TEXT, "[end]", tk=events_tk, ch=EVENTS_CHANNEL),
         ]
     )
     events_track.sort(key=lambda e: int(e.t))
 
-    # 4. BEAT Track (tk=beat_tk, ch=1)
+    # 4. BEAT Track (tk=beat_tk, ch=1) — driven by actual Track-0 meter (`bar_ticks`, never hardcoded 1920!)
     beat_list = [MetaEvent(0, M_TRACKNAME, "BEAT", tk=beat_tk, ch=BEAT_CHANNEL)]
     beat_note_count = 0
-    # Ensure BEAT ends 1 beat before [end] in EVENTS
     max_beat_tick = end_tick - TICKS_PER_BEAT
     for b_tick in range(0, max_beat_tick + 1, TICKS_PER_BEAT):
-        p_beat = PITCH_BEAT_DOWNBEAT if (b_tick % TICKS_PER_MEASURE == 0) else PITCH_BEAT_SUBBEAT
+        p_beat = PITCH_BEAT_DOWNBEAT if (b_tick % bar_ticks == 0) else PITCH_BEAT_SUBBEAT
         beat_list.append(
             NoteEvent(
                 t=b_tick,
@@ -1507,6 +2035,9 @@ def build_drum_fills_events_and_beat(
         "drum_fill_notes": len(drum_fill_events),
         "events_count": len(events_track) - 1,
         "practice_sections": prc_count,
+        "crowd_claps": crowd_clap_count,
+        "time_signature": f"{time_sig_num}/{time_sig_den}",
+        "beats_per_bar": beats_per_bar,
         "beat_markers": beat_note_count,
         "end_tick": end_tick,
         "min_song_length_ms": int(round(target_end_sec * 1000.0)),

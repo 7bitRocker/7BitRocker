@@ -3980,6 +3980,7 @@ def build_phrase_markers_and_overdrive(
                 left_end_t = max(x.end_tick for x in left_notes) + MIN_TUBE_PAD
                 right_start_t = min(x.start_tick for x in right_notes) - MIN_TUBE_PAD
                 left_sp = VocalPhraseSpan(
+                    phrase_id=cur.phrase_id,
                     start_tick=cur.start_tick,
                     end_tick=left_end_t,
                     start_sec=cur.start_sec,
@@ -3987,6 +3988,7 @@ def build_phrase_markers_and_overdrive(
                     is_overdrive=False,
                 )
                 right_sp = VocalPhraseSpan(
+                    phrase_id=cur.phrase_id,
                     start_tick=right_start_t,
                     end_tick=cur.end_tick,
                     start_sec=min(x.start_sec for x in right_notes),
@@ -3997,6 +3999,8 @@ def build_phrase_markers_and_overdrive(
                 pending.insert(0, left_sp)
             else:
                 split_merged.append(cur)
+    for new_pid, sp_item in enumerate(split_merged):
+        sp_item.phrase_id = new_pid
     merged = split_merged
 
     # Final Tube-Buffer & Strong-Beat End-Tick Snapping Pass (Part 5.2):

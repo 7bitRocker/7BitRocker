@@ -1956,7 +1956,7 @@ def map_pro_to_5lane_keys(events: List[KeyEvent]) -> None:
     n_states = len(CANONICAL_5LANE_KEYS_STATES)
     state_to_idx = {st: idx for idx, st in enumerate(CANONICAL_5LANE_KEYS_STATES)}
     state_means = {st: float(np.mean(st)) for st in CANONICAL_5LANE_KEYS_STATES}
-    alpha = 1.35
+    alpha_beat = 0.35
     epsilon = 60.0
 
     def _voicing_shape_bias(st: Tuple[int, ...], rp: List[int]) -> float:
@@ -1972,7 +1972,8 @@ def map_pro_to_5lane_keys(events: List[KeyEvent]) -> None:
                 return 0.0 if lane_span == 2 else (0.45 if lane_span == 1 else 1.20)
             if span_st <= 10:
                 return 0.0 if lane_span == 3 else (0.55 if lane_span == 2 else 1.20)
-            return 0.0 if lane_span == 4 else (0.45 if lane_span == 3 else 1.30)
+            # Reduce excessive (0, 4) wide-stretch bias when compact 1-4 voicings fit ergonomically
+            return 0.25 if lane_span == 4 else (0.10 if lane_span == 3 else 1.30)
 
         # 3-note triad voicing bias
         gap_lo = int(rp[1] - rp[0])
@@ -1992,9 +1993,9 @@ def map_pro_to_5lane_keys(events: List[KeyEvent]) -> None:
         elif span_st <= 9:
             span_bias = 0.0 if lane_span == 3 else (0.30 if lane_span == 2 else 1.20)
         elif span_st <= 12:
-            span_bias = 0.0 if lane_span in (3, 4) else 0.90
+            span_bias = 0.0 if lane_span == 3 else (0.20 if lane_span == 4 else 0.90)
         else:
-            span_bias = 0.0 if lane_span == 4 else (0.35 if lane_span == 3 else 1.20)
+            span_bias = 0.20 if lane_span == 4 else (0.10 if lane_span == 3 else 1.20)
         return span_bias + asym_bias
 
     def _run_viterbi_pass(
@@ -2034,7 +2035,7 @@ def map_pro_to_5lane_keys(events: List[KeyEvent]) -> None:
 
         for t in range(1, n_events):
             dt = max(events[t].tick_start - events[t - 1].tick_start, 1)
-            dt_pen = max(float(dt), epsilon)
+            dt_beats = max(float(dt), epsilon) / float(TICKS_PER_BEAT)
 
             rp_cur = ev_rp_list[t]
             rp_prv = ev_rp_list[t - 1]
@@ -2046,7 +2047,7 @@ def map_pro_to_5lane_keys(events: List[KeyEvent]) -> None:
             abs_d_mel = abs(d_mel)
             mean_diff = ev_mean_list[t] - ev_mean_list[t - 1]
             both_chords = (len(rp_cur) >= 2) and (len(rp_prv) >= 2)
-            eff_alpha = (0.35 * alpha) if abs_d_mel >= 7 else alpha
+            eff_alpha = (0.35 * alpha_beat) if abs_d_mel >= 7 else alpha_beat
 
             cands_t = _candidate_5lane_states_for_event(rp_cur)
             min_top_t = min(st[-1] for st in cands_t)
@@ -2070,7 +2071,7 @@ def map_pro_to_5lane_keys(events: List[KeyEvent]) -> None:
                         trans_cost = 0.0 if st == pst else 1200.0
                     elif both_chords:
                         # RBN Figures 2 & 7 Chord Motion: compare both skyline_diff and mean_diff
-                        trans_cost = eff_alpha * (float(d_lane * d_lane) + 0.5 * float(d_mean_lane * d_mean_lane)) / dt_pen
+                        trans_cost = eff_alpha * (float(d_lane * d_lane) + 0.5 * float(d_mean_lane * d_mean_lane)) / dt_beats
                         if st == pst:
                             # Different adjacent chords should show distinct chord motion rather than repeating same gem
                             trans_cost += 18.0
@@ -2102,7 +2103,7 @@ def map_pro_to_5lane_keys(events: List[KeyEvent]) -> None:
                             else:
                                 trans_cost += 85.0
                     else:
-                        trans_cost = eff_alpha * (float(d_lane * d_lane)) / dt_pen
+                        trans_cost = eff_alpha * (float(d_lane * d_lane)) / dt_beats
                         if d_mel == 0:
                             if st_mel == pst_mel:
                                 trans_cost = 0.0 if st == pst else 0.35
@@ -3911,11 +3912,15 @@ def load_transkun_midi_events(
             if last_chord_tick > -900000
             else 999999.0
         )
+        same_prev_chord = (idx_q > 0) and (quant_events[idx_q - 1]["voicing_5l"] == v5)
         if k_dial == DEFAULT_INSTRUMENT_DIAL:
             can_emit_5l_chord = (
                 (dt_to_next_ms >= 220.0) and ((bpm_cur < 150.0) or (ms_since_last_chord >= 320.0))
                 if bpm_cur >= 135.0
-                else (dt_to_next >= GRID_16TH)
+                else (
+                    (dt_to_next >= GRID_8TH or same_next_chord or same_prev_chord)
+                    and (ms_since_last_chord >= 220.0 or same_prev_chord)
+                )
             )
         elif k_dial < DEFAULT_INSTRUMENT_DIAL:
             req_chord_cd_ms = 240.0 + float(DEFAULT_INSTRUMENT_DIAL - k_dial) * 140.0

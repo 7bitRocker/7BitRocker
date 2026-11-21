@@ -627,8 +627,21 @@ def lock_repeating_riffs(
             phrase_transpose: int | None = (
                 int(round(float(np.median(pitch_root_diffs)))) if pitch_root_diffs else None
             )
-            if phrase_transpose is not None and abs(phrase_transpose) not in (0, 12):
+            # Allow 0, +-1..2 st (CQT jitter) or octave (+-12 +-2 st) median phrase pitch shift;
+            # reject genuine harmonic transpositions (+3..+9 st such as I -> IV / I -> V chord changes).
+            if phrase_transpose is not None and not (
+                abs(phrase_transpose) <= 2 or abs(abs(phrase_transpose) - 12) <= 2
+            ):
                 continue
+
+            # Require overall phrase pitch residuals (modulo octave) to be compact (<= 2st median)
+            if pitch_root_diffs and phrase_transpose is not None:
+                resid_list = [
+                    min(abs(d - phrase_transpose), abs(d - phrase_transpose - 12), abs(d - phrase_transpose + 12))
+                    for d in pitch_root_diffs
+                ]
+                if float(np.median(resid_list)) > 2.0:
+                    continue
 
             win_snapped = 0
             for idx_c, idx_t in pairs:
@@ -646,10 +659,19 @@ def lock_repeating_riffs(
                 if src_p and dst_p:
                     if len(src_p) != len(dst_p):
                         continue
-                    if [p - src_p[0] for p in src_p] != [p - dst_p[0] for p in dst_p]:
+                    src_ivs = [p - src_p[0] for p in src_p]
+                    dst_ivs = [p - dst_p[0] for p in dst_p]
+                    if any(abs(a - b) > 2 for a, b in zip(src_ivs, dst_ivs)):
                         continue
-                    if phrase_transpose is not None and (dst_p[0] - src_p[0]) != phrase_transpose:
-                        continue
+                    if phrase_transpose is not None:
+                        d_root = dst_p[0] - src_p[0]
+                        eff_res = min(
+                            abs(d_root - phrase_transpose),
+                            abs(d_root - phrase_transpose - 12),
+                            abs(d_root - phrase_transpose + 12),
+                        )
+                        if eff_res > 2:
+                            continue
                 valid_lanes = _sanitize_snapped_lanes_for_instrument(src_lanes, rule_key, track_name)
                 if valid_lanes is None:
                     continue
@@ -1787,6 +1809,50 @@ def evaluate_human_feel_and_triage(
     friction_candidates: list[tuple[float, str]] = []
     recommendations: list[str] = []
 
+    # Optional fast bar-synchronous stem chroma cache for pitch-verified strided riff evaluation
+    stem_bar_chroma_cache: dict[str, np.ndarray | None] = {}
+    if resolved_dir and os.path.isdir(resolved_dir) and total_bars >= 4:
+        _trk_to_ogg = {
+            "PART GUITAR": ("guitar.ogg", "song.ogg"),
+            "PART BASS": ("bass.ogg", "guitar.ogg", "song.ogg"),
+            "PART KEYS": ("keys.ogg", "song.ogg"),
+        }
+        _hop_c = 512
+        _sr_c_target = 11025
+        _bar_fr_bounds = [
+            (
+                int(round(_tick_to_sec(b_i * TICKS_BAR_4_4) * _sr_c_target / float(_hop_c))),
+                int(round(_tick_to_sec((b_i + 1) * TICKS_BAR_4_4) * _sr_c_target / float(_hop_c))),
+            )
+            for b_i in range(total_bars)
+        ]
+        for _tn, _oggs in _trk_to_ogg.items():
+            for _ofn in _oggs:
+                _op = os.path.join(resolved_dir, _ofn)
+                if os.path.isfile(_op) and os.path.getsize(_op) > 8192:
+                    try:
+                        import librosa as _lb_hc
+
+                        _y_c, _sr_c = _lb_hc.load(_op, sr=_sr_c_target, mono=True)
+                        if _y_c.size >= 4096 and float(np.sqrt(np.mean(_y_c ** 2))) > 1e-4:
+                            _raw_ch = _lb_hc.feature.chroma_stft(
+                                y=_y_c, sr=_sr_c, n_fft=2048, hop_length=_hop_c
+                            )
+                            _nf = _raw_ch.shape[1]
+                            if _nf >= 4:
+                                _bch = np.zeros((12, total_bars), dtype=np.float64)
+                                for _bi, (_f0, _f1) in enumerate(_bar_fr_bounds):
+                                    _c0 = max(0, min(_nf - 1, _f0))
+                                    _c1 = max(_c0 + 1, min(_nf, _f1))
+                                    _vec = np.mean(_raw_ch[:, _c0:_c1], axis=1)
+                                    _nrm = float(np.linalg.norm(_vec))
+                                    if _nrm > 1e-8:
+                                        _bch[:, _bi] = _vec / _nrm
+                                stem_bar_chroma_cache[_tn] = _bch
+                                break
+                    except Exception:
+                        pass
+
     for trk_name in ("PART GUITAR", "PART BASS", "PART KEYS"):
         onsets_map = tracks_onsets.get(trk_name, {})
         if not onsets_map:
@@ -1794,26 +1860,67 @@ def evaluate_human_feel_and_triage(
         s_ticks = sorted(onsets_map.keys())
         total_5lane_onsets += len(s_ticks)
         slice_dicts = [{"tick": t, "lanes": sorted(set(onsets_map[t])), "pitches": []} for t in s_ticks]
+        trk_bar_chroma = stem_bar_chroma_cache.get(trk_name)
 
-        # Measure 4-bar repeating phrase lane consistency
-        wins: dict[int, list[dict[str, Any]]] = {}
+        # 1-bar-strided 4-bar (with 2-bar fallback) bar-chroma-verified repeating riff evaluation
+        by_bar_sd: dict[int, list[dict[str, Any]]] = {}
         for sd in slice_dicts:
-            wins.setdefault(int(sd["tick"]) // WINDOW_4BAR_TICKS, []).append(sd)
-        elig_w = [w for w in sorted(wins.keys()) if len(wins[w]) >= MIN_RIFF_ONSETS]
-        for ia in range(len(elig_w)):
-            wa = wins[elig_w[ia]]
-            sa = elig_w[ia] * WINDOW_4BAR_TICKS
-            for ib in range(ia + 1, len(elig_w)):
-                wb = wins[elig_w[ib]]
-                sb = elig_w[ib] * WINDOW_4BAR_TICKS
-                jac, prs = _match_window_onsets(wa, sa, wb, sb)
-                if jac >= RHYTHM_JACCARD_MIN and prs:
+            by_bar_sd.setdefault(int(sd["tick"]) // TICKS_BAR_4_4, []).append(sd)
+        max_bar_trk = max(by_bar_sd.keys()) if by_bar_sd else 0
+
+        trk_riffs_found = 0
+        for win_bars, min_on_w in ((4, MIN_RIFF_ONSETS), (2, max(4, MIN_RIFF_ONSETS - 2))):
+            if win_bars == 2 and trk_riffs_found > 0:
+                break
+            strided_wins: list[tuple[int, list[dict[str, Any]]]] = []
+            for b_start in range(0, max(0, max_bar_trk - win_bars + 2)):
+                w_evs_s: list[dict[str, Any]] = []
+                for mb in range(b_start, b_start + win_bars):
+                    w_evs_s.extend(by_bar_sd.get(mb, []))
+                if len(w_evs_s) >= min_on_w:
+                    strided_wins.append((b_start, w_evs_s))
+
+            used_pair_bars: set[tuple[int, int]] = set()
+            for ia in range(len(strided_wins)):
+                ba, wa = strided_wins[ia]
+                sa = ba * TICKS_BAR_4_4
+                for ib in range(ia + 1, len(strided_wins)):
+                    bb, wb = strided_wins[ib]
+                    if bb < ba + win_bars:
+                        continue
+                    # Avoid double-counting shifted copies of the exact same aligned riff pair
+                    if any(abs(ba - pa) < win_bars and abs(bb - pb) < win_bars for pa, pb in used_pair_bars):
+                        continue
+                    sb = bb * TICKS_BAR_4_4
+                    jac, prs = _match_window_onsets(wa, sa, wb, sb)
+                    if jac < RHYTHM_JACCARD_MIN or not prs:
+                        continue
+                    card_match = sum(
+                        1 for ic, it in prs if (len(wa[ic]["lanes"]) > 1) == (len(wb[it]["lanes"]) > 1)
+                    )
+                    if float(card_match) / float(len(prs)) < 0.80:
+                        continue
                     lsim, ex_r = _compute_lane_similarity(wa, wb, prs)
-                    if lsim >= 0.60:
+                    if trk_bar_chroma is not None and (bb + win_bars) <= trk_bar_chroma.shape[1]:
+                        va_c = trk_bar_chroma[:, ba : ba + win_bars].ravel()
+                        vb_c = trk_bar_chroma[:, bb : bb + win_bars].ravel()
+                        c_sim = _cosine_similarity(va_c, vb_c)
+                        if c_sim < 0.80:
+                            continue
+                        is_genuine_riff = (lsim >= 0.35)
+                    else:
+                        is_genuine_riff = (lsim >= 0.60)
+                    if is_genuine_riff:
+                        used_pair_bars.add((ba, bb))
+                        trk_riffs_found += 1
                         total_riffs_found += 1
                         if ex_r >= 0.85 or lsim >= 0.85:
                             matched_riffs_found += 1
                         riff_scores.append(max(lsim, ex_r) * 100.0)
+
+        wins: dict[int, list[dict[str, Any]]] = {}
+        for sd in slice_dicts:
+            wins.setdefault(int(sd["tick"]) // WINDOW_4BAR_TICKS, []).append(sd)
 
         # Measure true 4-bar 4-fret hand-box shift density (`GRYB` <-> `RYBO` or `>= 3`-lane leaps) & anchor whiplash
         # Skip 4-fret guitar neck box-shift penalties on 5-lane PART KEYS (5 stationary fingers on G-R-Y-B-O).
