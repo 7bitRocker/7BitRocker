@@ -5843,6 +5843,7 @@ def build_guitar_5lane_track(
     guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
     emit_ld_range_shift: bool = False,
+    emit_solo_markers: bool = False,
 ):
     """
     Build 5-lane PART GUITAR / PART BASS track with upgraded playability:
@@ -6864,10 +6865,13 @@ def build_guitar_5lane_track(
     note_events.extend(od_events)
     note_events.extend(freeform_evs)
 
-    solo_evs, solo_count = generate_5lane_solo_markers(
-        resolved_events, max_tick=max_tick, tk=tk, ch=ch
-    )
-    note_events.extend(solo_evs)
+    if emit_solo_markers:
+        solo_evs, solo_count = generate_5lane_solo_markers(
+            resolved_events, max_tick=max_tick, tk=tk, ch=ch
+        )
+        note_events.extend(solo_evs)
+    else:
+        solo_evs, solo_count = [], 0
 
     anim_evs = generate_fretboard_anim_and_handmaps(
         resolved_events, max_tick=max_tick, tk=tk, ch=ch, is_bass=is_bass_track

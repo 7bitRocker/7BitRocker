@@ -23,6 +23,7 @@ import io
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 from contextlib import redirect_stdout
@@ -298,11 +299,15 @@ def cmd_queue(args: argparse.Namespace) -> int:
     import autocharter as ac
 
     input_dir = str(getattr(args, "input_dir", "") or "").strip() or ac.DEFAULT_CHART_QUEUE_DIR
-    used_chart_queue = True
-    songs = ac.discover_songs(
-        test_songs_dir=input_dir,
-        only_in_test_dir=os.path.isdir(input_dir),
-        benchmark_mode=False,
+    used_chart_queue = os.path.isdir(input_dir)
+    songs = (
+        ac.discover_songs(
+            test_songs_dir=input_dir,
+            only_in_test_dir=True,
+            benchmark_mode=False,
+        )
+        if used_chart_queue
+        else []
     )
     if not songs:
         used_chart_queue = False
@@ -366,18 +371,26 @@ def cmd_triage(args: argparse.Namespace) -> int:
             return (int(m_v.group(1)), int(m_v.group(2)), int(m_v.group(3)))
         return (0, 0, 0)
 
-    latest_by_song: dict[str, tuple[tuple[int, int, int], str]] = {}
+    latest_by_song: dict[str, tuple[tuple[tuple[int, int, int], float, int, str], str]] = {}
     for entry in sorted(os.listdir(output_root)):
         full_dir = os.path.join(output_root, entry)
-        if not os.path.isdir(full_dir) or not os.path.isfile(os.path.join(full_dir, "notes.mid")):
+        mid_p = os.path.join(full_dir, "notes.mid")
+        if not os.path.isdir(full_dir) or not os.path.isfile(mid_p):
             continue
         song_id = strip_version_and_build_tags(entry)
+        canon_key = re.sub(r"^b\d{1,2}-\s*", "", song_id, flags=re.IGNORECASE).strip().lower()
         ver_t = _extract_ver_tuple(entry)
-        prev = latest_by_song.get(song_id)
-        if prev is None or ver_t >= prev[0]:
-            latest_by_song[song_id] = (ver_t, entry)
+        is_bench = 1 if re.match(r"^b\d{1,2}-\s*", song_id, flags=re.IGNORECASE) else 0
+        try:
+            mtime_val = float(os.path.getmtime(mid_p))
+        except OSError:
+            mtime_val = 0.0
+        rank_t = (ver_t, mtime_val, is_bench, entry)
+        prev = latest_by_song.get(canon_key)
+        if prev is None or rank_t > prev[0]:
+            latest_by_song[canon_key] = (rank_t, entry)
 
-    cand_entries = [latest_by_song[k][1] for k in sorted(latest_by_song)]
+    cand_entries = sorted(latest_by_song[k][1] for k in latest_by_song)
     cand_dirs = [os.path.join(output_root, e) for e in cand_entries]
     if len(cand_dirs) > 1:
         with ProcessPoolExecutor(max_workers=min(4, len(cand_dirs))) as pool:
@@ -501,7 +514,7 @@ def cmd_clean(args: argparse.Namespace) -> int:
     )
     if scratch_removed:
         print(f"[{mode_lbl}] Root scratch files removed ({len(scratch_removed)}): {scratch_removed}", flush=True)
-    if not dry_run:
+    if not dry_run and getattr(args, "refresh_map", False):
         map_path = generate_architecture_map_md(ROOT_DIR)
         print(f"[CLEANED] Regenerated AST architecture map: {map_path}", flush=True)
     return 0
@@ -513,7 +526,8 @@ def cmd_map(args: argparse.Namespace) -> int:
         root_dir=ROOT_DIR,
         out_path=getattr(args, "out", None) or None,
     )
-    line_cnt = len(open(out_p, "r", encoding="utf-8", errors="replace").read().splitlines())
+    with open(out_p, "r", encoding="utf-8", errors="replace") as f_map:
+        line_cnt = len(f_map.read().splitlines())
     print(f"[7br map] Generated {out_p} ({line_cnt} lines, 0 import cycles verified).", flush=True)
     return 0
 
@@ -574,11 +588,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         print("[WARN] FFprobe Binary       : NOT FOUND (bitrate-adaptive MP3 pre-conditioning falls back to -0.5dB)")
 
-    demucs_bin = os.path.join(os.path.dirname(sys.executable), "Scripts", "demucs.exe")
-    if os.path.isfile(demucs_bin):
+    demucs_cands = [
+        os.path.join(os.path.dirname(sys.executable), "Scripts", "demucs.exe"),
+        os.path.join(os.path.dirname(sys.executable), "bin", "demucs"),
+        shutil.which("demucs") or "",
+    ]
+    demucs_bin = next((c for c in demucs_cands if c and os.path.isfile(c)), "")
+    if demucs_bin:
         print(f"[PASS] Demucs CLI           : {demucs_bin}")
     else:
-        print(f"[WARN] Demucs CLI           : '{demucs_bin}' not found (required for fresh Demucs separation)")
+        print(f"[WARN] Demucs CLI           : '{demucs_cands[0]}' (or on PATH) not found (required for fresh Demucs separation)")
 
     for opt_mod, opt_label, opt_note in (
         ("pyphen", "Optional Pyphen", "heuristic hyphenator fallback active"),
@@ -591,10 +610,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         except Exception:
             print(f"[INFO] {opt_label:<20} : Not installed ({opt_note})")
 
-    drumscript_py = r"C:\DrumScript\transcribe.py"
+    drumscript_cands = [
+        os.environ.get("DRUMSCRIPT_PYTHON", "").strip(),
+        r"C:\Projects\Drum\.venv\Scripts\python.exe",
+        r"C:\Projects\Drum\venv\Scripts\python.exe",
+        r"C:\DrumScript\transcribe.py",
+    ]
+    drumscript_found = next((c for c in drumscript_cands if c and os.path.isfile(c)), "")
     print(
-        f"[{'PASS' if os.path.isfile(drumscript_py) else 'INFO'}] Optional DrumScript  : "
-        f"{'Available (' + drumscript_py + ')' if os.path.isfile(drumscript_py) else 'Not installed (pure-DSP drum engine active)'}"
+        f"[{'PASS' if drumscript_found else 'INFO'}] Optional DrumScript  : "
+        f"{'Available (' + drumscript_found + ')' if drumscript_found else 'Not installed (pure-DSP drum engine active)'}"
     )
     try:
         importlib.import_module("transkun")
@@ -645,7 +670,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             core_ok = False
             print(f"[FAIL] Root Module Missing  : {mp}")
             continue
-        tree = ast.parse(open(mp, "r", encoding="utf-8").read(), filename=mp)
+        with open(mp, "r", encoding="utf-8") as mf_ast:
+            tree = ast.parse(mf_ast.read(), filename=mp)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -697,19 +723,22 @@ def _summarize_package_for_diff(pkg_dir: str) -> dict[str, Any]:
     }
     ini_p = os.path.join(pkg_dir, "song.ini")
     if os.path.isfile(ini_p):
-        for raw_ln in open(ini_p, "r", encoding="utf-8", errors="replace"):
-            ln = raw_ln.strip()
-            if "=" in ln and not ln.startswith("["):
-                k, v = [x.strip() for x in ln.split("=", 1)]
-                if k.startswith("diff_"):
-                    try:
-                        info["tiers"][k] = int(v)
-                    except Exception:
-                        pass
+        with open(ini_p, "r", encoding="utf-8", errors="replace") as f_ini:
+            for raw_ln in f_ini:
+                ln = raw_ln.strip()
+                if "=" in ln and not ln.startswith("["):
+                    k, v = [x.strip() for x in ln.split("=", 1)]
+                    if k.startswith("diff_"):
+                        try:
+                            info["tiers"][k] = int(v)
+                        except Exception:
+                            pass
     audit_p = os.path.join(pkg_dir, "audit_report.txt")
     if os.path.isfile(audit_p):
+        with open(audit_p, "r", encoding="utf-8", errors="replace") as f_aud:
+            audit_raw = f_aud.read()
         parsed = _parse_scorecard_text(
-            open(audit_p, "r", encoding="utf-8", errors="replace").read(),
+            audit_raw,
             fallback_song_id=info["name"],
         )
         info["flow_cell"] = str(parsed.get("human_flow_cell") or "N/A")
@@ -917,6 +946,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--dry-run", action="store_true", help="Preview folders/files to remove without deleting")
     p_clean.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT, help="Output root directory")
     p_clean.add_argument("--song", default=None, help="Optional single song_id to prune")
+    p_clean.add_argument("--refresh-map", action="store_true", help="Also regenerate ARCHITECTURE_MAP.md after cleaning")
     p_clean.set_defaults(func=cmd_clean)
 
     # 8. map

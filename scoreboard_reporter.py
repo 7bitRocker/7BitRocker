@@ -1,5 +1,5 @@
 """
-7-Bit Rocker (`v5.6.3`) -- Acyclic Scoreboard Reporter, History Archiver & Charter's Dashboard Formatter.
+7-Bit Rocker -- Acyclic Scoreboard Reporter, History Archiver & Charter's Dashboard Formatter.
 
 Extracted from `autocharter.py` to keep scoreboard parsing, Markdown table generation,
 `PLAYTEST_SONGS.md` / `SCOREBOARD.md` de-bloating, and `SCOREBOARD_HISTORY.md` archiving modular
@@ -9,7 +9,9 @@ and strictly acyclic (`0` import cycles).
 from __future__ import annotations
 
 import ast
+import csv
 import datetime
+import io
 import json
 import os
 import re
@@ -19,6 +21,7 @@ import urllib.parse
 from typing import Any
 
 from package_song import (
+    KNOWN_METADATA,
     PIPELINE_VERSION,
     prune_old_song_outputs,
     strip_version_and_build_tags,
@@ -102,6 +105,14 @@ def _find_latest_packaged_output_for_song(
     clean_base = re.sub(r"^b\d{1,2}-\s*", "", stripped_base).strip()
     stripped_id = strip_version_and_build_tags(song_id).lower()
     prefixes = {p for p in (stripped_id, stripped_base, clean_base) if p}
+    for km_id, km_info in KNOWN_METADATA.items():
+        km_low = strip_version_and_build_tags(km_id).lower()
+        km_clean = re.sub(r"^b\d{1,2}-\s*", "", km_low).strip()
+        km_out = strip_version_and_build_tags(km_info.get("out_folder", "")).lower()
+        km_out_clean = re.sub(r"^b\d{1,2}-\s*", "", km_out).strip()
+        alias_set = {a for a in (km_low, km_clean, km_out, km_out_clean) if a}
+        if prefixes & alias_set:
+            prefixes |= alias_set
     for entry in os.listdir(out_root):
         full_d = os.path.join(out_root, entry)
         if not os.path.isdir(full_d):
@@ -256,7 +267,8 @@ def _parse_scorecard_text(text: str, fallback_song_id: str = "") -> dict[str, An
             cn_p = os.path.join(cand_pkg, "CHARTER_NOTES.md")
             if os.path.isfile(cn_p):
                 try:
-                    cn_txt = open(cn_p, "r", encoding="utf-8", errors="replace").read()
+                    with open(cn_p, "r", encoding="utf-8", errors="replace") as f_cn:
+                        cn_txt = f_cn.read()
                     m_cn = re.search(r"Scoreboard Summary.*?`([^`]+)`\s*\|\s*`([^`]+)`", cn_txt)
                     if m_cn:
                         if not info["human_flow_cell"]:
@@ -342,7 +354,8 @@ def _migrate_inline_archive_to_history_md(out_md_path: str, prior_archive_lines:
     existing = ""
     if os.path.isfile(hist_md_path):
         try:
-            existing = open(hist_md_path, "r", encoding="utf-8", errors="replace").read()
+            with open(hist_md_path, "r", encoding="utf-8", errors="replace") as f_hist:
+                existing = f_hist.read()
         except Exception:
             existing = ""
 
@@ -385,7 +398,8 @@ def _build_scoreboard_markdown_from_dir(
     prior_archive_lines: list[str] = []
     if os.path.isfile(out_md_path):
         try:
-            old_md = open(out_md_path, "r", encoding="utf-8", errors="replace").read()
+            with open(out_md_path, "r", encoding="utf-8", errors="replace") as f_old:
+                old_md = f_old.read()
             if "## 3. Historical Scoreboard Archive" in old_md:
                 arch_tail = old_md.split("## 3. Historical Scoreboard Archive", 1)[1].strip()
                 if arch_tail:
@@ -578,7 +592,8 @@ def archive_benchmark_snapshot(
 
     sb_text = ""
     if os.path.isfile(scoreboard_path):
-        sb_text = open(scoreboard_path, "r", encoding="utf-8").read()
+        with open(scoreboard_path, "r", encoding="utf-8") as f_sb:
+            sb_text = f_sb.read()
         with open(os.path.join(dest_dir, "SCOREBOARD.md"), "w", encoding="utf-8") as f:
             f.write(sb_text)
 
@@ -589,7 +604,8 @@ def archive_benchmark_snapshot(
         tbl_lines = [ln for ln in sb_text.splitlines() if ln.strip().startswith("|")]
         tbl_md = "\n".join(tbl_lines) if tbl_lines else "*(No summary table)*"
         if os.path.isfile(sh_md):
-            existing_hist = open(sh_md, "r", encoding="utf-8").read()
+            with open(sh_md, "r", encoding="utf-8") as f_sh:
+                existing_hist = f_sh.read()
             next_num = sum(1 for ln in existing_hist.splitlines() if ln.startswith("## ")) + 1
         else:
             existing_hist = (
@@ -646,6 +662,13 @@ def prune_stale_benchmark_scorecards(
                 pass
 
 
+def _csv_line(fields: list[Any]) -> str:
+    """Serialize one RFC-4180 CSV record terminated with a single newline."""
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerow(fields)
+    return buf.getvalue()
+
+
 def _flush_audit_benchmark_rows(rows: list[dict]) -> None:
     """
     Sequentially flush one or more audit benchmark CSV row payloads in the main parent
@@ -694,17 +717,17 @@ def _flush_audit_benchmark_rows(rows: list[dict]) -> None:
             migrated_lines = [csv_header]
             new_pairs = {(r["timestamp_str"], r["song_id"]) for r in bench_rows}
             if os.path.exists(legacy_hist_path):
-                with open(legacy_hist_path, "r", encoding="utf-8") as lf:
-                    for idx, raw_l in enumerate(lf):
-                        if idx == 0 or not raw_l.strip():
+                with open(legacy_hist_path, "r", encoding="utf-8", newline="") as lf:
+                    for idx, parts in enumerate(csv.reader(lf)):
+                        if idx == 0 or not any(p.strip() for p in parts):
                             continue
-                        parts = [p.strip() for p in raw_l.strip().split(",")]
+                        parts = [p.strip() for p in parts]
                         if len(parts) == 9:
                             ts, s_name, g_name, bpm_s, ge, gh, gm, gb, tf = parts
                             if (ts, s_name) in new_pairs:
                                 continue
                             migrated_lines.append(
-                                f"{ts},legacy,{s_name},{g_name},False,{bpm_s},{ge},{gh},{gm},{gb},0,0,0,0,0,0,Unknown,{tf},0.00,PASS\n"
+                                _csv_line([ts, "legacy", s_name, g_name, "False", bpm_s, ge, gh, gm, gb, 0, 0, 0, 0, 0, 0, "Unknown", tf, "0.00", "PASS"])
                             )
             _atomic_write_text(bench_csv_path, "".join(migrated_lines))
         else:
@@ -716,10 +739,10 @@ def _flush_audit_benchmark_rows(rows: list[dict]) -> None:
                     for raw_l in existing_lines[1:]:
                         if not raw_l.strip():
                             continue
-                        cols = [c.strip() for c in raw_l.strip().split(",")]
+                        cols = [c.strip() for c in next(csv.reader([raw_l]))]
                         if len(cols) == 16:
                             upgraded.append(
-                                ",".join(cols[:13] + ["0", "0", "0", "Unknown"] + cols[13:]) + "\n"
+                                _csv_line(cols[:13] + ["0", "0", "0", "Unknown"] + cols[13:])
                             )
                         else:
                             upgraded.append(raw_l)
@@ -774,14 +797,6 @@ def record_audit_benchmark(
     gtr_h = gem_counts.get("Hard", parsed["gtr_hard"])
     gtr_m = gem_counts.get("Medium", parsed["gtr_med"])
     gtr_b = gem_counts.get("Easy", parsed["gtr_easy"])
-
-    import csv as _csv_mod
-    import io as _io_mod
-
-    def _csv_line(fields: list[Any]) -> str:
-        buf = _io_mod.StringIO()
-        _csv_mod.writer(buf, lineterminator="\n").writerow(fields)
-        return buf.getvalue()
 
     safe_tier = str(parsed.get("lyric_tier", "Instrumental (Gated)")).replace(",", ";")
     full_csv_row = _csv_line(
@@ -975,7 +990,8 @@ def generate_architecture_map_md(
         mod_stem = os.path.splitext(fn)[0]
         if not os.path.isfile(fpath):
             continue
-        src = open(fpath, "r", encoding="utf-8", errors="replace").read()
+        with open(fpath, "r", encoding="utf-8", errors="replace") as f_mod:
+            src = f_mod.read()
         line_count = len(src.splitlines())
         total_lines_all += line_count
         tree = ast.parse(src, filename=fn)

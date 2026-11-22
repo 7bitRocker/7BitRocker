@@ -1145,12 +1145,18 @@ def _extract_embedded_lyrics_text(audio_path: str) -> str:
     import json
     import shutil
     import subprocess
+    import sys
 
     ffprobe_exe = shutil.which("ffprobe")
     if not ffprobe_exe:
+        py_dir = os.path.dirname(os.path.abspath(sys.executable))
+        home_dir = os.path.expanduser("~")
+        exe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
         for cand in (
-            r"C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffprobe.exe",
-            r"C:\Users\aebur\miniconda3\Library\bin\ffprobe.exe",
+            os.path.join(py_dir, "Library", "bin", exe_name),
+            os.path.join(py_dir, "bin", exe_name),
+            os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
+            os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
             r"C:\ffmpeg\bin\ffprobe.exe",
         ):
             if os.path.exists(cand):

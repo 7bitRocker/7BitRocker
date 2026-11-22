@@ -57,7 +57,10 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 TEST_SONGS_DIR = os.path.join(ROOT_DIR, "Test Songs")
 BENCHMARK_SONGS_DIR = os.path.join(ROOT_DIR, "Benchmark Songs")
-DEFAULT_CHART_QUEUE_DIR = r"C:\Users\aebur\Music\Songs to Chart"
+DEFAULT_CHART_QUEUE_DIR = (
+    os.environ.get("AUTOCHARTER_CHART_QUEUE_DIR", "").strip()
+    or os.path.join(os.path.expanduser("~"), "Music", "Songs to Chart")
+)
 DEMUCS_OUT_ROOT = os.path.join(ROOT_DIR, "stems_demucs")
 DEMUCS_6S_DIR = os.path.join(DEMUCS_OUT_ROOT, "htdemucs_6s")
 OUTPUT_ROOT = os.path.join(ROOT_DIR, "Output")
@@ -1104,7 +1107,8 @@ def ensure_stems_and_mix(
         return stem_dir, mix_wav
 
     mode_changed = (prev_mode is not None) and (prev_mode != stem_mode) and bool(stem_mode_explicit)
-    bridge_stems_root = r"G:\My Drive\AutoCharter_Bridge\stems_demucs\htdemucs_6s"
+    bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
+    bridge_stems_root = os.path.join(bridge_root, "stems_demucs", "htdemucs_6s")
     bridge_song_dir = os.path.join(bridge_stems_root, song_id)
     src_audio_hint = song_entry.get("audio_path") or mix_wav or ""
 

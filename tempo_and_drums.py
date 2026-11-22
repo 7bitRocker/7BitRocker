@@ -2771,7 +2771,8 @@ def _mirror_drumscript_midi_to_bridge(src_mid: str, song_folder: str, song_clean
         return
     if not src_mid or not os.path.isfile(src_mid):
         return
-    bridge_stems_root = r"G:\My Drive\AutoCharter_Bridge\stems_demucs\htdemucs_6s"
+    bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
+    bridge_stems_root = os.path.join(bridge_root, "stems_demucs", "htdemucs_6s")
     if not os.path.isdir(bridge_stems_root):
         return
     for sub in dict.fromkeys((song_folder, song_clean)):
@@ -2833,7 +2834,12 @@ def load_or_run_drumscript_midi(
 
     # 2. External caches: Google Drive `stems_demucs` mirror & `C:\Projects\Drum\outputs\`
     ext_candidates: list[str] = []
-    eff_bridge_root = bridge_stems_root or r"G:\My Drive\AutoCharter_Bridge\stems_demucs\htdemucs_6s"
+    default_bridge_stems = os.path.join(
+        os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge",
+        "stems_demucs",
+        "htdemucs_6s",
+    )
+    eff_bridge_root = bridge_stems_root or default_bridge_stems
     if os.path.isdir(eff_bridge_root):
         for sub in dict.fromkeys((song_folder, song_clean)):
             if not sub:
@@ -2841,7 +2847,11 @@ def load_or_run_drumscript_midi(
             for m_fn in ("_drumscript_drums.mid", "drums.mid"):
                 ext_candidates.append(os.path.join(eff_bridge_root, sub, m_fn))
 
-    eff_drum_outputs = drumscript_outputs_dir or r"C:\Projects\Drum\outputs"
+    eff_drum_outputs = (
+        drumscript_outputs_dir
+        or os.environ.get("DRUMSCRIPT_OUTPUTS_DIR", "").strip()
+        or r"C:\Projects\Drum\outputs"
+    )
     if os.path.isdir(eff_drum_outputs):
         slug_clean = re.sub(r"[^a-z0-9]+", "_", song_clean.lower()).strip("_")
         slug_folder = re.sub(r"[^a-z0-9]+", "_", song_folder.lower()).strip("_")

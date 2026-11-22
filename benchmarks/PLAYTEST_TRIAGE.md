@@ -1,6 +1,6 @@
 # 7-Bit Rocker (`v5.7.0`) — Human-Feel Playtest Triage & Friction Ranking
 
-Generated on `2026-11-20 19:00` across `102` packaged song folder(s).
+Generated on `2026-11-22 00:25` across `101` packaged song folder(s).
 
 ## 1. Songs Ranked by Review Priority (Lowest Human Flow % / Highest Friction First)
 
@@ -35,24 +35,24 @@ Generated on `2026-11-20 19:00` across `102` packaged song folder(s).
 | 27 | **09 - Charlie Boy** | `86.3% (Riff: 65.6%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
 | 28 | **02 - Classy Girls** | `86.5% (Riff: 66.1%)` | `0 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
 | 29 | **10 - For You to Notice (MTV Unplugged)** | `86.7% (Riff: 66.7%)` | `0 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 30 | **05 - Fresh Snow** | `86.8% (Riff: 66.9%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 31 | **07 - Dance With Everybody** | `86.8% (Riff: 66.9%)` | `1 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 32 | **09 - Carve Your Heart Out Yourself** | `86.9% (Riff: 67.2%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 30 | **07 - Dance With Everybody** | `86.8% (Riff: 66.9%)` | `1 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 31 | **09 - Carve Your Heart Out Yourself** | `86.9% (Riff: 67.2%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 32 | **B01- Bear's Den - Agape** | `86.9% (Riff: 67.2%)` | `0 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
 | 33 | **08 - 1994** | `86.9% (Riff: 67.3%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
 | 34 | **06 - So Impossible (MTV Unplugged)** | `87.2% (Riff: 67.9%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 35 | **11 - Morning Song** | `87.3% (Riff: 68.3%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 36 | **05 - Cry** | `87.4% (Riff: 68.4%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 37 | **B06- 05 - Stolen (Single Version)** | `87.6% (Riff: 69.0%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 38 | **09 - Waiting For Nothing** | `87.7% (Riff: 69.1%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 39 | **02 - Night Stroll** | `87.7% (Riff: 69.2%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 40 | **06 - Just Can't Get Enough (from _A Minecraft Movie_) [Instrumental Version]** | `87.7% (Riff: 69.2%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 41 | **04 - New Zealand** | `87.7% (Riff: 69.2%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 42 | **06 - Alter The Ending** | `87.8% (Riff: 69.4%)` | `0 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 43 | **07 - The Cheers On The Parade** | `88.3% (Riff: 70.7%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 44 | **07 - Along the Road (Remastered)** | `88.5% (Riff: 71.3%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 45 | **09 - Just What to Say (feat. Chrissy Costanza)** | `88.5% (Riff: 71.4%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 46 | **04 - Glory (Remastered)** | `88.6% (Riff: 71.6%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 47 | **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `88.8% (Riff: 72.0%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 35 | **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `87.3% (Riff: 68.2%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 36 | **11 - Morning Song** | `87.3% (Riff: 68.3%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 37 | **05 - Cry** | `87.4% (Riff: 68.4%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 38 | **B06- 05 - Stolen (Single Version)** | `87.6% (Riff: 69.0%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 39 | **09 - Waiting For Nothing** | `87.7% (Riff: 69.1%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 40 | **02 - Night Stroll** | `87.7% (Riff: 69.2%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 41 | **06 - Just Can't Get Enough (from _A Minecraft Movie_) [Instrumental Version]** | `87.7% (Riff: 69.2%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 42 | **04 - New Zealand** | `87.7% (Riff: 69.2%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 43 | **06 - Alter The Ending** | `87.8% (Riff: 69.4%)` | `0 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 44 | **07 - The Cheers On The Parade** | `88.3% (Riff: 70.7%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 45 | **07 - Along the Road (Remastered)** | `88.5% (Riff: 71.3%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 46 | **09 - Just What to Say (feat. Chrissy Costanza)** | `88.5% (Riff: 71.4%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 47 | **04 - Glory (Remastered)** | `88.6% (Riff: 71.6%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
 | 48 | **01 - Albert's Shuffle** | `88.8% (Riff: 72.1%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
 | 49 | **02 - Bird's Eye** | `88.8% (Riff: 72.1%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
 | 50 | **11 - The Brilliant Dance (MTV Unplugged)** | `89.0% (Riff: 72.5%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
@@ -82,29 +82,28 @@ Generated on `2026-11-20 19:00` across `102` packaged song folder(s).
 | 74 | **05 - Ho Hey** | `90.9% (Riff: 77.2%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
 | 75 | **06 - Yes** | `91.3% (Riff: 78.3%)` | `1 locked / 6 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
 | 76 | **03 - Landvetter** | `91.6% (Riff: 79.0%)` | `6 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 77 | **B01- Bear's Den - Agape** | `91.6% (Riff: 79.1%)` | `0 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 78 | **04 - Hakuna Matata** | `91.7% (Riff: 79.2%)` | `0 locked / 17 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 79 | **01 - I Feel Alive (from “A Minecraft Movie”)** | `93.5% (Riff: 83.8%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 80 | **11 - Water and Bridges (Re-Record)** | `93.6% (Riff: 83.9%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 81 | **01 - Flowers In Your Hair** | `93.6% (Riff: 84.0%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 82 | **07 - Steve's Lava Chicken** | `93.8% (Riff: 84.5%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 83 | **03 - Loved Ones** | `93.8% (Riff: 84.6%)` | `0 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 84 | **11 - Water And Bridges** | `94.6% (Riff: 86.5%)` | `1 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 85 | **08 - Birthday Rap** | `95.0% (Riff: 87.5%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 86 | **02 - When I'm Gone (_A Minecraft Movie_ Version)** | `95.5% (Riff: 88.7%)` | `0 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 87 | **B03- 01 - Move on Up (Single Edit)** | `95.8% (Riff: 90.2%)` | `0 locked / 19 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 88 | **01 - Good to Be Alive** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 89 | **01 - I See A Dreamer** | `100.0% (Riff: 100.0%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 90 | **01 - Permanent** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 91 | **02 - The Best Deceptions (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 92 | **02 - Waking Up** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 93 | **03 - Broken Headlights** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 94 | **04 - The Good Fight (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 14 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 95 | **05 - About Today** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 8 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 96 | **07 - The Places You Come to Fear the Most (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 97 | **08 - Turpentine Chaser (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 98 | **09 - Ode to Dennis** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 99 | **12 - Screaming Infidelities (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 100 | **14 - Again I Go Unnoticed (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 101 | **23 - Homesick (Piano)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 102 | **B09- 08 - All Alright** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 77 | **04 - Hakuna Matata** | `91.7% (Riff: 79.2%)` | `0 locked / 17 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 78 | **01 - I Feel Alive (from “A Minecraft Movie”)** | `93.5% (Riff: 83.8%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 79 | **11 - Water and Bridges (Re-Record)** | `93.6% (Riff: 83.9%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 80 | **01 - Flowers In Your Hair** | `93.6% (Riff: 84.0%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 81 | **07 - Steve's Lava Chicken** | `93.8% (Riff: 84.5%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 82 | **03 - Loved Ones** | `93.8% (Riff: 84.6%)` | `0 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 83 | **11 - Water And Bridges** | `94.6% (Riff: 86.5%)` | `1 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 84 | **08 - Birthday Rap** | `95.0% (Riff: 87.5%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 85 | **02 - When I'm Gone (_A Minecraft Movie_ Version)** | `95.5% (Riff: 88.7%)` | `0 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 86 | **B03- 01 - Move on Up (Single Edit)** | `95.8% (Riff: 90.2%)` | `0 locked / 19 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 87 | **01 - Good to Be Alive** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 88 | **01 - I See A Dreamer** | `100.0% (Riff: 100.0%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 89 | **01 - Permanent** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 90 | **02 - The Best Deceptions (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 91 | **02 - Waking Up** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 92 | **03 - Broken Headlights** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 93 | **04 - The Good Fight (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 14 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 94 | **05 - About Today** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 8 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 95 | **07 - The Places You Come to Fear the Most (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 96 | **08 - Turpentine Chaser (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 97 | **09 - Ode to Dennis** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 98 | **12 - Screaming Infidelities (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 99 | **14 - Again I Go Unnoticed (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 100 | **23 - Homesick (Piano)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 101 | **B09- 08 - All Alright** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |

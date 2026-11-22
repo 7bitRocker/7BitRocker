@@ -1,10 +1,11 @@
 import difflib
 import json
+import argparse
 import os
 import re
 import shutil
-import argparse
 import subprocess
+import sys
 import numpy as np
 import soundfile as sf
 import pytakt as pt
@@ -466,7 +467,8 @@ def _disabled_ogg_stems_for_kept_dir(kept_dir: str) -> set[str]:
     if not os.path.isfile(ini_p):
         return disabled
     try:
-        txt = open(ini_p, "r", encoding="utf-8", errors="replace").read()
+        with open(ini_p, "r", encoding="utf-8", errors="replace") as f_ini:
+            txt = f_ini.read()
     except Exception:
         return disabled
     part_to_ogg = (
@@ -743,9 +745,14 @@ def find_ffmpeg_executable() -> str | None:
     if exe:
         return exe
 
+    py_dir = os.path.dirname(os.path.abspath(sys.executable))
+    home_dir = os.path.expanduser("~")
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     candidates = [
-        r"C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffmpeg.exe",
-        r"C:\Users\aebur\miniconda3\Library\bin\ffmpeg.exe",
+        os.path.join(py_dir, "Library", "bin", exe_name),
+        os.path.join(py_dir, "bin", exe_name),
+        os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
+        os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
         r"C:\ffmpeg\bin\ffmpeg.exe",
         r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
     ]
@@ -772,9 +779,14 @@ def find_ffprobe_executable() -> str | None:
         if os.path.exists(cand):
             return cand
 
+    py_dir = os.path.dirname(os.path.abspath(sys.executable))
+    home_dir = os.path.expanduser("~")
+    exe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
     candidates = [
-        r"C:\Users\aebur\miniconda3\envs\autocharter\Library\bin\ffprobe.exe",
-        r"C:\Users\aebur\miniconda3\Library\bin\ffprobe.exe",
+        os.path.join(py_dir, "Library", "bin", exe_name),
+        os.path.join(py_dir, "bin", exe_name),
+        os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
+        os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
         r"C:\ffmpeg\bin\ffprobe.exe",
         r"C:\Program Files\ffmpeg\bin\ffprobe.exe",
     ]
@@ -1043,9 +1055,8 @@ def build_musical_crowd_and_sections(
          steady-drum-groove chorus/climax sections (outside intro/outro and rubato/quiet/drumless
          passages), immediately cutting back to `[crowd_noclap]` at every exit barline!
       3. When lyric `[Section]` markers are absent, segments structural boundaries via bar-synchronous
-         chroma + energy checkerboard novelty and assigns stem-verified official RB3 tags
-         (`[prc_intro]`, `[prc_verse_*]`, `[prc_chorus_*]`, `[prc_bridge]`, `[prc_gtr_solo]`,
-         `[prc_keys_solo]`, `[prc_drum_solo]`, `[prc_main_riff]`, `[prc_outro]`).
+         chroma + energy checkerboard novelty and assigns neutral official RB3 tags
+         (`[prc_intro]`, `[prc_verse_*]`, `[prc_chorus_*]`, `[prc_bridge]`, `[prc_main_riff]`, `[prc_outro]`).
     Returns: `(crowd_events, section_events)` as sorted `(tick, text_marker)` lists.
     """
     n_bars = max(1, int(total_measures))
@@ -1333,14 +1344,6 @@ def build_musical_crowd_and_sections(
             b1 = section_boundaries[idx_s + 1] if (idx_s + 1 < len(section_boundaries)) else (last_m + 1)
             segs.append((b0, max(b0 + 1, b1)))
 
-        def _stem_norm_mean(sk: str, s0: int, s1: int) -> float:
-            arr_s = stem_bar_rms.get(sk)
-            if arr_s is None:
-                return 0.0
-            pos_s = arr_s[arr_s > 1e-5]
-            ref_s = float(np.percentile(pos_s, 85)) if pos_s.size > 0 else 1.0
-            return float(np.mean(arr_s[s0:s1])) / max(ref_s, 1e-6)
-
         n_segs = len(segs)
         tag_counts_auto: dict[str, int] = {}
         seg_energies = [float(np.mean(rel_energy[s0:s1])) for s0, s1 in segs]
@@ -1349,9 +1352,6 @@ def build_musical_crowd_and_sections(
         for idx_s, (s0, s1) in enumerate(segs):
             seg_e = seg_energies[idx_s]
             vox_frac = float(np.mean(bar_has_vocals[s0:s1]))
-            gtr_e = _stem_norm_mean("guitar", s0, s1)
-            key_e = _stem_norm_mean("piano", s0, s1)
-            drm_e = _stem_norm_mean("drums", s0, s1)
             pos_frac = float(s0 - first_m) / float(max(1, last_m - first_m))
 
             if idx_s == 0:
@@ -1359,26 +1359,15 @@ def build_musical_crowd_and_sections(
             elif idx_s == n_segs - 1 and n_segs >= 2:
                 base_tag = "prc_outro"
             elif vox_frac < 0.25 and vocal_summary.get("active"):
-                # Instrumental break / solo in a vocal track -> pick true leading stem
-                if "PART KEYS" in active_tracks and key_e >= max(0.75, 1.15 * gtr_e):
-                    base_tag = "prc_keys_solo"
-                elif "PART GUITAR" in active_tracks and gtr_e >= 0.72 and pos_frac >= 0.40:
-                    base_tag = "prc_gtr_solo"
-                elif has_drum_track and drm_e >= 0.80 and gtr_e < 0.35 and key_e < 0.35:
-                    base_tag = "prc_drum_solo"
-                elif pos_frac >= 0.45:
+                # Neutral instrumental break label (leave explicit solo callouts to human charter)
+                if pos_frac >= 0.45 and tag_counts_auto.get("prc_bridge", 0) == 0:
                     base_tag = "prc_bridge"
                 else:
                     base_tag = "prc_main_riff"
             elif not vocal_summary.get("active"):
-                # Pure instrumental song -> energy & leading-stem structure
+                # Pure instrumental song -> neutral energy/structure sections (no auto solo labels)
                 if seg_e >= max(0.84, med_seg_e * 1.10):
-                    if "PART KEYS" in active_tracks and key_e > 1.20 * max(gtr_e, 0.2):
-                        base_tag = "prc_keys_solo"
-                    elif "PART GUITAR" in active_tracks and pos_frac >= 0.50 and tag_counts_auto.get("prc_gtr_solo", 0) == 0:
-                        base_tag = "prc_gtr_solo"
-                    else:
-                        base_tag = "prc_main_riff"
+                    base_tag = "prc_main_riff"
                 elif pos_frac >= 0.50 and tag_counts_auto.get("prc_bridge", 0) == 0:
                     base_tag = "prc_bridge"
                 else:

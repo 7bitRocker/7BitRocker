@@ -1,5 +1,6 @@
 import json
 import os
+import struct
 import sys
 import numpy as np
 import pytakt as pt
@@ -56,6 +57,25 @@ AUDIT_INSTRUMENT_NAMES = ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_
 PRO_KEYS_TRACKS = ("PART REAL_KEYS_X", "PART REAL_KEYS_H", "PART REAL_KEYS_M", "PART REAL_KEYS_E")
 PRO_KEYS_ANIM_TRACKS = ("PART KEYS_ANIM_RH", "PART KEYS_ANIM_LH")
 PRO_KEYS_RANGE_SHIFTS = dict(PRO_KEYS_VALID_WHITE_KEY_SHIFTS)
+
+
+def _read_midi_tpqn_fast(midi_path: str) -> int:
+    """Read ticks-per-quarter-note directly from the 14-byte SMF MThd header (avoiding full mido parse)."""
+    try:
+        with open(midi_path, "rb") as f_mid:
+            hdr = f_mid.read(14)
+        if len(hdr) == 14 and hdr[:4] == b"MThd":
+            div = struct.unpack(">H", hdr[12:14])[0]
+            if (div & 0x8000) == 0 and div > 0:
+                return int(div)
+    except Exception:
+        pass
+    try:
+        import mido
+
+        return int(mido.MidiFile(midi_path).ticks_per_beat)
+    except Exception:
+        return TPQN
 
 
 def _build_tick_to_sec_converter(score: pt.EventList):
@@ -808,7 +828,10 @@ def _measure_audio_transient_sync(midi_path: str, score: pt.EventList) -> dict |
         for blk in sf.blocks(audio_cand, blocksize=max(4096, sr * 8), dtype="float32", always_2d=True):
             if blk.size == 0:
                 continue
-            chunks.append(np.mean(blk, axis=1)[::step])
+            mono_b = np.mean(blk, axis=1)
+            n_b = len(mono_b) // step
+            if n_b > 0:
+                chunks.append(np.mean(mono_b[: n_b * step].reshape(n_b, step), axis=1))
         if not chunks:
             return None
         y = np.concatenate(chunks)
@@ -840,8 +863,8 @@ def _measure_audio_transient_sync(midi_path: str, score: pt.EventList) -> dict |
         end_tk = max((int(getattr(e, "t", 0)) for e in score.stream()), default=0)
         if end_tk < TICKS_PER_BEAT * 4:
             return None
-        # Compare audio transients against Track-0 8th-note grid (240t)
-        grid_ticks = np.arange(0, end_tk + 1, GRID_8TH, dtype=np.float64)
+        # Compare audio transients against Track-0 Expert 16th-note grid (120t)
+        grid_ticks = np.arange(0, end_tk + 1, GRID_16TH, dtype=np.float64)
         grid_secs = np.asarray(ticks_to_sec(grid_ticks), dtype=np.float64)
         if grid_secs.size < 8:
             return None
@@ -852,11 +875,16 @@ def _measure_audio_transient_sync(midi_path: str, score: pt.EventList) -> dict |
         idx_r = np.searchsorted(grid_secs, pk_arr)
         idx_r = np.clip(idx_r, 0, len(grid_secs) - 1)
         idx_l = np.clip(idx_r - 1, 0, len(grid_secs) - 1)
-        d_ms = np.minimum(np.abs(pk_arr - grid_secs[idx_r]), np.abs(pk_arr - grid_secs[idx_l])) * 1000.0
+        d_r = np.abs(pk_arr - grid_secs[idx_r])
+        d_l = np.abs(pk_arr - grid_secs[idx_l])
+        d_ms = np.minimum(d_r, d_l) * 1000.0
+        signed_ms = np.where(d_r < d_l, pk_arr - grid_secs[idx_r], pk_arr - grid_secs[idx_l]) * 1000.0
         return {
             "source_audio": os.path.basename(audio_cand),
+            "grid_subdiv": "16th",
             "n_transients": int(pk_arr.size),
             "median_ms": round(float(np.median(d_ms)), 2),
+            "bias_ms": round(float(np.median(signed_ms)), 2),
             "p95_ms": round(float(np.percentile(d_ms, 95)), 2),
         }
     except Exception:
@@ -1355,7 +1383,12 @@ def audit_chart(midi_path: str, target: str | None = None) -> bool:
         return False
 
     report = compute_carv_scorecard(score, target=out_target)
-    inst_rep = audit_instrument_chart_and_difficulties(midi_path, target=out_target)
+    inst_rep = audit_instrument_chart_and_difficulties(
+        midi_path,
+        target=out_target,
+        _preloaded_score=score,
+        _precomputed_carv=report,
+    )
     audio_sync = _measure_audio_transient_sync(midi_path, score)
     ts = report["tempo_stats"]
     cge = report["cge_metrics"]
@@ -1448,8 +1481,8 @@ def audit_chart(midi_path: str, target: str | None = None) -> bool:
     print(f"   {'AGGREGATE':<13} | {agg_phase:<33} | {agg_fam:<22} | {agg_spike:<34}")
     if audio_sync:
         print(
-            f"   - Real Audio Sync ({audio_sync['source_audio']}, n={audio_sync['n_transients']}): "
-            f"median={audio_sync['median_ms']:.2f} ms, p95={audio_sync['p95_ms']:.2f} ms"
+            f"   - Real Audio Sync ({audio_sync['source_audio']}, n={audio_sync['n_transients']}, {audio_sync.get('grid_subdiv', '16th')}-grid): "
+            f"median={audio_sync['median_ms']:.2f} ms (bias={audio_sync.get('bias_ms', 0.0):+.2f} ms), p95={audio_sync['p95_ms']:.2f} ms"
         )
 
     tiers = inst_rep.get("song_ini_tiers", {})
@@ -1969,6 +2002,8 @@ def audit_instrument_chart_and_difficulties(
     drums_dial: int | None = None,
     pro_keys_dial: int | None = None,
     target: str | None = None,
+    _preloaded_score: pt.EventList | None = None,
+    _precomputed_carv: dict | None = None,
 ) -> dict:
     """
     Comprehensive per-instrument & EMHX difficulty validator checking generated charts against
@@ -2005,14 +2040,8 @@ def audit_instrument_chart_and_difficulties(
                             pro_keys_dial = clamp_instrument_dial(b_opts.get("pro_keys_dial"))
                 except Exception:
                     pass
-        try:
-            import mido
-
-            mf = mido.MidiFile(score_or_path)
-            tpqn = int(mf.ticks_per_beat)
-        except Exception:
-            tpqn = TPQN
-        score = pt.readsmf(score_or_path)
+        tpqn = _read_midi_tpqn_fast(score_or_path)
+        score = _preloaded_score if _preloaded_score is not None else pt.readsmf(score_or_path)
     else:
         score = score_or_path
         raw_tpqn = getattr(score, "ticks_per_quarter", getattr(score, "tpqn", None))
@@ -2598,7 +2627,7 @@ def audit_instrument_chart_and_difficulties(
                         f"Glissando marker (126) at tick {g_s} covers first note of run instead of leaving leading note uncovered",
                     )
 
-    carv_rep = compute_carv_scorecard(score, target=out_target)
+    carv_rep = _precomputed_carv if _precomputed_carv is not None else compute_carv_scorecard(score, target=out_target)
     tiers = compute_song_ini_difficulty_tiers(score, beat_times=beat_times, beat_ticks=beat_ticks)
     all_errors = list(global_errors)
     for trk_k in sorted(instrument_errors.keys()):

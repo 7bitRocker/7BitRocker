@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-7-Bit Rocker (v5.6.3): Web + Stem Instrument & Routing Discovery Tool (`fetch_instruments.py`)
+7-Bit Rocker: Web + Stem Instrument & Routing Discovery Tool (`fetch_instruments.py`)
 
 Combines:
   1. Fast-Fail Web Metadata Lookup (MusicBrainz Recording/Instrument Relations + iTunes Search API
@@ -43,7 +43,10 @@ from charting_rules_and_profiles import PIPELINE_VERSION, SongChartJob
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_STEMS_ROOT = os.path.join(ROOT_DIR, "stems_demucs", "htdemucs_6s")
-DEFAULT_BRIDGE_INPUT_DIR = r"G:\My Drive\AutoCharter_Bridge\Songs to Chart"
+DEFAULT_BRIDGE_INPUT_DIR = os.path.join(
+    os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge",
+    "Songs to Chart",
+)
 DEFAULT_LOCAL_SONGS_DIR = os.path.join(ROOT_DIR, "Songs")
 DEFAULT_BENCHMARK_SONGS_DIR = os.path.join(ROOT_DIR, "Benchmark Songs")
 DEFAULT_TEST_SONGS_DIR = os.path.join(ROOT_DIR, "Test Songs")

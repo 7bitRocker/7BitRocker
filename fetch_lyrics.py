@@ -65,7 +65,11 @@ def _tokens_match(query_str: str, candidate_str: str) -> bool:
     return len(q_tokens & c_tokens) >= req_overlap
 
 
-BRIDGE_STEMS_ROOT = r"G:\My Drive\AutoCharter_Bridge\stems_demucs\htdemucs_6s"
+BRIDGE_STEMS_ROOT = os.path.join(
+    os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge",
+    "stems_demucs",
+    "htdemucs_6s",
+)
 
 
 def _is_gateway_outage_error(exc: BaseException) -> bool:

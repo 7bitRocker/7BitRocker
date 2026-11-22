@@ -987,6 +987,34 @@ def apply_pro_keys_broken_chords_and_sustains(
                 ev.pro_pitch_ends[int(p)] = int(actual_end)
 
 
+def _clamp_pro_keys_sustains_to_shifts(
+    events: List[KeyEvent],
+    shifts: List[Tuple[int, int]],
+) -> None:
+    """Clamp any Pro Keys sustain extending past a subsequent incompatible range-shift marker."""
+    if not events or not shifts:
+        return
+    for shift_t, vp in shifts:
+        s_t = int(shift_t)
+        if s_t <= 0 or vp not in PRO_KEYS_VIEWPORTS:
+            continue
+        lo_n, hi_n, _ = PRO_KEYS_VIEWPORTS[vp]
+        for ev in events:
+            t0 = int(ev.tick_start)
+            if t0 >= s_t:
+                continue
+            clamp_rel = max(t0 + 30, s_t - 30)
+            if (clamp_rel - t0) <= 240:
+                clamp_rel = max(t0 + 30, min(clamp_rel, t0 + TAP_GATE_TICKS))
+            for p in ev.pitches:
+                if not (lo_n <= int(p) <= hi_n):
+                    cur_end = int(ev.pro_pitch_ends.get(int(p), ev.tick_end))
+                    if cur_end > clamp_rel:
+                        ev.pro_pitch_ends[int(p)] = int(clamp_rel)
+            if ev.pitches and all(not (lo_n <= int(p) <= hi_n) for p in ev.pitches) and int(ev.tick_end) > clamp_rel:
+                ev.tick_end = int(clamp_rel)
+
+
 def compute_harmonic_sieve_salience(
     attack_spec: np.ndarray,
     strike_dS: np.ndarray,
@@ -1844,11 +1872,18 @@ def extract_playable_keys_cqt(
 
     # Finalize Pro Keys `events[i].pitches` in C2..C4 (`raw_pitches` and `melody_pitch` stay 100% untouched!)
     if pk_dial == DEFAULT_INSTRUMENT_DIAL:
-        schedule_pro_keys_viewports_viterbi(events, trans_cost=40.0)
+        apply_pro_keys_broken_chords_and_sustains(events, tick_to_bpm_fn)
+        shifts_cqt = schedule_pro_keys_viewports_viterbi(events, trans_cost=40.0)
         apply_pro_keys_broken_chords_and_sustains(events, tick_to_bpm_fn)
     else:
         pk_p = resolve_instrument_dial_params("PRO_KEYS_25", pk_dial)
-        schedule_pro_keys_viewports_viterbi(
+        apply_pro_keys_broken_chords_and_sustains(
+            events,
+            tick_to_bpm_fn,
+            max_active_notes=int(pk_p["expert_max_notes"]),
+            max_active_span=int(pk_p["expert_max_span_st"]),
+        )
+        shifts_cqt = schedule_pro_keys_viewports_viterbi(
             events,
             trans_cost=40.0,
             rbn_strict=bool(pk_p["rbn_strict_expert"]),
@@ -1861,6 +1896,7 @@ def extract_playable_keys_cqt(
             max_active_notes=int(pk_p["expert_max_notes"]),
             max_active_span=int(pk_p["expert_max_span_st"]),
         )
+    _clamp_pro_keys_sustains_to_shifts(events, shifts_cqt)
     return events
 
 
@@ -2470,6 +2506,7 @@ def build_pro_keys_tracks(
     ch: int = 3,
     rbn_strict: Optional[bool] = None,
     pro_keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
+    emit_solo_markers: bool = False,
 ) -> Tuple[Dict[str, EventList], dict]:
     """
     Part 1C (v5.5.0): Build RB3 Multi-Difficulty 25-Key Pro Keys & Avatar Animation Tracks:
@@ -2624,9 +2661,10 @@ def build_pro_keys_tracks(
         max_active_notes=max_notes_x,
         max_active_span=max_span_x,
     )
+    _clamp_pro_keys_sustains_to_shifts(work_evs, shifts_x)
 
     if solo_spans is None:
-        solo_spans = _detect_keys_solo_spans(work_evs, max_tick)
+        solo_spans = _detect_keys_solo_spans(work_evs, max_tick) if emit_solo_markers else []
     if overdrive_spans is None:
         od_tmp, _ = generate_keys_overdrive_phrases([e.tick_start for e in work_evs], max_tick=max_tick, tk=1, ch=ch)
         overdrive_spans = [(int(e.t), int(e.t + e.L)) for e in od_tmp]
@@ -2831,6 +2869,7 @@ def compile_key_events_to_5lane_track(
     keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
     pro_keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
+    emit_solo_markers: bool = False,
 ) -> Tuple[EventList, int, int, dict]:
     """
     Compile a list of `KeyEvent` objects into a 4-difficulty RB3/YARG `PART KEYS` Pytakt `EventList`
@@ -3077,7 +3116,7 @@ def compile_key_events_to_5lane_track(
     note_events.extend(od_events)
     od_spans = [(int(e.t), int(e.t + e.L)) for e in od_events]
 
-    solo_spans = _detect_keys_solo_spans(key_events, max_tick=max_tick)
+    solo_spans = _detect_keys_solo_spans(key_events, max_tick=max_tick) if emit_solo_markers else []
     for sl_s, sl_e in solo_spans:
         note_events.append(
             NoteEvent(t=int(sl_s), n=PITCH_SOLO_5LANE, L=int(sl_e - sl_s), v=NOTE_VELOCITY, tk=tk, ch=ch)
@@ -3094,6 +3133,7 @@ def compile_key_events_to_5lane_track(
         solo_spans=solo_spans,
         ch=ch,
         pro_keys_dial=pk_dial,
+        emit_solo_markers=emit_solo_markers,
     )
 
     note_events.sort(key=lambda e: (int(e.t), int(getattr(e, "n", 0))))
@@ -3456,9 +3496,10 @@ def _discover_transkun_midi_path(
         if os.path.isfile(lc) and os.path.getsize(lc) > 64:
             return lc
 
+    bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
     bridge_roots = [
-        r"G:\My Drive\AutoCharter_Bridge\stems_demucs\htdemucs_6s",
-        r"G:\My Drive\AutoCharter_Bridge\Songs to Chart",
+        os.path.join(bridge_root, "stems_demucs", "htdemucs_6s"),
+        os.path.join(bridge_root, "Songs to Chart"),
     ]
     for br in bridge_roots:
         if not os.path.isdir(br):
@@ -4068,7 +4109,8 @@ def load_or_run_transkun_piano_midi(
                 if os.path.isfile(cache_mid) and os.path.getsize(cache_mid) > 64:
                     midi_path = cache_mid
                     # Mirror `_transkun_piano.mid` to Google Drive `stems_demucs` mirror if present
-                    bridge_stems_root = r"G:\My Drive\AutoCharter_Bridge\stems_demucs\htdemucs_6s"
+                    bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
+                    bridge_stems_root = os.path.join(bridge_root, "stems_demucs", "htdemucs_6s")
                     if os.path.isdir(bridge_stems_root):
                         for sub in dict.fromkeys((song_folder, song_clean)):
                             b_dir = os.path.join(bridge_stems_root, sub)

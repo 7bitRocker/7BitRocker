@@ -3724,6 +3724,7 @@ def build_bass_5lane_track(
     bass_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
     emit_ld_range_shift: bool = False,
+    emit_solo_markers: bool = False,
 ):
     """
     Monophonic Pocket-Locked 5-Lane PART BASS Compiler (v5.4.2+):
@@ -4362,10 +4363,13 @@ def build_bass_5lane_track(
     note_events.extend(od_events)
     note_events.extend(freeform_evs)
 
-    solo_evs, solo_count = generate_5lane_solo_markers(
-        resolved_events, max_tick=max_tick, tk=tk, ch=ch
-    )
-    note_events.extend(solo_evs)
+    if emit_solo_markers:
+        solo_evs, solo_count = generate_5lane_solo_markers(
+            resolved_events, max_tick=max_tick, tk=tk, ch=ch
+        )
+        note_events.extend(solo_evs)
+    else:
+        solo_evs, solo_count = [], 0
 
     anim_evs = generate_fretboard_anim_and_handmaps(
         resolved_events, max_tick=max_tick, tk=tk, ch=ch, is_bass=True
