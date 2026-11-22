@@ -32,7 +32,7 @@ from difficulty_reducer import (
     reduce_keys_difficulties,
     reduce_pro_keys_difficulties,
 )
-from human_feel_coach import apply_auto_polish_pass
+from human_feel_coach import apply_auto_polish_pass, compute_bar_synchronous_chroma
 
 PPQN = 480
 TICKS_PER_BEAT = 480
@@ -2870,6 +2870,7 @@ def compile_key_events_to_5lane_track(
     pro_keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
     emit_solo_markers: bool = False,
+    audio_chroma: Optional[np.ndarray] = None,
 ) -> Tuple[EventList, int, int, dict]:
     """
     Compile a list of `KeyEvent` objects into a 4-difficulty RB3/YARG `PART KEYS` Pytakt `EventList`
@@ -3036,6 +3037,7 @@ def compile_key_events_to_5lane_track(
             tempo_bpm=global_bpm,
             total_ticks=max_tick,
             instrument="KEYS_5LANE",
+            audio_chroma=audio_chroma,
             protected_ranges=prot_r,
         )
         max_cn_k = int(EXPERT_CHARTING_RULES["KEYS_5LANE"].get("max_chord_notes", 3))
@@ -3202,6 +3204,7 @@ def compile_key_events_to_guitar_mirror_track(
     guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
     emit_ld_range_shift: bool = False,
+    audio_chroma: Optional[np.ndarray] = None,
 ) -> Tuple[EventList, int, int, dict]:
     """
     Mirror a `synth_lead` `KeyEvent` list onto `PART GUITAR` (`tk=1, ch=0`)
@@ -3371,6 +3374,7 @@ def compile_key_events_to_guitar_mirror_track(
             tempo_bpm=global_bpm,
             total_ticks=max_tick,
             instrument="GUITAR",
+            audio_chroma=audio_chroma,
             protected_ranges=None,
         )
         if int(mirror_polish_log.get("riffs_locked", 0)) > 0 or int(mirror_polish_log.get("stutters_smoothed", 0)) > 0:
@@ -4344,6 +4348,17 @@ def transcribe_and_build_keys_track(
             pro_keys_dial=pk_dial,
         )
 
+    keys_bar_chroma: Optional[np.ndarray] = None
+    if auto_polish:
+        chroma_src = y_other_raw if (effective_mode == "synth_lead" and y_other_raw is not None and y_other_raw.size >= 4096) else y_piano
+        if chroma_src is not None and chroma_src.size >= 4096:
+            keys_bar_chroma = compute_bar_synchronous_chroma(
+                (chroma_src, sr),
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
+            )
+
     trk, h_cnt, fs_cnt, stats = compile_key_events_to_5lane_track(
         key_events=key_events,
         beat_ticks=beat_ticks,
@@ -4354,6 +4369,7 @@ def transcribe_and_build_keys_track(
         keys_dial=k_dial,
         pro_keys_dial=pk_dial,
         auto_polish=auto_polish,
+        audio_chroma=keys_bar_chroma,
     )
     stats["keys_mode"] = effective_mode
     stats["synth_lead"] = bool(effective_mode == "synth_lead")

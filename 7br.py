@@ -145,28 +145,20 @@ def cmd_chart(args: argparse.Namespace) -> int:
     import autocharter as ac
 
     out_target = normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET))
-    job = SongChartJob(
-        song_path=str(args.song),
-        song_id=str(args.song),
-        tag=PIPELINE_VERSION,
-        target=out_target,
-        profile=str(getattr(args, "profile", "auto") or "auto"),
-        dials={
-            "GUITAR": int(args.guitar_dial or args.dial or 5),
-            "BASS": int(args.bass_dial or args.dial or 5),
-            "DRUMS": int(args.drums_dial or args.dial or 5),
-            "KEYS_5LANE": int(args.keys_dial or args.dial or 5),
-            "PRO_KEYS_25": int(args.pro_keys_dial or args.dial or 5),
-        },
-        auto_polish=bool(args.auto_polish),
-        auto_dial=bool(args.auto_dial),
-        keep_versions=int(getattr(args, "keep_versions", 2) or 2),
-    )
-
-    matched, is_playtest, custom_input_dir = _resolve_songs_for_query(job.song_id)
-    if not matched:
-        print(f"[7br chart] No song matching '{job.song_id}' found.", file=sys.stderr)
-        return 1
+    explicit_dials: dict[str, int] = {}
+    if args.dial is not None:
+        for dk in ("GUITAR", "BASS", "DRUMS", "KEYS_5LANE", "PRO_KEYS_25"):
+            explicit_dials[dk] = int(args.dial)
+    if args.guitar_dial is not None:
+        explicit_dials["GUITAR"] = int(args.guitar_dial)
+    if args.bass_dial is not None:
+        explicit_dials["BASS"] = int(args.bass_dial)
+    if args.drums_dial is not None:
+        explicit_dials["DRUMS"] = int(args.drums_dial)
+    if args.keys_dial is not None:
+        explicit_dials["KEYS_5LANE"] = int(args.keys_dial)
+    if args.pro_keys_dial is not None:
+        explicit_dials["PRO_KEYS_25"] = int(args.pro_keys_dial)
 
     resolved_req = ac.resolve_requested_instruments(
         instruments_arg="guitar,bass,drums,keys",
@@ -178,6 +170,33 @@ def cmd_chart(args: argparse.Namespace) -> int:
     req_insts = resolved_req["instruments"]
     force_keys = resolved_req["force_keys"]
     no_vocals = resolved_req["no_vocals"]
+
+    job = SongChartJob(
+        song_path=str(args.song),
+        song_id=str(args.song),
+        tag=PIPELINE_VERSION,
+        target=out_target,
+        profile=str(getattr(args, "profile", "auto") or "auto"),
+        keys=("disabled" if getattr(args, "no_keys", False) else ("standard" if force_keys else "auto")),
+        vocals=(False if no_vocals else "auto"),
+        dials={
+            "GUITAR": int(explicit_dials.get("GUITAR", 5)),
+            "BASS": int(explicit_dials.get("BASS", 5)),
+            "DRUMS": int(explicit_dials.get("DRUMS", 5)),
+            "KEYS_5LANE": int(explicit_dials.get("KEYS_5LANE", 5)),
+            "PRO_KEYS_25": int(explicit_dials.get("PRO_KEYS_25", 5)),
+        },
+        explicit_dials=explicit_dials,
+        auto_polish=bool(args.auto_polish),
+        auto_dial=bool(args.auto_dial),
+        keep_versions=int(getattr(args, "keep_versions", 2) or 2),
+    )
+
+    matched, is_playtest, custom_input_dir = _resolve_songs_for_query(job.song_id)
+    if not matched:
+        print(f"[7br chart] No song matching '{job.song_id}' found.", file=sys.stderr)
+        return 1
+
     resep_flag = bool(getattr(args, "reseparate", False))
     reenc_flag = bool(getattr(args, "reencode_audio", False))
     prof_arg = "" if job.profile == "auto" else job.profile
@@ -195,12 +214,11 @@ def cmd_chart(args: argparse.Namespace) -> int:
         stem_info = ac.inspect_stem_activity(stem_dir)
         g_key = ac.auto_detect_genre(stem_dir, stem_info, verbose=bool(args.verbose))
         run_kwargs = dict(
+            job=job,
             song_entry=s,
             genre_key=g_key,
             instruments=req_insts,
             auto_skip_empty=True,
-            tag=job.tag,
-            keep_versions=job.keep_versions,
             reseparate=False,
             force_keys=force_keys,
             no_vocals=no_vocals,
@@ -209,31 +227,21 @@ def cmd_chart(args: argparse.Namespace) -> int:
             use_whisper=bool(getattr(args, "whisper", False)),
             lyrics_path=str(getattr(args, "lyrics", "") or ""),
             playtest_mode=is_playtest,
-            profile=prof_arg,
             parts_override=getattr(args, "parts", None),
             custom_input_dir=custom_input_dir,
             reencode_audio=bool(reenc_flag or resep_flag),
             audit_override=True,
             no_cache_override=bool(getattr(args, "no_cache", False)),
-            dial=args.dial,
-            guitar_dial=args.guitar_dial,
-            bass_dial=args.bass_dial,
-            drums_dial=args.drums_dial,
-            keys_dial=args.keys_dial,
-            pro_keys_dial=args.pro_keys_dial,
-            auto_polish=job.auto_polish,
-            auto_dial=job.auto_dial,
             no_keys=bool(getattr(args, "no_keys", False)),
-            target=job.target,
             precomputed_stems=(stem_dir, mix_wav),
         )
         if args.verbose:
-            ok = ac.run_pipeline_for_song(**run_kwargs)
+            ok = ac.run_pipeline_for_job(**run_kwargs)
         else:
             buf = io.StringIO()
             try:
                 with redirect_stdout(buf):
-                    ok = ac.run_pipeline_for_song(**run_kwargs)
+                    ok = ac.run_pipeline_for_job(**run_kwargs)
             except Exception as exc:
                 captured = buf.getvalue()
                 if captured.strip():

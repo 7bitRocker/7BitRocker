@@ -1,7 +1,10 @@
 import os
 import sys
+import io
+import contextlib
 import subprocess
 import argparse
+from typing import Any, Callable
 import soundfile as _sf
 if not hasattr(_sf, "SoundFileRuntimeError"):
     _sf.SoundFileRuntimeError = getattr(_sf, "LibsndfileError", RuntimeError)
@@ -37,7 +40,9 @@ from package_song import (
     strip_version_and_build_tags,
 )
 from scoreboard_reporter import (
+    _atomic_write_text,
     _build_scoreboard_markdown_from_dir,
+    _find_latest_packaged_output_for_song as _sr_find_latest_packaged_output_for_song,
     _flush_audit_benchmark_rows,
     _parse_scorecard_text,
     archive_benchmark_snapshot,
@@ -1381,25 +1386,6 @@ def batch_preseparate_stems(
                 pass
 
 
-def _atomic_write_text(path: str, content: str) -> None:
-    """Atomically write UTF-8 text via a PID+UUID-tagged temp file + `os.replace` (Windows multiprocessing safe)."""
-    import uuid
-
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp_p = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    try:
-        with open(tmp_p, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(tmp_p, path)
-    except Exception:
-        if os.path.exists(tmp_p):
-            try:
-                os.remove(tmp_p)
-            except Exception:
-                pass
-        raise
-
-
 def _file_sha256_short(path: str) -> str:
     """Return 16-char SHA-256 hex digest of `path` (or empty string if missing)."""
     import hashlib
@@ -1420,7 +1406,7 @@ def _file_sha256_short(path: str) -> str:
 
 
 def _atomic_write_json(path: str, obj: object) -> None:
-    """Atomically serialize JSON via `_atomic_write_text`."""
+    """Atomically serialize JSON via `scoreboard_reporter._atomic_write_text`."""
     import json
 
     _atomic_write_text(path, json.dumps(obj, indent=2))
@@ -1428,36 +1414,89 @@ def _atomic_write_json(path: str, obj: object) -> None:
 
 def _find_latest_packaged_output_for_song(song_id: str, base_out_folder: str) -> str | None:
     """Find the most recently modified Output/<song> folder containing `notes.mid`."""
-    import re
+    return _sr_find_latest_packaged_output_for_song(song_id, base_out_folder, output_root=OUTPUT_ROOT)
 
-    if not os.path.isdir(OUTPUT_ROOT):
-        return None
-    candidates = []
-    stripped_base = strip_version_and_build_tags(base_out_folder).lower()
-    clean_base = re.sub(r"^b\d{1,2}-\s*", "", stripped_base).strip()
-    stripped_id = strip_version_and_build_tags(song_id).lower()
-    prefixes = {p for p in (stripped_id, stripped_base, clean_base) if p}
-    for entry in os.listdir(OUTPUT_ROOT):
-        full_d = os.path.join(OUTPUT_ROOT, entry)
-        if not os.path.isdir(full_d):
-            continue
-        notes_p = os.path.join(full_d, "notes.mid")
-        if not os.path.isfile(notes_p):
-            continue
-        low_e = strip_version_and_build_tags(entry).lower()
-        clean_e = re.sub(r"^b\d{1,2}-\s*", "", low_e).strip()
-        if any(
-            low_e == p
-            or low_e.startswith(f"{p} [")
-            or clean_e == p
-            or clean_e.startswith(f"{p} [")
-            for p in prefixes
-        ):
-            candidates.append((os.path.getmtime(notes_p), full_d))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda x: x[0], reverse=True)
-    return candidates[0][1]
+
+def _run_stage_in_process(
+    stage_main: Callable[[list[str]], Any],
+    argv: list[str],
+    capture: bool = True,
+    check: bool = True,
+    stage_label: str = "",
+) -> tuple[int, str, str]:
+    """Execute a stage `main(argv)` entrypoint in-process with stdout/stderr capture and clean `SystemExit` handling."""
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    rc = 0
+    try:
+        if capture:
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                ret = stage_main(list(argv))
+        else:
+            ret = stage_main(list(argv))
+        if isinstance(ret, int) and not isinstance(ret, bool):
+            rc = int(ret)
+    except SystemExit as exc:
+        code = exc.code
+        if code is None or code == 0:
+            rc = 0
+        elif isinstance(code, int):
+            rc = int(code)
+        else:
+            msg = f"{code}\n"
+            if capture:
+                err_buf.write(msg)
+            else:
+                sys.stderr.write(msg)
+            rc = 1
+    stdout_s = out_buf.getvalue() if capture else ""
+    stderr_s = err_buf.getvalue() if capture else ""
+    if check and rc != 0:
+        if stdout_s:
+            print(stdout_s, flush=True)
+        if stderr_s:
+            print(stderr_s, file=sys.stderr, flush=True)
+        raise RuntimeError(f"{stage_label or 'Stage'} failed with exit code {rc}")
+    return rc, stdout_s, stderr_s
+
+
+def _exec_stage(
+    stage_label: str,
+    stage_main: Callable[[list[str]], Any],
+    script_name: str,
+    stage_args: list[str],
+    capture: bool = True,
+    check: bool = True,
+    timeout: int = 600,
+) -> tuple[int, str, str]:
+    """
+    Dispatch a pipeline stage in-process by default (eliminating Python/librosa/numpy startup
+    overhead), with `AUTOCHARTER_SUBPROCESS_STAGES=1` opt-in subprocess fallback.
+    """
+    if os.environ.get("AUTOCHARTER_SUBPROCESS_STAGES", "0").strip() == "1":
+        utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        cmd = [PYTHON_EXE, os.path.join(ROOT_DIR, script_name)] + list(stage_args)
+        if capture:
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=utf8_env,
+                check=check,
+                timeout=timeout,
+            )
+            return int(res.returncode), res.stdout, res.stderr
+        res = subprocess.run(cmd, check=check, timeout=timeout, env=utf8_env)
+        return int(res.returncode), "", ""
+    return _run_stage_in_process(
+        stage_main=stage_main,
+        argv=list(stage_args),
+        capture=capture,
+        check=check,
+        stage_label=stage_label,
+    )
 
 
 def _read_donor_song_ini_metadata(base_out_folder: str, song_id: str) -> dict:
@@ -1498,6 +1537,110 @@ def _read_donor_song_ini_metadata(base_out_folder: str, song_id: str) -> dict:
     except Exception:
         return {}
     return out
+
+
+def run_pipeline_for_job(
+    job: SongChartJob,
+    song_entry: dict,
+    genre_key: str,
+    *,
+    instruments: list[str] | None = None,
+    auto_skip_empty: bool = True,
+    intensity: str = "standard",
+    stem_mode: str = "6s",
+    reseparate: bool = False,
+    ai_mode: str = "auto",
+    force_keys: bool | None = None,
+    no_vocals: bool | None = None,
+    refresh_drums: bool = False,
+    refresh_grid: bool = False,
+    vocals_only: bool = False,
+    use_whisper: bool = False,
+    lyrics_path: str = "",
+    playtest_mode: bool = False,
+    parts_override: str | None = None,
+    custom_input_dir: str = "",
+    reencode_audio: bool = False,
+    audit_override: bool | None = None,
+    no_cache_override: bool = False,
+    no_keys: bool | None = None,
+    stem_mode_explicit: bool = False,
+    no_bass_drought_companion: bool = False,
+    ogg_threads: int = 6,
+    sync_bridge: bool = False,
+    precomputed_stems: tuple[str, str] | None = None,
+    _deferred_audit_rows: list | None = None,
+):
+    """
+    Execute the AutoCharter Stage 2-4 pipeline directly from a canonical `SongChartJob`
+    configuration object (ensuring `7br.py` CLI and GUI callers share one authoritative spec).
+    """
+    if instruments is None:
+        insts: list[str] = []
+        if job.guitar is not False:
+            insts.append("guitar")
+        if job.bass not in (False, "disabled"):
+            insts.append("bass")
+        if job.drums is not False:
+            insts.append("drums")
+        if job.keys not in (False, "disabled"):
+            insts.append("keys")
+        eff_insts = insts or ["guitar", "bass", "drums", "keys"]
+    else:
+        eff_insts = list(instruments)
+
+    eff_no_keys = (job.keys in (False, "disabled")) if no_keys is None else bool(no_keys)
+    eff_force_keys = (
+        (not eff_no_keys and str(job.keys).strip().lower() in ("standard", "true"))
+        if force_keys is None
+        else bool(force_keys)
+    )
+    eff_no_vocals = (job.vocals is False) if no_vocals is None else bool(no_vocals)
+    eff_profile = "" if str(job.profile or "auto").strip().lower() in ("", "auto") else str(job.profile).strip()
+    exp_dials = job.explicit_dials or {}
+
+    return run_pipeline_for_song(
+        song_entry=song_entry,
+        genre_key=genre_key,
+        instruments=eff_insts,
+        auto_skip_empty=auto_skip_empty,
+        tag=str(job.tag or ""),
+        keep_versions=job.keep_versions,
+        intensity=intensity,
+        stem_mode=stem_mode,
+        reseparate=reseparate,
+        ai_mode=ai_mode,
+        force_keys=eff_force_keys,
+        no_vocals=eff_no_vocals,
+        refresh_drums=refresh_drums,
+        refresh_grid=refresh_grid,
+        vocals_only=vocals_only,
+        use_whisper=use_whisper,
+        lyrics_path=lyrics_path,
+        playtest_mode=playtest_mode,
+        profile=eff_profile,
+        parts_override=parts_override,
+        custom_input_dir=custom_input_dir,
+        reencode_audio=reencode_audio,
+        audit_override=audit_override,
+        no_cache_override=no_cache_override,
+        guitar_dial=exp_dials.get("GUITAR"),
+        bass_dial=exp_dials.get("BASS"),
+        drums_dial=exp_dials.get("DRUMS"),
+        keys_dial=exp_dials.get("KEYS_5LANE"),
+        pro_keys_dial=exp_dials.get("PRO_KEYS_25"),
+        auto_polish=bool(job.auto_polish),
+        auto_dial=bool(job.auto_dial),
+        no_keys=eff_no_keys,
+        stem_mode_explicit=stem_mode_explicit,
+        no_bass_drought_companion=no_bass_drought_companion,
+        ogg_threads=ogg_threads,
+        sync_bridge=sync_bridge,
+        target=job.target,
+        precomputed_stems=precomputed_stems,
+        _deferred_audit_rows=_deferred_audit_rows,
+        job=job,
+    )
 
 
 def run_pipeline_for_song(
@@ -1541,9 +1684,37 @@ def run_pipeline_for_song(
     target: str = DEFAULT_OUTPUT_TARGET,
     precomputed_stems: tuple[str, str] | None = None,
     _deferred_audit_rows: list | None = None,
+    job: SongChartJob | None = None,
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
-    out_target = normalize_output_target(target)
+    if job is not None:
+        if not tag:
+            tag = str(job.tag or "")
+        out_target = normalize_output_target(job.target)
+        if not profile and str(job.profile or "").strip().lower() not in ("", "auto"):
+            profile = str(job.profile).strip()
+        auto_polish = bool(job.auto_polish)
+        auto_dial = bool(job.auto_dial)
+        keep_versions = job.keep_versions
+        if not no_vocals and job.vocals is False:
+            no_vocals = True
+        if not no_keys and job.keys in (False, "disabled"):
+            no_keys = True
+        if not force_keys and str(job.keys).strip().lower() in ("standard", "true"):
+            force_keys = True
+        exp_dials = job.explicit_dials or {}
+        if guitar_dial is None and "GUITAR" in exp_dials:
+            guitar_dial = int(exp_dials["GUITAR"])
+        if bass_dial is None and "BASS" in exp_dials:
+            bass_dial = int(exp_dials["BASS"])
+        if drums_dial is None and "DRUMS" in exp_dials:
+            drums_dial = int(exp_dials["DRUMS"])
+        if keys_dial is None and "KEYS_5LANE" in exp_dials:
+            keys_dial = int(exp_dials["KEYS_5LANE"])
+        if pro_keys_dial is None and "PRO_KEYS_25" in exp_dials:
+            pro_keys_dial = int(exp_dials["PRO_KEYS_25"])
+    else:
+        out_target = normalize_output_target(target)
     song_id = song_entry["id"]
     bench_idx = song_entry.get("bench_idx")
     mode_file_check = os.path.join(song_entry["stem_dir"], ".stem_mode")
@@ -1979,19 +2150,20 @@ def run_pipeline_for_song(
                         pass
 
                 if is_audit:
-                    utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-                    res = subprocess.run(
-                        [PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out, "--target", out_target],
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        env=utf8_env,
+                    import auditor
+
+                    aud_rc, aud_out, aud_err = _exec_stage(
+                        stage_label="Stage 5 Audit (Fast Reuse)",
+                        stage_main=auditor.main,
+                        script_name="auditor.py",
+                        stage_args=[midi_out, "--target", out_target],
+                        capture=True,
+                        check=False,
                         timeout=180,
                     )
-                    print(res.stdout)
-                    if res.stderr:
-                        print(res.stderr, file=sys.stderr, flush=True)
+                    print(aud_out)
+                    if aud_err:
+                        print(aud_err, file=sys.stderr, flush=True)
                     rec_row = record_audit_benchmark(
                         song_id=song_id,
                         genre_key=genre_key,
@@ -2000,7 +2172,7 @@ def run_pipeline_for_song(
                         final_tag=final_tag,
                         out_dir=out_dir,
                         stage3_stdout=stage3_part,
-                        audit_stdout=res.stdout,
+                        audit_stdout=aud_out,
                         gem_counts=gem_counts,
                         stage4_stdout=stage4_part,
                         bench_prefix=bench_prefix,
@@ -2009,7 +2181,7 @@ def run_pipeline_for_song(
                     )
                     if _deferred_audit_rows is not None and rec_row is not None:
                         _deferred_audit_rows.append(rec_row)
-                    return bool(res.returncode == 0 and "Audit passed." in res.stdout)
+                    return bool(aud_rc == 0 and "Audit passed." in aud_out)
                 return True
     _expected_grid_dur: float | None = None
     try:
@@ -2023,10 +2195,10 @@ def run_pipeline_for_song(
 
     ran_stage2_just_now = False
     if force_stage2 or not is_cached_beat_grid_current(grid_npz, expected_duration_sec=_expected_grid_dur):
+        import tempo_and_drums
+
         print(f"\n--- Stage 2: Extracting Beat Grid for '{song_id}' ---", flush=True)
-        cmd_stage2 = [
-            PYTHON_EXE,
-            os.path.join(ROOT_DIR, "tempo_and_drums.py"),
+        args_stage2 = [
             "--stem-dir",
             stem_dir,
             "--mix-wav",
@@ -2037,9 +2209,13 @@ def run_pipeline_for_song(
             song_id,
         ]
         if int(resolved_song_hints.get("drums_dial", 5)) != 5:
-            cmd_stage2.extend(["--drums-dial", str(int(resolved_song_hints["drums_dial"]))])
-        subprocess.run(
-            cmd_stage2,
+            args_stage2.extend(["--drums-dial", str(int(resolved_song_hints["drums_dial"]))])
+        _exec_stage(
+            stage_label="Stage 2 Beat Grid & Drums",
+            stage_main=tempo_and_drums.main,
+            script_name="tempo_and_drums.py",
+            stage_args=args_stage2,
+            capture=False,
             check=True,
             timeout=600,
         )
@@ -2079,10 +2255,10 @@ def run_pipeline_for_song(
             flush=True,
         )
     else:
+        import guitar_and_bass
+
         inst_arg = ",".join(instruments)
-        cmd_stage3 = [
-            PYTHON_EXE,
-            os.path.join(ROOT_DIR, "guitar_and_bass.py"),
+        args_stage3 = [
             "--stem-dir",
             stem_dir,
             "--mix-wav",
@@ -2107,57 +2283,56 @@ def run_pipeline_for_song(
             out_target,
         ]
         if not auto_skip_empty:
-            cmd_stage3.append("--no-auto-skip-empty")
+            args_stage3.append("--no-auto-skip-empty")
         if force_keys:
-            cmd_stage3.append("--force-keys")
+            args_stage3.append("--force-keys")
         if profile:
-            cmd_stage3.extend(["--profile", str(profile)])
+            args_stage3.extend(["--profile", str(profile)])
         if parts_override:
-            cmd_stage3.extend(["--parts", str(parts_override)])
+            args_stage3.extend(["--parts", str(parts_override)])
         if custom_input_dir:
-            cmd_stage3.extend(["--input-dir", str(custom_input_dir)])
+            args_stage3.extend(["--input-dir", str(custom_input_dir)])
         if refresh_drums and not ran_stage2_just_now:
-            cmd_stage3.append("--refresh-drums")
+            args_stage3.append("--refresh-drums")
         if no_bass_drought_companion:
-            cmd_stage3.append("--no-bass-drought-companion")
+            args_stage3.append("--no-bass-drought-companion")
         if dial is not None:
-            cmd_stage3.extend(["--dial", str(int(dial))])
+            args_stage3.extend(["--dial", str(int(dial))])
         if guitar_dial is not None:
-            cmd_stage3.extend(["--guitar-dial", str(int(guitar_dial))])
+            args_stage3.extend(["--guitar-dial", str(int(guitar_dial))])
         if bass_dial is not None:
-            cmd_stage3.extend(["--bass-dial", str(int(bass_dial))])
+            args_stage3.extend(["--bass-dial", str(int(bass_dial))])
         if drums_dial is not None:
-            cmd_stage3.extend(["--drums-dial", str(int(drums_dial))])
+            args_stage3.extend(["--drums-dial", str(int(drums_dial))])
         if keys_dial is not None:
-            cmd_stage3.extend(["--keys-dial", str(int(keys_dial))])
+            args_stage3.extend(["--keys-dial", str(int(keys_dial))])
         if pro_keys_dial is not None:
-            cmd_stage3.extend(["--pro-keys-dial", str(int(pro_keys_dial))])
+            args_stage3.extend(["--pro-keys-dial", str(int(pro_keys_dial))])
         if auto_polish:
-            cmd_stage3.append("--auto-polish")
+            args_stage3.append("--auto-polish")
         else:
-            cmd_stage3.append("--no-auto-polish")
+            args_stage3.append("--no-auto-polish")
         if auto_dial:
-            cmd_stage3.append("--auto-dial")
+            args_stage3.append("--auto-dial")
         if bench_idx:
-            cmd_stage3.append("--benchmark")
+            args_stage3.append("--benchmark")
 
         print(
             f"\n--- Stage 3: Compiling Chart for '{song_id}' (Genre={genre_key}, Instruments={inst_arg}, Intensity={intensity}, AIMode={ai_mode}) ---",
             flush=True,
         )
-        utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-        res3 = subprocess.run(
-            cmd_stage3,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=utf8_env,
+        _rc3, stage3_stdout_str, stage3_stderr_str = _exec_stage(
+            stage_label="Stage 3 Compile Chart",
+            stage_main=guitar_and_bass.main,
+            script_name="guitar_and_bass.py",
+            stage_args=args_stage3,
+            capture=True,
             check=True,
             timeout=600,
         )
-        stage3_stdout_str = res3.stdout
         print(stage3_stdout_str)
+        if stage3_stderr_str:
+            print(stage3_stderr_str, file=sys.stderr, flush=True)
 
     # Parse multiline PART GUITAR block from stage 3 output
     in_guitar_block = False
@@ -2197,10 +2372,9 @@ def run_pipeline_for_song(
             pass
 
     print(f"\n--- Stage 4: Packaging Clone Hero / YARG Folder for '{song_id}' ---", flush=True)
+    import package_song
 
-    cmd_stage4 = [
-        PYTHON_EXE,
-        os.path.join(ROOT_DIR, "package_song.py"),
+    args_stage4 = [
         "--stem-dir",
         stem_dir,
         "--grid-out",
@@ -2235,38 +2409,38 @@ def run_pipeline_for_song(
         out_target,
     ]
     if song_track_num is not None:
-        cmd_stage4.extend(["--album-track", str(song_track_num)])
+        args_stage4.extend(["--album-track", str(song_track_num)])
     if bench_idx:
-        cmd_stage4.extend(["--playlist", "7-Bit Rocker Benchmark", "--playlist-track", str(int(bench_idx))])
+        args_stage4.extend(["--playlist", "7-Bit Rocker Benchmark", "--playlist-track", str(int(bench_idx))])
     if song_entry.get("audio_path"):
-        cmd_stage4.extend(["--audio-path", str(song_entry["audio_path"])])
+        args_stage4.extend(["--audio-path", str(song_entry["audio_path"])])
     if song_entry.get("album_dir"):
-        cmd_stage4.extend(["--album-dir", str(song_entry["album_dir"])])
+        args_stage4.extend(["--album-dir", str(song_entry["album_dir"])])
     if lyrics_path:
-        cmd_stage4.extend(["--lyrics", str(lyrics_path)])
+        args_stage4.extend(["--lyrics", str(lyrics_path)])
     if effective_no_vocals:
-        cmd_stage4.append("--instrumental")
+        args_stage4.append("--instrumental")
     if no_keys and not resolved_song_hints.get("fold_disabled_keys_into_guitar"):
-        cmd_stage4.append("--mute-keys-audio")
+        args_stage4.append("--mute-keys-audio")
     if use_whisper:
-        cmd_stage4.append("--whisper")
+        args_stage4.append("--whisper")
     if force_reencode_ogg:
-        cmd_stage4.append("--reencode-audio")
+        args_stage4.append("--reencode-audio")
     if resolved_song_hints.get("lyrics_guard"):
-        cmd_stage4.extend(["--lyrics-guard", str(resolved_song_hints["lyrics_guard"])])
+        args_stage4.extend(["--lyrics-guard", str(resolved_song_hints["lyrics_guard"])])
 
-    utf8_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-    res4 = subprocess.run(
-        cmd_stage4,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=utf8_env,
+    _rc4, stage4_stdout_str, stage4_stderr_str = _exec_stage(
+        stage_label="Stage 4 Package Song",
+        stage_main=package_song.main,
+        script_name="package_song.py",
+        stage_args=args_stage4,
+        capture=True,
         check=True,
         timeout=600,
     )
-    print(res4.stdout)
+    print(stage4_stdout_str)
+    if stage4_stderr_str:
+        print(stage4_stderr_str, file=sys.stderr, flush=True)
     try:
         _atomic_write_json(os.path.join(out_dir, ".build_manifest.json"), cur_build_opts)
     except Exception:
@@ -2285,19 +2459,21 @@ def run_pipeline_for_song(
             pass
 
     if is_audit:
+        import auditor
+
         print(f"\n--- Auditing '{song_id}' (target={out_target}) ---", flush=True)
-        res = subprocess.run(
-            [PYTHON_EXE, os.path.join(ROOT_DIR, "auditor.py"), midi_out, "--target", out_target],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=utf8_env,
+        aud_rc, aud_out, aud_err = _exec_stage(
+            stage_label="Stage 5 Audit",
+            stage_main=auditor.main,
+            script_name="auditor.py",
+            stage_args=[midi_out, "--target", out_target],
+            capture=True,
+            check=False,
             timeout=180,
         )
-        print(res.stdout)
-        if res.stderr:
-            print(res.stderr, file=sys.stderr, flush=True)
+        print(aud_out)
+        if aud_err:
+            print(aud_err, file=sys.stderr, flush=True)
 
         rec_row = record_audit_benchmark(
             song_id=song_id,
@@ -2307,16 +2483,16 @@ def run_pipeline_for_song(
             final_tag=final_tag,
             out_dir=out_dir,
             stage3_stdout=stage3_stdout_str,
-            audit_stdout=res.stdout,
+            audit_stdout=aud_out,
             gem_counts=gem_counts,
-            stage4_stdout=res4.stdout,
+            stage4_stdout=stage4_stdout_str,
             bench_prefix=bench_prefix,
             playtest_mode=bool(playtest_mode or not bench_prefix),
             defer_shared_writes=(_deferred_audit_rows is not None),
         )
         if _deferred_audit_rows is not None and rec_row is not None:
             _deferred_audit_rows.append(rec_row)
-        return bool(res.returncode == 0 and "Audit passed." in res.stdout)
+        return bool(aud_rc == 0 and "Audit passed." in aud_out)
     return True
 
 

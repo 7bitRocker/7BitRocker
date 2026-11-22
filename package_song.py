@@ -2752,7 +2752,7 @@ loading_phrase = {loading_phrase}
     return ini_path, diff_k
 
 
-def parse_args():
+def parse_args(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(
         description="Stage 4: Add Drum Fills, EVENTS & BEAT tracks, encode .ogg stems, and package song.ini"
     )
@@ -2810,11 +2810,11 @@ def parse_args():
         choices=list(VALID_OUTPUT_TARGETS),
         help="MIDI output target ecosystem: 'rb3' (default strict RB3/Magma + YARG-safe), 'yarg' (+ [ld_range_shift]), or 'clonehero' (+ EVENTS lyrics)",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main():
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     out_parent = os.path.dirname(os.path.abspath(args.out_dir))
     out_base = os.path.basename(os.path.abspath(args.out_dir))
     if not re.search(r"\[\d{8}_\d{4}[^\]]*\]\s*$", out_base):
@@ -2972,7 +2972,8 @@ def main():
             print(f"  - {fname:<15} : {size_bytes:>10,} bytes ({size_mb:.2f} MB)", flush=True)
         else:
             print(f"  - {fname:<15} : {size_bytes:>10,} bytes ({size_kb:.2f} KB)", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

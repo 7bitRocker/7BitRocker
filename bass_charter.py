@@ -3725,6 +3725,7 @@ def build_bass_5lane_track(
     auto_polish: bool = False,
     emit_ld_range_shift: bool = False,
     emit_solo_markers: bool = False,
+    audio_chroma: np.ndarray | None = None,
 ):
     """
     Monophonic Pocket-Locked 5-Lane PART BASS Compiler (v5.4.2+):
@@ -4297,6 +4298,7 @@ def build_bass_5lane_track(
             tempo_bpm=global_bpm,
             total_ticks=max_tick,
             instrument="BASS",
+            audio_chroma=audio_chroma,
             protected_ranges=prot_r,
         )
         max_cn_b = int(EXPERT_CHARTING_RULES["BASS"].get("max_chord_notes", 2))

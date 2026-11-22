@@ -15,6 +15,7 @@ with strictly acyclic imports.
 
 import os
 import re
+import sys
 import time
 import json
 import fnmatch
@@ -39,7 +40,11 @@ from charting_rules_and_profiles import (
     normalize_output_target,
     resolve_instrument_dial_params,
 )
-from human_feel_coach import _fast_stem_window_rms, calibrate_instrument_dial_closed_loop
+from human_feel_coach import (
+    _fast_stem_window_rms,
+    calibrate_instrument_dial_closed_loop,
+    compute_bar_synchronous_chroma,
+)
 from tempo_and_drums import (
     DEFAULT_STEM_DIR,
     DEFAULT_MIX_WAV,
@@ -245,7 +250,8 @@ def load_chart_hints(
         if abs_extra not in candidate_paths:
             candidate_paths.append(abs_extra)
 
-    merged: dict[str, dict] = {}
+    loaded_objs: list[dict] = []
+    presets_map: dict[str, dict] = {}
     for hp in candidate_paths:
         try:
             with open(hp, "r", encoding="utf-8") as f:
@@ -254,15 +260,60 @@ def load_chart_hints(
             continue
         if not isinstance(raw_obj, dict):
             continue
-        entries_src = raw_obj.get("songs") if isinstance(raw_obj.get("songs"), dict) else raw_obj
+        loaded_objs.append(raw_obj)
+        raw_presets = raw_obj.get("presets")
+        if isinstance(raw_presets, dict):
+            for p_name, p_cfg in raw_presets.items():
+                p_key = str(p_name).strip()
+                if p_key and not p_key.startswith("_") and isinstance(p_cfg, dict):
+                    if p_key in presets_map:
+                        presets_map[p_key] = {**presets_map[p_key], **p_cfg}
+                    else:
+                        presets_map[p_key] = dict(p_cfg)
+
+    presets_lower = {k.lower(): k for k in presets_map}
+    merged: dict[str, dict] = {}
+    for raw_obj in loaded_objs:
+        has_songs_block = isinstance(raw_obj.get("songs"), dict)
+        entries_src = raw_obj.get("songs") if has_songs_block else raw_obj
         for k, v in entries_src.items():
             k_str = str(k).strip()
-            if not k_str or k_str.startswith("_") or not isinstance(v, dict):
+            if (
+                not k_str
+                or k_str.startswith("_")
+                or (not has_songs_block and k_str == "presets")
+                or not isinstance(v, dict)
+            ):
                 continue
+            preset_names: list[str] = []
+            single_p = v.get("preset")
+            if isinstance(single_p, str) and single_p.strip():
+                preset_names.append(single_p.strip())
+            multi_p = v.get("presets")
+            if isinstance(multi_p, (list, tuple)):
+                for mp in multi_p:
+                    mp_s = str(mp or "").strip()
+                    if mp_s and mp_s not in preset_names:
+                        preset_names.append(mp_s)
+            expanded_v: dict = {}
+            for p_nm in preset_names:
+                resolved_p_key = p_nm if p_nm in presets_map else presets_lower.get(p_nm.lower())
+                if resolved_p_key is not None:
+                    expanded_v.update(presets_map[resolved_p_key])
+                else:
+                    print(
+                        f"  [ChartHints Warning] Unknown preset '{p_nm}' referenced for '{k_str}'",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+            for ek, ev in v.items():
+                if ek in ("preset", "presets"):
+                    continue
+                expanded_v[ek] = ev
             if k_str in merged:
-                merged[k_str] = {**merged[k_str], **v}
+                merged[k_str] = {**merged[k_str], **expanded_v}
             else:
-                merged[k_str] = dict(v)
+                merged[k_str] = dict(expanded_v)
     return merged
 
 
@@ -1777,7 +1828,7 @@ def build_5lane_keys_track(
     )
 
 
-def parse_args():
+def parse_args(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(
         description="Stage 3: Melodic CQT Transcription (Guitar, Bass, Keys) & 4-Difficulty RB3 Chart Compiler"
     )
@@ -1962,7 +2013,7 @@ def parse_args():
         action="store_true",
         help="Open Pytakt Piano Roll viewer after writing MIDI",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def _reassign_track_events(track_el: EventList, new_tk: int, new_ch: int) -> EventList:
@@ -2263,6 +2314,1067 @@ def coordinate_band_overdrive_and_unisons(
         "counts_by_inst": {ik: len(assigned_by_inst[ik]) for ik in primary_order},
     }
     return updated_tracks, stats
+
+
+def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
+    """Extract, solve, polish, auto-dial, and compile Stage 3 PART GUITAR."""
+    args = ctx["args"]
+    routing = ctx["routing"]
+    stem_info = ctx["stem_info"]
+    preset = ctx["preset"]
+    beat_times = ctx["beat_times"]
+    beat_ticks = ctx["beat_ticks"]
+    global_bpm = ctx["global_bpm"]
+    kick_ticks_arr = ctx["kick_ticks_arr"]
+    guitar_wav = ctx["guitar_wav"]
+    piano_wav = ctx["piano_wav"]
+    other_wav = ctx["other_wav"]
+    bass_wav = ctx["bass_wav"]
+    g_dial = ctx["g_dial"]
+    b_dial = ctx["b_dial"]
+    use_ai_mode = ctx["use_ai_mode"]
+    is_ghost_piano = ctx["is_ghost_piano"]
+    is_acoustic_thumb_bass = ctx["is_acoustic_thumb_bass"]
+    use_banjo_mode = ctx["use_banjo_mode"]
+    use_piano_blend = ctx["use_piano_blend"]
+    medium_mode = ctx["medium_mode"]
+    emit_yarg_ld = ctx["emit_yarg_ld"]
+    use_auto_polish = ctx["use_auto_polish"]
+    use_auto_dial = ctx["use_auto_dial"]
+    polish_summary_by_inst = ctx["polish_summary_by_inst"]
+    auto_dial_adjustments = ctx["auto_dial_adjustments"]
+    active_insts = ctx["active_insts"]
+    track_headers = ctx["track_headers"]
+    tk_lookup = ctx["tk_lookup"]
+    built_tracks_by_inst = ctx["built_tracks_by_inst"]
+    raw_guitar_events_for_bass = ctx["raw_guitar_events_for_bass"]
+    rescued_gtr_box = ctx["rescued_gtr_box"]
+    guitar_playable_gems = ctx["guitar_playable_gems"]
+    song_dur_est = ctx["song_dur_est"]
+    use_rhythm_split = ctx["use_rhythm_split"]
+    upper_evs = ctx["upper_evs"]
+    guitar_bar_chroma = None
+    guitar_events: list[dict] = []
+    guitar_stats: dict = {}
+    guitar_track = None
+    if "guitar" in tk_lookup:
+        g_tk, g_ch = tk_lookup["guitar"]
+        if use_rhythm_split:
+            mode_desc = "Dual-Guitar Upper Voice (Lead/Melody & Top Voicings)"
+            guitar_events = upper_evs
+        else:
+            mode_desc = (
+                "Banjo-Lead Priority Mode"
+                if use_banjo_mode
+                else (
+                    "Folded Disabled-Keys + Guitar/Other Composite"
+                    if routing["fold_disabled_keys_into_guitar"]
+                    else (
+                        "Reclaimed Ghost-Piano + Guitar Stem"
+                        if is_ghost_piano
+                        else ("Gap-Gated Piano Hook Blend" if use_piano_blend else "Pure Guitar Stem")
+                    )
+                )
+            )
+            if routing["guitar_merge_other"]:
+                mode_desc += " + Windowed Other Rescue"
+            if routing["reclaim_drumless_transients"]:
+                mode_desc += " + Reclaimed Drumless Pick Transients"
+            if is_acoustic_thumb_bass:
+                mode_desc += " + Reclaimed Acoustic Thumb-Bass"
+            if use_ai_mode:
+                mode_desc += " + AI Anti-Ducking & Rhythm Pocket"
+            print(f"Transcribing PART GUITAR (tk={g_tk}, ch={g_ch} | {mode_desc}, Medium={medium_mode}, Intensity={args.intensity})...", flush=True)
+            piano_guard_p = (
+                piano_wav
+                if (
+                    "keys" in tk_lookup
+                    and not is_ghost_piano
+                    and not routing["fold_disabled_keys_into_guitar"]
+                    and os.path.exists(piano_wav)
+                )
+                else None
+            )
+            guitar_events = extract_cqt_notes(
+                wav_path=guitar_wav,
+                midi_min=36,
+                midi_max=88,
+                delta=preset["guitar_delta"],
+                wait=preset["guitar_wait"],
+                polyphonic_chords=True,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                bass_emphasis=False,
+                blend_piano_path=piano_wav if use_piano_blend else None,
+                lead_blend_piano=use_piano_blend,
+                banjo_other_path=other_wav if use_banjo_mode else None,
+                banjo_mode=use_banjo_mode,
+                max_chord_notes=2,
+                mix_wav=args.mix_wav,
+                intensity=args.intensity,
+                other_hook_path=other_wav,
+                ai_mode=use_ai_mode,
+                reclaim_ghost_piano=is_ghost_piano,
+                reclaim_thumb_bass=is_acoustic_thumb_bass,
+                guitar_merge_other=routing["guitar_merge_other"],
+                fold_disabled_keys=routing["fold_disabled_keys_into_guitar"],
+                reclaim_drumless_transients=routing["reclaim_drumless_transients"],
+                piano_dominance_gate=(piano_guard_p is not None),
+                out_rescued_audio=rescued_gtr_box,
+                guitar_dial=g_dial,
+                bass_dial=b_dial,
+            )
+            if use_ai_mode and os.path.exists(bass_wav):
+                ai_pocket_anchors = extract_ai_guitar_pocket_anchors(
+                    bass_wav=bass_wav,
+                    delta=preset["bass_delta"],
+                    wait=preset["bass_wait"],
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    mix_wav=args.mix_wav,
+                    intensity=args.intensity,
+                    kick_ticks=kick_ticks_arr,
+                    reclaim_ghost_piano=is_ghost_piano,
+                )
+                guitar_events, pocket_cnt, pocket_bars = synthesize_ai_rhythm_pocket(
+                    guitar_events,
+                    ai_pocket_anchors,
+                    ticks_per_beat=TICKS_PER_BEAT,
+                    beat_times=beat_times,
+                    kick_ticks=kick_ticks_arr,
+                )
+                if pocket_cnt > 0:
+                    guitar_events = enforce_riff_consistency(
+                        guitar_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role="guitar"
+                    )
+                    print(
+                        f"  [AIMode] PART GUITAR: synthesized {pocket_cnt} Rhythm Pocket root-chug notes "
+                        f"across {pocket_bars} vocal-ducked measures",
+                        flush=True,
+                    )
+
+        if use_rhythm_split:
+            print(f"Transcribing PART GUITAR (tk={g_tk}, ch={g_ch} | {mode_desc}, Medium={medium_mode}, Intensity={args.intensity})...", flush=True)
+
+        raw_guitar_events_for_bass = [
+            dict(ev, pitches=list(ev.get("pitches", [60]))) for ev in guitar_events
+        ]
+        guitar_bar_chroma = None
+        if use_auto_polish and guitar_events:
+            y_g_ch = rescued_gtr_box.get("y_guitar_composite")
+            sr_g_ch = rescued_gtr_box.get("sr", CQT_SR)
+            g_ch_src = (y_g_ch, sr_g_ch) if (y_g_ch is not None and len(y_g_ch) >= 4096) else guitar_wav
+            guitar_bar_chroma = compute_bar_synchronous_chroma(
+                g_ch_src,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
+            )
+        guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
+            guitar_events,
+            beat_ticks=beat_ticks,
+            global_bpm=global_bpm,
+            tk=g_tk,
+            ch=g_ch,
+            medium_mode=medium_mode,
+            guitar_dial=g_dial,
+            auto_polish=use_auto_polish,
+            emit_ld_range_shift=emit_yarg_ld,
+            audio_chroma=guitar_bar_chroma,
+        )
+        if use_auto_dial and guitar_events and getattr(args, "dial", None) is None and getattr(args, "guitar_dial", None) is None:
+            n_4bar_wins_g = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
+            g_win_rms = _fast_stem_window_rms(guitar_wav, n_4bar_wins_g)
+            if g_win_rms is None:
+                g_win_rms = stem_info.get("guitar", {}).get("win_rms", [])
+            o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_g)
+            if o_win_rms is None:
+                o_win_rms = stem_info.get("other", {}).get("win_rms", [])
+            g_exp_notes = [
+                ev for ev in guitar_track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
+            ]
+            new_g_dial, g_dial_reason = calibrate_instrument_dial_closed_loop(
+                stem_rms_env=g_win_rms,
+                other_rms_env=o_win_rms,
+                compiled_events=g_exp_notes,
+                current_dial=g_dial,
+                instrument="GUITAR",
+                duration_sec=song_dur_est,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+            )
+            if new_g_dial != g_dial:
+                auto_dial_adjustments.append(
+                    {"instrument": "GUITAR", "old_dial": g_dial, "new_dial": new_g_dial, "reason": g_dial_reason}
+                )
+                print(
+                    f"  [AutoDial] PART GUITAR: stepped dial {g_dial} -> {new_g_dial} ({g_dial_reason})",
+                    flush=True,
+                )
+                g_dial = new_g_dial
+                routing["guitar_dial"] = g_dial
+                if not use_rhythm_split:
+                    guitar_events = extract_cqt_notes(
+                        wav_path=guitar_wav,
+                        midi_min=36,
+                        midi_max=88,
+                        delta=preset["guitar_delta"],
+                        wait=preset["guitar_wait"],
+                        polyphonic_chords=True,
+                        beat_times=beat_times,
+                        beat_ticks=beat_ticks,
+                        bass_emphasis=False,
+                        blend_piano_path=piano_wav if use_piano_blend else None,
+                        lead_blend_piano=use_piano_blend,
+                        banjo_other_path=other_wav if use_banjo_mode else None,
+                        banjo_mode=use_banjo_mode,
+                        max_chord_notes=2,
+                        mix_wav=args.mix_wav,
+                        intensity=args.intensity,
+                        other_hook_path=other_wav,
+                        ai_mode=use_ai_mode,
+                        reclaim_ghost_piano=is_ghost_piano,
+                        reclaim_thumb_bass=is_acoustic_thumb_bass,
+                        guitar_merge_other=routing["guitar_merge_other"],
+                        fold_disabled_keys=routing["fold_disabled_keys_into_guitar"],
+                        reclaim_drumless_transients=routing["reclaim_drumless_transients"],
+                        piano_dominance_gate=(piano_guard_p is not None),
+                        out_rescued_audio=rescued_gtr_box,
+                        guitar_dial=g_dial,
+                        bass_dial=b_dial,
+                    )
+                    raw_guitar_events_for_bass = [
+                        dict(ev, pitches=list(ev.get("pitches", [60]))) for ev in guitar_events
+                    ]
+                guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
+                    guitar_events,
+                    beat_ticks=beat_ticks,
+                    global_bpm=global_bpm,
+                    tk=g_tk,
+                    ch=g_ch,
+                    medium_mode=medium_mode,
+                    guitar_dial=g_dial,
+                    auto_polish=use_auto_polish,
+                    emit_ld_range_shift=emit_yarg_ld,
+                    audio_chroma=guitar_bar_chroma,
+                )
+        polish_summary_by_inst["guitar"] = dict(
+            guitar_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
+        )
+        guitar_playable_gems = int(guitar_stats["playable_gems"])
+        if guitar_playable_gems == 0 and not args.no_auto_skip_empty:
+            print("  Auto-skipped empty PART GUITAR after piano-bleed gating (0 active gems)", flush=True)
+            active_insts = [inst_k for inst_k in active_insts if inst_k != "guitar"]
+            track_headers, tk_lookup = build_headers_fn(active_insts)
+        else:
+            built_tracks_by_inst["guitar"] = guitar_track
+            g_diff = guitar_stats["difficulties"]
+            pm_col = int(guitar_stats.get("palm_mute_collapsed", 0))
+            pk_col = int(guitar_stats.get("pickup_collapsed", 0))
+            tot_col = int(guitar_stats.get("collapsed_chords", 0))
+            trip_cl = int(guitar_stats.get("triplet_160_clamped", 0))
+            print(
+                f"  [GuitarCollapse] PART GUITAR: palm_mute_collapsed={pm_col}, "
+                f"pickup_collapsed={pk_col}, pm_and_pickup_collapsed={pm_col + pk_col}, total_collapsed={tot_col}",
+                flush=True,
+            )
+            print(
+                f"  [TripletClamp] PART GUITAR: clamped_160_ticks={trip_cl}",
+                flush=True,
+            )
+            print(
+                f"PART GUITAR (tk={g_tk}, ch={g_ch}):\n"
+                f"  - Expert (96-100): {guitar_stats['playable_gems']} gems ({guitar_stats['onset_events']} onsets: "
+                f"{guitar_stats['single_notes']} single, {guitar_stats['chords']} chords, "
+                f"{guitar_stats['collapsed_chords']} collapsed) | Sustains: {guitar_stats['sustain_events']} ({guitar_stats['sustain_gems']} gems) | "
+                f"HOPOs (101): {guitar_hopos} | Force Strums (102): {guitar_force_strums}\n"
+                f"  - Hard   (84-88) : {g_diff['Hard']['gems']} gems ({g_diff['Hard']['onsets']} onsets, {g_diff['Hard']['chords']} chords, "
+                f"{g_diff['Hard']['sustains']} sustains, {g_diff['Hard']['hopos']} HOPOs, {g_diff['Hard'].get('force_strums', 0)} Force Strums)\n"
+                f"  - Medium (72-76) : {g_diff['Medium']['gems']} gems ({g_diff['Medium']['onsets']} onsets, {g_diff['Medium']['chords']} chords, "
+                f"{g_diff['Medium']['sustains']} sustains, {g_diff['Medium']['orange_gems']} isolated Orange)\n"
+                f"  - Easy   (60-62) : {g_diff['Easy']['gems']} gems ({g_diff['Easy']['onsets']} onsets, {g_diff['Easy']['chords']} chords, "
+                f"{g_diff['Easy']['sustains']} sustains)\n"
+                f"  - Markers        : Overdrive (116): {guitar_stats['overdrive_phrases']}",
+                flush=True,
+            )
+
+    ctx["active_insts"] = active_insts
+    ctx["track_headers"] = track_headers
+    ctx["tk_lookup"] = tk_lookup
+    ctx["g_dial"] = g_dial
+    ctx["guitar_playable_gems"] = guitar_playable_gems
+    ctx["guitar_bar_chroma"] = guitar_bar_chroma
+    ctx["guitar_events"] = guitar_events
+    ctx["guitar_stats"] = guitar_stats
+    ctx["guitar_track"] = guitar_track
+    ctx["raw_guitar_events_for_bass"] = raw_guitar_events_for_bass
+
+
+def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
+    """Extract, solve, polish, auto-dial, and compile Stage 3 PART BASS (including rhythm split)."""
+    args = ctx["args"]
+    routing = ctx["routing"]
+    stem_info = ctx["stem_info"]
+    preset = ctx["preset"]
+    beat_times = ctx["beat_times"]
+    beat_ticks = ctx["beat_ticks"]
+    global_bpm = ctx["global_bpm"]
+    kick_ticks_arr = ctx["kick_ticks_arr"]
+    guitar_wav = ctx["guitar_wav"]
+    bass_wav = ctx["bass_wav"]
+    drums_wav = ctx["drums_wav"]
+    piano_wav = ctx["piano_wav"]
+    other_wav = ctx["other_wav"]
+    g_dial = ctx["g_dial"]
+    b_dial = ctx["b_dial"]
+    use_ai_mode = ctx["use_ai_mode"]
+    medium_mode = ctx["medium_mode"]
+    emit_yarg_ld = ctx["emit_yarg_ld"]
+    use_auto_polish = ctx["use_auto_polish"]
+    use_auto_dial = ctx["use_auto_dial"]
+    polish_summary_by_inst = ctx["polish_summary_by_inst"]
+    auto_dial_adjustments = ctx["auto_dial_adjustments"]
+    active_insts = ctx["active_insts"]
+    track_headers = ctx["track_headers"]
+    tk_lookup = ctx["tk_lookup"]
+    built_tracks_by_inst = ctx["built_tracks_by_inst"]
+    companion_bass_bar_spans = ctx["companion_bass_bar_spans"]
+    raw_guitar_events_for_bass = ctx["raw_guitar_events_for_bass"]
+    rescued_gtr_box = ctx["rescued_gtr_box"]
+    guitar_playable_gems = ctx["guitar_playable_gems"]
+    guitar_ref_target_nps = ctx["guitar_ref_target_nps"]
+    song_dur_est = ctx["song_dur_est"]
+    rhythm_split_lower_events = ctx["rhythm_split_lower_events"]
+    rhythm_split_cqt_mag = ctx["rhythm_split_cqt_mag"]
+    guitar_bar_chroma = ctx["guitar_bar_chroma"]
+    guitar_events = ctx["guitar_events"]
+    guitar_stats = ctx["guitar_stats"]
+    guitar_track = ctx["guitar_track"]
+    active_bass_pitches_by_bar: dict[int, list[int]] = {}
+
+    if "bass" in tk_lookup:
+        b_tk, b_ch = tk_lookup["bass"]
+        bass_ctx: dict = {}
+        if rhythm_split_lower_events is not None:
+            print(
+                f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | Dual-Guitar Lower Voice Rhythm/Thumb Split, Intensity={args.intensity})...",
+                flush=True,
+            )
+            bass_events = list(rhythm_split_lower_events)
+            bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
+                events=bass_events,
+                cqt_mag=rhythm_split_cqt_mag,
+                midi_min=36,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                ticks_per_beat=TICKS_PER_BEAT,
+                rhythm_split=True,
+                bass_dial=b_dial,
+            )
+        else:
+            print(
+                f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | Sub-200Hz Phase-Locked Gate, Intensity={args.intensity})...",
+                flush=True,
+            )
+            bass_events = extract_bass_f0_notes(
+                wav_path=bass_wav,
+                midi_min=28,
+                midi_max=62,
+                delta=preset["bass_delta"],
+                wait=preset["bass_wait"],
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                mix_wav=args.mix_wav,
+                intensity=args.intensity,
+                ai_mode=use_ai_mode,
+                kick_ticks=kick_ticks_arr,
+                guitar_target_nps=guitar_ref_target_nps,
+                out_context=bass_ctx,
+                bass_dial=b_dial,
+            )
+            # v5.4.3/v5.4.4: True Bass First + Upper-Neck Recovery + Long-Drought Companion (with rescued guitar+other composite)
+            if not getattr(args, "no_bass_drought_companion", False) and not getattr(args, "allow_bass_guitar_crossover", False):
+                bass_events, drought_stats = integrate_long_drought_bass_companion(
+                    bass_events=bass_events,
+                    guitar_events=raw_guitar_events_for_bass,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    bass_wav=bass_wav,
+                    guitar_wav=guitar_wav,
+                    other_wav=other_wav,
+                    mix_wav=args.mix_wav,
+                    ticks_per_beat=TICKS_PER_BEAT,
+                    guitar_gem_count=guitar_playable_gems,
+                    y_guitar_composite=rescued_gtr_box.get("y_guitar_composite"),
+                )
+                companion_bass_bar_spans = [
+                    (int(s[0]), int(s[1])) for s in drought_stats.get("companion_bar_spans", [])
+                ]
+                if drought_stats["upper_neck_notes"] > 0 or drought_stats["companion_notes"] > 0:
+                    print(
+                        f"  [BassDroughtCompanion] PART BASS: +{drought_stats['upper_neck_notes']} upper-neck bass notes "
+                        f"({drought_stats['upper_neck_bars']} bars) | +{drought_stats['companion_notes']} drought companion notes "
+                        f"({drought_stats['companion_bars']} bars, intro_runs={drought_stats['intro_drought_runs']}, "
+                        f"mid_runs={drought_stats['mid_drought_runs']})",
+                        flush=True,
+                    )
+            # v5.4.2 legacy opt-in Guitar-to-Bass rest crossover
+            if getattr(args, "allow_bass_guitar_crossover", False) and raw_guitar_events_for_bass:
+                bass_events, xover_cnt, xover_bars = route_bass_secondary_guitar(
+                    bass_events=bass_events,
+                    guitar_events=raw_guitar_events_for_bass,
+                    ticks_per_beat=TICKS_PER_BEAT,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    guitar_wav=guitar_wav,
+                    other_wav=other_wav,
+                    mix_wav=args.mix_wav,
+                    min_empty_measures=2,
+                )
+                if xover_cnt > 0:
+                    print(
+                        f"  [BassCrossover] PART BASS: routed {xover_cnt} secondary guitar notes "
+                        f"across {xover_bars} bass-dropout measures (clean handoff to real bass)",
+                        flush=True,
+                    )
+
+            keys_is_active = "keys" in tk_lookup
+            bass_events, synth_rec_cnt, synth_rec_bars = recover_low_synth_bass_notes(
+                bass_events=bass_events,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                piano_wav=None if keys_is_active else piano_wav,
+                other_wav=other_wav,
+                mix_wav=args.mix_wav,
+                ticks_per_beat=TICKS_PER_BEAT,
+                keys_active=keys_is_active,
+                bass_stem_active=(len(bass_events) > 0),
+            )
+            if synth_rec_cnt > 0:
+                print(
+                    f"  [SynthBassRecovery] PART BASS: recovered {synth_rec_cnt} low synth-bass notes "
+                    f"(35-150 Hz) across {synth_rec_bars} empty-bass measures",
+                    flush=True,
+                )
+
+            bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
+                events=bass_events,
+                cqt_mag=bass_ctx.get("cqt_mag"),
+                midi_min=int(bass_ctx.get("midi_min", 28)),
+                sr=int(bass_ctx.get("sr", CQT_SR)),
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                ticks_per_beat=TICKS_PER_BEAT,
+                rhythm_split=False,
+                bass_dial=b_dial,
+            )
+
+        if bass_chord_stats.get("upgraded_chords", 0) > 0:
+            print(
+                f"  [BassSustainChords] PART BASS: upgraded {bass_chord_stats['upgraded_chords']} long sustains "
+                f"(out of {bass_chord_stats['eligible_sustains']} eligible, max_cap={bass_chord_stats['max_allowed']}) "
+                f"to Expert 2-note double-stops",
+                flush=True,
+            )
+
+        if (
+            len(bass_events) < 10
+            and rhythm_split_lower_events is None
+            and not routing.get("bass_explicit", False)
+            and guitar_playable_gems is not None
+            and guitar_playable_gems >= 150
+            and "guitar" in built_tracks_by_inst
+            and "guitar" in tk_lookup
+            and os.path.exists(guitar_wav)
+        ):
+            print(
+                f"  [RhythmSplit Fallback] Sub-180Hz bass stem silent ({len(bass_events)} notes) while PART GUITAR active "
+                f"({guitar_playable_gems} gems) -> splitting dual-guitar voices into PART GUITAR (upper) + PART BASS (lower)...",
+                flush=True,
+            )
+            upper_evs, lower_evs, rhythm_split_cqt_mag, split_stats = extract_dual_guitar_rhythm_split(
+                guitar_wav=guitar_wav,
+                other_wav=other_wav if os.path.exists(other_wav) else None,
+                drums_wav=drums_wav if (routing["reclaim_drumless_transients"] and os.path.exists(drums_wav)) else None,
+                mix_wav=args.mix_wav,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                intensity=args.intensity,
+                reclaim_drums_transients=routing["reclaim_drumless_transients"],
+                guitar_dial=g_dial,
+                bass_dial=b_dial,
+            )
+            if lower_evs:
+                use_rhythm_split = True
+                routing["bass_mode"] = "rhythm_split"
+                routing["auto_acoustic_duo"] = True
+                rhythm_split_lower_events = lower_evs
+                if upper_evs:
+                    g_tk_fb, g_ch_fb = tk_lookup["guitar"]
+                    guitar_events = upper_evs
+                    guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
+                        guitar_events,
+                        beat_ticks=beat_ticks,
+                        global_bpm=global_bpm,
+                        tk=g_tk_fb,
+                        ch=g_ch_fb,
+                        medium_mode=medium_mode,
+                        guitar_dial=g_dial,
+                        auto_polish=use_auto_polish,
+                        audio_chroma=guitar_bar_chroma,
+                    )
+                    built_tracks_by_inst["guitar"] = guitar_track
+                    guitar_playable_gems = int(guitar_stats["playable_gems"])
+                    polish_summary_by_inst["guitar"] = dict(
+                        guitar_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
+                    )
+                bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
+                    events=list(lower_evs),
+                    cqt_mag=rhythm_split_cqt_mag,
+                    midi_min=36,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    ticks_per_beat=TICKS_PER_BEAT,
+                    rhythm_split=True,
+                    bass_dial=b_dial,
+                )
+
+        if not bass_events and not args.no_auto_skip_empty:
+            print(
+                "  Auto-skipped silent sub-180Hz bass stem: PART BASS (0 active sub-bass notes)",
+                flush=True,
+            )
+            active_insts = [inst_k for inst_k in active_insts if inst_k != "bass"]
+            track_headers, tk_lookup = build_headers_fn(active_insts)
+        else:
+            bar_ticks_main = 4 * TICKS_PER_BEAT
+            for b_ev in bass_events:
+                if (
+                    b_ev.get("is_guitar_crossover", False)
+                    or b_ev.get("is_upper_neck_bass", False)
+                    or b_ev.get("is_rhythm_split", False)
+                ):
+                    continue
+                b_bar_idx = int(b_ev["tick"]) // bar_ticks_main
+                active_bass_pitches_by_bar.setdefault(b_bar_idx, []).extend(
+                    int(p) for p in b_ev.get("pitches", [])
+                )
+            bass_bar_chroma = None
+            if use_auto_polish and bass_events:
+                b_ch_src = guitar_wav if rhythm_split_lower_events is not None else bass_wav
+                bass_bar_chroma = compute_bar_synchronous_chroma(
+                    b_ch_src,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
+                )
+            bass_track, bass_hopos, bass_force_strums, bass_stats = build_bass_5lane_track(
+                bass_events,
+                beat_ticks=beat_ticks,
+                global_bpm=global_bpm,
+                tk=b_tk,
+                ch=b_ch,
+                medium_mode="quarter",
+                bass_dial=b_dial,
+                auto_polish=use_auto_polish,
+                emit_ld_range_shift=emit_yarg_ld,
+                audio_chroma=bass_bar_chroma,
+            )
+            if use_auto_dial and bass_events and getattr(args, "dial", None) is None and getattr(args, "bass_dial", None) is None:
+                n_4bar_wins_b = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
+                b_ref_wav = guitar_wav if rhythm_split_lower_events is not None else bass_wav
+                b_win_rms = _fast_stem_window_rms(b_ref_wav, n_4bar_wins_b)
+                if b_win_rms is None:
+                    b_win_rms = stem_info.get("guitar" if rhythm_split_lower_events is not None else "bass", {}).get("win_rms", [])
+                o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_b)
+                if o_win_rms is None:
+                    o_win_rms = stem_info.get("other", {}).get("win_rms", [])
+                b_exp_notes = [
+                    ev for ev in bass_track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
+                ]
+                new_b_dial, b_dial_reason = calibrate_instrument_dial_closed_loop(
+                    stem_rms_env=b_win_rms,
+                    other_rms_env=o_win_rms,
+                    compiled_events=b_exp_notes,
+                    current_dial=b_dial,
+                    instrument="BASS",
+                    duration_sec=song_dur_est,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                )
+                if new_b_dial != b_dial:
+                    auto_dial_adjustments.append(
+                        {"instrument": "BASS", "old_dial": b_dial, "new_dial": new_b_dial, "reason": b_dial_reason}
+                    )
+                    print(
+                        f"  [AutoDial] PART BASS: stepped dial {b_dial} -> {new_b_dial} ({b_dial_reason})",
+                        flush=True,
+                    )
+                    b_dial = new_b_dial
+                    routing["bass_dial"] = b_dial
+                    if rhythm_split_lower_events is None:
+                        bass_events = extract_bass_f0_notes(
+                            wav_path=bass_wav,
+                            midi_min=28,
+                            midi_max=62,
+                            delta=preset["bass_delta"],
+                            wait=preset["bass_wait"],
+                            beat_times=beat_times,
+                            beat_ticks=beat_ticks,
+                            mix_wav=args.mix_wav,
+                            intensity=args.intensity,
+                            ai_mode=use_ai_mode,
+                            kick_ticks=kick_ticks_arr,
+                            guitar_target_nps=guitar_ref_target_nps,
+                            out_context=bass_ctx,
+                            bass_dial=b_dial,
+                        )
+                        if not getattr(args, "no_bass_drought_companion", False) and not getattr(args, "allow_bass_guitar_crossover", False):
+                            bass_events, drought_stats_re = integrate_long_drought_bass_companion(
+                                bass_events=bass_events,
+                                guitar_events=raw_guitar_events_for_bass,
+                                beat_times=beat_times,
+                                beat_ticks=beat_ticks,
+                                bass_wav=bass_wav,
+                                guitar_wav=guitar_wav,
+                                other_wav=other_wav,
+                                mix_wav=args.mix_wav,
+                                ticks_per_beat=TICKS_PER_BEAT,
+                                guitar_gem_count=guitar_playable_gems,
+                                y_guitar_composite=rescued_gtr_box.get("y_guitar_composite"),
+                            )
+                            companion_bass_bar_spans = [
+                                (int(s[0]), int(s[1])) for s in drought_stats_re.get("companion_bar_spans", [])
+                            ]
+                        bass_events, _, _ = recover_low_synth_bass_notes(
+                            bass_events=bass_events,
+                            beat_times=beat_times,
+                            beat_ticks=beat_ticks,
+                            piano_wav=None if ("keys" in tk_lookup) else piano_wav,
+                            other_wav=other_wav,
+                            mix_wav=args.mix_wav,
+                            ticks_per_beat=TICKS_PER_BEAT,
+                            keys_active=("keys" in tk_lookup),
+                            bass_stem_active=(len(bass_events) > 0),
+                        )
+                        bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
+                            events=bass_events,
+                            cqt_mag=bass_ctx.get("cqt_mag"),
+                            midi_min=int(bass_ctx.get("midi_min", 28)),
+                            sr=int(bass_ctx.get("sr", CQT_SR)),
+                            beat_times=beat_times,
+                            beat_ticks=beat_ticks,
+                            ticks_per_beat=TICKS_PER_BEAT,
+                            rhythm_split=False,
+                            bass_dial=b_dial,
+                        )
+                    bass_track, bass_hopos, bass_force_strums, bass_stats = build_bass_5lane_track(
+                        bass_events,
+                        beat_ticks=beat_ticks,
+                        global_bpm=global_bpm,
+                        tk=b_tk,
+                        ch=b_ch,
+                        medium_mode="quarter",
+                        bass_dial=b_dial,
+                        auto_polish=use_auto_polish,
+                        emit_ld_range_shift=emit_yarg_ld,
+                        audio_chroma=bass_bar_chroma,
+                    )
+            polish_summary_by_inst["bass"] = dict(
+                bass_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
+            )
+            built_tracks_by_inst["bass"] = bass_track
+            b_diff = bass_stats["difficulties"]
+            print(
+                f"PART BASS (tk={b_tk}, ch={b_ch}):\n"
+                f"  - Expert (96-100): {bass_stats['playable_gems']} gems ({bass_stats['onset_events']} onsets: "
+                f"{bass_stats['single_notes']} single, {bass_stats['chords']} chords) | "
+                f"Sustains: {bass_stats['sustain_events']} ({bass_stats['sustain_gems']} gems) | "
+                f"HOPOs (101): {bass_hopos} | Force Strums (102): {bass_force_strums}\n"
+                f"  - Hard   (84-88) : {b_diff['Hard']['gems']} gems ({b_diff['Hard']['onsets']} onsets, {b_diff['Hard']['sustains']} sustains, {b_diff['Hard']['hopos']} HOPOs)\n"
+                f"  - Medium (72-76) : {b_diff['Medium']['gems']} gems ({b_diff['Medium']['onsets']} onsets, {b_diff['Medium']['sustains']} sustains, {b_diff['Medium']['orange_gems']} isolated Orange)\n"
+                f"  - Easy   (60-62) : {b_diff['Easy']['gems']} gems ({b_diff['Easy']['onsets']} onsets, {b_diff['Easy']['sustains']} sustains)\n"
+                f"  - Markers        : Overdrive (116): {bass_stats['overdrive_phrases']}",
+                flush=True,
+            )
+
+    ctx["active_insts"] = active_insts
+    ctx["track_headers"] = track_headers
+    ctx["tk_lookup"] = tk_lookup
+    ctx["b_dial"] = b_dial
+    ctx["active_bass_pitches_by_bar"] = active_bass_pitches_by_bar
+    ctx["companion_bass_bar_spans"] = companion_bass_bar_spans
+    ctx["guitar_playable_gems"] = guitar_playable_gems
+    ctx["guitar_events"] = guitar_events
+    ctx["guitar_stats"] = guitar_stats
+    ctx["guitar_track"] = guitar_track
+
+
+def _compile_stage3_drums(ctx: dict) -> None:
+    """Compile or reuse Stage 2/3 PART DRUMS with auto-dial and auto-polish."""
+    args = ctx["args"]
+    routing = ctx["routing"]
+    stem_info = ctx["stem_info"]
+    beat_times = ctx["beat_times"]
+    beat_ticks = ctx["beat_ticks"]
+    global_bpm = ctx["global_bpm"]
+    drums_wav = ctx["drums_wav"]
+    d_dial = ctx["d_dial"]
+    use_ai_mode = ctx["use_ai_mode"]
+    use_auto_polish = ctx["use_auto_polish"]
+    use_auto_dial = ctx["use_auto_dial"]
+    polish_summary_by_inst = ctx["polish_summary_by_inst"]
+    auto_dial_adjustments = ctx["auto_dial_adjustments"]
+    pre_drums_track = ctx["pre_drums_track"]
+    pre_drum_counts = ctx["pre_drum_counts"]
+    tk_lookup = ctx["tk_lookup"]
+    built_tracks_by_inst = ctx["built_tracks_by_inst"]
+    song_dur_est = ctx["song_dur_est"]
+    final_drum_counts: dict | None = None
+    pro_keys_tracks_map: dict[str, EventList] = {}
+    pro_keys_stats_map: dict = {}
+
+    if "drums" in tk_lookup:
+        d_tk, d_ch = tk_lookup["drums"]
+        cand_drums_mid = os.path.join(args.stem_dir, "_drumscript_drums.mid")
+        drums_midi_arg = cand_drums_mid if os.path.isfile(cand_drums_mid) else None
+        if pre_drums_track is not None and pre_drum_counts is not None:
+            drums_track, drum_counts = pre_drums_track, pre_drum_counts
+            drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
+            print(f"Loaded cached Stage 2 PART DRUMS from '{args.grid_out}' (tk={d_tk}, ch={d_ch})...", flush=True)
+        else:
+            print(f"Detecting multiband PART DRUMS (tk={d_tk}, ch={d_ch} | Pro Toms, Crash, 4 Difficulties)...", flush=True)
+            y_drums, sr_drums = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
+            drums_track, drum_counts = detect_multiband_drums(
+                y_drums,
+                sr_drums,
+                beat_times,
+                beat_ticks,
+                mix_wav=args.mix_wav,
+                ai_mode=use_ai_mode,
+                stem_dir=args.stem_dir,
+                drums_midi=drums_midi_arg,
+                drums_dial=d_dial,
+                auto_polish=use_auto_polish,
+            )
+            save_drums_to_grid_npz(
+                args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial
+            )
+            drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
+        if use_auto_dial and drums_track and getattr(args, "dial", None) is None and getattr(args, "drums_dial", None) is None:
+            d_win_rms = stem_info.get("drums", {}).get("win_rms", [])
+            d_exp_notes = [
+                ev for ev in drums_track if hasattr(ev, "n") and hasattr(ev, "t") and 96 <= int(ev.n) <= 100
+            ]
+            new_d_dial, d_dial_reason = calibrate_instrument_dial_closed_loop(
+                stem_rms_env=d_win_rms,
+                other_rms_env=None,
+                compiled_events=d_exp_notes,
+                current_dial=d_dial,
+                instrument="DRUMS",
+                duration_sec=song_dur_est,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+            )
+            if new_d_dial != d_dial:
+                auto_dial_adjustments.append(
+                    {"instrument": "DRUMS", "old_dial": d_dial, "new_dial": new_d_dial, "reason": d_dial_reason}
+                )
+                print(
+                    f"  [AutoDial] PART DRUMS: stepped dial {d_dial} -> {new_d_dial} ({d_dial_reason})",
+                    flush=True,
+                )
+                d_dial = new_d_dial
+                routing["drums_dial"] = d_dial
+                y_drums_ad, sr_drums_ad = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
+                drums_track, drum_counts = detect_multiband_drums(
+                    y_drums_ad,
+                    sr_drums_ad,
+                    beat_times,
+                    beat_ticks,
+                    mix_wav=args.mix_wav,
+                    ai_mode=use_ai_mode,
+                    stem_dir=args.stem_dir,
+                    drums_midi=drums_midi_arg,
+                    drums_dial=d_dial,
+                    auto_polish=use_auto_polish,
+                )
+                save_drums_to_grid_npz(
+                    args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial
+                )
+                drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
+        built_tracks_by_inst["drums"] = drums_track
+        final_drum_counts = drum_counts
+        polish_summary_by_inst["drums"] = dict(
+            drum_counts.get("Polish_Summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
+        )
+        d_diff = drum_counts["Difficulties"]
+        kicks_2x_total = len(drum_counts.get("Kick_Ticks_2X", []))
+        print(
+            f"PART DRUMS (tk={d_tk}, ch={d_ch}):\n"
+            f"  - Expert (96-100): {drum_counts['Playable_Gems']} gems "
+            f"(Kick_1X(96)={drum_counts['Kick']} [-{drum_counts['Kick_Fatigue_Dropped']} paced, Kick_2X={kicks_2x_total}], "
+            f"Snare(97)={drum_counts['Snare']} [-{drum_counts.get('Snare_Ghost_Dropped', 0)} ghost], "
+            f"HiHat_Y(98)={drum_counts['Hi-Hat']}, Ride_B(99)={drum_counts.get('Ride', 0)}, Crash_G(100)={drum_counts['Crash']}, "
+            f"Pro Toms={drum_counts['Toms_Total']} [Tom_Y(110)={drum_counts['Tom_Y']}, Tom_B(111)={drum_counts['Tom_B']}, Tom_G(112)={drum_counts['Tom_G']}])\n"
+            f"  - Hard   (84-88) : {d_diff['Hard']['gems']} gems ({d_diff['Hard']['onsets']} onsets, {d_diff['Hard']['kicks']} kicks)\n"
+            f"  - Medium (72-76) : {d_diff['Medium']['gems']} gems ({d_diff['Medium']['onsets']} onsets, {d_diff['Medium']['kicks']} kicks)\n"
+            f"  - Easy   (60-64) : {d_diff['Easy']['gems']} gems ({d_diff['Easy']['onsets']} onsets, {d_diff['Easy']['kicks']} kicks)\n"
+            f"  - Markers        : Overdrive (116): {drum_counts['Overdrive_Phrases']} | Roll Lanes (126): {drum_counts.get('Roll_Lanes', 0)}",
+            flush=True,
+        )
+
+    ctx["d_dial"] = d_dial
+    ctx["final_drum_counts"] = final_drum_counts
+    ctx["pro_keys_tracks_map"] = pro_keys_tracks_map
+    ctx["pro_keys_stats_map"] = pro_keys_stats_map
+
+
+def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
+    """Compile Stage 3 PART KEYS (5-lane + Pro Keys) and optional Synth-to-Guitar mirror."""
+    args = ctx["args"]
+    routing = ctx["routing"]
+    stem_info = ctx["stem_info"]
+    beat_times = ctx["beat_times"]
+    beat_ticks = ctx["beat_ticks"]
+    global_bpm = ctx["global_bpm"]
+    kick_ticks_arr = ctx["kick_ticks_arr"]
+    guitar_wav = ctx["guitar_wav"]
+    drums_wav = ctx["drums_wav"]
+    piano_wav = ctx["piano_wav"]
+    other_wav = ctx["other_wav"]
+    g_dial = ctx["g_dial"]
+    k_dial = ctx["k_dial"]
+    pk_dial = ctx["pk_dial"]
+    medium_mode = ctx["medium_mode"]
+    emit_yarg_ld = ctx["emit_yarg_ld"]
+    use_auto_polish = ctx["use_auto_polish"]
+    use_auto_dial = ctx["use_auto_dial"]
+    polish_summary_by_inst = ctx["polish_summary_by_inst"]
+    auto_dial_adjustments = ctx["auto_dial_adjustments"]
+    cli_parts_set = ctx["cli_parts_set"]
+    active_insts = ctx["active_insts"]
+    track_headers = ctx["track_headers"]
+    tk_lookup = ctx["tk_lookup"]
+    built_tracks_by_inst = ctx["built_tracks_by_inst"]
+    guitar_playable_gems = ctx["guitar_playable_gems"]
+    active_bass_pitches_by_bar = ctx["active_bass_pitches_by_bar"]
+    pro_keys_tracks_map = ctx["pro_keys_tracks_map"]
+    pro_keys_stats_map = ctx["pro_keys_stats_map"]
+    mirrored_synth_to_guitar = ctx["mirrored_synth_to_guitar"]
+    song_dur_est = ctx["song_dur_est"]
+    if "keys" in tk_lookup:
+        from keys_and_synths import (
+            compile_key_events_to_guitar_mirror_track,
+            make_tempo_interpolators,
+            transcribe_and_build_keys_track,
+        )
+
+        k_tk, k_ch = tk_lookup["keys"]
+        keys_mode_label = (
+            "Synth-Lead Direct Other.wav Recovery"
+            if routing["keys_mode"] == "synth_lead"
+            else (
+                "Harmonix Pro-Keys-First + Time-Domain Guitar/Other Sum"
+                if routing["fold_guitar_into_keys"]
+                else (
+                    "Harmonix Pro-Keys-First Two-Handed Handoff"
+                    if routing["keys_mode"] == "two_handed_boost"
+                    else "Harmonix Pro-Keys-First Per-Key Hammer Flux"
+                )
+            )
+        )
+        print(
+            f"Transcribing PART KEYS + PART REAL_KEYS_X/H/M/E (tk={k_tk}, ch={k_ch} | {keys_mode_label}, Broken Chords, Intensity={args.intensity})...",
+            flush=True,
+        )
+        keys_track, keys_hopos, keys_force_strums, keys_stats, key_events_list = transcribe_and_build_keys_track(
+            piano_wav=piano_wav,
+            beat_times=beat_times,
+            beat_ticks=beat_ticks,
+            global_bpm=global_bpm,
+            tk=k_tk,
+            ch=k_ch,
+            other_wav=other_wav,
+            guitar_wav=guitar_wav,
+            mix_wav=args.mix_wav,
+            intensity=args.intensity,
+            kick_ticks=kick_ticks_arr,
+            active_bass_pitches_by_bar=active_bass_pitches_by_bar or None,
+            keys_mode=routing["keys_mode"],
+            fold_guitar_into_keys=routing["fold_guitar_into_keys"],
+            drums_reclaim_wav=drums_wav if (routing["reclaim_drumless_transients"] and os.path.exists(drums_wav)) else None,
+            keys_dial=k_dial,
+            pro_keys_dial=pk_dial,
+            auto_polish=use_auto_polish,
+        )
+        if use_auto_dial and key_events_list and getattr(args, "dial", None) is None and getattr(args, "keys_dial", None) is None:
+            n_4bar_wins_k = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
+            p_win_rms = _fast_stem_window_rms(piano_wav, n_4bar_wins_k)
+            if p_win_rms is None:
+                p_win_rms = stem_info.get("piano", {}).get("win_rms", [])
+            o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_k)
+            if o_win_rms is None:
+                o_win_rms = stem_info.get("other", {}).get("win_rms", [])
+            k_exp_notes = [
+                ev for ev in keys_track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
+            ]
+            new_k_dial, k_dial_reason = calibrate_instrument_dial_closed_loop(
+                stem_rms_env=p_win_rms,
+                other_rms_env=o_win_rms,
+                compiled_events=k_exp_notes,
+                current_dial=k_dial,
+                instrument="KEYS_5LANE",
+                duration_sec=song_dur_est,
+                keys_mode=routing["keys_mode"],
+                raw_midi_path=args.stem_dir,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+            )
+            if new_k_dial != k_dial:
+                auto_dial_adjustments.append(
+                    {"instrument": "KEYS_5LANE", "old_dial": k_dial, "new_dial": new_k_dial, "reason": k_dial_reason}
+                )
+                print(
+                    f"  [AutoDial] PART KEYS: stepped dial {k_dial} -> {new_k_dial} ({k_dial_reason})",
+                    flush=True,
+                )
+                k_dial = new_k_dial
+                routing["keys_dial"] = k_dial
+                keys_track, keys_hopos, keys_force_strums, keys_stats, key_events_list = transcribe_and_build_keys_track(
+                    piano_wav=piano_wav,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    global_bpm=global_bpm,
+                    tk=k_tk,
+                    ch=k_ch,
+                    other_wav=other_wav,
+                    guitar_wav=guitar_wav,
+                    mix_wav=args.mix_wav,
+                    intensity=args.intensity,
+                    kick_ticks=kick_ticks_arr,
+                    active_bass_pitches_by_bar=active_bass_pitches_by_bar or None,
+                    keys_mode=routing["keys_mode"],
+                    fold_guitar_into_keys=routing["fold_guitar_into_keys"],
+                    drums_reclaim_wav=drums_wav if (routing["reclaim_drumless_transients"] and os.path.exists(drums_wav)) else None,
+                    keys_dial=k_dial,
+                    pro_keys_dial=pk_dial,
+                    auto_polish=use_auto_polish,
+                )
+        polish_summary_by_inst["keys"] = dict(
+            keys_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
+        )
+        built_tracks_by_inst["keys"] = keys_track
+        pro_keys_tracks_map = dict(keys_stats.get("pro_keys_tracks") or {})
+        pro_keys_stats_map = dict(keys_stats.get("pro_keys_stats") or {})
+        k_diff = keys_stats["difficulties"]
+        pk_x_info = pro_keys_stats_map.get("PART REAL_KEYS_X", {})
+        pk_h_info = pro_keys_stats_map.get("PART REAL_KEYS_H", {})
+        pk_m_info = pro_keys_stats_map.get("PART REAL_KEYS_M", {})
+        pk_e_info = pro_keys_stats_map.get("PART REAL_KEYS_E", {})
+        print(
+            f"PART KEYS (tk={k_tk}, ch={k_ch}):\n"
+            f"  - Expert (96-100): {keys_stats['playable_gems']} gems ({keys_stats['onset_events']} onsets: "
+            f"{keys_stats['single_notes']} single, {keys_stats['chords']} chords [{keys_stats['dyads']} dyads, {keys_stats['triads']} triads]) | "
+            f"Sustains: {keys_stats['sustain_events']} ({keys_stats['sustain_gems']} gems, {keys_stats.get('broken_chords', 0)} broken) | "
+            f"HOPOs (101): {keys_hopos} | Force Strums (102): {keys_force_strums}\n"
+            f"  - Hard   (84-88) : {k_diff['Hard']['gems']} gems ({k_diff['Hard']['onsets']} onsets, {k_diff['Hard']['chords']} chords [{k_diff['Hard']['triads']} triads], "
+            f"{k_diff['Hard']['sustains']} sustains, {k_diff['Hard']['hopos']} HOPOs)\n"
+            f"  - Medium (72-76) : {k_diff['Medium']['gems']} gems ({k_diff['Medium']['onsets']} onsets, {k_diff['Medium']['chords']} chords, "
+            f"{k_diff['Medium']['sustains']} sustains)\n"
+            f"  - Easy   (60-64) : {k_diff['Easy']['gems']} gems ({k_diff['Easy']['onsets']} onsets, {k_diff['Easy']['chords']} chords, "
+            f"{k_diff['Easy']['sustains']} sustains)\n"
+            f"  - Pro Keys (48-72): X={pk_x_info.get('gems', 0)} gems ({pk_x_info.get('chords', 0)} chords, {pk_x_info.get('shifts', 0)} shifts) | "
+            f"H={pk_h_info.get('gems', 0)} | M={pk_m_info.get('gems', 0)} (vp={pk_m_info.get('fixed_viewport', 0)}) | E={pk_e_info.get('gems', 0)}\n"
+            f"  - Markers        : Overdrive (116): {keys_stats['overdrive_phrases']}",
+            flush=True,
+        )
+
+        # Upgrade 4.2: Mirror synth-lead chart onto PART GUITAR when guitar.wav has 0 active chartable sections,
+        # when synth_to_guitar=True, or when other.wav completely dominates a near-silent guitar.wav in synth_lead mode
+        g_rms_mirror = float(stem_info.get("guitar", {}).get("rms", 0.0))
+        o_rms_mirror = float(stem_info.get("other", {}).get("rms", 0.0))
+        auto_synth_guitar_mirror = bool(
+            (routing["keys_mode"] == "synth_lead" or keys_stats.get("synth_lead", False))
+            and g_rms_mirror < 0.005
+            and o_rms_mirror >= 4.0 * max(g_rms_mirror, 1e-6)
+        )
+        can_mirror_guitar = bool(
+            key_events_list
+            and (routing["keys_mode"] == "synth_lead" or keys_stats.get("synth_lead", False) or routing["synth_to_guitar"])
+            and not routing["guitar_explicit_false"]
+            and (not cli_parts_set or "guitar" in cli_parts_set)
+            and (
+                guitar_playable_gems is None
+                or guitar_playable_gems == 0
+                or (
+                    routing["synth_to_guitar"]
+                    and float(stem_info.get("guitar", {}).get("rms", 0.0)) < 0.0025
+                )
+                or auto_synth_guitar_mirror
+            )
+        )
+        if can_mirror_guitar:
+            if "guitar" not in active_insts:
+                active_insts = ["guitar"] + [ik for ik in active_insts if ik != "guitar"]
+                track_headers, tk_lookup = build_headers_fn(active_insts)
+            mg_tk, mg_ch = tk_lookup["guitar"]
+            _, mirror_tick_to_bpm_fn = make_tempo_interpolators(beat_times, beat_ticks, global_bpm)
+            mirror_bar_chroma = None
+            if use_auto_polish and key_events_list:
+                m_ch_src = other_wav if os.path.isfile(other_wav) else piano_wav
+                mirror_bar_chroma = compute_bar_synchronous_chroma(
+                    m_ch_src,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
+                )
+            mirror_trk, mirror_hopos, mirror_fstrums, mirror_stats = compile_key_events_to_guitar_mirror_track(
+                key_events=key_events_list,
+                beat_ticks=beat_ticks,
+                global_bpm=global_bpm,
+                tick_to_bpm_fn=mirror_tick_to_bpm_fn,
+                tk=mg_tk,
+                ch=mg_ch,
+                medium_mode=medium_mode,
+                guitar_dial=g_dial,
+                auto_polish=use_auto_polish,
+                emit_ld_range_shift=emit_yarg_ld,
+                audio_chroma=mirror_bar_chroma,
+            )
+            if int(mirror_stats.get("playable_gems", 0)) > 0:
+                built_tracks_by_inst["guitar"] = mirror_trk
+                guitar_playable_gems = int(mirror_stats["playable_gems"])
+                mirrored_synth_to_guitar = True
+                polish_summary_by_inst["guitar"] = dict(
+                    mirror_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
+                )
+                mg_diff = mirror_stats["difficulties"]
+                print(
+                    f"  [SynthMirror v5.5.0] Mirrored synth-lead onto PART GUITAR (tk={mg_tk}, ch={mg_ch}):\n"
+                    f"PART GUITAR (tk={mg_tk}, ch={mg_ch}):\n"
+                    f"  - Expert (96-100): {mirror_stats['playable_gems']} gems ({mirror_stats['onset_events']} onsets: "
+                    f"{mirror_stats['single_notes']} single, {mirror_stats['chords']} chords, "
+                    f"{mirror_stats['collapsed_chords']} collapsed) | Sustains: {mirror_stats['sustain_events']} ({mirror_stats['sustain_gems']} gems) | "
+                    f"HOPOs (101): {mirror_hopos} | Force Strums (102): {mirror_fstrums}\n"
+                    f"  - Hard   (84-88) : {mg_diff['Hard']['gems']} gems ({mg_diff['Hard']['onsets']} onsets, {mg_diff['Hard']['chords']} chords, "
+                    f"{mg_diff['Hard']['sustains']} sustains, {mg_diff['Hard']['hopos']} HOPOs, {mg_diff['Hard'].get('force_strums', 0)} Force Strums)\n"
+                    f"  - Medium (72-76) : {mg_diff['Medium']['gems']} gems ({mg_diff['Medium']['onsets']} onsets, {mg_diff['Medium']['chords']} chords, "
+                    f"{mg_diff['Medium']['sustains']} sustains, {mg_diff['Medium']['orange_gems']} isolated Orange)\n"
+                    f"  - Easy   (60-62) : {mg_diff['Easy']['gems']} gems ({mg_diff['Easy']['onsets']} onsets, {mg_diff['Easy']['chords']} chords, "
+                    f"{mg_diff['Easy']['sustains']} sustains)\n"
+                    f"  - Markers        : Overdrive (116): {mirror_stats['overdrive_phrases']}",
+                    flush=True,
+                )
+
+    ctx["active_insts"] = active_insts
+    ctx["track_headers"] = track_headers
+    ctx["tk_lookup"] = tk_lookup
+    ctx["k_dial"] = k_dial
+    ctx["guitar_playable_gems"] = guitar_playable_gems
+    ctx["pro_keys_tracks_map"] = pro_keys_tracks_map
+    ctx["pro_keys_stats_map"] = pro_keys_stats_map
+    ctx["mirrored_synth_to_guitar"] = mirrored_synth_to_guitar
 
 
 def generate_guitar_and_bass_tracks(args) -> EventList:
@@ -2628,857 +3740,75 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
             flush=True,
         )
 
-    if "guitar" in tk_lookup:
-        g_tk, g_ch = tk_lookup["guitar"]
-        if use_rhythm_split:
-            mode_desc = "Dual-Guitar Upper Voice (Lead/Melody & Top Voicings)"
-            guitar_events = upper_evs
-        else:
-            mode_desc = (
-                "Banjo-Lead Priority Mode"
-                if use_banjo_mode
-                else (
-                    "Folded Disabled-Keys + Guitar/Other Composite"
-                    if routing["fold_disabled_keys_into_guitar"]
-                    else (
-                        "Reclaimed Ghost-Piano + Guitar Stem"
-                        if is_ghost_piano
-                        else ("Gap-Gated Piano Hook Blend" if use_piano_blend else "Pure Guitar Stem")
-                    )
-                )
-            )
-            if routing["guitar_merge_other"]:
-                mode_desc += " + Windowed Other Rescue"
-            if routing["reclaim_drumless_transients"]:
-                mode_desc += " + Reclaimed Drumless Pick Transients"
-            if is_acoustic_thumb_bass:
-                mode_desc += " + Reclaimed Acoustic Thumb-Bass"
-            if use_ai_mode:
-                mode_desc += " + AI Anti-Ducking & Rhythm Pocket"
-            print(f"Transcribing PART GUITAR (tk={g_tk}, ch={g_ch} | {mode_desc}, Medium={medium_mode}, Intensity={args.intensity})...", flush=True)
-            piano_guard_p = (
-                piano_wav
-                if (
-                    "keys" in tk_lookup
-                    and not is_ghost_piano
-                    and not routing["fold_disabled_keys_into_guitar"]
-                    and os.path.exists(piano_wav)
-                )
-                else None
-            )
-            guitar_events = extract_cqt_notes(
-                wav_path=guitar_wav,
-                midi_min=36,
-                midi_max=88,
-                delta=preset["guitar_delta"],
-                wait=preset["guitar_wait"],
-                polyphonic_chords=True,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-                bass_emphasis=False,
-                blend_piano_path=piano_wav if use_piano_blend else None,
-                lead_blend_piano=use_piano_blend,
-                banjo_other_path=other_wav if use_banjo_mode else None,
-                banjo_mode=use_banjo_mode,
-                max_chord_notes=2,
-                mix_wav=args.mix_wav,
-                intensity=args.intensity,
-                other_hook_path=other_wav,
-                ai_mode=use_ai_mode,
-                reclaim_ghost_piano=is_ghost_piano,
-                reclaim_thumb_bass=is_acoustic_thumb_bass,
-                guitar_merge_other=routing["guitar_merge_other"],
-                fold_disabled_keys=routing["fold_disabled_keys_into_guitar"],
-                reclaim_drumless_transients=routing["reclaim_drumless_transients"],
-                piano_dominance_gate=(piano_guard_p is not None),
-                out_rescued_audio=rescued_gtr_box,
-                guitar_dial=g_dial,
-                bass_dial=b_dial,
-            )
-            if use_ai_mode and os.path.exists(bass_wav):
-                ai_pocket_anchors = extract_ai_guitar_pocket_anchors(
-                    bass_wav=bass_wav,
-                    delta=preset["bass_delta"],
-                    wait=preset["bass_wait"],
-                    beat_times=beat_times,
-                    beat_ticks=beat_ticks,
-                    mix_wav=args.mix_wav,
-                    intensity=args.intensity,
-                    kick_ticks=kick_ticks_arr,
-                    reclaim_ghost_piano=is_ghost_piano,
-                )
-                guitar_events, pocket_cnt, pocket_bars = synthesize_ai_rhythm_pocket(
-                    guitar_events,
-                    ai_pocket_anchors,
-                    ticks_per_beat=TICKS_PER_BEAT,
-                    beat_times=beat_times,
-                    kick_ticks=kick_ticks_arr,
-                )
-                if pocket_cnt > 0:
-                    guitar_events = enforce_riff_consistency(
-                        guitar_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role="guitar"
-                    )
-                    print(
-                        f"  [AIMode] PART GUITAR: synthesized {pocket_cnt} Rhythm Pocket root-chug notes "
-                        f"across {pocket_bars} vocal-ducked measures",
-                        flush=True,
-                    )
 
-        if use_rhythm_split:
-            print(f"Transcribing PART GUITAR (tk={g_tk}, ch={g_ch} | {mode_desc}, Medium={medium_mode}, Intensity={args.intensity})...", flush=True)
-
-        raw_guitar_events_for_bass = [
-            dict(ev, pitches=list(ev.get("pitches", [60]))) for ev in guitar_events
-        ]
-        guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
-            guitar_events,
-            beat_ticks=beat_ticks,
-            global_bpm=global_bpm,
-            tk=g_tk,
-            ch=g_ch,
-            medium_mode=medium_mode,
-            guitar_dial=g_dial,
-            auto_polish=use_auto_polish,
-            emit_ld_range_shift=emit_yarg_ld,
-        )
-        if use_auto_dial and guitar_events and getattr(args, "dial", None) is None and getattr(args, "guitar_dial", None) is None:
-            n_4bar_wins_g = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
-            g_win_rms = _fast_stem_window_rms(guitar_wav, n_4bar_wins_g)
-            if g_win_rms is None:
-                g_win_rms = stem_info.get("guitar", {}).get("win_rms", [])
-            o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_g)
-            if o_win_rms is None:
-                o_win_rms = stem_info.get("other", {}).get("win_rms", [])
-            g_exp_notes = [
-                ev for ev in guitar_track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
-            ]
-            new_g_dial, g_dial_reason = calibrate_instrument_dial_closed_loop(
-                stem_rms_env=g_win_rms,
-                other_rms_env=o_win_rms,
-                compiled_events=g_exp_notes,
-                current_dial=g_dial,
-                instrument="GUITAR",
-                duration_sec=song_dur_est,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-            )
-            if new_g_dial != g_dial:
-                auto_dial_adjustments.append(
-                    {"instrument": "GUITAR", "old_dial": g_dial, "new_dial": new_g_dial, "reason": g_dial_reason}
-                )
-                print(
-                    f"  [AutoDial] PART GUITAR: stepped dial {g_dial} -> {new_g_dial} ({g_dial_reason})",
-                    flush=True,
-                )
-                g_dial = new_g_dial
-                routing["guitar_dial"] = g_dial
-                if not use_rhythm_split:
-                    guitar_events = extract_cqt_notes(
-                        wav_path=guitar_wav,
-                        midi_min=36,
-                        midi_max=88,
-                        delta=preset["guitar_delta"],
-                        wait=preset["guitar_wait"],
-                        polyphonic_chords=True,
-                        beat_times=beat_times,
-                        beat_ticks=beat_ticks,
-                        bass_emphasis=False,
-                        blend_piano_path=piano_wav if use_piano_blend else None,
-                        lead_blend_piano=use_piano_blend,
-                        banjo_other_path=other_wav if use_banjo_mode else None,
-                        banjo_mode=use_banjo_mode,
-                        max_chord_notes=2,
-                        mix_wav=args.mix_wav,
-                        intensity=args.intensity,
-                        other_hook_path=other_wav,
-                        ai_mode=use_ai_mode,
-                        reclaim_ghost_piano=is_ghost_piano,
-                        reclaim_thumb_bass=is_acoustic_thumb_bass,
-                        guitar_merge_other=routing["guitar_merge_other"],
-                        fold_disabled_keys=routing["fold_disabled_keys_into_guitar"],
-                        reclaim_drumless_transients=routing["reclaim_drumless_transients"],
-                        piano_dominance_gate=(piano_guard_p is not None),
-                        out_rescued_audio=rescued_gtr_box,
-                        guitar_dial=g_dial,
-                        bass_dial=b_dial,
-                    )
-                    raw_guitar_events_for_bass = [
-                        dict(ev, pitches=list(ev.get("pitches", [60]))) for ev in guitar_events
-                    ]
-                guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
-                    guitar_events,
-                    beat_ticks=beat_ticks,
-                    global_bpm=global_bpm,
-                    tk=g_tk,
-                    ch=g_ch,
-                    medium_mode=medium_mode,
-                    guitar_dial=g_dial,
-                    auto_polish=use_auto_polish,
-                    emit_ld_range_shift=emit_yarg_ld,
-                )
-        polish_summary_by_inst["guitar"] = dict(
-            guitar_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
-        )
-        guitar_playable_gems = int(guitar_stats["playable_gems"])
-        if guitar_playable_gems == 0 and not args.no_auto_skip_empty:
-            print("  Auto-skipped empty PART GUITAR after piano-bleed gating (0 active gems)", flush=True)
-            active_insts = [inst_k for inst_k in active_insts if inst_k != "guitar"]
-            track_headers, tk_lookup = _build_headers_and_lookup(active_insts)
-        else:
-            built_tracks_by_inst["guitar"] = guitar_track
-            g_diff = guitar_stats["difficulties"]
-            pm_col = int(guitar_stats.get("palm_mute_collapsed", 0))
-            pk_col = int(guitar_stats.get("pickup_collapsed", 0))
-            tot_col = int(guitar_stats.get("collapsed_chords", 0))
-            trip_cl = int(guitar_stats.get("triplet_160_clamped", 0))
-            print(
-                f"  [GuitarCollapse] PART GUITAR: palm_mute_collapsed={pm_col}, "
-                f"pickup_collapsed={pk_col}, pm_and_pickup_collapsed={pm_col + pk_col}, total_collapsed={tot_col}",
-                flush=True,
-            )
-            print(
-                f"  [TripletClamp] PART GUITAR: clamped_160_ticks={trip_cl}",
-                flush=True,
-            )
-            print(
-                f"PART GUITAR (tk={g_tk}, ch={g_ch}):\n"
-                f"  - Expert (96-100): {guitar_stats['playable_gems']} gems ({guitar_stats['onset_events']} onsets: "
-                f"{guitar_stats['single_notes']} single, {guitar_stats['chords']} chords, "
-                f"{guitar_stats['collapsed_chords']} collapsed) | Sustains: {guitar_stats['sustain_events']} ({guitar_stats['sustain_gems']} gems) | "
-                f"HOPOs (101): {guitar_hopos} | Force Strums (102): {guitar_force_strums}\n"
-                f"  - Hard   (84-88) : {g_diff['Hard']['gems']} gems ({g_diff['Hard']['onsets']} onsets, {g_diff['Hard']['chords']} chords, "
-                f"{g_diff['Hard']['sustains']} sustains, {g_diff['Hard']['hopos']} HOPOs, {g_diff['Hard'].get('force_strums', 0)} Force Strums)\n"
-                f"  - Medium (72-76) : {g_diff['Medium']['gems']} gems ({g_diff['Medium']['onsets']} onsets, {g_diff['Medium']['chords']} chords, "
-                f"{g_diff['Medium']['sustains']} sustains, {g_diff['Medium']['orange_gems']} isolated Orange)\n"
-                f"  - Easy   (60-62) : {g_diff['Easy']['gems']} gems ({g_diff['Easy']['onsets']} onsets, {g_diff['Easy']['chords']} chords, "
-                f"{g_diff['Easy']['sustains']} sustains)\n"
-                f"  - Markers        : Overdrive (116): {guitar_stats['overdrive_phrases']}",
-                flush=True,
-            )
-
-    active_bass_pitches_by_bar: dict[int, list[int]] = {}
-
-    if "bass" in tk_lookup:
-        b_tk, b_ch = tk_lookup["bass"]
-        bass_ctx: dict = {}
-        if rhythm_split_lower_events is not None:
-            print(
-                f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | Dual-Guitar Lower Voice Rhythm/Thumb Split, Intensity={args.intensity})...",
-                flush=True,
-            )
-            bass_events = list(rhythm_split_lower_events)
-            bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
-                events=bass_events,
-                cqt_mag=rhythm_split_cqt_mag,
-                midi_min=36,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-                ticks_per_beat=TICKS_PER_BEAT,
-                rhythm_split=True,
-                bass_dial=b_dial,
-            )
-        else:
-            print(
-                f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | Sub-200Hz Phase-Locked Gate, Intensity={args.intensity})...",
-                flush=True,
-            )
-            bass_events = extract_bass_f0_notes(
-                wav_path=bass_wav,
-                midi_min=28,
-                midi_max=62,
-                delta=preset["bass_delta"],
-                wait=preset["bass_wait"],
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-                mix_wav=args.mix_wav,
-                intensity=args.intensity,
-                ai_mode=use_ai_mode,
-                kick_ticks=kick_ticks_arr,
-                guitar_target_nps=guitar_ref_target_nps,
-                out_context=bass_ctx,
-                bass_dial=b_dial,
-            )
-            # v5.4.3/v5.4.4: True Bass First + Upper-Neck Recovery + Long-Drought Companion (with rescued guitar+other composite)
-            if not getattr(args, "no_bass_drought_companion", False) and not getattr(args, "allow_bass_guitar_crossover", False):
-                bass_events, drought_stats = integrate_long_drought_bass_companion(
-                    bass_events=bass_events,
-                    guitar_events=raw_guitar_events_for_bass,
-                    beat_times=beat_times,
-                    beat_ticks=beat_ticks,
-                    bass_wav=bass_wav,
-                    guitar_wav=guitar_wav,
-                    other_wav=other_wav,
-                    mix_wav=args.mix_wav,
-                    ticks_per_beat=TICKS_PER_BEAT,
-                    guitar_gem_count=guitar_playable_gems,
-                    y_guitar_composite=rescued_gtr_box.get("y_guitar_composite"),
-                )
-                companion_bass_bar_spans = [
-                    (int(s[0]), int(s[1])) for s in drought_stats.get("companion_bar_spans", [])
-                ]
-                if drought_stats["upper_neck_notes"] > 0 or drought_stats["companion_notes"] > 0:
-                    print(
-                        f"  [BassDroughtCompanion] PART BASS: +{drought_stats['upper_neck_notes']} upper-neck bass notes "
-                        f"({drought_stats['upper_neck_bars']} bars) | +{drought_stats['companion_notes']} drought companion notes "
-                        f"({drought_stats['companion_bars']} bars, intro_runs={drought_stats['intro_drought_runs']}, "
-                        f"mid_runs={drought_stats['mid_drought_runs']})",
-                        flush=True,
-                    )
-            # v5.4.2 legacy opt-in Guitar-to-Bass rest crossover
-            if getattr(args, "allow_bass_guitar_crossover", False) and raw_guitar_events_for_bass:
-                bass_events, xover_cnt, xover_bars = route_bass_secondary_guitar(
-                    bass_events=bass_events,
-                    guitar_events=raw_guitar_events_for_bass,
-                    ticks_per_beat=TICKS_PER_BEAT,
-                    beat_times=beat_times,
-                    beat_ticks=beat_ticks,
-                    guitar_wav=guitar_wav,
-                    other_wav=other_wav,
-                    mix_wav=args.mix_wav,
-                    min_empty_measures=2,
-                )
-                if xover_cnt > 0:
-                    print(
-                        f"  [BassCrossover] PART BASS: routed {xover_cnt} secondary guitar notes "
-                        f"across {xover_bars} bass-dropout measures (clean handoff to real bass)",
-                        flush=True,
-                    )
-
-            keys_is_active = "keys" in tk_lookup
-            bass_events, synth_rec_cnt, synth_rec_bars = recover_low_synth_bass_notes(
-                bass_events=bass_events,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-                piano_wav=None if keys_is_active else piano_wav,
-                other_wav=other_wav,
-                mix_wav=args.mix_wav,
-                ticks_per_beat=TICKS_PER_BEAT,
-                keys_active=keys_is_active,
-                bass_stem_active=(len(bass_events) > 0),
-            )
-            if synth_rec_cnt > 0:
-                print(
-                    f"  [SynthBassRecovery] PART BASS: recovered {synth_rec_cnt} low synth-bass notes "
-                    f"(35-150 Hz) across {synth_rec_bars} empty-bass measures",
-                    flush=True,
-                )
-
-            bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
-                events=bass_events,
-                cqt_mag=bass_ctx.get("cqt_mag"),
-                midi_min=int(bass_ctx.get("midi_min", 28)),
-                sr=int(bass_ctx.get("sr", CQT_SR)),
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-                ticks_per_beat=TICKS_PER_BEAT,
-                rhythm_split=False,
-                bass_dial=b_dial,
-            )
-
-        if bass_chord_stats.get("upgraded_chords", 0) > 0:
-            print(
-                f"  [BassSustainChords] PART BASS: upgraded {bass_chord_stats['upgraded_chords']} long sustains "
-                f"(out of {bass_chord_stats['eligible_sustains']} eligible, max_cap={bass_chord_stats['max_allowed']}) "
-                f"to Expert 2-note double-stops",
-                flush=True,
-            )
-
-        if (
-            len(bass_events) < 10
-            and rhythm_split_lower_events is None
-            and not routing.get("bass_explicit", False)
-            and guitar_playable_gems is not None
-            and guitar_playable_gems >= 150
-            and "guitar" in built_tracks_by_inst
-            and "guitar" in tk_lookup
-            and os.path.exists(guitar_wav)
-        ):
-            print(
-                f"  [RhythmSplit Fallback] Sub-180Hz bass stem silent ({len(bass_events)} notes) while PART GUITAR active "
-                f"({guitar_playable_gems} gems) -> splitting dual-guitar voices into PART GUITAR (upper) + PART BASS (lower)...",
-                flush=True,
-            )
-            upper_evs, lower_evs, rhythm_split_cqt_mag, split_stats = extract_dual_guitar_rhythm_split(
-                guitar_wav=guitar_wav,
-                other_wav=other_wav if os.path.exists(other_wav) else None,
-                drums_wav=drums_wav if (routing["reclaim_drumless_transients"] and os.path.exists(drums_wav)) else None,
-                mix_wav=args.mix_wav,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-                intensity=args.intensity,
-                reclaim_drums_transients=routing["reclaim_drumless_transients"],
-                guitar_dial=g_dial,
-                bass_dial=b_dial,
-            )
-            if lower_evs:
-                use_rhythm_split = True
-                routing["bass_mode"] = "rhythm_split"
-                routing["auto_acoustic_duo"] = True
-                rhythm_split_lower_events = lower_evs
-                if upper_evs:
-                    g_tk_fb, g_ch_fb = tk_lookup["guitar"]
-                    guitar_events = upper_evs
-                    guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
-                        guitar_events,
-                        beat_ticks=beat_ticks,
-                        global_bpm=global_bpm,
-                        tk=g_tk_fb,
-                        ch=g_ch_fb,
-                        medium_mode=medium_mode,
-                        guitar_dial=g_dial,
-                        auto_polish=use_auto_polish,
-                    )
-                    built_tracks_by_inst["guitar"] = guitar_track
-                    guitar_playable_gems = int(guitar_stats["playable_gems"])
-                    polish_summary_by_inst["guitar"] = dict(
-                        guitar_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
-                    )
-                bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
-                    events=list(lower_evs),
-                    cqt_mag=rhythm_split_cqt_mag,
-                    midi_min=36,
-                    beat_times=beat_times,
-                    beat_ticks=beat_ticks,
-                    ticks_per_beat=TICKS_PER_BEAT,
-                    rhythm_split=True,
-                    bass_dial=b_dial,
-                )
-
-        if not bass_events and not args.no_auto_skip_empty:
-            print(
-                "  Auto-skipped silent sub-180Hz bass stem: PART BASS (0 active sub-bass notes)",
-                flush=True,
-            )
-            active_insts = [inst_k for inst_k in active_insts if inst_k != "bass"]
-            track_headers, tk_lookup = _build_headers_and_lookup(active_insts)
-        else:
-            bar_ticks_main = 4 * TICKS_PER_BEAT
-            for b_ev in bass_events:
-                if (
-                    b_ev.get("is_guitar_crossover", False)
-                    or b_ev.get("is_upper_neck_bass", False)
-                    or b_ev.get("is_rhythm_split", False)
-                ):
-                    continue
-                b_bar_idx = int(b_ev["tick"]) // bar_ticks_main
-                active_bass_pitches_by_bar.setdefault(b_bar_idx, []).extend(
-                    int(p) for p in b_ev.get("pitches", [])
-                )
-            bass_track, bass_hopos, bass_force_strums, bass_stats = build_bass_5lane_track(
-                bass_events,
-                beat_ticks=beat_ticks,
-                global_bpm=global_bpm,
-                tk=b_tk,
-                ch=b_ch,
-                medium_mode="quarter",
-                bass_dial=b_dial,
-                auto_polish=use_auto_polish,
-                emit_ld_range_shift=emit_yarg_ld,
-            )
-            if use_auto_dial and bass_events and getattr(args, "dial", None) is None and getattr(args, "bass_dial", None) is None:
-                n_4bar_wins_b = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
-                b_ref_wav = guitar_wav if rhythm_split_lower_events is not None else bass_wav
-                b_win_rms = _fast_stem_window_rms(b_ref_wav, n_4bar_wins_b)
-                if b_win_rms is None:
-                    b_win_rms = stem_info.get("guitar" if rhythm_split_lower_events is not None else "bass", {}).get("win_rms", [])
-                o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_b)
-                if o_win_rms is None:
-                    o_win_rms = stem_info.get("other", {}).get("win_rms", [])
-                b_exp_notes = [
-                    ev for ev in bass_track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
-                ]
-                new_b_dial, b_dial_reason = calibrate_instrument_dial_closed_loop(
-                    stem_rms_env=b_win_rms,
-                    other_rms_env=o_win_rms,
-                    compiled_events=b_exp_notes,
-                    current_dial=b_dial,
-                    instrument="BASS",
-                    duration_sec=song_dur_est,
-                    beat_times=beat_times,
-                    beat_ticks=beat_ticks,
-                )
-                if new_b_dial != b_dial:
-                    auto_dial_adjustments.append(
-                        {"instrument": "BASS", "old_dial": b_dial, "new_dial": new_b_dial, "reason": b_dial_reason}
-                    )
-                    print(
-                        f"  [AutoDial] PART BASS: stepped dial {b_dial} -> {new_b_dial} ({b_dial_reason})",
-                        flush=True,
-                    )
-                    b_dial = new_b_dial
-                    routing["bass_dial"] = b_dial
-                    if rhythm_split_lower_events is None:
-                        bass_events = extract_bass_f0_notes(
-                            wav_path=bass_wav,
-                            midi_min=28,
-                            midi_max=62,
-                            delta=preset["bass_delta"],
-                            wait=preset["bass_wait"],
-                            beat_times=beat_times,
-                            beat_ticks=beat_ticks,
-                            mix_wav=args.mix_wav,
-                            intensity=args.intensity,
-                            ai_mode=use_ai_mode,
-                            kick_ticks=kick_ticks_arr,
-                            guitar_target_nps=guitar_ref_target_nps,
-                            out_context=bass_ctx,
-                            bass_dial=b_dial,
-                        )
-                        if not getattr(args, "no_bass_drought_companion", False) and not getattr(args, "allow_bass_guitar_crossover", False):
-                            bass_events, drought_stats_re = integrate_long_drought_bass_companion(
-                                bass_events=bass_events,
-                                guitar_events=raw_guitar_events_for_bass,
-                                beat_times=beat_times,
-                                beat_ticks=beat_ticks,
-                                bass_wav=bass_wav,
-                                guitar_wav=guitar_wav,
-                                other_wav=other_wav,
-                                mix_wav=args.mix_wav,
-                                ticks_per_beat=TICKS_PER_BEAT,
-                                guitar_gem_count=guitar_playable_gems,
-                                y_guitar_composite=rescued_gtr_box.get("y_guitar_composite"),
-                            )
-                            companion_bass_bar_spans = [
-                                (int(s[0]), int(s[1])) for s in drought_stats_re.get("companion_bar_spans", [])
-                            ]
-                        bass_events, _, _ = recover_low_synth_bass_notes(
-                            bass_events=bass_events,
-                            beat_times=beat_times,
-                            beat_ticks=beat_ticks,
-                            piano_wav=None if ("keys" in tk_lookup) else piano_wav,
-                            other_wav=other_wav,
-                            mix_wav=args.mix_wav,
-                            ticks_per_beat=TICKS_PER_BEAT,
-                            keys_active=("keys" in tk_lookup),
-                            bass_stem_active=(len(bass_events) > 0),
-                        )
-                        bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
-                            events=bass_events,
-                            cqt_mag=bass_ctx.get("cqt_mag"),
-                            midi_min=int(bass_ctx.get("midi_min", 28)),
-                            sr=int(bass_ctx.get("sr", CQT_SR)),
-                            beat_times=beat_times,
-                            beat_ticks=beat_ticks,
-                            ticks_per_beat=TICKS_PER_BEAT,
-                            rhythm_split=False,
-                            bass_dial=b_dial,
-                        )
-                    bass_track, bass_hopos, bass_force_strums, bass_stats = build_bass_5lane_track(
-                        bass_events,
-                        beat_ticks=beat_ticks,
-                        global_bpm=global_bpm,
-                        tk=b_tk,
-                        ch=b_ch,
-                        medium_mode="quarter",
-                        bass_dial=b_dial,
-                        auto_polish=use_auto_polish,
-                        emit_ld_range_shift=emit_yarg_ld,
-                    )
-            polish_summary_by_inst["bass"] = dict(
-                bass_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
-            )
-            built_tracks_by_inst["bass"] = bass_track
-            b_diff = bass_stats["difficulties"]
-            print(
-                f"PART BASS (tk={b_tk}, ch={b_ch}):\n"
-                f"  - Expert (96-100): {bass_stats['playable_gems']} gems ({bass_stats['onset_events']} onsets: "
-                f"{bass_stats['single_notes']} single, {bass_stats['chords']} chords) | "
-                f"Sustains: {bass_stats['sustain_events']} ({bass_stats['sustain_gems']} gems) | "
-                f"HOPOs (101): {bass_hopos} | Force Strums (102): {bass_force_strums}\n"
-                f"  - Hard   (84-88) : {b_diff['Hard']['gems']} gems ({b_diff['Hard']['onsets']} onsets, {b_diff['Hard']['sustains']} sustains, {b_diff['Hard']['hopos']} HOPOs)\n"
-                f"  - Medium (72-76) : {b_diff['Medium']['gems']} gems ({b_diff['Medium']['onsets']} onsets, {b_diff['Medium']['sustains']} sustains, {b_diff['Medium']['orange_gems']} isolated Orange)\n"
-                f"  - Easy   (60-62) : {b_diff['Easy']['gems']} gems ({b_diff['Easy']['onsets']} onsets, {b_diff['Easy']['sustains']} sustains)\n"
-                f"  - Markers        : Overdrive (116): {bass_stats['overdrive_phrases']}",
-                flush=True,
-            )
-
-    final_drum_counts: dict | None = None
-    pro_keys_tracks_map: dict[str, EventList] = {}
-    pro_keys_stats_map: dict = {}
-
-    if "drums" in tk_lookup:
-        d_tk, d_ch = tk_lookup["drums"]
-        cand_drums_mid = os.path.join(args.stem_dir, "_drumscript_drums.mid")
-        drums_midi_arg = cand_drums_mid if os.path.isfile(cand_drums_mid) else None
-        if pre_drums_track is not None and pre_drum_counts is not None:
-            drums_track, drum_counts = pre_drums_track, pre_drum_counts
-            drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
-            print(f"Loaded cached Stage 2 PART DRUMS from '{args.grid_out}' (tk={d_tk}, ch={d_ch})...", flush=True)
-        else:
-            print(f"Detecting multiband PART DRUMS (tk={d_tk}, ch={d_ch} | Pro Toms, Crash, 4 Difficulties)...", flush=True)
-            y_drums, sr_drums = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
-            drums_track, drum_counts = detect_multiband_drums(
-                y_drums,
-                sr_drums,
-                beat_times,
-                beat_ticks,
-                mix_wav=args.mix_wav,
-                ai_mode=use_ai_mode,
-                stem_dir=args.stem_dir,
-                drums_midi=drums_midi_arg,
-                drums_dial=d_dial,
-                auto_polish=use_auto_polish,
-            )
-            save_drums_to_grid_npz(
-                args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial
-            )
-            drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
-        if use_auto_dial and drums_track and getattr(args, "dial", None) is None and getattr(args, "drums_dial", None) is None:
-            d_win_rms = stem_info.get("drums", {}).get("win_rms", [])
-            d_exp_notes = [
-                ev for ev in drums_track if hasattr(ev, "n") and hasattr(ev, "t") and 96 <= int(ev.n) <= 100
-            ]
-            new_d_dial, d_dial_reason = calibrate_instrument_dial_closed_loop(
-                stem_rms_env=d_win_rms,
-                other_rms_env=None,
-                compiled_events=d_exp_notes,
-                current_dial=d_dial,
-                instrument="DRUMS",
-                duration_sec=song_dur_est,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-            )
-            if new_d_dial != d_dial:
-                auto_dial_adjustments.append(
-                    {"instrument": "DRUMS", "old_dial": d_dial, "new_dial": new_d_dial, "reason": d_dial_reason}
-                )
-                print(
-                    f"  [AutoDial] PART DRUMS: stepped dial {d_dial} -> {new_d_dial} ({d_dial_reason})",
-                    flush=True,
-                )
-                d_dial = new_d_dial
-                routing["drums_dial"] = d_dial
-                y_drums_ad, sr_drums_ad = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
-                drums_track, drum_counts = detect_multiband_drums(
-                    y_drums_ad,
-                    sr_drums_ad,
-                    beat_times,
-                    beat_ticks,
-                    mix_wav=args.mix_wav,
-                    ai_mode=use_ai_mode,
-                    stem_dir=args.stem_dir,
-                    drums_midi=drums_midi_arg,
-                    drums_dial=d_dial,
-                    auto_polish=use_auto_polish,
-                )
-                save_drums_to_grid_npz(
-                    args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial
-                )
-                drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
-        built_tracks_by_inst["drums"] = drums_track
-        final_drum_counts = drum_counts
-        polish_summary_by_inst["drums"] = dict(
-            drum_counts.get("Polish_Summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
-        )
-        d_diff = drum_counts["Difficulties"]
-        kicks_2x_total = len(drum_counts.get("Kick_Ticks_2X", []))
-        print(
-            f"PART DRUMS (tk={d_tk}, ch={d_ch}):\n"
-            f"  - Expert (96-100): {drum_counts['Playable_Gems']} gems "
-            f"(Kick_1X(96)={drum_counts['Kick']} [-{drum_counts['Kick_Fatigue_Dropped']} paced, Kick_2X={kicks_2x_total}], "
-            f"Snare(97)={drum_counts['Snare']} [-{drum_counts.get('Snare_Ghost_Dropped', 0)} ghost], "
-            f"HiHat_Y(98)={drum_counts['Hi-Hat']}, Ride_B(99)={drum_counts.get('Ride', 0)}, Crash_G(100)={drum_counts['Crash']}, "
-            f"Pro Toms={drum_counts['Toms_Total']} [Tom_Y(110)={drum_counts['Tom_Y']}, Tom_B(111)={drum_counts['Tom_B']}, Tom_G(112)={drum_counts['Tom_G']}])\n"
-            f"  - Hard   (84-88) : {d_diff['Hard']['gems']} gems ({d_diff['Hard']['onsets']} onsets, {d_diff['Hard']['kicks']} kicks)\n"
-            f"  - Medium (72-76) : {d_diff['Medium']['gems']} gems ({d_diff['Medium']['onsets']} onsets, {d_diff['Medium']['kicks']} kicks)\n"
-            f"  - Easy   (60-64) : {d_diff['Easy']['gems']} gems ({d_diff['Easy']['onsets']} onsets, {d_diff['Easy']['kicks']} kicks)\n"
-            f"  - Markers        : Overdrive (116): {drum_counts['Overdrive_Phrases']} | Roll Lanes (126): {drum_counts.get('Roll_Lanes', 0)}",
-            flush=True,
-        )
-
-    if "keys" in tk_lookup:
-        from keys_and_synths import (
-            compile_key_events_to_guitar_mirror_track,
-            make_tempo_interpolators,
-            transcribe_and_build_keys_track,
-        )
-
-        k_tk, k_ch = tk_lookup["keys"]
-        keys_mode_label = (
-            "Synth-Lead Direct Other.wav Recovery"
-            if routing["keys_mode"] == "synth_lead"
-            else (
-                "Harmonix Pro-Keys-First + Time-Domain Guitar/Other Sum"
-                if routing["fold_guitar_into_keys"]
-                else (
-                    "Harmonix Pro-Keys-First Two-Handed Handoff"
-                    if routing["keys_mode"] == "two_handed_boost"
-                    else "Harmonix Pro-Keys-First Per-Key Hammer Flux"
-                )
-            )
-        )
-        print(
-            f"Transcribing PART KEYS + PART REAL_KEYS_X/H/M/E (tk={k_tk}, ch={k_ch} | {keys_mode_label}, Broken Chords, Intensity={args.intensity})...",
-            flush=True,
-        )
-        keys_track, keys_hopos, keys_force_strums, keys_stats, key_events_list = transcribe_and_build_keys_track(
-            piano_wav=piano_wav,
-            beat_times=beat_times,
-            beat_ticks=beat_ticks,
-            global_bpm=global_bpm,
-            tk=k_tk,
-            ch=k_ch,
-            other_wav=other_wav,
-            guitar_wav=guitar_wav,
-            mix_wav=args.mix_wav,
-            intensity=args.intensity,
-            kick_ticks=kick_ticks_arr,
-            active_bass_pitches_by_bar=active_bass_pitches_by_bar or None,
-            keys_mode=routing["keys_mode"],
-            fold_guitar_into_keys=routing["fold_guitar_into_keys"],
-            drums_reclaim_wav=drums_wav if (routing["reclaim_drumless_transients"] and os.path.exists(drums_wav)) else None,
-            keys_dial=k_dial,
-            pro_keys_dial=pk_dial,
-            auto_polish=use_auto_polish,
-        )
-        if use_auto_dial and key_events_list and getattr(args, "dial", None) is None and getattr(args, "keys_dial", None) is None:
-            n_4bar_wins_k = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
-            p_win_rms = _fast_stem_window_rms(piano_wav, n_4bar_wins_k)
-            if p_win_rms is None:
-                p_win_rms = stem_info.get("piano", {}).get("win_rms", [])
-            o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_k)
-            if o_win_rms is None:
-                o_win_rms = stem_info.get("other", {}).get("win_rms", [])
-            k_exp_notes = [
-                ev for ev in keys_track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
-            ]
-            new_k_dial, k_dial_reason = calibrate_instrument_dial_closed_loop(
-                stem_rms_env=p_win_rms,
-                other_rms_env=o_win_rms,
-                compiled_events=k_exp_notes,
-                current_dial=k_dial,
-                instrument="KEYS_5LANE",
-                duration_sec=song_dur_est,
-                keys_mode=routing["keys_mode"],
-                raw_midi_path=args.stem_dir,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-            )
-            if new_k_dial != k_dial:
-                auto_dial_adjustments.append(
-                    {"instrument": "KEYS_5LANE", "old_dial": k_dial, "new_dial": new_k_dial, "reason": k_dial_reason}
-                )
-                print(
-                    f"  [AutoDial] PART KEYS: stepped dial {k_dial} -> {new_k_dial} ({k_dial_reason})",
-                    flush=True,
-                )
-                k_dial = new_k_dial
-                routing["keys_dial"] = k_dial
-                keys_track, keys_hopos, keys_force_strums, keys_stats, key_events_list = transcribe_and_build_keys_track(
-                    piano_wav=piano_wav,
-                    beat_times=beat_times,
-                    beat_ticks=beat_ticks,
-                    global_bpm=global_bpm,
-                    tk=k_tk,
-                    ch=k_ch,
-                    other_wav=other_wav,
-                    guitar_wav=guitar_wav,
-                    mix_wav=args.mix_wav,
-                    intensity=args.intensity,
-                    kick_ticks=kick_ticks_arr,
-                    active_bass_pitches_by_bar=active_bass_pitches_by_bar or None,
-                    keys_mode=routing["keys_mode"],
-                    fold_guitar_into_keys=routing["fold_guitar_into_keys"],
-                    drums_reclaim_wav=drums_wav if (routing["reclaim_drumless_transients"] and os.path.exists(drums_wav)) else None,
-                    keys_dial=k_dial,
-                    pro_keys_dial=pk_dial,
-                    auto_polish=use_auto_polish,
-                )
-        polish_summary_by_inst["keys"] = dict(
-            keys_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
-        )
-        built_tracks_by_inst["keys"] = keys_track
-        pro_keys_tracks_map = dict(keys_stats.get("pro_keys_tracks") or {})
-        pro_keys_stats_map = dict(keys_stats.get("pro_keys_stats") or {})
-        k_diff = keys_stats["difficulties"]
-        pk_x_info = pro_keys_stats_map.get("PART REAL_KEYS_X", {})
-        pk_h_info = pro_keys_stats_map.get("PART REAL_KEYS_H", {})
-        pk_m_info = pro_keys_stats_map.get("PART REAL_KEYS_M", {})
-        pk_e_info = pro_keys_stats_map.get("PART REAL_KEYS_E", {})
-        print(
-            f"PART KEYS (tk={k_tk}, ch={k_ch}):\n"
-            f"  - Expert (96-100): {keys_stats['playable_gems']} gems ({keys_stats['onset_events']} onsets: "
-            f"{keys_stats['single_notes']} single, {keys_stats['chords']} chords [{keys_stats['dyads']} dyads, {keys_stats['triads']} triads]) | "
-            f"Sustains: {keys_stats['sustain_events']} ({keys_stats['sustain_gems']} gems, {keys_stats.get('broken_chords', 0)} broken) | "
-            f"HOPOs (101): {keys_hopos} | Force Strums (102): {keys_force_strums}\n"
-            f"  - Hard   (84-88) : {k_diff['Hard']['gems']} gems ({k_diff['Hard']['onsets']} onsets, {k_diff['Hard']['chords']} chords [{k_diff['Hard']['triads']} triads], "
-            f"{k_diff['Hard']['sustains']} sustains, {k_diff['Hard']['hopos']} HOPOs)\n"
-            f"  - Medium (72-76) : {k_diff['Medium']['gems']} gems ({k_diff['Medium']['onsets']} onsets, {k_diff['Medium']['chords']} chords, "
-            f"{k_diff['Medium']['sustains']} sustains)\n"
-            f"  - Easy   (60-64) : {k_diff['Easy']['gems']} gems ({k_diff['Easy']['onsets']} onsets, {k_diff['Easy']['chords']} chords, "
-            f"{k_diff['Easy']['sustains']} sustains)\n"
-            f"  - Pro Keys (48-72): X={pk_x_info.get('gems', 0)} gems ({pk_x_info.get('chords', 0)} chords, {pk_x_info.get('shifts', 0)} shifts) | "
-            f"H={pk_h_info.get('gems', 0)} | M={pk_m_info.get('gems', 0)} (vp={pk_m_info.get('fixed_viewport', 0)}) | E={pk_e_info.get('gems', 0)}\n"
-            f"  - Markers        : Overdrive (116): {keys_stats['overdrive_phrases']}",
-            flush=True,
-        )
-
-        # Upgrade 4.2: Mirror synth-lead chart onto PART GUITAR when guitar.wav has 0 active chartable sections,
-        # when synth_to_guitar=True, or when other.wav completely dominates a near-silent guitar.wav in synth_lead mode
-        g_rms_mirror = float(stem_info.get("guitar", {}).get("rms", 0.0))
-        o_rms_mirror = float(stem_info.get("other", {}).get("rms", 0.0))
-        auto_synth_guitar_mirror = bool(
-            (routing["keys_mode"] == "synth_lead" or keys_stats.get("synth_lead", False))
-            and g_rms_mirror < 0.005
-            and o_rms_mirror >= 4.0 * max(g_rms_mirror, 1e-6)
-        )
-        can_mirror_guitar = bool(
-            key_events_list
-            and (routing["keys_mode"] == "synth_lead" or keys_stats.get("synth_lead", False) or routing["synth_to_guitar"])
-            and not routing["guitar_explicit_false"]
-            and (not cli_parts_set or "guitar" in cli_parts_set)
-            and (
-                guitar_playable_gems is None
-                or guitar_playable_gems == 0
-                or (
-                    routing["synth_to_guitar"]
-                    and float(stem_info.get("guitar", {}).get("rms", 0.0)) < 0.0025
-                )
-                or auto_synth_guitar_mirror
-            )
-        )
-        if can_mirror_guitar:
-            if "guitar" not in active_insts:
-                active_insts = ["guitar"] + [ik for ik in active_insts if ik != "guitar"]
-                track_headers, tk_lookup = _build_headers_and_lookup(active_insts)
-            mg_tk, mg_ch = tk_lookup["guitar"]
-            _, mirror_tick_to_bpm_fn = make_tempo_interpolators(beat_times, beat_ticks, global_bpm)
-            mirror_trk, mirror_hopos, mirror_fstrums, mirror_stats = compile_key_events_to_guitar_mirror_track(
-                key_events=key_events_list,
-                beat_ticks=beat_ticks,
-                global_bpm=global_bpm,
-                tick_to_bpm_fn=mirror_tick_to_bpm_fn,
-                tk=mg_tk,
-                ch=mg_ch,
-                medium_mode=medium_mode,
-                guitar_dial=g_dial,
-                auto_polish=use_auto_polish,
-                emit_ld_range_shift=emit_yarg_ld,
-            )
-            if int(mirror_stats.get("playable_gems", 0)) > 0:
-                built_tracks_by_inst["guitar"] = mirror_trk
-                guitar_playable_gems = int(mirror_stats["playable_gems"])
-                mirrored_synth_to_guitar = True
-                polish_summary_by_inst["guitar"] = dict(
-                    mirror_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
-                )
-                mg_diff = mirror_stats["difficulties"]
-                print(
-                    f"  [SynthMirror v5.5.0] Mirrored synth-lead onto PART GUITAR (tk={mg_tk}, ch={mg_ch}):\n"
-                    f"PART GUITAR (tk={mg_tk}, ch={mg_ch}):\n"
-                    f"  - Expert (96-100): {mirror_stats['playable_gems']} gems ({mirror_stats['onset_events']} onsets: "
-                    f"{mirror_stats['single_notes']} single, {mirror_stats['chords']} chords, "
-                    f"{mirror_stats['collapsed_chords']} collapsed) | Sustains: {mirror_stats['sustain_events']} ({mirror_stats['sustain_gems']} gems) | "
-                    f"HOPOs (101): {mirror_hopos} | Force Strums (102): {mirror_fstrums}\n"
-                    f"  - Hard   (84-88) : {mg_diff['Hard']['gems']} gems ({mg_diff['Hard']['onsets']} onsets, {mg_diff['Hard']['chords']} chords, "
-                    f"{mg_diff['Hard']['sustains']} sustains, {mg_diff['Hard']['hopos']} HOPOs, {mg_diff['Hard'].get('force_strums', 0)} Force Strums)\n"
-                    f"  - Medium (72-76) : {mg_diff['Medium']['gems']} gems ({mg_diff['Medium']['onsets']} onsets, {mg_diff['Medium']['chords']} chords, "
-                    f"{mg_diff['Medium']['sustains']} sustains, {mg_diff['Medium']['orange_gems']} isolated Orange)\n"
-                    f"  - Easy   (60-62) : {mg_diff['Easy']['gems']} gems ({mg_diff['Easy']['onsets']} onsets, {mg_diff['Easy']['chords']} chords, "
-                    f"{mg_diff['Easy']['sustains']} sustains)\n"
-                    f"  - Markers        : Overdrive (116): {mirror_stats['overdrive_phrases']}",
-                    flush=True,
-                )
+    stage_ctx = {
+        "args": args,
+        "routing": routing,
+        "stem_info": stem_info,
+        "preset": preset,
+        "beat_times": beat_times,
+        "beat_ticks": beat_ticks,
+        "global_bpm": global_bpm,
+        "kick_ticks_arr": kick_ticks_arr,
+        "guitar_wav": guitar_wav,
+        "bass_wav": bass_wav,
+        "drums_wav": drums_wav,
+        "piano_wav": piano_wav,
+        "other_wav": other_wav,
+        "g_dial": g_dial,
+        "b_dial": b_dial,
+        "d_dial": d_dial,
+        "k_dial": k_dial,
+        "pk_dial": pk_dial,
+        "use_ai_mode": use_ai_mode,
+        "is_ghost_piano": is_ghost_piano,
+        "is_acoustic_thumb_bass": is_acoustic_thumb_bass,
+        "use_banjo_mode": use_banjo_mode,
+        "use_piano_blend": use_piano_blend,
+        "medium_mode": medium_mode,
+        "emit_yarg_ld": emit_yarg_ld,
+        "use_auto_polish": use_auto_polish,
+        "use_auto_dial": use_auto_dial,
+        "polish_summary_by_inst": polish_summary_by_inst,
+        "auto_dial_adjustments": auto_dial_adjustments,
+        "pre_drums_track": pre_drums_track,
+        "pre_drum_counts": pre_drum_counts,
+        "cli_parts_set": cli_parts_set,
+        "active_insts": active_insts,
+        "track_headers": track_headers,
+        "tk_lookup": tk_lookup,
+        "built_tracks_by_inst": built_tracks_by_inst,
+        "companion_bass_bar_spans": companion_bass_bar_spans,
+        "raw_guitar_events_for_bass": raw_guitar_events_for_bass,
+        "rescued_gtr_box": rescued_gtr_box,
+        "guitar_playable_gems": guitar_playable_gems,
+        "guitar_ref_target_nps": guitar_ref_target_nps,
+        "song_dur_est": song_dur_est,
+        "use_rhythm_split": use_rhythm_split,
+        "upper_evs": upper_evs if use_rhythm_split else [],
+        "rhythm_split_lower_events": rhythm_split_lower_events,
+        "rhythm_split_cqt_mag": rhythm_split_cqt_mag,
+        "mirrored_synth_to_guitar": mirrored_synth_to_guitar,
+        "guitar_bar_chroma": None,
+        "guitar_events": [],
+        "guitar_stats": {},
+        "guitar_track": None,
+        "active_bass_pitches_by_bar": {},
+        "final_drum_counts": None,
+        "pro_keys_tracks_map": {},
+        "pro_keys_stats_map": {},
+    }
+    _compile_stage3_guitar(stage_ctx, _build_headers_and_lookup)
+    _compile_stage3_bass(stage_ctx, _build_headers_and_lookup)
+    _compile_stage3_drums(stage_ctx)
+    _compile_stage3_keys_and_mirror(stage_ctx, _build_headers_and_lookup)
+    active_insts = stage_ctx["active_insts"]
+    track_headers = stage_ctx["track_headers"]
+    tk_lookup = stage_ctx["tk_lookup"]
+    companion_bass_bar_spans = stage_ctx["companion_bass_bar_spans"]
+    final_drum_counts = stage_ctx["final_drum_counts"]
+    pro_keys_tracks_map = stage_ctx["pro_keys_tracks_map"]
+    mirrored_synth_to_guitar = stage_ctx["mirrored_synth_to_guitar"]
 
     # Part 3.5: Master Band Unison & Overdrive Coordinator across active instruments (meter-aware)
     ts_num, ts_den, beats_per_bar_dyn = load_beat_grid_meter(getattr(args, "grid_in", None))
@@ -3642,9 +3972,9 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
     return full_chart
 
 
-def main():
-    args = parse_args()
-    generate_guitar_and_bass_tracks(args)
+def main(argv: list[str] | None = None):
+    args = parse_args(argv)
+    return generate_guitar_and_bass_tracks(args)
 
 
 if __name__ == "__main__":

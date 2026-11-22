@@ -1,190 +1,166 @@
 {
-  "_comment": "AutoCharter v5.6.3 Instrument Profiles, Pre-Flight Stem Routing & Lyric Sync Hints",
-  "_version": "v5.6.3",
-  "*Permanent*": {
-    "profile": "acoustic_duo",
-    "drums": false,
-    "guitar": true,
-    "bass": "rhythm_split",
-    "keys": false,
-    "guitar_merge_other": true
+  "_comment": "AutoCharter v6.0.0 Instrument Profiles, Named Presets, Pre-Flight Stem Routing & Lyric Sync Hints",
+  "_version": "v6.0.0",
+  "presets": {
+    "guitar_band_instrumental": {
+      "profile": "guitar_band_no_keys",
+      "keys": false,
+      "vocals": false,
+      "guitar_merge_other": true
+    },
+    "piano_instrumental": {
+      "keys": "two_handed_boost",
+      "vocals": false
+    },
+    "folk_piano_guitar_merge": {
+      "keys": "two_handed_boost",
+      "guitar_merge_other": true
+    },
+    "piano_ballad_two_handed": {
+      "profile": "two_handed_keys",
+      "keys": "two_handed_boost"
+    },
+    "acoustic_duo_merge": {
+      "profile": "acoustic_duo",
+      "drums": false,
+      "guitar_merge_other": true
+    }
   },
-  "*Homesick*": {
-    "profile": "piano_ballad",
-    "drums": false,
-    "guitar": false,
-    "keys": "two_handed_boost",
-    "lyrics_guard": "strict_audio_align"
-  },
-  "*Lower the Heavens*": {
-    "profile": "guitar_band_no_keys",
-    "guitar": true,
-    "keys": false,
-    "guitar_merge_other": true
-  },
-  "*Glory*": {
-    "profile": "two_handed_keys",
-    "keys": "two_handed_boost"
-  },
-  "*Just Can't Get Enough*": {
-    "profile": "synth_heavy",
-    "keys": "synth_lead",
-    "synth_to_guitar": true
-  },
-  "*MTV Unplugged*": {
-    "bass": "rhythm_split",
-    "lyrics_guard": "strict_audio_align",
-    "guitar_merge_other": true
-  },
-  "*Broken Headlights*": {
-    "profile": "acoustic_duo",
-    "drums": false,
-    "guitar": true,
-    "bass": "rhythm_split",
-    "keys": false,
-    "guitar_merge_other": true
-  },
-  "*Moonlit Sailor*": {
-    "profile": "guitar_band_no_keys",
-    "guitar": true,
-    "bass": "standard",
-    "drums": true,
-    "keys": false,
-    "keys_enabled": false,
-    "fold_disabled_keys_into_guitar": true,
-    "guitar_merge_other": true,
-    "vocals": false,
-    "active_insts": ["guitar", "bass", "drums"],
-    "benchmark_exempt": true
-  },
-  "*So Close to Life*": {
-    "profile": "guitar_band_no_keys",
-    "guitar": true,
-    "bass": "standard",
-    "drums": true,
-    "keys": false,
-    "keys_enabled": false,
-    "fold_disabled_keys_into_guitar": true,
-    "guitar_merge_other": true,
-    "vocals": false,
-    "active_insts": ["guitar", "bass", "drums"],
-    "benchmark_exempt": true
-  },
-  "*Sunbeams*": {
-    "profile": "guitar_band_no_keys",
-    "guitar": true,
-    "bass": "standard",
-    "drums": true,
-    "keys": false,
-    "keys_enabled": false,
-    "fold_disabled_keys_into_guitar": true,
-    "guitar_merge_other": true,
-    "vocals": false,
-    "active_insts": ["guitar", "bass", "drums"],
-    "benchmark_exempt": true
-  },
-  "*Fresh Snow*": {
-    "profile": "guitar_band_no_keys",
-    "guitar": true,
-    "bass": "standard",
-    "drums": true,
-    "keys": false,
-    "keys_enabled": false,
-    "fold_disabled_keys_into_guitar": true,
-    "guitar_merge_other": true,
-    "vocals": false,
-    "active_insts": ["guitar", "bass", "drums"],
-    "benchmark_exempt": true
-  },
-  "*Footprint Of Feelings*": {
-    "guitar_merge_other": true,
-    "keys": "two_handed_boost",
-    "vocals": false
-  },
-  "*Night Stroll*": {
-    "guitar_merge_other": true,
-    "keys": "two_handed_boost",
-    "vocals": false
-  },
-  "*Earls Court*": {
-    "guitar_merge_other": true,
-    "keys": "two_handed_boost",
-    "vocals": false
-  },
-  "*Fog Is Lifting*": {
-    "guitar_merge_other": true,
-    "keys": "two_handed_boost",
-    "vocals": false
-  },
-  "*Waterfall*": {
-    "guitar_merge_other": true,
-    "keys": "two_handed_boost",
-    "vocals": false
-  },
-  "*06 - Yes*": {
-    "guitar_merge_other": true,
-    "keys": "two_handed_boost",
-    "vocals": false
-  },
-  "*Once We Were Children*": {
-    "guitar_merge_other": true,
-    "keys": "two_handed_boost",
-    "vocals": false
-  },
-  "*Lumineers*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Ho Hey*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Flowers In Your Hair*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Classy Girls*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Submarines*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Dead Sea*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Slow It Down*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Stubborn Love*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Big Parade*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Charlie Boy*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Flapper Girl*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Morning Song*": {
-    "keys": "two_handed_boost",
-    "guitar_merge_other": true
-  },
-  "*Hakuna Matata*": {
-    "profile": "two_handed_keys",
-    "keys": "two_handed_boost"
-  },
-  "*05 - Cry*": {
-    "profile": "two_handed_keys",
-    "keys": "two_handed_boost"
+  "songs": {
+    "*Permanent*": {
+      "preset": "acoustic_duo_merge"
+    },
+    "*Homesick*": {
+      "profile": "piano_ballad",
+      "drums": false,
+      "guitar": false,
+      "keys": "two_handed_boost",
+      "lyrics_guard": "strict_audio_align"
+    },
+    "*Lower the Heavens*": {
+      "profile": "guitar_band_no_keys",
+      "guitar": true,
+      "keys": false,
+      "guitar_merge_other": true
+    },
+    "*Glory*": {
+      "preset": "piano_ballad_two_handed"
+    },
+    "*Just Can't Get Enough*": {
+      "profile": "synth_heavy",
+      "keys": "synth_lead",
+      "synth_to_guitar": true
+    },
+    "*MTV Unplugged*": {
+      "bass": "rhythm_split",
+      "lyrics_guard": "strict_audio_align",
+      "guitar_merge_other": true
+    },
+    "*Broken Headlights*": {
+      "preset": "acoustic_duo_merge"
+    },
+    "*Moonlit Sailor*": {
+      "preset": "guitar_band_instrumental",
+      "guitar": true,
+      "bass": "standard",
+      "drums": true,
+      "keys_enabled": false,
+      "fold_disabled_keys_into_guitar": true,
+      "active_insts": ["guitar", "bass", "drums"],
+      "benchmark_exempt": true
+    },
+    "*So Close to Life*": {
+      "preset": "guitar_band_instrumental",
+      "guitar": true,
+      "bass": "standard",
+      "drums": true,
+      "keys_enabled": false,
+      "fold_disabled_keys_into_guitar": true,
+      "active_insts": ["guitar", "bass", "drums"],
+      "benchmark_exempt": true
+    },
+    "*Sunbeams*": {
+      "preset": "guitar_band_instrumental",
+      "guitar": true,
+      "bass": "standard",
+      "drums": true,
+      "keys_enabled": false,
+      "fold_disabled_keys_into_guitar": true,
+      "active_insts": ["guitar", "bass", "drums"],
+      "benchmark_exempt": true
+    },
+    "*Fresh Snow*": {
+      "preset": "guitar_band_instrumental",
+      "guitar": true,
+      "bass": "standard",
+      "drums": true,
+      "keys_enabled": false,
+      "fold_disabled_keys_into_guitar": true,
+      "active_insts": ["guitar", "bass", "drums"],
+      "benchmark_exempt": true
+    },
+    "*Footprint Of Feelings*": {
+      "presets": ["folk_piano_guitar_merge", "piano_instrumental"]
+    },
+    "*Night Stroll*": {
+      "presets": ["folk_piano_guitar_merge", "piano_instrumental"]
+    },
+    "*Earls Court*": {
+      "presets": ["folk_piano_guitar_merge", "piano_instrumental"]
+    },
+    "*Fog Is Lifting*": {
+      "presets": ["folk_piano_guitar_merge", "piano_instrumental"]
+    },
+    "*Waterfall*": {
+      "presets": ["folk_piano_guitar_merge", "piano_instrumental"]
+    },
+    "*06 - Yes*": {
+      "presets": ["folk_piano_guitar_merge", "piano_instrumental"]
+    },
+    "*Once We Were Children*": {
+      "presets": ["folk_piano_guitar_merge", "piano_instrumental"]
+    },
+    "*Lumineers*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Ho Hey*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Flowers In Your Hair*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Classy Girls*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Submarines*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Dead Sea*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Slow It Down*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Stubborn Love*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Big Parade*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Charlie Boy*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Flapper Girl*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Morning Song*": {
+      "preset": "folk_piano_guitar_merge"
+    },
+    "*Hakuna Matata*": {
+      "preset": "piano_ballad_two_handed"
+    },
+    "*05 - Cry*": {
+      "preset": "piano_ballad_two_handed"
+    }
   }
 }

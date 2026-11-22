@@ -63,10 +63,16 @@ from charting_rules_and_profiles import (
 
 WINDOW_4BAR_TICKS: int = 4 * TICKS_BAR_4_4  # 7680 ticks at 480 TPQN
 MIN_RIFF_ONSETS: int = 8
+MIN_2BAR_RIFF_ONSETS: int = max(4, MIN_RIFF_ONSETS - 2)
 RHYTHM_JACCARD_MIN: float = 0.88
 PITCH_COSINE_MIN: float = 0.92
 LANE_SIM_DRIFT_MIN: float = 0.60
 LANE_SIM_DRIFT_MAX: float = 0.90
+CHROMA_SIM_4BAR_MIN: float = 0.82
+CHROMA_SIM_2BAR_MIN: float = 0.85
+CHROMA_DRIFT_LSIM_MIN: float = 0.35
+PITCH_DRIFT_LSIM_MIN: float = 0.45
+RIFF_LOCK_EXACT_MAX: float = 0.95
 
 
 def _normalize_instrument_key(instrument: str) -> tuple[str, str]:
@@ -303,6 +309,127 @@ def _match_window_onsets(
     return jaccard, pairs
 
 
+def compute_bar_synchronous_chroma(
+    audio_or_path: str | tuple[np.ndarray, int] | np.ndarray | None,
+    beat_times: np.ndarray | list[float] | None = None,
+    beat_ticks: np.ndarray | list[int] | None = None,
+    total_ticks: int | None = None,
+    sr: int = 11025,
+    tick_to_sec_fn: Callable[[int], float] | None = None,
+) -> np.ndarray | None:
+    """
+    Compute L2-normalized 12-bin bar-synchronous chroma `(12, total_bars)` aligned to the
+    song's beat grid so repeating-riff locking and evaluation share identical harmonic fingerprints.
+    """
+    if audio_or_path is None:
+        return None
+    try:
+        if isinstance(audio_or_path, str):
+            if not os.path.isfile(audio_or_path) or os.path.getsize(audio_or_path) <= 4096:
+                return None
+            eff_sr = 11025
+            y_arr, eff_sr = librosa.load(audio_or_path, sr=eff_sr, mono=True)
+        elif isinstance(audio_or_path, tuple) and len(audio_or_path) == 2:
+            raw_y, raw_sr = audio_or_path
+            if raw_y is None:
+                return None
+            y_np = np.asarray(raw_y, dtype=np.float32)
+            if y_np.ndim == 2:
+                y_np = np.mean(y_np, axis=0 if y_np.shape[0] <= 4 else 1)
+            else:
+                y_np = y_np.ravel()
+            y_arr = y_np
+            eff_sr = max(4000, int(raw_sr or sr or 11025))
+        else:
+            y_np = np.asarray(audio_or_path, dtype=np.float32)
+            if y_np.ndim == 2:
+                y_np = np.mean(y_np, axis=0 if y_np.shape[0] <= 4 else 1)
+            else:
+                y_np = y_np.ravel()
+            y_arr = y_np
+            eff_sr = max(4000, int(sr or 11025))
+    except Exception:
+        return None
+
+    if y_arr.size < 4096 or float(np.sqrt(np.mean(y_arr ** 2))) <= 1e-4:
+        return None
+
+    hop_c = max(512, int(round(512.0 * float(eff_sr) / 11025.0)))
+    n_fft_c = max(2048, int(round(2048.0 * float(eff_sr) / 11025.0)))
+    try:
+        raw_ch = librosa.feature.chroma_stft(y=y_arr, sr=eff_sr, n_fft=n_fft_c, hop_length=hop_c)
+    except Exception:
+        return None
+    nf = int(raw_ch.shape[1]) if raw_ch.ndim == 2 else 0
+    if nf < 4:
+        return None
+
+    dur_sec = float(y_arr.size) / float(eff_sr)
+    bt_tk_arr: np.ndarray | None = None
+    bt_tm_arr: np.ndarray | None = None
+    if beat_times is not None and beat_ticks is not None and len(beat_times) >= 2 and len(beat_times) == len(beat_ticks):
+        bt_tk_arr = np.asarray(beat_ticks, dtype=np.float64)
+        bt_tm_arr = np.asarray(beat_times, dtype=np.float64)
+        order = np.argsort(bt_tk_arr)
+        bt_tk_arr = bt_tk_arr[order]
+        bt_tm_arr = bt_tm_arr[order]
+        d_tk = np.diff(bt_tk_arr)
+        d_tm = np.diff(bt_tm_arr)
+        valid_sl = (d_tk > 0) & (d_tm > 0)
+        tail_spt = float(np.median(d_tm[valid_sl] / d_tk[valid_sl])) if np.any(valid_sl) else (0.5 / float(TPQN))
+
+        def _grid_t2s(tk_q: int) -> float:
+            tq = float(tk_q)
+            if tq <= bt_tk_arr[0]:
+                return max(0.0, float(bt_tm_arr[0]) + (tq - float(bt_tk_arr[0])) * tail_spt)
+            if tq >= bt_tk_arr[-1]:
+                return float(bt_tm_arr[-1]) + (tq - float(bt_tk_arr[-1])) * tail_spt
+            return float(np.interp(tq, bt_tk_arr, bt_tm_arr))
+    else:
+        _grid_t2s = None
+
+    eff_tick_to_sec = tick_to_sec_fn if tick_to_sec_fn is not None else _grid_t2s
+    if total_ticks is not None and int(total_ticks) > 0:
+        max_tick_val = int(total_ticks)
+    elif bt_tk_arr is not None and bt_tk_arr.size > 0:
+        max_tick_val = int(bt_tk_arr[-1])
+    else:
+        max_tick_val = max(TICKS_BAR_4_4, int(round((dur_sec / 0.5) * float(TPQN))))
+
+    if eff_tick_to_sec is None:
+        def _lin_t2s(tk_q: int) -> float:
+            return (float(tk_q) / float(max(1, max_tick_val))) * dur_sec
+        eff_tick_to_sec = _lin_t2s
+
+    total_bars = max(1, (max_tick_val // TICKS_BAR_4_4) + 1)
+    bch = np.zeros((12, total_bars), dtype=np.float64)
+    scale_fr = float(eff_sr) / float(hop_c)
+    for bi in range(total_bars):
+        f0 = int(round(float(eff_tick_to_sec(bi * TICKS_BAR_4_4)) * scale_fr))
+        f1 = int(round(float(eff_tick_to_sec((bi + 1) * TICKS_BAR_4_4)) * scale_fr))
+        c0 = max(0, min(nf - 1, f0))
+        c1 = max(c0 + 1, min(nf, f1))
+        vec = np.mean(raw_ch[:, c0:c1], axis=1)
+        nrm = float(np.linalg.norm(vec))
+        if nrm > 1e-8:
+            bch[:, bi] = vec / nrm
+    return bch
+
+
+def _normalize_chroma_matrix(audio_chroma: np.ndarray | None) -> np.ndarray | None:
+    """Normalize a 2D chroma matrix to shape `(12, N)` or return `None`."""
+    if audio_chroma is None:
+        return None
+    arr = np.asarray(audio_chroma, dtype=np.float64)
+    if arr.ndim != 2 or arr.size == 0:
+        return None
+    if arr.shape[0] == 12:
+        return arr
+    if arr.shape[1] == 12:
+        return arr.T
+    return arr
+
+
 def _compute_pitch_or_chroma_similarity(
     win_a: list[dict[str, Any]],
     start_a: int,
@@ -311,28 +438,31 @@ def _compute_pitch_or_chroma_similarity(
     pairs: list[tuple[int, int]],
     audio_chroma: np.ndarray | None,
     total_ticks: int,
+    win_ticks: int = WINDOW_4BAR_TICKS,
 ) -> float:
     """Compute pitch contour / audio chroma cosine similarity across matched window pairs."""
     if not pairs:
         return 0.0
 
     chroma_sim: float | None = None
-    if audio_chroma is not None:
-        arr = np.asarray(audio_chroma, dtype=np.float64)
-        if arr.ndim == 2 and arr.size > 0:
-            # Determine time axis (12, N) vs (N, 12)
-            if arr.shape[0] == 12 and arr.shape[1] != 12:
-                ch_time = arr
-            elif arr.shape[1] == 12:
-                ch_time = arr.T
-            else:
-                ch_time = arr
-            n_frames = ch_time.shape[1]
-            max_t = max(int(total_ticks), start_a + WINDOW_4BAR_TICKS, start_b + WINDOW_4BAR_TICKS, 1)
+    ch_time = _normalize_chroma_matrix(audio_chroma)
+    if ch_time is not None:
+        n_frames = ch_time.shape[1]
+        win_bars = max(1, int(round(float(win_ticks) / float(TICKS_BAR_4_4))))
+        max_bar_est = max(1, (max(int(total_ticks), start_b + win_ticks) // TICKS_BAR_4_4) + 1)
+        if n_frames <= max_bar_est + 32:
+            ba = int(start_a) // TICKS_BAR_4_4
+            bb = int(start_b) // TICKS_BAR_4_4
+            if ba >= 0 and bb >= 0 and (ba + win_bars) <= n_frames and (bb + win_bars) <= n_frames:
+                va = ch_time[:, ba : ba + win_bars].ravel()
+                vb = ch_time[:, bb : bb + win_bars].ravel()
+                chroma_sim = _cosine_similarity(va, vb)
+        else:
+            max_t = max(int(total_ticks), start_a + win_ticks, start_b + win_ticks, 1)
             fa0 = int(np.clip(round((start_a / float(max_t)) * n_frames), 0, max(0, n_frames - 1)))
-            fa1 = int(np.clip(round(((start_a + WINDOW_4BAR_TICKS) / float(max_t)) * n_frames), fa0 + 1, n_frames))
+            fa1 = int(np.clip(round(((start_a + win_ticks) / float(max_t)) * n_frames), fa0 + 1, n_frames))
             fb0 = int(np.clip(round((start_b / float(max_t)) * n_frames), 0, max(0, n_frames - 1)))
-            fb1 = int(np.clip(round(((start_b + WINDOW_4BAR_TICKS) / float(max_t)) * n_frames), fb0 + 1, n_frames))
+            fb1 = int(np.clip(round(((start_b + win_ticks) / float(max_t)) * n_frames), fb0 + 1, n_frames))
             len_f = min(fa1 - fa0, fb1 - fb0)
             if len_f >= 2:
                 va = ch_time[:, fa0 : fa0 + len_f].ravel()
@@ -430,11 +560,11 @@ def lock_repeating_riffs(
     protected_ranges: list[tuple[int, int]] | None = None,
 ) -> tuple[list[Any], dict[str, Any]]:
     """
-    Segment `events` into 4-bar windows (`7680` ticks at `TPQN = 480`), identify repeating
-    4-bar phrases (`>= 8` onsets, relative onset Jaccard `>= 0.88`, pitch/chroma cosine
-    similarity `>= 0.92`, matching chord cardinality/intervals, and charted lane similarity
-    in `[0.60, 0.90]`), and snap matching single notes and dyads in drifted repeats to the
-    lowest-strain canonical 4-bar template while respecting `protected_ranges`.
+    Identify repeating 4-bar (`7680`t) and 2-bar (`3840`t) phrases using 1-bar-strided
+    multi-scale search verified by bar-synchronous audio chroma (or strict pitch contour),
+    and snap drifted single notes, dyads, and legal triads in repeating passages to the
+    lowest-strain canonical template while respecting `protected_ranges`, chord cardinality,
+    and genuine harmonic transpositions.
     """
     del tempo_bpm  # Kept in signature for caller uniformity
     prot_spans = [(min(int(a), int(b)), max(int(a), int(b))) for a, b in (protected_ranges or [])]
@@ -444,23 +574,28 @@ def lock_repeating_riffs(
         return any(pa <= tv <= pb for pa, pb in prot_spans)
 
     def _chord_cardinality_compatible(
-        wa: list[dict[str, Any]], wb: list[dict[str, Any]], prs: list[tuple[int, int]]
+        wa: list[dict[str, Any]],
+        wb: list[dict[str, Any]],
+        prs: list[tuple[int, int]],
+        require_pitch_intervals: bool = True,
     ) -> bool:
         if not prs:
             return False
         same_card = 0
         for ia, ib in prs:
+            if len(wa[ia]["lanes"]) != len(wb[ib]["lanes"]):
+                continue
             pa = wa[ia]["pitches"]
             pb = wb[ib]["pitches"]
-            if pa and pb:
-                if len(pa) == len(pb) and len(wa[ia]["lanes"]) == len(wb[ib]["lanes"]):
+            if require_pitch_intervals and pa and pb:
+                if len(pa) == len(pb):
                     iv_a = [int(p) - int(min(pa)) for p in sorted(set(int(x) for x in pa))]
                     iv_b = [int(p) - int(min(pb)) for p in sorted(set(int(x) for x in pb))]
                     if iv_a == iv_b:
                         same_card += 1
-            elif len(wa[ia]["lanes"]) == len(wb[ib]["lanes"]):
+            else:
                 same_card += 1
-        return (float(same_card) / float(len(prs))) >= 0.88
+        return (float(same_card) / float(len(prs))) >= 0.85
 
     rule_key, track_name = _normalize_instrument_key(instrument)
     empty_log: dict[str, Any] = {
@@ -478,7 +613,7 @@ def lock_repeating_riffs(
         return list(events), empty_log
 
     fmt, slices = _extract_5lane_onset_slices(events)
-    if len(slices) < MIN_RIFF_ONSETS * 2:
+    if len(slices) < MIN_2BAR_RIFF_ONSETS * 2:
         return list(events), empty_log
 
     max_ev_tick = max(int(s["tick"]) for s in slices)
@@ -486,56 +621,41 @@ def lock_repeating_riffs(
         int(total_ticks or 0),
         ((max_ev_tick // WINDOW_4BAR_TICKS) + 1) * WINDOW_4BAR_TICKS,
     )
+    max_bar_all = max(1, (max(max_ev_tick, eff_total_ticks) // TICKS_BAR_4_4) + 1)
 
-    # Evaluate all 4 bar phases (`0..3 * TICKS_BAR_4_4`), prioritizing phase 0 and `first_bar % 4` on ties
-    # so repeating 4-bar choruses preceded by 2-bar count-ins or odd-bar intros/bridges lock reliably.
-    first_bar = int(slices[0]["tick"]) // TICKS_BAR_4_4
-    cand_offsets: list[int] = [0]
-    fb_off = (first_bar % 4) * TICKS_BAR_4_4
-    if fb_off not in cand_offsets:
-        cand_offsets.append(fb_off)
-    for p_idx in range(4):
-        p_off = p_idx * TICKS_BAR_4_4
-        if p_off not in cand_offsets:
-            cand_offsets.append(p_off)
+    ch_time = _normalize_chroma_matrix(audio_chroma)
+    is_bar_chroma = bool(
+        ch_time is not None and ch_time.shape[1] >= 2 and ch_time.shape[1] <= (max_bar_all + 32)
+    )
 
-    best_offset = 0
-    best_drift_matches = -1
-    for off_ticks in cand_offsets:
-        wins_tmp: dict[int, list[dict[str, Any]]] = {}
-        for s_idx, s in enumerate(slices):
-            t_s = int(s["tick"])
-            if t_s < off_ticks:
-                continue
-            w_id = (t_s - off_ticks) // WINDOW_4BAR_TICKS
-            wins_tmp.setdefault(w_id, []).append({**s, "slice_idx": s_idx})
-        elig_w = [w_id for w_id in sorted(wins_tmp.keys()) if len(wins_tmp[w_id]) >= MIN_RIFF_ONSETS]
-        cnt_m = 0
-        for idx_a in range(len(elig_w)):
-            wa = wins_tmp[elig_w[idx_a]]
-            sa = off_ticks + elig_w[idx_a] * WINDOW_4BAR_TICKS
-            for idx_b in range(idx_a + 1, len(elig_w)):
-                wb = wins_tmp[elig_w[idx_b]]
-                sb = off_ticks + elig_w[idx_b] * WINDOW_4BAR_TICKS
-                jac, prs = _match_window_onsets(wa, sa, wb, sb)
-                if jac >= RHYTHM_JACCARD_MIN:
-                    cnt_m += 1
-        if cnt_m > best_drift_matches:
-            best_drift_matches = cnt_m
-            best_offset = off_ticks
+    def _window_chroma_sim(bar_a: int, bar_b: int, win_bars: int) -> float | None:
+        if ch_time is None:
+            return None
+        n_cols = ch_time.shape[1]
+        if is_bar_chroma:
+            if bar_a >= 0 and bar_b >= 0 and (bar_a + win_bars) <= n_cols and (bar_b + win_bars) <= n_cols:
+                va = ch_time[:, bar_a : bar_a + win_bars].ravel()
+                vb = ch_time[:, bar_b : bar_b + win_bars].ravel()
+                return _cosine_similarity(va, vb)
+            return None
+        win_ticks = win_bars * TICKS_BAR_4_4
+        sa = bar_a * TICKS_BAR_4_4
+        sb = bar_b * TICKS_BAR_4_4
+        max_t = max(int(eff_total_ticks), sb + win_ticks, 1)
+        fa0 = int(np.clip(round((sa / float(max_t)) * n_cols), 0, max(0, n_cols - 1)))
+        fa1 = int(np.clip(round(((sa + win_ticks) / float(max_t)) * n_cols), fa0 + 1, n_cols))
+        fb0 = int(np.clip(round((sb / float(max_t)) * n_cols), 0, max(0, n_cols - 1)))
+        fb1 = int(np.clip(round(((sb + win_ticks) / float(max_t)) * n_cols), fb0 + 1, n_cols))
+        len_f = min(fa1 - fa0, fb1 - fb0)
+        if len_f < 2:
+            return None
+        return _cosine_similarity(ch_time[:, fa0 : fa0 + len_f].ravel(), ch_time[:, fb0 : fb0 + len_f].ravel())
 
-    windows_by_id: dict[int, list[dict[str, Any]]] = {}
-    for s_idx, s in enumerate(slices):
-        t_s = int(s["tick"])
-        if t_s < best_offset:
-            continue
-        w_id = (t_s - best_offset) // WINDOW_4BAR_TICKS
-        windows_by_id.setdefault(w_id, []).append({**s, "slice_idx": s_idx})
+    working_slices: list[dict[str, Any]] = [
+        {**s, "lanes": list(s["lanes"]), "slice_idx": idx} for idx, s in enumerate(slices)
+    ]
 
-    eligible_w_ids = [w_id for w_id in sorted(windows_by_id.keys()) if len(windows_by_id[w_id]) >= MIN_RIFF_ONSETS]
-    if len(eligible_w_ids) < 2:
-        return list(events), empty_log
-
+    max_snappable_card = int(EXPERT_CHARTING_RULES.get(rule_key, {}).get("max_chord_notes", 2))
     locked_windows_count = 0
     snapped_notes_count = 0
     total_repeating_riffs = 0
@@ -543,154 +663,299 @@ def lock_repeating_riffs(
     locked_pairs: list[tuple[tuple[int, int], tuple[int, int]]] = []
     details: list[str] = []
 
-    visited_drifted: set[int] = set()
+    locked_bars: set[int] = set()
     new_lanes_by_slice: dict[int, list[int]] = {}
 
-    for i_a, w_a in enumerate(eligible_w_ids):
-        if w_a in visited_drifted:
-            continue
-        win_a = windows_by_id[w_a]
-        start_a = best_offset + w_a * WINDOW_4BAR_TICKS
+    def _evaluate_pair(
+        wa: list[dict[str, Any]],
+        ba: int,
+        wb: list[dict[str, Any]],
+        bb: int,
+        win_bars: int,
+        pre_c_sim: float | None = None,
+    ) -> dict[str, Any] | None:
+        win_ticks = win_bars * TICKS_BAR_4_4
+        sa = ba * TICKS_BAR_4_4
+        sb = bb * TICKS_BAR_4_4
+        c_sim = pre_c_sim if pre_c_sim is not None else _window_chroma_sim(ba, bb, win_bars)
+        min_c = CHROMA_SIM_4BAR_MIN if win_bars >= 4 else CHROMA_SIM_2BAR_MIN
+        if c_sim is not None and c_sim < min_c:
+            return None
 
-        # Find all repeating windows matching w_a in rhythm & pitch contour
-        cluster_w_ids = [w_a]
-        pairs_map: dict[tuple[int, int], list[tuple[int, int]]] = {}
-        lane_sim_map: dict[tuple[int, int], tuple[float, float]] = {}
+        jac, prs = _match_window_onsets(wa, sa, wb, sb)
+        if jac < RHYTHM_JACCARD_MIN or not prs:
+            return None
 
-        for i_b in range(i_a + 1, len(eligible_w_ids)):
-            w_b = eligible_w_ids[i_b]
-            if w_b in visited_drifted:
-                continue
-            win_b = windows_by_id[w_b]
-            start_b = best_offset + w_b * WINDOW_4BAR_TICKS
-            jaccard, pairs = _match_window_onsets(win_a, start_a, win_b, start_b)
-            if jaccard < RHYTHM_JACCARD_MIN:
-                continue
-            if not _chord_cardinality_compatible(win_a, win_b, pairs):
-                continue
-            p_sim = _compute_pitch_or_chroma_similarity(
-                win_a, start_a, win_b, start_b, pairs, audio_chroma, eff_total_ticks
-            )
-            if p_sim < PITCH_COSINE_MIN:
-                continue
-            cluster_w_ids.append(w_b)
-            pairs_map[(w_a, w_b)] = pairs
-            lane_sim_map[(w_a, w_b)] = _compute_lane_similarity(win_a, win_b, pairs)
+        req_iv = (c_sim is None) or (c_sim < 0.84)
+        if not _chord_cardinality_compatible(wa, wb, prs, require_pitch_intervals=req_iv):
+            return None
 
-        if len(cluster_w_ids) < 2:
-            continue
-
-        # Select the canonical 4-bar template with minimum biomechanical strain
-        canon_w = min(
-            cluster_w_ids,
-            key=lambda wid: (_window_biomechanical_strain(windows_by_id[wid]), wid),
+        pitch_root_diffs = [
+            int(min(wb[ib]["pitches"])) - int(min(wa[ia]["pitches"]))
+            for ia, ib in prs
+            if wa[ia]["pitches"] and wb[ib]["pitches"]
+        ]
+        phrase_transpose: int | None = (
+            int(round(float(np.median(pitch_root_diffs)))) if pitch_root_diffs else None
         )
-        win_canon = windows_by_id[canon_w]
-        start_canon = best_offset + canon_w * WINDOW_4BAR_TICKS
-        canon_bar_start = (start_canon // TICKS_BAR_4_4) + 1
-        canon_bar_end = canon_bar_start + 3
 
-        for target_w in cluster_w_ids:
-            if target_w == canon_w:
-                continue
-            win_target = windows_by_id[target_w]
-            start_target = best_offset + target_w * WINDOW_4BAR_TICKS
-            if (canon_w, target_w) in pairs_map:
-                pairs = pairs_map[(canon_w, target_w)]
-                eff_lsim, exact_rat = lane_sim_map[(canon_w, target_w)]
-            else:
-                jaccard, pairs = _match_window_onsets(win_canon, start_canon, win_target, start_target)
-                if jaccard < RHYTHM_JACCARD_MIN:
-                    continue
-                if not _chord_cardinality_compatible(win_canon, win_target, pairs):
-                    continue
-                p_sim = _compute_pitch_or_chroma_similarity(
-                    win_canon, start_canon, win_target, start_target, pairs, audio_chroma, eff_total_ticks
-                )
-                if p_sim < PITCH_COSINE_MIN:
-                    continue
-                eff_lsim, exact_rat = _compute_lane_similarity(win_canon, win_target, pairs)
-
-            total_repeating_riffs += 1
-            if exact_rat >= 0.90:
-                matched_repeating_riffs += 1
-                continue
-
-            if not (LANE_SIM_DRIFT_MIN <= eff_lsim <= LANE_SIM_DRIFT_MAX):
-                continue
-
-            pitch_root_diffs = [
-                int(min(win_target[it]["pitches"])) - int(min(win_canon[ic]["pitches"]))
-                for ic, it in pairs
-                if win_canon[ic]["pitches"] and win_target[it]["pitches"]
-            ]
-            phrase_transpose: int | None = (
-                int(round(float(np.median(pitch_root_diffs)))) if pitch_root_diffs else None
+        if c_sim is not None:
+            if (
+                c_sim < 0.88
+                and phrase_transpose is not None
+                and not (abs(phrase_transpose) <= 2 or abs(abs(phrase_transpose) - 12) <= 2)
+            ):
+                return None
+            min_lsim = CHROMA_DRIFT_LSIM_MIN
+        else:
+            p_sim = _compute_pitch_or_chroma_similarity(
+                wa, sa, wb, sb, prs, None, eff_total_ticks, win_ticks=win_ticks
             )
-            # Allow 0, +-1..2 st (CQT jitter) or octave (+-12 +-2 st) median phrase pitch shift;
-            # reject genuine harmonic transpositions (+3..+9 st such as I -> IV / I -> V chord changes).
+            min_p = PITCH_COSINE_MIN if win_bars >= 4 else 0.94
+            if p_sim < min_p:
+                return None
             if phrase_transpose is not None and not (
                 abs(phrase_transpose) <= 2 or abs(abs(phrase_transpose) - 12) <= 2
             ):
-                continue
-
-            # Require overall phrase pitch residuals (modulo octave) to be compact (<= 2st median)
+                return None
             if pitch_root_diffs and phrase_transpose is not None:
                 resid_list = [
-                    min(abs(d - phrase_transpose), abs(d - phrase_transpose - 12), abs(d - phrase_transpose + 12))
+                    min(
+                        abs(d - phrase_transpose),
+                        abs(d - phrase_transpose - 12),
+                        abs(d - phrase_transpose + 12),
+                    )
                     for d in pitch_root_diffs
                 ]
                 if float(np.median(resid_list)) > 2.0:
+                    return None
+            min_lsim = PITCH_DRIFT_LSIM_MIN
+
+        lsim, ex_r = _compute_lane_similarity(wa, wb, prs)
+        if lsim < min_lsim:
+            return None
+        return {
+            "prs": prs,
+            "jac": jac,
+            "lsim": lsim,
+            "ex_r": ex_r,
+            "c_sim": c_sim,
+            "phrase_transpose": phrase_transpose,
+        }
+
+    # Multi-scale 1-bar-strided locking: Pass 1 (4-bar phrases) -> Pass 2 (2-bar hooks on unlocked bars)
+    for win_bars, min_on_w in ((4, MIN_RIFF_ONSETS), (2, MIN_2BAR_RIFF_ONSETS)):
+        by_bar: dict[int, list[dict[str, Any]]] = {}
+        for ws in working_slices:
+            by_bar.setdefault(int(ws["tick"]) // TICKS_BAR_4_4, []).append(ws)
+        if not by_bar:
+            break
+        min_bar_trk = min(by_bar.keys())
+        max_bar_trk = max(by_bar.keys())
+
+        w_bars: list[int] = []
+        w_slices_list: list[list[dict[str, Any]]] = []
+        for b_start in range(min_bar_trk, max(min_bar_trk, max_bar_trk - win_bars + 2)):
+            if any(b in locked_bars for b in range(b_start, b_start + win_bars)):
+                continue
+            w_evs: list[dict[str, Any]] = []
+            for mb in range(b_start, b_start + win_bars):
+                w_evs.extend(by_bar.get(mb, []))
+            if len(w_evs) >= min_on_w:
+                w_bars.append(b_start)
+                w_slices_list.append(w_evs)
+
+        n_wins = len(w_bars)
+        if n_wins < 2:
+            continue
+
+        chroma_cos_mat: np.ndarray | None = None
+        if is_bar_chroma and ch_time is not None:
+            n_cols = ch_time.shape[1]
+            v_mat = np.zeros((12 * win_bars, n_wins), dtype=np.float64)
+            valid_cols = np.zeros(n_wins, dtype=bool)
+            for wi, b0 in enumerate(w_bars):
+                if b0 >= 0 and (b0 + win_bars) <= n_cols:
+                    vec = ch_time[:, b0 : b0 + win_bars].ravel()
+                    nrm = float(np.linalg.norm(vec))
+                    if nrm > 1e-8:
+                        v_mat[:, wi] = vec / nrm
+                        valid_cols[wi] = True
+            if np.any(valid_cols):
+                chroma_cos_mat = v_mat.T @ v_mat
+            else:
+                valid_cols = None
+        else:
+            valid_cols = None
+
+        min_c_pass = CHROMA_SIM_4BAR_MIN if win_bars >= 4 else CHROMA_SIM_2BAR_MIN
+        adj: dict[int, list[int]] = {i: [] for i in range(n_wins)}
+        pair_cache: dict[tuple[int, int], dict[str, Any]] = {}
+
+        for ia in range(n_wins):
+            ba = w_bars[ia]
+            wa = w_slices_list[ia]
+            for ib in range(ia + 1, n_wins):
+                bb = w_bars[ib]
+                if bb < ba + win_bars:
+                    continue
+                pre_c = None
+                if chroma_cos_mat is not None and valid_cols is not None and valid_cols[ia] and valid_cols[ib]:
+                    pre_c = float(chroma_cos_mat[ia, ib])
+                    if pre_c < min_c_pass:
+                        continue
+                ev_res = _evaluate_pair(wa, ba, w_slices_list[ib], bb, win_bars, pre_c_sim=pre_c)
+                if ev_res is not None:
+                    adj[ia].append(ib)
+                    adj[ib].append(ia)
+                    pair_cache[(ia, ib)] = ev_res
+                    pair_cache[(ib, ia)] = {
+                        "prs": [(it, ic) for ic, it in ev_res["prs"]],
+                        "jac": ev_res["jac"],
+                        "lsim": ev_res["lsim"],
+                        "ex_r": ev_res["ex_r"],
+                        "c_sim": ev_res["c_sim"],
+                        "phrase_transpose": (
+                            -ev_res["phrase_transpose"] if ev_res["phrase_transpose"] is not None else None
+                        ),
+                    }
+
+        seed_order = sorted(
+            [i for i in range(n_wins) if adj[i]],
+            key=lambda i: (
+                -int(bool(by_bar.get(w_bars[i]))),
+                -len(adj[i]),
+                -len(w_slices_list[i]),
+                _window_biomechanical_strain(w_slices_list[i]),
+                -(1 if (w_bars[i] % 4 == 0) else 0),
+                w_bars[i],
+            ),
+        )
+
+        for seed_i in seed_order:
+            b_seed = w_bars[seed_i]
+            if any(b in locked_bars for b in range(b_seed, b_seed + win_bars)):
+                continue
+
+            cluster: list[int] = [seed_i]
+            cand_neighbors = sorted(
+                adj[seed_i],
+                key=lambda j: (
+                    -int(bool(by_bar.get(w_bars[j]))),
+                    -len(w_slices_list[j]),
+                    -(1 if ((w_bars[j] - b_seed) % win_bars == 0) else 0),
+                    _window_biomechanical_strain(w_slices_list[j]),
+                    w_bars[j],
+                ),
+            )
+            for j in cand_neighbors:
+                bj = w_bars[j]
+                if any(b in locked_bars for b in range(bj, bj + win_bars)):
+                    continue
+                if all(abs(bj - w_bars[k]) >= win_bars for k in cluster):
+                    cluster.append(j)
+
+            if len(cluster) < 2:
+                continue
+
+            canon_i = min(
+                cluster,
+                key=lambda idx: (_window_biomechanical_strain(w_slices_list[idx]), w_bars[idx]),
+            )
+            canon_bar0 = w_bars[canon_i]
+            win_canon = w_slices_list[canon_i]
+            canon_bar_start = canon_bar0 + 1
+            canon_bar_end = canon_bar_start + win_bars - 1
+
+            cluster_locked_any = False
+            for target_i in cluster:
+                if target_i == canon_i:
+                    continue
+                dst_bar0 = w_bars[target_i]
+                win_target = w_slices_list[target_i]
+                cached_info = pair_cache.get((canon_i, target_i))
+                if cached_info is None:
+                    pre_c_t = None
+                    if (
+                        chroma_cos_mat is not None
+                        and valid_cols is not None
+                        and valid_cols[canon_i]
+                        and valid_cols[target_i]
+                    ):
+                        pre_c_t = float(chroma_cos_mat[canon_i, target_i])
+                    cached_info = _evaluate_pair(
+                        win_canon, canon_bar0, win_target, dst_bar0, win_bars, pre_c_sim=pre_c_t
+                    )
+                if cached_info is None:
                     continue
 
-            win_snapped = 0
-            for idx_c, idx_t in pairs:
-                if _is_protected_tick(int(win_target[idx_t]["tick"])):
-                    continue
-                src_lanes = win_canon[idx_c]["lanes"]
-                dst_lanes = win_target[idx_t]["lanes"]
-                if src_lanes == dst_lanes:
-                    continue
-                # Require matching chord cardinality and only snap single notes and dyads
-                if len(src_lanes) != len(dst_lanes) or len(src_lanes) > 2:
-                    continue
-                src_p = sorted(set(int(p) for p in win_canon[idx_c]["pitches"]))
-                dst_p = sorted(set(int(p) for p in win_target[idx_t]["pitches"]))
-                if src_p and dst_p:
-                    if len(src_p) != len(dst_p):
-                        continue
-                    src_ivs = [p - src_p[0] for p in src_p]
-                    dst_ivs = [p - dst_p[0] for p in dst_p]
-                    if any(abs(a - b) > 2 for a, b in zip(src_ivs, dst_ivs)):
-                        continue
-                    if phrase_transpose is not None:
-                        d_root = dst_p[0] - src_p[0]
-                        eff_res = min(
-                            abs(d_root - phrase_transpose),
-                            abs(d_root - phrase_transpose - 12),
-                            abs(d_root - phrase_transpose + 12),
-                        )
-                        if eff_res > 2:
-                            continue
-                valid_lanes = _sanitize_snapped_lanes_for_instrument(src_lanes, rule_key, track_name)
-                if valid_lanes is None:
-                    continue
-                s_idx_target = int(win_target[idx_t]["slice_idx"])
-                new_lanes_by_slice[s_idx_target] = valid_lanes
-                win_target[idx_t]["lanes"] = list(valid_lanes)
-                win_snapped += 1
+                prs = cached_info["prs"]
+                c_sim_pair = cached_info["c_sim"]
+                exact_rat = float(cached_info["ex_r"])
+                phrase_transpose = cached_info["phrase_transpose"]
 
-            if win_snapped > 0:
-                visited_drifted.add(target_w)
-                locked_windows_count += 1
-                snapped_notes_count += win_snapped
-                matched_repeating_riffs += 1
-                dst_bar_start = (start_target // TICKS_BAR_4_4) + 1
-                dst_bar_end = dst_bar_start + 3
-                locked_pairs.append(((canon_bar_start, canon_bar_end), (dst_bar_start, dst_bar_end)))
-                details.append(
-                    f"Bars {dst_bar_start}-{dst_bar_end} locked to canonical Bars {canon_bar_start}-{canon_bar_end} ({win_snapped} notes snapped)"
-                )
+                total_repeating_riffs += 1
+                if exact_rat >= RIFF_LOCK_EXACT_MAX:
+                    matched_repeating_riffs += 1
+                    locked_bars.update(range(dst_bar0, dst_bar0 + win_bars))
+                    cluster_locked_any = True
+                    continue
+
+                trust_chroma_note_pitch = (c_sim_pair is not None) and (c_sim_pair >= 0.84)
+                win_snapped = 0
+                for idx_c, idx_t in prs:
+                    if _is_protected_tick(int(win_target[idx_t]["tick"])):
+                        continue
+                    src_lanes = win_canon[idx_c]["lanes"]
+                    dst_lanes = win_target[idx_t]["lanes"]
+                    if src_lanes == dst_lanes:
+                        continue
+                    if len(src_lanes) != len(dst_lanes) or len(src_lanes) > max_snappable_card:
+                        continue
+
+                    if not trust_chroma_note_pitch:
+                        src_p = sorted(set(int(p) for p in win_canon[idx_c]["pitches"]))
+                        dst_p = sorted(set(int(p) for p in win_target[idx_t]["pitches"]))
+                        if src_p and dst_p:
+                            if len(src_p) != len(dst_p):
+                                continue
+                            src_ivs = [p - src_p[0] for p in src_p]
+                            dst_ivs = [p - dst_p[0] for p in dst_p]
+                            if any(abs(a - b) > 2 for a, b in zip(src_ivs, dst_ivs)):
+                                continue
+                            if phrase_transpose is not None:
+                                d_root = dst_p[0] - src_p[0]
+                                eff_res = min(
+                                    abs(d_root - phrase_transpose),
+                                    abs(d_root - phrase_transpose - 12),
+                                    abs(d_root - phrase_transpose + 12),
+                                )
+                                if eff_res > 2:
+                                    continue
+
+                    valid_lanes = _sanitize_snapped_lanes_for_instrument(src_lanes, rule_key, track_name)
+                    if valid_lanes is None:
+                        continue
+                    s_idx_target = int(win_target[idx_t]["slice_idx"])
+                    new_lanes_by_slice[s_idx_target] = valid_lanes
+                    working_slices[s_idx_target]["lanes"] = list(valid_lanes)
+                    win_snapped += 1
+
+                if win_snapped > 0:
+                    locked_windows_count += 1
+                    snapped_notes_count += win_snapped
+                    matched_repeating_riffs += 1
+                    dst_bar_start = dst_bar0 + 1
+                    dst_bar_end = dst_bar_start + win_bars - 1
+                    locked_pairs.append(((canon_bar_start, canon_bar_end), (dst_bar_start, dst_bar_end)))
+                    details.append(
+                        f"Bars {dst_bar_start}-{dst_bar_end} locked to canonical Bars {canon_bar_start}-{canon_bar_end} ({win_snapped} notes snapped)"
+                    )
+                    locked_bars.update(range(dst_bar0, dst_bar0 + win_bars))
+                    cluster_locked_any = True
+
+            if cluster_locked_any:
+                locked_bars.update(range(canon_bar0, canon_bar0 + win_bars))
 
     if not new_lanes_by_slice:
         empty_log["total_repeating_riffs"] = total_repeating_riffs
@@ -1817,41 +2082,18 @@ def evaluate_human_feel_and_triage(
             "PART BASS": ("bass.ogg", "guitar.ogg", "song.ogg"),
             "PART KEYS": ("keys.ogg", "song.ogg"),
         }
-        _hop_c = 512
-        _sr_c_target = 11025
-        _bar_fr_bounds = [
-            (
-                int(round(_tick_to_sec(b_i * TICKS_BAR_4_4) * _sr_c_target / float(_hop_c))),
-                int(round(_tick_to_sec((b_i + 1) * TICKS_BAR_4_4) * _sr_c_target / float(_hop_c))),
-            )
-            for b_i in range(total_bars)
-        ]
         for _tn, _oggs in _trk_to_ogg.items():
             for _ofn in _oggs:
                 _op = os.path.join(resolved_dir, _ofn)
                 if os.path.isfile(_op) and os.path.getsize(_op) > 8192:
-                    try:
-                        import librosa as _lb_hc
-
-                        _y_c, _sr_c = _lb_hc.load(_op, sr=_sr_c_target, mono=True)
-                        if _y_c.size >= 4096 and float(np.sqrt(np.mean(_y_c ** 2))) > 1e-4:
-                            _raw_ch = _lb_hc.feature.chroma_stft(
-                                y=_y_c, sr=_sr_c, n_fft=2048, hop_length=_hop_c
-                            )
-                            _nf = _raw_ch.shape[1]
-                            if _nf >= 4:
-                                _bch = np.zeros((12, total_bars), dtype=np.float64)
-                                for _bi, (_f0, _f1) in enumerate(_bar_fr_bounds):
-                                    _c0 = max(0, min(_nf - 1, _f0))
-                                    _c1 = max(_c0 + 1, min(_nf, _f1))
-                                    _vec = np.mean(_raw_ch[:, _c0:_c1], axis=1)
-                                    _nrm = float(np.linalg.norm(_vec))
-                                    if _nrm > 1e-8:
-                                        _bch[:, _bi] = _vec / _nrm
-                                stem_bar_chroma_cache[_tn] = _bch
-                                break
-                    except Exception:
-                        pass
+                    _bch = compute_bar_synchronous_chroma(
+                        _op,
+                        total_ticks=max_song_tick,
+                        tick_to_sec_fn=_tick_to_sec,
+                    )
+                    if _bch is not None:
+                        stem_bar_chroma_cache[_tn] = _bch
+                        break
 
     for trk_name in ("PART GUITAR", "PART BASS", "PART KEYS"):
         onsets_map = tracks_onsets.get(trk_name, {})

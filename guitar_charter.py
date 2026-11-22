@@ -4102,53 +4102,31 @@ def align_guitar_onsets_to_pick_rising_edge(
     }
 
 
-def extract_guitar_cqt_notes(
+def _prepare_guitar_composite_audio(
     wav_path: str,
-    midi_min: int = 40,
-    midi_max: int = 88,
-    delta: float = 0.14,
-    wait: int = 3,
-    polyphonic_chords: bool = True,
-    beat_times: np.ndarray = None,
-    beat_ticks: np.ndarray = None,
-    bass_emphasis: bool = False,
-    blend_piano_path: str | None = None,
-    lead_blend_piano: bool = False,
-    keys_other_blend_path: str | None = None,
-    banjo_other_path: str | None = None,
-    banjo_mode: bool = False,
-    fmin_note: str | None = None,
-    n_bins: int | None = None,
-    max_chord_notes: int = 2,
-    mix_wav: str | None = DEFAULT_MIX_WAV,
-    intensity: str = "standard",
-    other_hook_path: str | None = None,
-    ai_mode: bool = False,
-    reclaim_ghost_piano: bool = False,
-    reclaim_thumb_bass: bool = False,
-    macro_arc: dict | None = None,
-    kick_ticks: list[int] | np.ndarray | None = None,
-    ghost_detector_fn: Callable[[str], dict] | None = None,
-    acoustic_bleed_detector_fn: Callable[[str], dict] | None = None,
-    _legacy_ai_bass_ref: bool = False,
-    guitar_merge_other: bool = False,
-    fold_disabled_keys: bool = False,
-    reclaim_drumless_transients: bool = False,
-    piano_dominance_gate: bool = True,
-    out_rescued_audio: dict | None = None,
-    guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
-) -> list[dict]:
-    """
-    Extract CQT note events with:
-      - Offline Auto-Calibrating Onset Profiler (`auto_calibrate_onsets`)
-      - Ghost-Piano Lead Guitar Reclamation (`detect_ghost_piano_bleed`)
-      - Long-Horizon Macro-Crescendo & 3-Stage Climax Engine (`detect_macro_crescendo_arc`)
-      - Dynamic Measure-by-Measure Lead Dominance Router (`guitar.wav` + `piano.wav` + `other.wav` 150-3200 Hz)
-      - Dedicated Sub-Band Bass Fundamental (`f0`) Tracker (`35-280 Hz` onset filter, `-22 ms` lag compensation,
-        `E1-D4` sub-harmonic summation `salience[b] = cqt[b] + 0.55*cqt[b+12] + 0.30*cqt[b+19]`)
-      - Dual-Band Guitar + Banjo/High-Lead extraction (`600-5000 Hz` rolling AGC pluck tracker)
-      - Dedicated Trill / Alternating Note Detector (`detect_and_tag_trill_sequences` + `detect_cqt_pitch_trills`)
-    """
+    midi_min: int,
+    midi_max: int,
+    polyphonic_chords: bool,
+    bass_emphasis: bool,
+    beat_times: np.ndarray | None,
+    blend_piano_path: str | None,
+    keys_other_blend_path: str | None,
+    banjo_other_path: str | None,
+    fmin_note: str | None,
+    n_bins: int | None,
+    mix_wav: str | None,
+    other_hook_path: str | None,
+    reclaim_ghost_piano: bool,
+    reclaim_thumb_bass: bool,
+    ghost_detector_fn: Callable[[str], dict] | None,
+    acoustic_bleed_detector_fn: Callable[[str], dict] | None,
+    guitar_merge_other: bool,
+    fold_disabled_keys: bool,
+    reclaim_drumless_transients: bool,
+    piano_dominance_gate: bool,
+    out_rescued_audio: dict | None,
+) -> dict | None:
+    """Prepare composite stem waveforms, dominance masks, CQT magnitude, RMS, and onset strength."""
     if bass_emphasis:
         midi_min = 28  # E1 (41.2 Hz)
         midi_max = 62  # D4 (293.7 Hz)
@@ -4293,7 +4271,7 @@ def extract_guitar_cqt_notes(
             if pdom_stats["muted_ratio"] >= 0.90:
                 raw_gtr_rms = float(np.sqrt(np.mean(y_raw ** 2))) if y_raw.size > 0 else 0.0
                 if raw_gtr_rms < 0.012:
-                    return []
+                    return None
 
         # Upgrade 5.2: Windowed 2.0s other.wav Guitar Rescue & Periodic Acoustic Strum Detection
         y_raw, periodic_strum_mask, rescue_stats = rescue_windowed_other_guitar_and_strums(
@@ -4446,6 +4424,66 @@ def extract_guitar_cqt_notes(
                 onset_env[:n_pm][pm_slice] = 0.0
                 rms[:n_pm][pm_slice] = 0.0
 
+    return {
+        "midi_min": midi_min,
+        "midi_max": midi_max,
+        "n_fund_bins": n_fund_bins,
+        "n_bins": n_bins,
+        "role_name": role_name,
+        "stem_dir_abs": stem_dir_abs,
+        "y_raw": y_raw,
+        "sr": sr,
+        "y": y,
+        "yv_hygiene": yv_hygiene,
+        "y_ghost_piano_raw": y_ghost_piano_raw,
+        "periodic_strum_mask": periodic_strum_mask,
+        "piano_muted_mask": piano_muted_mask,
+        "mix_rms": mix_rms,
+        "mix_floor": mix_floor,
+        "pluck_valley_ratio": pluck_valley_ratio,
+        "fmin": fmin,
+        "cqt_mag": cqt_mag,
+        "rms": rms,
+        "onset_env": onset_env,
+        "reclaim_ghost_piano": reclaim_ghost_piano,
+    }
+
+
+def _extract_guitar_cqt_and_onsets(
+    audio_ctx: dict,
+    wav_path: str,
+    wait: int,
+    polyphonic_chords: bool,
+    beat_times: np.ndarray | None,
+    beat_ticks: np.ndarray | None,
+    bass_emphasis: bool,
+    banjo_other_path: str | None,
+    banjo_mode: bool,
+    fmin_note: str | None,
+    intensity: str,
+    ai_mode: bool,
+    kick_ticks: list[int] | np.ndarray | None,
+    _legacy_ai_bass_ref: bool,
+    guitar_dial: int,
+) -> dict:
+    """Apply kick-bleed suppression, calibrated onset extraction, build/vocal gating, and banjo priority."""
+    n_bins = audio_ctx["n_bins"]
+    role_name = audio_ctx["role_name"]
+    stem_dir_abs = audio_ctx["stem_dir_abs"]
+    y_raw = audio_ctx["y_raw"]
+    sr = audio_ctx["sr"]
+    y = audio_ctx["y"]
+    yv_hygiene = audio_ctx["yv_hygiene"]
+    y_ghost_piano_raw = audio_ctx["y_ghost_piano_raw"]
+    periodic_strum_mask = audio_ctx["periodic_strum_mask"]
+    piano_muted_mask = audio_ctx["piano_muted_mask"]
+    mix_rms = audio_ctx["mix_rms"]
+    mix_floor = audio_ctx["mix_floor"]
+    pluck_valley_ratio = audio_ctx["pluck_valley_ratio"]
+    fmin = audio_ctx["fmin"]
+    cqt_mag = audio_ctx["cqt_mag"]
+    rms = audio_ctx["rms"]
+    onset_env = audio_ctx["onset_env"]
     # 3. Bass Kick-Bleed Suppression (40 - 110 Hz kick envelope from drums.wav + +/-1 frame sub-bass CQT de-bleed)
     kick_env_norm = None
     if bass_emphasis:
@@ -4884,6 +4922,73 @@ def extract_guitar_cqt_notes(
 
         onset_frames = np.array(sorted(set(merged_frames)), dtype=np.int64)
 
+    return {
+        "onset_frames": onset_frames,
+        "onset_env_raw": onset_env_raw,
+        "stem_floor": stem_floor,
+        "arc_info": arc_info,
+        "crescendo_plateau_climax_mask": crescendo_plateau_climax_mask,
+        "cqt_ghost_piano": cqt_ghost_piano,
+        "cqt_banjo_mag": cqt_banjo_mag,
+        "banjo_active_mask": banjo_active_mask,
+        "banjo_onset_set": banjo_onset_set,
+        "ghost_p90": ghost_p90,
+        "g_dial_clamped": g_dial_clamped,
+        "g_dial_params": g_dial_params,
+    }
+
+
+def _assemble_and_hygiene_guitar_events(
+    audio_ctx: dict,
+    onset_ctx: dict,
+    wav_path: str,
+    beat_times: np.ndarray | None,
+    beat_ticks: np.ndarray | None,
+    bass_emphasis: bool,
+    blend_piano_path: str | None,
+    banjo_other_path: str | None,
+    banjo_mode: bool,
+    fmin_note: str | None,
+    polyphonic_chords: bool,
+    max_chord_notes: int,
+    other_hook_path: str | None,
+    ai_mode: bool,
+    macro_arc: dict | None,
+    kick_ticks: list[int] | np.ndarray | None,
+    ghost_detector_fn: Callable[[str], dict] | None,
+    _legacy_ai_bass_ref: bool,
+    fold_disabled_keys: bool,
+) -> list[dict]:
+    """Assemble CQT pitch/chord events, enforce hygiene/palm-mute/trill/voice-lock, and return deduped events."""
+    midi_min = audio_ctx["midi_min"]
+    midi_max = audio_ctx["midi_max"]
+    n_fund_bins = audio_ctx["n_fund_bins"]
+    n_bins = audio_ctx["n_bins"]
+    role_name = audio_ctx["role_name"]
+    stem_dir_abs = audio_ctx["stem_dir_abs"]
+    y_raw = audio_ctx["y_raw"]
+    sr = audio_ctx["sr"]
+    yv_hygiene = audio_ctx["yv_hygiene"]
+    periodic_strum_mask = audio_ctx["periodic_strum_mask"]
+    piano_muted_mask = audio_ctx["piano_muted_mask"]
+    mix_rms = audio_ctx["mix_rms"]
+    mix_floor = audio_ctx["mix_floor"]
+    pluck_valley_ratio = audio_ctx["pluck_valley_ratio"]
+    cqt_mag = audio_ctx["cqt_mag"]
+    rms = audio_ctx["rms"]
+    reclaim_ghost_piano = audio_ctx["reclaim_ghost_piano"]
+    onset_frames = onset_ctx["onset_frames"]
+    onset_env_raw = onset_ctx["onset_env_raw"]
+    stem_floor = onset_ctx["stem_floor"]
+    arc_info = onset_ctx["arc_info"]
+    crescendo_plateau_climax_mask = onset_ctx["crescendo_plateau_climax_mask"]
+    cqt_ghost_piano = onset_ctx["cqt_ghost_piano"]
+    cqt_banjo_mag = onset_ctx["cqt_banjo_mag"]
+    banjo_active_mask = onset_ctx["banjo_active_mask"]
+    banjo_onset_set = onset_ctx["banjo_onset_set"]
+    ghost_p90 = onset_ctx["ghost_p90"]
+    g_dial_clamped = onset_ctx["g_dial_clamped"]
+    g_dial_params = onset_ctx["g_dial_params"]
     # 5. v5.4.1 Pure-DSP CQT Hygiene Setup (Zero Neural Networks, 100% Authoritative Calibrated Onsets)
     sec_flux_medians: list[tuple[float, float, float]] = []
     global_flux_med = 1.0
@@ -5793,6 +5898,121 @@ def extract_guitar_cqt_notes(
     return deduped_events
 
 
+def extract_guitar_cqt_notes(
+    wav_path: str,
+    midi_min: int = 40,
+    midi_max: int = 88,
+    delta: float = 0.14,
+    wait: int = 3,
+    polyphonic_chords: bool = True,
+    beat_times: np.ndarray = None,
+    beat_ticks: np.ndarray = None,
+    bass_emphasis: bool = False,
+    blend_piano_path: str | None = None,
+    lead_blend_piano: bool = False,
+    keys_other_blend_path: str | None = None,
+    banjo_other_path: str | None = None,
+    banjo_mode: bool = False,
+    fmin_note: str | None = None,
+    n_bins: int | None = None,
+    max_chord_notes: int = 2,
+    mix_wav: str | None = DEFAULT_MIX_WAV,
+    intensity: str = "standard",
+    other_hook_path: str | None = None,
+    ai_mode: bool = False,
+    reclaim_ghost_piano: bool = False,
+    reclaim_thumb_bass: bool = False,
+    macro_arc: dict | None = None,
+    kick_ticks: list[int] | np.ndarray | None = None,
+    ghost_detector_fn: Callable[[str], dict] | None = None,
+    acoustic_bleed_detector_fn: Callable[[str], dict] | None = None,
+    _legacy_ai_bass_ref: bool = False,
+    guitar_merge_other: bool = False,
+    fold_disabled_keys: bool = False,
+    reclaim_drumless_transients: bool = False,
+    piano_dominance_gate: bool = True,
+    out_rescued_audio: dict | None = None,
+    guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
+) -> list[dict]:
+    """
+    Extract CQT note events with:
+      - Offline Auto-Calibrating Onset Profiler (`auto_calibrate_onsets`)
+      - Ghost-Piano Lead Guitar Reclamation (`detect_ghost_piano_bleed`)
+      - Long-Horizon Macro-Crescendo & 3-Stage Climax Engine (`detect_macro_crescendo_arc`)
+      - Dynamic Measure-by-Measure Lead Dominance Router (`guitar.wav` + `piano.wav` + `other.wav` 150-3200 Hz)
+      - Dedicated Sub-Band Bass Fundamental (`f0`) Tracker (`35-280 Hz` onset filter, `-22 ms` lag compensation,
+        `E1-D4` sub-harmonic summation `salience[b] = cqt[b] + 0.55*cqt[b+12] + 0.30*cqt[b+19]`)
+      - Dual-Band Guitar + Banjo/High-Lead extraction (`600-5000 Hz` rolling AGC pluck tracker)
+      - Dedicated Trill / Alternating Note Detector (`detect_and_tag_trill_sequences` + `detect_cqt_pitch_trills`)
+    """
+    audio_ctx = _prepare_guitar_composite_audio(
+        wav_path=wav_path,
+        midi_min=midi_min,
+        midi_max=midi_max,
+        polyphonic_chords=polyphonic_chords,
+        bass_emphasis=bass_emphasis,
+        beat_times=beat_times,
+        blend_piano_path=blend_piano_path,
+        keys_other_blend_path=keys_other_blend_path,
+        banjo_other_path=banjo_other_path,
+        fmin_note=fmin_note,
+        n_bins=n_bins,
+        mix_wav=mix_wav,
+        other_hook_path=other_hook_path,
+        reclaim_ghost_piano=reclaim_ghost_piano,
+        reclaim_thumb_bass=reclaim_thumb_bass,
+        ghost_detector_fn=ghost_detector_fn,
+        acoustic_bleed_detector_fn=acoustic_bleed_detector_fn,
+        guitar_merge_other=guitar_merge_other,
+        fold_disabled_keys=fold_disabled_keys,
+        reclaim_drumless_transients=reclaim_drumless_transients,
+        piano_dominance_gate=piano_dominance_gate,
+        out_rescued_audio=out_rescued_audio,
+    )
+    if audio_ctx is None:
+        return []
+    onset_ctx = _extract_guitar_cqt_and_onsets(
+        audio_ctx=audio_ctx,
+        wav_path=wav_path,
+        wait=wait,
+        polyphonic_chords=polyphonic_chords,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        bass_emphasis=bass_emphasis,
+        banjo_other_path=banjo_other_path,
+        banjo_mode=banjo_mode,
+        fmin_note=fmin_note,
+        intensity=intensity,
+        ai_mode=ai_mode,
+        kick_ticks=kick_ticks,
+        _legacy_ai_bass_ref=_legacy_ai_bass_ref,
+        guitar_dial=guitar_dial,
+    )
+    return _assemble_and_hygiene_guitar_events(
+        audio_ctx=audio_ctx,
+        onset_ctx=onset_ctx,
+        wav_path=wav_path,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        bass_emphasis=bass_emphasis,
+        blend_piano_path=blend_piano_path,
+        banjo_other_path=banjo_other_path,
+        banjo_mode=banjo_mode,
+        fmin_note=fmin_note,
+        polyphonic_chords=polyphonic_chords,
+        max_chord_notes=max_chord_notes,
+        other_hook_path=other_hook_path,
+        ai_mode=ai_mode,
+        macro_arc=macro_arc,
+        kick_ticks=kick_ticks,
+        ghost_detector_fn=ghost_detector_fn,
+        _legacy_ai_bass_ref=_legacy_ai_bass_ref,
+        fold_disabled_keys=fold_disabled_keys,
+    )
+
+
+
+
 def extract_ai_guitar_pocket_anchors(
     bass_wav: str,
     delta: float,
@@ -5844,6 +6064,7 @@ def build_guitar_5lane_track(
     auto_polish: bool = False,
     emit_ld_range_shift: bool = False,
     emit_solo_markers: bool = False,
+    audio_chroma: np.ndarray | None = None,
 ):
     """
     Build 5-lane PART GUITAR / PART BASS track with upgraded playability:
@@ -5857,20 +6078,17 @@ def build_guitar_5lane_track(
     triad_cooldown_ticks = int(g_dial_params["triad_cooldown_ticks"])
     triad_beat_mod = int(g_dial_params["triad_beat_mod"])
     min_sustain_ticks, sustain_gap_ticks = get_tempo_sustain_params(global_bpm)
-    is_bass_track = False
     if events:
         events = detect_and_tag_trill_sequences(events)
     if events and not any("riff_cluster_id" in e for e in events):
         events = enforce_riff_consistency(
-            events, beat_times=None, ticks_per_beat=TICKS_PER_BEAT, role="bass" if is_bass_track else "guitar"
+            events, beat_times=None, ticks_per_beat=TICKS_PER_BEAT, role="guitar"
         )
     if events:
         dedup_by_tick: dict[int, dict] = {}
         for ev_d in sorted(events, key=lambda x: int(x["tick"])):
             t_d = int(ev_d["tick"])
-            p_list_d = [int(p) for p in ev_d.get("pitches", [40 if is_bass_track else 60])]
-            if is_bass_track and len(p_list_d) > 1:
-                p_list_d = [min(p_list_d)]
+            p_list_d = [int(p) for p in ev_d.get("pitches", [60])]
             if t_d not in dedup_by_tick:
                 dedup_by_tick[t_d] = dict(ev_d, pitches=p_list_d)
             else:
@@ -6056,13 +6274,11 @@ def build_guitar_5lane_track(
         else:
             section_quantiles[sec_idx] = global_quantiles
 
-    # Bass `Ignore Gap` (>= 480-tick rest) & Guitar 4-Measure (`SECTION_WINDOW_TICKS`) / `> 1.0 s` Bounded Phrase Memory
+    # Guitar 4-Measure (`SECTION_WINDOW_TICKS`) / `> 1.0 s` Bounded Phrase Memory
     ignore_gap_flags = [False] * len(events)
-    bass_event_priors: list[int] = []
-    bass_seg_count = 0
     guitar_phrase_ids = [0] * len(events)
 
-    if not is_bass_track and events:
+    if events:
         gtr_ignore_gap_ticks = max(
             GRID_4TH,
             int(round(1.0 * (max(40.0, float(global_bpm)) / 60.0) * float(TICKS_PER_BEAT))),
@@ -6082,45 +6298,6 @@ def build_guitar_5lane_track(
                 if has_1s_rest_gap:
                     ignore_gap_flags[idx_g] = True
             guitar_phrase_ids[idx_g] = cur_g_pid
-    if is_bass_track and events:
-        seg_list: list[list[int]] = [[0]]
-        seg_start_t = int(events[0]["tick"])
-        for idx_g in range(1, len(events)):
-            prev_rel_t = int(events[idx_g - 1]["tick"]) + max(
-                TAP_GATE_TICKS, int(events[idx_g - 1].get("raw_dur", TAP_GATE_TICKS))
-            )
-            cur_t = int(events[idx_g]["tick"])
-            if (cur_t - prev_rel_t) >= GRID_4TH:
-                ignore_gap_flags[idx_g] = True
-                seg_list.append([idx_g])
-                seg_start_t = cur_t
-            elif (cur_t - seg_start_t) >= SECTION_WINDOW_TICKS:
-                seg_list.append([idx_g])
-                seg_start_t = cur_t
-            else:
-                seg_list[-1].append(idx_g)
-
-        bass_seg_count = len(seg_list)
-        bass_event_priors = [2] * len(events)
-        for seg_indices in seg_list:
-            seg_p = [int(p) for idx_s in seg_indices for p in events[idx_s]["pitches"]]
-            uniq_p = sorted(set(seg_p))
-            if 2 <= len(uniq_p) <= 5 and (uniq_p[-1] - uniq_p[0]) <= 12:
-                lane_off = (5 - len(uniq_p)) // 2
-                p_map = {p_val: int(np.clip(lane_off + k_i, 0, 4)) for k_i, p_val in enumerate(uniq_p)}
-                for idx_s in seg_indices:
-                    p0 = int(min(events[idx_s]["pitches"]))
-                    bass_event_priors[idx_s] = p_map.get(p0, 2)
-            elif len(seg_p) >= 4 and len(uniq_p) > 1:
-                q_seg = np.quantile(seg_p, q_probs)
-                for idx_s in seg_indices:
-                    p0 = int(min(events[idx_s]["pitches"]))
-                    bass_event_priors[idx_s] = int(np.clip(np.searchsorted(q_seg, p0, side="right"), 0, 4))
-            else:
-                # Single-pitch post-gap phrase: re-center cleanly onto Red/Yellow (1 or 2)
-                for idx_s in seg_indices:
-                    p0 = int(min(events[idx_s]["pitches"]))
-                    bass_event_priors[idx_s] = 1 if float(p0) <= global_median_pitch else 2
 
     def pitch_to_section_lane(midi_p: int, sec_idx: int) -> int:
         if sec_idx in narrow_section_maps:
@@ -6133,8 +6310,6 @@ def build_guitar_5lane_track(
         return int(np.clip(np.searchsorted(q_edges, midi_p, side="right"), 0, 4))
 
     def get_lane_prior_fn(midi_p, tick, ev_idx: int | None = None):
-        if is_bass_track and ev_idx is not None and 0 <= ev_idx < len(bass_event_priors):
-            return bass_event_priors[ev_idx]
         return pitch_to_section_lane(midi_p, tick // SECTION_WINDOW_TICKS)
 
     # Apply Beat-Normalized Viterbi Ergonomics (v5.7.0)
@@ -6142,7 +6317,7 @@ def build_guitar_5lane_track(
     if n_events > 0:
         dp = np.full((n_events, 5), np.inf)
         ptr = np.zeros((n_events, 5), dtype=int)
-        alpha_beat = 0.40 if is_bass_track else 0.45
+        alpha_beat = 0.45
         wrap_beat = 0.65
         epsilon = 60.0
 
@@ -6236,7 +6411,7 @@ def build_guitar_5lane_track(
                             else:
                                 trans_cost += 50.0 
                                 if s == prev_s:
-                                    trans_cost += 1e6 if is_bass_track else 500.0
+                                    trans_cost += 500.0
                     elif dp_pitch < 0:
                         if s >= prev_s:
                             if prev_s == 0 and s in [2, 3] and local_span <= 5:
@@ -6244,7 +6419,7 @@ def build_guitar_5lane_track(
                             else:
                                 trans_cost += 50.0
                                 if s == prev_s:
-                                    trans_cost += 1e6 if is_bass_track else 500.0
+                                    trans_cost += 500.0
 
                     if not is_ignore_gap and not is_trill_step and not is_clean_wrap and local_span <= 3 and dp_pitch != 0:
                         if abs(s - prev_s) > 1:
@@ -6286,9 +6461,9 @@ def build_guitar_5lane_track(
                 viterbi_lanes[idx_e] = int(ev["locked_lane"])
                 is_locked_mask[idx_e] = True
 
-        # On PART GUITAR, enforce 4-measure (`SECTION_WINDOW_TICKS`) / `> 1.0 s` bounded phrase pitch memory
+        # Enforce 4-measure (`SECTION_WINDOW_TICKS`) / `> 1.0 s` bounded phrase pitch memory
         # while never pinning two consecutive different single-note pitches onto the same fret lane.
-        if not is_bass_track and events:
+        if events:
             phrase_pitch_mem: dict[tuple[int, int], int] = {}
             phrase_lane_owner: dict[tuple[int, int], int] = {}
             for idx_e, ev in enumerate(events):
@@ -6330,31 +6505,6 @@ def build_guitar_5lane_track(
                         else:
                             cand_l = (prev_ln - 1) if prev_ln > 0 else 3
                 viterbi_lanes[idx_e] = cand_l
-
-        # Guarantee zero same-lane repeats on >= 1-semitone pitch changes on PART BASS
-        if is_bass_track and len(viterbi_lanes) > 1:
-            for idx_b in range(1, len(events)):
-                if len(events[idx_b]["pitches"]) == 1 and len(events[idx_b - 1]["pitches"]) == 1:
-                    p_cur_b = int(events[idx_b]["pitches"][0])
-                    p_prv_b = int(events[idx_b - 1]["pitches"][0])
-                    if p_cur_b != p_prv_b and viterbi_lanes[idx_b] == viterbi_lanes[idx_b - 1]:
-                        # Prefer shifting an unlocked boundary note first if the neighbor is riff-locked
-                        if not is_locked_mask[idx_b - 1] and is_locked_mask[idx_b]:
-                            target_l = viterbi_lanes[idx_b]
-                            cand_prev = (target_l - 1 if target_l > 0 else 2) if p_cur_b > p_prv_b else (target_l + 1 if target_l < 4 else 2)
-                            if idx_b >= 2 and len(events[idx_b - 2]["pitches"]) == 1 and int(events[idx_b - 2]["pitches"][0]) != p_prv_b and cand_prev == viterbi_lanes[idx_b - 2]:
-                                cand_prev = next(
-                                    (ln for ln in range(5) if ln != target_l and ln != viterbi_lanes[idx_b - 2]),
-                                    cand_prev,
-                                )
-                            viterbi_lanes[idx_b - 1] = cand_prev
-                        else:
-                            prev_l = viterbi_lanes[idx_b - 1]
-                            if p_cur_b > p_prv_b:
-                                cand_cur = (prev_l + 1) if prev_l < 4 else 1
-                            else:
-                                cand_cur = (prev_l - 1) if prev_l > 0 else 3
-                            viterbi_lanes[idx_b] = cand_cur
     else:
         viterbi_lanes = []
 
@@ -6376,10 +6526,9 @@ def build_guitar_5lane_track(
             pre_resolved_lanes.append([s_lane])
         else:
             p_sig = tuple(sorted(set(int(p) for p in pitches)))
-            pid = guitar_phrase_ids[i] if not is_bass_track else -1
+            pid = guitar_phrase_ids[i]
             allow_downbeat_triad = bool(
-                (not is_bass_track)
-                and allow_guitar_triads
+                allow_guitar_triads
                 and len(p_sig) >= 3
                 and (t_cur % triad_beat_mod == 0)
                 and ((t_cur - last_triad_tick) >= triad_cooldown_ticks)
@@ -6389,8 +6538,8 @@ def build_guitar_5lane_track(
                 )
             )
             mem_key = (pid, p_sig, allow_downbeat_triad)
-            if not is_bass_track and mem_key in phrase_chord_mem and dt_prev_ev > GRID_16TH:
-                c_lanes = sanitize_guitar_chord_lanes(phrase_chord_mem[mem_key], is_bass=is_bass_track)
+            if mem_key in phrase_chord_mem and dt_prev_ev > GRID_16TH:
+                c_lanes = sanitize_guitar_chord_lanes(phrase_chord_mem[mem_key], is_bass=False)
             else:
                 c_lanes = sanitize_guitar_chord_lanes(
                     select_rb3_chord_shape(
@@ -6399,9 +6548,9 @@ def build_guitar_5lane_track(
                         dt_from_prev=dt_prev_ev,
                         allow_triads=allow_downbeat_triad,
                     ),
-                    is_bass=is_bass_track,
+                    is_bass=False,
                 )
-                if not is_bass_track and dt_prev_ev > GRID_16TH:
+                if dt_prev_ev > GRID_16TH:
                     phrase_chord_mem[mem_key] = list(c_lanes)
             if len(c_lanes) == 3:
                 last_triad_tick = t_cur
@@ -6451,7 +6600,7 @@ def build_guitar_5lane_track(
     # When an 8th or 16th-note pickup (dt <= 240) immediately precedes a chord change to a
     # different chord voicing (next_lanes != cur_lanes), align/collapse pickup to [next_lanes[0]].
     pm_pickup_rule = bool(EXPERT_CHARTING_RULES["GUITAR"].get("palm_mute_and_pickup_to_single_root", True))
-    if not is_bass_track and pm_pickup_rule:
+    if pm_pickup_rule:
         for i in range(len(events) - 1):
             dt_next_ev = int(events[i + 1]["tick"]) - int(events[i]["tick"])
             if 0 < dt_next_ev <= GRID_8TH and len(pre_resolved_lanes[i + 1]) > 1:
@@ -6472,22 +6621,21 @@ def build_guitar_5lane_track(
         if idx_orig < len(orig_pitches):
             ev_orig.setdefault("_orig_pitches", list(orig_pitches[idx_orig]))
     pre_resolved_lanes = [
-        sanitize_guitar_chord_lanes(ln_list, is_bass=is_bass_track)
+        sanitize_guitar_chord_lanes(ln_list, is_bass=False)
         for ln_list in pre_resolved_lanes
     ]
 
     # Discrete pitch bends (`pitch_bend_leading_16th`): leading 16th note 1 fret lower + Forced HOPO
-    if not is_bass_track:
-        events, pre_resolved_lanes = apply_discrete_pitch_bend_leading_16ths(
-            events, pre_resolved_lanes
-        )
+    events, pre_resolved_lanes = apply_discrete_pitch_bend_leading_16ths(
+        events, pre_resolved_lanes
+    )
 
     # Strict Melodic Pitch-Step Differentiation on Expert single-note sequences:
     # Whenever two consecutive single notes within `dt <= 480` ticks have a genuine whole-step or larger
     # pitch change (`abs(pitch_curr - pitch_prev) >= 2` semitones, `(pitch_curr - pitch_prev) % 12 != 0`),
     # step the lane by `+1` or `-1` so distinct melodic steps do not map to the identical fret, while keeping
     # 1-semitone CQT shimmer/delay jitter anchored on the same fret.
-    if not is_bass_track and len(events) >= 2:
+    if len(events) >= 2:
         for i_step in range(1, len(events)):
             if len(pre_resolved_lanes[i_step]) != 1 or len(pre_resolved_lanes[i_step - 1]) != 1:
                 continue
@@ -6595,7 +6743,6 @@ def build_guitar_5lane_track(
         cur_palm_mute = bool(note.get("is_palm_mute", False))
         cur_env_trough = float(note.get("env_trough_ratio", 0.0))
         cur_attack_rms = float(note.get("attack_rms", 1.0))
-        is_legato_bass = bool(is_bass_track and note.get("is_legato_shift", False))
         force_bend_hopo = bool(note.get("_force_bend_hopo", False))
 
         if i > 0:
@@ -6631,15 +6778,13 @@ def build_guitar_5lane_track(
                 consec_hopos = 0
             elif dt <= hopo_thresh:
                 is_repick_gallop = (
-                    (not is_bass_track)
-                    and cur_palm_mute
+                    cur_palm_mute
                     and prev_palm_mute
                     and cur_sharp_flux
                     and prev_sharp_flux
                 )
                 is_offbeat_pickup_to_downbeat = (
-                    (not is_bass_track)
-                    and (not is_trill_note)
+                    (not is_trill_note)
                     and ((prev_tick % TICKS_PER_BEAT) != 0)
                     and ((t_cur % TICKS_PER_MEASURE) == 0)
                     and (cur_sharp_flux or attack_ratio >= 1.20)
@@ -6712,7 +6857,6 @@ def build_guitar_5lane_track(
                         )
                         or (loc_bpm < 115.0 and cur_env_trough >= 0.45 and not cur_sharp_flux)
                         or is_trill_note
-                        or is_legato_bass
                     )
                 )
                 if can_force_8th_hopo:
@@ -6759,7 +6903,7 @@ def build_guitar_5lane_track(
                 "env_trough_ratio": cur_env_trough,
                 "hopo_threshold_ticks": hopo_thresh,
                 "local_bpm": loc_bpm,
-                "is_legato_shift": is_legato_bass,
+                "is_legato_shift": False,
                 "is_trill": bool(note.get("is_trill", False)),
                 "is_banjo": note.get("is_banjo_or_trill", False),
                 "is_hook": note.get("is_hook", False),
@@ -6798,6 +6942,7 @@ def build_guitar_5lane_track(
             tempo_bpm=global_bpm,
             total_ticks=max_tick,
             instrument="GUITAR",
+            audio_chroma=audio_chroma,
             protected_ranges=prot_r,
         )
         if guitar_polish_log["locked_windows_count"] > 0 or guitar_polish_log["smoothed_notes_count"] > 0:
@@ -6810,7 +6955,7 @@ def build_guitar_5lane_track(
             sustain_event_count = 0
             sustain_note_count = 0
             for idx_r, rev in enumerate(resolved_events):
-                clean_l = sanitize_guitar_chord_lanes(rev["lanes"], is_bass=is_bass_track)
+                clean_l = sanitize_guitar_chord_lanes(rev["lanes"], is_bass=False)
                 rev["lanes"] = clean_l
                 t_r = int(rev["tick"])
                 dur_r = int(rev["L"])
@@ -6874,7 +7019,7 @@ def build_guitar_5lane_track(
         solo_evs, solo_count = [], 0
 
     anim_evs = generate_fretboard_anim_and_handmaps(
-        resolved_events, max_tick=max_tick, tk=tk, ch=ch, is_bass=is_bass_track
+        resolved_events, max_tick=max_tick, tk=tk, ch=ch, is_bass=False
     )
     note_events.extend(anim_evs)
 
@@ -6903,7 +7048,7 @@ def build_guitar_5lane_track(
         "strum_lanes": strum_lane_count,
         "min_sustain_ticks": min_sustain_ticks,
         "sustain_gap_ticks": sustain_gap_ticks,
-        "section_count": bass_seg_count if is_bass_track else len(section_quantiles),
+        "section_count": len(section_quantiles),
         "difficulties": diff_counts,
         "polish_summary": guitar_polish_log,
     }

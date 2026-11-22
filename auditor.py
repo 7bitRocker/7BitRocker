@@ -46,10 +46,8 @@ MAX_BPM = PROFILE_MAX_BPM
 FIRST_GEM_MIN_SEC = HARD_MIN_FIRST_GEM_SEC
 
 DIFF_RANGES = {
-    "Expert": (96, 100),
-    "Hard": (84, 88),
-    "Medium": (72, 76),
-    "Easy": (60, 64),
+    diff_k.capitalize(): tuple(DIFFICULTY_REDUCTION_PROFILES["GUITAR_BASS"][diff_k]["midi_pitch_range"])
+    for diff_k in ("EXPERT", "HARD", "MEDIUM", "EASY")
 }
 
 INSTRUMENT_NAMES = ("PART GUITAR", "PART BASS", "PART DRUMS", "PART KEYS")
@@ -469,16 +467,28 @@ def audit_pro_keys_tracks(
                     errors.append(f"{trk_name}: Same-pitch overlap on MIDI {p_n} at tick {p_sorted[idx_p][0]}")
 
         if trk_name == "PART REAL_KEYS_X":
+            pk_exp_prof = DIFFICULTY_REDUCTION_PROFILES["PRO_KEYS_25"]["EXPERT"]
             if eff_rbn_strict:
-                max_simul, max_span, allow_overlap = 4, 12, True
+                max_simul = int(pk_exp_prof["max_chord_notes"])
+                max_span = int(pk_exp_prof["max_chord_span_semitones"])
+                allow_overlap = int(pk_exp_prof["max_overlapping_sustains"]) > 0
             else:
                 max_simul, max_span, allow_overlap = 10, 16, True
         elif trk_name == "PART REAL_KEYS_H":
-            max_simul, max_span, allow_overlap = 3, 11, True
+            pk_h_prof = DIFFICULTY_REDUCTION_PROFILES["PRO_KEYS_25"]["HARD"]
+            max_simul = int(pk_h_prof["max_chord_notes"])
+            max_span = int(pk_h_prof["max_chord_span_semitones"])
+            allow_overlap = int(pk_h_prof["max_overlapping_sustains"]) > 0
         elif trk_name == "PART REAL_KEYS_M":
-            max_simul, max_span, allow_overlap = 2, 9, False
+            pk_m_prof = DIFFICULTY_REDUCTION_PROFILES["PRO_KEYS_25"]["MEDIUM"]
+            max_simul = int(pk_m_prof["max_chord_notes"])
+            max_span = int(pk_m_prof["max_chord_span_semitones"])
+            allow_overlap = int(pk_m_prof["max_overlapping_sustains"]) > 0
         else:
-            max_simul, max_span, allow_overlap = 1, 0, False
+            pk_e_prof = DIFFICULTY_REDUCTION_PROFILES["PRO_KEYS_25"]["EASY"]
+            max_simul = int(pk_e_prof["max_chord_notes"])
+            max_span = int(pk_e_prof["max_chord_span_semitones"])
+            allow_overlap = int(pk_e_prof["max_overlapping_sustains"]) > 0
 
         if trk_name != "PART REAL_KEYS_X" and expert_markers > 0:
             errors.append(f"{trk_name}: Contains {expert_markers} Expert-only marker(s) (115/116/126/127)")
@@ -784,16 +794,18 @@ def _is_illegal_chord(inst_name: str, diff_name: str, lanes: list[int]) -> bool:
         return not is_legal_5lane_chord(inst_name, diff_name.upper(), lanes)
 
     elif inst_name in ("PART DRUMS", "PART DRUMS_2X"):
+        drm_prof = DIFFICULTY_REDUCTION_PROFILES["DRUMS"].get(diff_name.upper(), {})
         if diff_name in ("Expert", "Hard"):
-            # Both Expert and Hard Drums permit 3-limb hits (Kick + up to 2 hand pads)
+            max_hands = int(DIFFICULTY_REDUCTION_PROFILES["DRUMS"]["EXPERT"].get("max_simultaneous_hand_gems", 2))
             hand_gems = [l for l in lanes if l > 0]
-            return len(hand_gems) > 2
+            return len(hand_gems) > max_hands
         elif diff_name == "Medium":
-            # No 3-limb hits allowed on Medium Drums
-            return k >= 3
+            max_sim_m = int(drm_prof.get("max_simultaneous_gems", 2))
+            return k > max_sim_m
         elif diff_name == "Easy":
-            # Easy Drums: strict 2-limb cap (Snare+Cymbal 2-hand chorus beats allowed) and 0 kick-paired gems
-            return (0 in lanes and k >= 2) or (k >= 3)
+            forbid_kp = bool(drm_prof.get("forbid_kick_paired_with_any_hand_gem", True))
+            max_limbs_e = int(drm_prof.get("max_limbs_per_section", 2))
+            return (forbid_kp and 0 in lanes and k >= 2) or (k > max_limbs_e)
 
     return False
 
@@ -2210,10 +2222,11 @@ def audit_instrument_chart_and_difficulties(
                     _add_inst_err(gb_name, f"{d_name} forbidden G+O 3-note chord {lanes} at tick {t_cur}")
                 if _is_illegal_chord(gb_name, d_name, lanes):
                     _add_inst_err(gb_name, f"{d_name} illegal chord {lanes} at tick {t_cur}")
-                if d_name == "Medium" and len(lanes) > 1 and _bpm_at_tick(t_cur) >= 170.0:
+                gb_med_bpm_cap = float(DIFFICULTY_REDUCTION_PROFILES["GUITAR_BASS"]["MEDIUM"]["retain_hard_chords_below_bpm"])
+                if d_name == "Medium" and len(lanes) > 1 and _bpm_at_tick(t_cur) >= gb_med_bpm_cap:
                     _add_inst_err(
                         gb_name,
-                        f"Medium retains chord {lanes} at tick {t_cur} at {_bpm_at_tick(t_cur):.1f} BPM (>= 170 BPM single-note cap)",
+                        f"Medium retains chord {lanes} at tick {t_cur} at {_bpm_at_tick(t_cur):.1f} BPM (>= {gb_med_bpm_cap:.0f} BPM single-note cap)",
                     )
                 for dv in durs:
                     if dv < TICKS_64TH or (TICKS_16TH < dv <= TICKS_8TH):
@@ -2222,10 +2235,11 @@ def audit_instrument_chart_and_difficulties(
                             f"{d_name} invalid non-sustained/triplet gem duration {dv} ticks at tick {t_cur} (must be 30..120 or >240 sustain)",
                         )
 
-            # Active Fret Window checks on Medium (4-fret window per <960t phrase) and Easy (3-fret window per <1920t phrase)
+            # Active Fret Window checks derived from DIFFICULTY_REDUCTION_PROFILES["GUITAR_BASS"]
             if d_name in ("Medium", "Easy") and len(s_ticks) >= 6:
-                rest_split = TICKS_HALF if d_name == "Medium" else TICKS_BAR_4_4
-                max_span = 3 if d_name == "Medium" else 2
+                gb_d_prof = DIFFICULTY_REDUCTION_PROFILES["GUITAR_BASS"][d_name.upper()]
+                rest_split = int(gb_d_prof["min_rest_before_window_shift_ticks"])
+                max_span = int(gb_d_prof["active_fret_count"]) - 1
                 color_totals: dict[int, int] = {}
                 for t_c in s_ticks:
                     for ln in set(by_t[t_c]):
@@ -2416,24 +2430,28 @@ def audit_instrument_chart_and_difficulties(
                                     )
                                     break
 
+                dr_med_prof = DIFFICULTY_REDUCTION_PROFILES["DRUMS"]["MEDIUM"]
+                dr_med_q_kick_bpm = float(dr_med_prof["quarter_only_kicks_above_bpm"])
+                dr_med_1kick_bpm = float(dr_med_prof["single_kick_per_bar_at_or_above_bpm"])
                 for t_cur in s_ticks:
                     lanes = set(by_t[t_cur])
                     if 0 in lanes and not _in_fill(t_cur):
                         loc_bpm = _bpm_at_tick(t_cur)
                         m_idx = t_cur // TICKS_PER_MEASURE
                         kicks_by_bar[m_idx] = kicks_by_bar.get(m_idx, 0) + 1
-                        if loc_bpm > 105.0 and ((t_cur - quarter_phase) % TICKS_QUARTER) != 0:
+                        if loc_bpm > dr_med_q_kick_bpm and ((t_cur - quarter_phase) % TICKS_QUARTER) != 0:
                             _add_inst_err(
                                 drm_name,
-                                f"Medium off-quarter kick at tick {t_cur} at {loc_bpm:.1f} BPM (> 105 BPM cap)",
+                                f"Medium off-quarter kick at tick {t_cur} at {loc_bpm:.1f} BPM (> {dr_med_q_kick_bpm:.0f} BPM cap)",
                             )
-                        if loc_bpm >= 170.0 and kicks_by_bar[m_idx] > 1:
+                        if loc_bpm >= dr_med_1kick_bpm and kicks_by_bar[m_idx] > 1:
                             _add_inst_err(
                                 drm_name,
-                                f"Medium exceeds 1 kick/measure in bar {m_idx} at {loc_bpm:.1f} BPM (>= 170 BPM cap)",
+                                f"Medium exceeds 1 kick/measure in bar {m_idx} at {loc_bpm:.1f} BPM (>= {dr_med_1kick_bpm:.0f} BPM cap)",
                             )
 
             elif d_name == "Easy":
+                dr_easy_1kick_bpm = float(DIFFICULTY_REDUCTION_PROFILES["DRUMS"]["EASY"]["single_kick_per_bar_at_or_above_bpm"])
                 kicks_by_bar_e: dict[int, int] = {}
                 bar_has_kick_e: set[int] = set()
                 bar_has_hat_ride_e: set[int] = set()
@@ -2448,7 +2466,7 @@ def audit_instrument_chart_and_difficulties(
                         if 0 in lanes:
                             bar_has_kick_e.add(m_idx)
                             kicks_by_bar_e[m_idx] = kicks_by_bar_e.get(m_idx, 0) + 1
-                            if _bpm_at_tick(t_cur) >= 170.0 and kicks_by_bar_e[m_idx] > 1:
+                            if _bpm_at_tick(t_cur) >= dr_easy_1kick_bpm and kicks_by_bar_e[m_idx] > 1:
                                 _add_inst_err(
                                     drm_name,
                                     f"Easy exceeds 1 kick/measure in bar {m_idx} at {_bpm_at_tick(t_cur):.1f} BPM",
@@ -2594,10 +2612,12 @@ def audit_instrument_chart_and_difficulties(
             )
 
     jump_caps = {
-        "PART REAL_KEYS_X": 16 if eff_rbn_strict_pk else None,
-        "PART REAL_KEYS_H": 11,
-        "PART REAL_KEYS_M": 9,
-        "PART REAL_KEYS_E": 7,
+        pk_prof["track_name"]: (
+            (int(pk_prof["max_melodic_jump_semitones"]) if eff_rbn_strict_pk else None)
+            if pk_diff == "EXPERT"
+            else int(pk_prof["max_melodic_jump_semitones"])
+        )
+        for pk_diff, pk_prof in DIFFICULTY_REDUCTION_PROFILES["PRO_KEYS_25"].items()
     }
     for pk_name, max_j in jump_caps.items():
         if max_j is None or pk_name not in pk_onsets:
@@ -2701,7 +2721,7 @@ def audit_instrument_chart_and_difficulties(
     }
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
     import argparse as _ap
 
     _p = _ap.ArgumentParser(description="7-Bit Rocker RB3 CARV / Magma & ChartGenEval Auditor")
@@ -2712,9 +2732,13 @@ if __name__ == "__main__":
         choices=list(VALID_OUTPUT_TARGETS),
         help="Optional target override ('rb3', 'yarg', 'clonehero'); auto-detected from .build_manifest.json if omitted",
     )
-    _ns = _p.parse_args()
+    _ns = _p.parse_args(argv)
     if _ns.midi_path:
         ok = audit_chart(_ns.midi_path, target=_ns.target)
-        sys.exit(0 if ok else 1)
-    else:
-        print("Usage: python auditor.py notes.mid [--target rb3|yarg|clonehero]")
+        return 0 if ok else 1
+    print("Usage: python auditor.py notes.mid [--target rb3|yarg|clonehero]")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -32,7 +32,7 @@ from typing import Any
 # 1. GLOBAL MIDI GRID & ENGINE BOUNDARY CONSTANTS (`TPQN = 480`)
 # ==============================================================================
 
-PIPELINE_VERSION: str = "v5.7.0"
+PIPELINE_VERSION: str = "v6.0.0"
 """Canonical AutoCharter (7-Bit Rocker) pipeline release version tag."""
 
 VALID_OUTPUT_TARGETS: tuple[str, ...] = ("rb3", "yarg", "clonehero")
@@ -1071,6 +1071,7 @@ class SongChartJob:
     synth_to_guitar: bool = False
     lyrics_guard: str = "default"
     dials: dict = field(default_factory=_default_job_dials)
+    explicit_dials: dict[str, int] = field(default_factory=dict)
     auto_polish: bool = True
     auto_dial: bool = True
     keep_versions: int = 2
@@ -1078,16 +1079,29 @@ class SongChartJob:
     def __post_init__(self) -> None:
         self.target = normalize_output_target(self.target)
         base_dials = _default_job_dials()
+        alias_map = {
+            "KEYS": "KEYS_5LANE",
+            "PART KEYS": "KEYS_5LANE",
+            "PRO_KEYS": "PRO_KEYS_25",
+            "REAL_KEYS": "PRO_KEYS_25",
+        }
         if isinstance(self.dials, dict):
             for k, v in self.dials.items():
-                k_up = str(k).strip().upper()
-                if k_up in ("KEYS", "PART KEYS"):
-                    k_up = "KEYS_5LANE"
-                elif k_up in ("PRO_KEYS", "REAL_KEYS"):
-                    k_up = "PRO_KEYS_25"
+                k_up = alias_map.get(str(k).strip().upper(), str(k).strip().upper())
                 if k_up in base_dials:
                     base_dials[k_up] = clamp_instrument_dial(v)
+        clean_explicit: dict[str, int] = {}
+        if isinstance(self.explicit_dials, dict):
+            for k, v in self.explicit_dials.items():
+                if v is None:
+                    continue
+                k_up = alias_map.get(str(k).strip().upper(), str(k).strip().upper())
+                if k_up in base_dials:
+                    clamped_v = clamp_instrument_dial(v)
+                    clean_explicit[k_up] = clamped_v
+                    base_dials[k_up] = clamped_v
         self.dials = base_dials
+        self.explicit_dials = clean_explicit
         self.keep_versions = max(1, int(self.keep_versions))
 
     def to_dict(self) -> dict[str, Any]:
@@ -1107,6 +1121,7 @@ class SongChartJob:
             "synth_to_guitar": bool(self.synth_to_guitar),
             "lyrics_guard": str(self.lyrics_guard),
             "dials": dict(self.dials),
+            "explicit_dials": dict(self.explicit_dials),
             "auto_polish": bool(self.auto_polish),
             "auto_dial": bool(self.auto_dial),
             "keep_versions": int(self.keep_versions),
