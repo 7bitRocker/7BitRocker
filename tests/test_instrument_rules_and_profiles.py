@@ -11,6 +11,7 @@ import os
 import numpy as np
 import mido
 import pytakt as pt
+import soundfile as sf
 from pytakt import EventList, MetaEvent, NoteEvent, Pitch
 
 import auditor as aud
@@ -21,7 +22,9 @@ import guitar_and_bass as gb
 import guitar_charter as gc
 import keys_and_synths as ks
 import package_song as pkg
+import stitch_album as sa
 import tempo_and_drums as td
+import vocals_and_harmonies as vh
 
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1707,4 +1710,340 @@ def test_instrument_dials_monotonic_scaling_pro_keys_unlock_and_full_audit(tmp_p
         inst_rep = aud.audit_instrument_chart_and_difficulties(mid_p)
         assert inst_rep["all_ok"] is True, f"Dial {d_audit} failed profile audit: {inst_rep['errors']}"
         assert aud.audit_chart(mid_p) is True, f"Dial {d_audit} failed full CARV audit_chart()"
+
+
+def test_bass_expert_double_stop_preserves_rbn_lane_consistency():
+    """
+    When Expert PART BASS introduces lane 4 (Orange) solely via an Expert-only
+    2-note double-stop `[2, 4]`, Hard/Medium/Easy must stay monophonic (`0` chords)
+    while still including all 5 Expert lanes `{0, 1, 2, 3, 4}` for RBN Lane Consistency.
+    """
+    bass_events = []
+    tick = 3840
+    for idx in range(24):
+        if idx == 10:
+            # Sole occurrence of Orange (4) is the upper note of an Expert double-stop
+            lanes = [2, 4]
+            pitches = [45, 52]
+            raw_dur = 960
+            step = 1440
+        else:
+            lane = idx % 4  # strictly lanes 0..3
+            lanes = [lane]
+            pitches = [40 + lane * 2]
+            raw_dur = 240
+            step = 480
+        bass_events.append(
+            {
+                "tick": tick,
+                "lanes": lanes,
+                "L": raw_dur,
+                "raw_dur": raw_dur,
+                "pitches": pitches,
+                "local_bpm": 140.0,
+            }
+        )
+        tick += step
+
+    reduced_evs, counts = dr.reduce_5lane_difficulties(
+        bass_events,
+        min_sustain_ticks=360,
+        sustain_gap_ticks=120,
+        tk=2,
+        ch=2,
+        global_bpm=140.0,
+        is_bass=True,
+    )
+
+    for diff_name, base_pitch in (("Hard", 84), ("Medium", 72), ("Easy", 60)):
+        assert counts[diff_name]["chords"] == 0, f"PART BASS {diff_name} must remain monophonic (0 chords)"
+        diff_lanes = {
+            int(ev.n) - base_pitch
+            for ev in reduced_evs
+            if isinstance(ev, NoteEvent) and base_pitch <= int(ev.n) <= base_pitch + 4
+        }
+        assert diff_lanes == {0, 1, 2, 3, 4}, (
+            f"PART BASS {diff_name} missing Expert double-stop lane(s): got {sorted(diff_lanes)}"
+        )
+
+
+def test_orchestral_timpani_tom_routing_and_hysteresis():
+    """Verify 140 Hz pitched timpani -> Blue Tom (99+111), <3st follow-up stays Blue Tom via hysteresis, 90 Hz -> Green Tom (100+112), broadband -> Kick (96)."""
+    sr = 44100
+    t = np.arange(int(0.16 * sr), dtype=np.float64) / float(sr)
+    env = np.exp(-t / 0.085)
+
+    burst_140 = (0.65 * np.sin(2.0 * np.pi * 140.0 * t) * env).astype(np.float32)
+    burst_130 = (0.65 * np.sin(2.0 * np.pi * 130.0 * t) * env).astype(np.float32)
+    burst_120 = (0.65 * np.sin(2.0 * np.pi * 120.0 * t) * env).astype(np.float32)
+    burst_90 = (0.65 * np.sin(2.0 * np.pi * 90.0 * t) * env).astype(np.float32)
+
+    rng = np.random.default_rng(1234)
+    raw_noise = rng.normal(0.0, 1.0, len(t)).astype(np.float32)
+    broadband_low = (td.filter_drum_band(raw_noise, sr, "bandpass", [55.0, 195.0]) * env).astype(np.float32)
+    broadband_low /= max(float(np.max(np.abs(broadband_low))), 1e-6) * 1.5
+
+    state: dict = {}
+    r1 = td.classify_orchestral_hit(burst_140, sr=sr, state=state, onset_sec=3.0)
+    assert r1["pitch"] == 99 and r1["tom_marker"] == 111 and not r1["is_cymbal"], r1
+
+    r2 = td.classify_orchestral_hit(burst_130, sr=sr, state=state, onset_sec=3.5)
+    assert r2["pitch"] == 99 and r2["tom_marker"] == 111, r2
+
+    # 120 Hz (~2.66st below 140 Hz, slightly below B2 123.5 Hz) stays on Blue Tom via 3.0st hysteresis
+    r2b = td.classify_orchestral_hit(burst_120, sr=sr, state=state, onset_sec=4.0)
+    assert r2b["pitch"] == 99 and r2b["tom_marker"] == 111, r2b
+
+    # 90 Hz (>3st drop) switches cleanly to Green Tom (100+112)
+    r3 = td.classify_orchestral_hit(burst_90, sr=sr, state=state, onset_sec=4.5)
+    assert r3["pitch"] == 100 and r3["tom_marker"] == 112 and not r3["is_cymbal"], r3
+
+    r4 = td.classify_orchestral_hit(broadband_low, sr=sr, state=state, onset_sec=5.0)
+    assert r4["pitch"] == 96 and r4["tom_marker"] is None and not r4["is_cymbal"], r4
+
+
+def test_orchestral_sleigh_bell_rebound_decimation_and_blue_ride_relief():
+    """Verify paired 7.5 kHz strike+rebound bursts decimate ~50% of rebounds and migrate to Blue Ride (99, no 111)."""
+    sr = 44100
+    t = np.arange(int(0.08 * sr), dtype=np.float64) / float(sr)
+    strike = (0.60 * np.sin(2.0 * np.pi * 7500.0 * t) * np.exp(-t / 0.025)).astype(np.float32)
+    rebound = (strike * 0.72).astype(np.float32)
+
+    state: dict = {}
+    kept_results: list[dict] = []
+    for beat_i in range(16):
+        t_strike = 3.0 + beat_i * 0.300
+        res_s = td.classify_orchestral_hit(strike, sr=sr, state=state, onset_sec=t_strike, has_snare_backbeat=False)
+        if not res_s["dropped"]:
+            kept_results.append(res_s)
+        res_r = td.classify_orchestral_hit(rebound, sr=sr, state=state, onset_sec=t_strike + 0.120, has_snare_backbeat=False)
+        if not res_r["dropped"]:
+            kept_results.append(res_r)
+
+    assert len(kept_results) == 16, f"Expected 16 kept hits after rebound decimation, got {len(kept_results)}"
+    blue_rides = [r for r in kept_results if r["pitch"] == 99 and r["tom_marker"] is None and r["is_cymbal"]]
+    assert len(blue_rides) >= 7, f"Expected sustained sleigh-bell run to migrate to Blue Ride (99), got {kept_results}"
+
+
+def test_orchestral_woodblock_alternates_yellow_blue_toms_and_whip_hits_snare():
+    """Verify 1.4 kHz woodblocks alternate Y_TOM (98+110) <-> B_TOM (99+111) followed by broadband whip -> Red Snare (97)."""
+    sr = 44100
+    t = np.arange(int(0.14 * sr), dtype=np.float64) / float(sr)
+    wb_burst = (0.60 * np.sin(2.0 * np.pi * 1400.0 * t) * np.exp(-t / 0.018)).astype(np.float32)
+
+    rng = np.random.default_rng(77)
+    whip_noise = rng.normal(0.0, 1.0, len(t)).astype(np.float32)
+    whip_bp = td.filter_drum_band(whip_noise, sr, "bandpass", [900.0, 2700.0])
+    whip_burst = (whip_bp * np.exp(-t / 0.010)).astype(np.float32)
+    whip_burst /= max(float(np.max(np.abs(whip_burst))), 1e-6) * 1.4
+
+    state: dict = {}
+    seq = [
+        td.classify_orchestral_hit(wb_burst, sr=sr, state=state, onset_sec=3.0 + i * 0.250)
+        for i in range(4)
+    ]
+    assert [(r["pitch"], r["tom_marker"]) for r in seq] == [
+        (98, 110),
+        (99, 111),
+        (98, 110),
+        (99, 111),
+    ]
+    res_whip = td.classify_orchestral_hit(whip_burst, sr=sr, state=state, onset_sec=4.25)
+    assert res_whip["pitch"] == 97 and res_whip["tom_marker"] is None and not res_whip["is_cymbal"], res_whip
+
+
+def test_orchestral_drums_flag_off_preserves_default_behavior():
+    """Verify orchestral_drums=False default preserves whole-track RMS gating and standard SongChartJob defaults."""
+    job = crp.SongChartJob()
+    assert job.orchestral_drums is False
+    assert job.choral_harmonies is False
+
+    sr = 44100
+    dur_sec = 40.0
+    y = np.zeros(int(dur_sec * sr), dtype=np.float32)
+    # Place short 140 Hz timpani march only from 10s..15s so whole-track RMS < 0.0035 while p95_5s >= 0.01
+    t_seg = np.arange(int(0.18 * sr), dtype=np.float64) / float(sr)
+    pulse = (0.045 * np.sin(2.0 * np.pi * 140.0 * t_seg) * np.exp(-t_seg / 0.09)).astype(np.float32)
+    for k in range(10):
+        s0 = int((10.0 + k * 0.5) * sr)
+        y[s0 : s0 + len(pulse)] += pulse
+    whole_rms = float(np.sqrt(np.mean(y ** 2)))
+    assert whole_rms < 0.0035
+
+    beat_times = np.arange(0.0, dur_sec + 0.01, 0.5, dtype=np.float64)
+    beat_ticks = np.arange(len(beat_times), dtype=np.int64) * 480
+
+    tr_default, cnt_default = td.detect_multiband_drums(
+        y, sr, beat_times, beat_ticks, mix_wav=None, stem_dir=None, auto_run_drumscript=False, orchestral_drums=False
+    )
+    assert cnt_default["Playable_Gems"] == 0 and len(list(tr_default)) == 0
+
+    tr_orch, cnt_orch = td.detect_multiband_drums(
+        y, sr, beat_times, beat_ticks, mix_wav=None, stem_dir=None, auto_run_drumscript=False, orchestral_drums=True
+    )
+    assert cnt_orch["Playable_Gems"] > 0 and cnt_orch.get("Orchestral_Drums") is True
+
+
+def test_choral_harm2_vibrato_coalescing_and_bleed_gate():
+    """Verify 523 Hz C5 +-45c 5.5 Hz vibrato -> 1 smooth sustained HARM2 tube, while -20 dB hi-reg bleed is gated out."""
+    sr = 22050
+    dur_sec = 6.0
+    n_tot = int(dur_sec * sr)
+    t = np.arange(n_tot, dtype=np.float64) / float(sr)
+
+    # HARM1 reference (A4 = 440 Hz, amp=0.25 from 0.5s..2.1s)
+    y_lead = np.zeros(n_tot, dtype=np.float32)
+    m_lead = (t >= 0.5) & (t <= 2.1)
+    y_lead[m_lead] = (0.25 * np.sin(2.0 * np.pi * 440.0 * t[m_lead])).astype(np.float32)
+
+    # Backing choir: C5 (523.25 Hz) with +-45 cent 5.5 Hz vibrato during 0.5s..2.1s + -20 dB 3.4 kHz bleed during HARM1 silence (3.8s..4.8s)
+    y_back = np.zeros(n_tot, dtype=np.float32)
+    t_vib = t[m_lead] - 0.5
+    freq_inst = 523.25 * (2.0 ** ((0.45 / 12.0) * np.sin(2.0 * np.pi * 5.5 * t_vib)))
+    phase = 2.0 * np.pi * np.cumsum(freq_inst) / float(sr)
+    y_back[m_lead] = (0.25 * np.sin(phase)).astype(np.float32)
+
+    m_bleed = (t >= 3.8) & (t <= 4.8)
+    y_back[m_bleed] = (0.025 * np.sin(2.0 * np.pi * 3400.0 * t[m_bleed])).astype(np.float32)
+
+    beat_times = np.arange(0.0, dur_sec + 0.01, 0.5, dtype=np.float64)
+    beat_ticks = np.arange(len(beat_times), dtype=np.int64) * 480
+    lead_tubes = [
+        vh.VocalNoteTube(
+            lyric="Night", midi_pitch=69, start_sec=0.5, end_sec=2.1, start_tick=480, end_tick=2016
+        )
+    ]
+
+    out_tubes = vh.extract_choral_harmony_tubes_from_audio(
+        y_vox=y_back,
+        sr=sr,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        lead_tubes=lead_tubes,
+        y_lead_ref=y_lead,
+        lrc_onset_ticks=None,
+    )
+    assert len(out_tubes) == 1, f"Expected 1 smooth coalesced C5 HARM2 tube, got {out_tubes}"
+    assert out_tubes[0].midi_pitch == 72, f"Expected MIDI 72 (C5), got {out_tubes[0].midi_pitch}"
+    assert (out_tubes[0].end_sec - out_tubes[0].start_sec) >= 1.2
+
+
+def test_stitch_album_two_mini_packages_passes_carv(tmp_path):
+    """Build 2 valid 4/4 and 3/4 mini packages with conflicting Pro Keys viewports and optional drums, stitch, and pass RB3 CARV."""
+    sr = 44100
+    p1 = tmp_path / "01_Mini_4_4"
+    p2 = tmp_path / "02_Mini_3_4"
+    p1.mkdir()
+    p2.mkdir()
+
+    def _make_mini_pkg(pkg_dir, num: int, den: int, shift_val: int, note_p: int, include_drums: bool):
+        import subprocess
+
+        dur_s = 12.0 if num == 4 else 9.0
+        ffmpeg_exe = sa.find_ffmpeg_executable()
+
+        def _write_ogg_safe(out_ogg) -> None:
+            if ffmpeg_exe:
+                subprocess.run(
+                    [
+                        ffmpeg_exe,
+                        "-y",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"anullsrc=r={sr}:cl=stereo",
+                        "-t",
+                        str(dur_s),
+                        "-c:a",
+                        "libvorbis",
+                        "-q:a",
+                        "1",
+                        str(out_ogg),
+                    ],
+                    check=True,
+                )
+            else:
+                rem = int(dur_s * sr)
+                blk = np.zeros((4096, 2), dtype=np.float32)
+                with sf.SoundFile(str(out_ogg), mode="w", samplerate=sr, channels=2, format="OGG", subtype="VORBIS") as wf:
+                    while rem > 0:
+                        n_w = min(rem, len(blk))
+                        wf.write(blk[:n_w])
+                        rem -= n_w
+
+        _write_ogg_safe(pkg_dir / "song.ogg")
+        if include_drums:
+            _write_ogg_safe(pkg_dir / "drums.ogg")
+
+        bar_t = num * 480
+        total_t = 6 * bar_t
+        bpm = 120.0
+        hdrs = pt.title("Mini") & pt.timesig(num, den) & pt.tempo(bpm)
+        tracks_meta = [("PART GUITAR", 1, 1), ("PART KEYS", 2, 3), ("PART REAL_KEYS_X", 3, 3), ("PART REAL_KEYS_H", 4, 3), ("PART REAL_KEYS_M", 5, 3), ("PART REAL_KEYS_E", 6, 3), ("EVENTS", 7, 1), ("BEAT", 8, 1)]
+        if include_drums:
+            tracks_meta.append(("PART DRUMS", 9, 10))
+        for nm, tki, chi in tracks_meta:
+            hdrs = hdrs & pt.trackname(nm, tk=tki, ch=chi)
+
+        evs: list = list(hdrs.stream())
+        # Add notes >= 3.0s (>= 2880 ticks @ 120 BPM)
+        for bar_i in range(2, 5):
+            t0 = bar_i * bar_t
+            lane_i = (bar_i - 2) % 3
+            evs.append(NoteEvent(t=t0, n=Pitch(96 + lane_i), L=60, v=96, tk=1, ch=1))
+            evs.append(NoteEvent(t=t0, n=Pitch(84 + lane_i), L=60, v=96, tk=1, ch=1))
+            evs.append(NoteEvent(t=t0, n=Pitch(72 + lane_i), L=60, v=96, tk=1, ch=1))
+            evs.append(NoteEvent(t=t0, n=Pitch(60 + lane_i), L=60, v=96, tk=1, ch=1))
+            evs.append(NoteEvent(t=t0, n=Pitch(96 + lane_i), L=60, v=96, tk=2, ch=3))
+            evs.append(NoteEvent(t=t0, n=Pitch(84 + lane_i), L=60, v=96, tk=2, ch=3))
+            evs.append(NoteEvent(t=t0, n=Pitch(72 + lane_i), L=60, v=96, tk=2, ch=3))
+            evs.append(NoteEvent(t=t0, n=Pitch(60 + lane_i), L=60, v=96, tk=2, ch=3))
+        for tk_pk in (3, 4, 5, 6):
+            evs.append(NoteEvent(t=0, n=Pitch(shift_val), L=120, v=96, tk=tk_pk, ch=3))
+            evs.append(NoteEvent(t=2 * bar_t, n=Pitch(note_p), L=120, v=96, tk=tk_pk, ch=3))
+        if include_drums:
+            evs.extend([
+                MetaEvent(0, pt.M_TEXT, "[mix 0 drums0]", tk=9),
+                MetaEvent(120, pt.M_TEXT, "[mix 1 drums0]", tk=9),
+                MetaEvent(240, pt.M_TEXT, "[mix 2 drums0]", tk=9),
+                MetaEvent(360, pt.M_TEXT, "[mix 3 drums0]", tk=9),
+            ])
+            for bar_i in range(2, 5):
+                for d_b in (96, 84, 72, 60):
+                    evs.append(NoteEvent(t=bar_i * bar_t, n=Pitch(d_b), L=60, v=96, tk=9, ch=10))
+        evs.extend([
+            MetaEvent(2 * bar_t, pt.M_TEXT, "[music_start]", tk=7),
+            MetaEvent(2 * bar_t, pt.M_TEXT, "[prc_sec]", tk=7),
+            MetaEvent(total_t - 60, pt.M_TEXT, "[music_end]", tk=7),
+            MetaEvent(total_t, pt.M_TEXT, "[end]", tk=7),
+        ])
+        for bt in range(0, total_t - 480 + 1, 480):
+            evs.append(NoteEvent(t=bt, n=Pitch(12 if bt % bar_t == 0 else 13), L=60, v=96, tk=8, ch=1))
+        EventList(evs, duration=total_t).writesmf(str(pkg_dir / "notes.mid"))
+
+    _make_mini_pkg(p1, 4, 4, 0, 50, True)
+    _make_mini_pkg(p2, 3, 4, 9, 71, False)
+
+    out_album = tmp_path / "Stitched_Album"
+    out_dir_res, ok = sa.stitch_album(
+        package_dirs=[str(p1), str(p2)],
+        out_dir=str(out_album),
+        name="Mini Album",
+        artist="Test",
+        album="Mini",
+        target="rb3",
+        run_audit=True,
+    )
+    assert ok is True
+    assert os.path.isfile(os.path.join(out_dir_res, "song.ogg"))
+    assert os.path.isfile(os.path.join(out_dir_res, "drums.ogg"))
+    assert os.path.isfile(os.path.join(out_dir_res, "song.ini"))
+    sc = pt.readsmf(os.path.join(out_dir_res, "notes.mid"))
+    ev_texts = [str(getattr(e, "value", "")).strip() for e in sc.stream() if getattr(e, "mtype", None) == pt.M_TEXT]
+    assert sum(1 for x in ev_texts if x == "[end]") == 1
+    assert sum(1 for x in ev_texts if x.startswith("[prc_")) == 2
+
+
 

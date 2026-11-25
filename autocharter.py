@@ -35,6 +35,7 @@ from package_song import (
     extract_audio_metadata,
     format_versioned_name,
     is_multistem_folder,
+    load_album_metadata,
     match_songs_query,
     prune_old_song_outputs,
     strip_version_and_build_tags,
@@ -1570,6 +1571,8 @@ def run_pipeline_for_job(
     sync_bridge: bool = False,
     precomputed_stems: tuple[str, str] | None = None,
     _deferred_audit_rows: list | None = None,
+    orchestral_drums: bool | None = None,
+    choral_harmonies: bool | None = None,
 ):
     """
     Execute the AutoCharter Stage 2-4 pipeline directly from a canonical `SongChartJob`
@@ -1640,6 +1643,8 @@ def run_pipeline_for_job(
         precomputed_stems=precomputed_stems,
         _deferred_audit_rows=_deferred_audit_rows,
         job=job,
+        orchestral_drums=bool(job.orchestral_drums) if orchestral_drums is None else bool(orchestral_drums),
+        choral_harmonies=bool(job.choral_harmonies or job.orchestral_drums) if choral_harmonies is None else bool(choral_harmonies),
     )
 
 
@@ -1685,9 +1690,15 @@ def run_pipeline_for_song(
     precomputed_stems: tuple[str, str] | None = None,
     _deferred_audit_rows: list | None = None,
     job: SongChartJob | None = None,
+    orchestral_drums: bool = False,
+    choral_harmonies: bool = False,
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
     if job is not None:
+        if not orchestral_drums and bool(getattr(job, "orchestral_drums", False)):
+            orchestral_drums = True
+        if not choral_harmonies and bool(getattr(job, "choral_harmonies", False)):
+            choral_harmonies = True
         if not tag:
             tag = str(job.tag or "")
         out_target = normalize_output_target(job.target)
@@ -1746,7 +1757,14 @@ def run_pipeline_for_song(
         artist_hint=song_entry.get("artist_hint", ""),
         album_hint=song_entry.get("album_hint", ""),
     )
-    known = KNOWN_METADATA.get(song_id, {})
+    _meta_dirs = [
+        os.path.dirname(song_entry["raw_stems_dir"]) if song_entry.get("raw_stems_dir") else "",
+        song_entry.get("album_dir") or "",
+        custom_input_dir or "",
+        os.path.dirname(song_entry["audio_path"]) if song_entry.get("audio_path") else "",
+    ]
+    album_meta = load_album_metadata(_meta_dirs, song_id)
+    known = {**album_meta, **KNOWN_METADATA.get(song_id, {})}
     donor_ini = (
         _read_donor_song_ini_metadata(known.get("out_folder", song_id), song_id)
         if not song_entry.get("audio_path")
@@ -1860,6 +1878,7 @@ def run_pipeline_for_song(
         "package_song.py",
         "auditor.py",
         "scoreboard_reporter.py",
+        "stitch_album.py",
     )
     _module_hashes = {
         m_fn: _file_sha256_short(os.path.join(ROOT_DIR, m_fn))
@@ -1914,6 +1933,8 @@ def run_pipeline_for_song(
         "pro_keys_dial": int(resolved_song_hints.get("pro_keys_dial", 5)),
         "auto_polish": bool(auto_polish),
         "auto_dial": bool(auto_dial),
+        "orchestral_drums": bool(orchestral_drums),
+        "choral_harmonies": bool(choral_harmonies or orchestral_drums),
         "chart_hints": {
             k: v for k, v in resolved_song_hints.items() if k not in ("matched_patterns", "has_manual_hint")
         },
@@ -2210,6 +2231,8 @@ def run_pipeline_for_song(
         ]
         if int(resolved_song_hints.get("drums_dial", 5)) != 5:
             args_stage2.extend(["--drums-dial", str(int(resolved_song_hints["drums_dial"]))])
+        if orchestral_drums:
+            args_stage2.append("--orchestral-drums")
         _exec_stage(
             stage_label="Stage 2 Beat Grid & Drums",
             stage_main=tempo_and_drums.main,
@@ -2314,6 +2337,8 @@ def run_pipeline_for_song(
             args_stage3.append("--no-auto-polish")
         if auto_dial:
             args_stage3.append("--auto-dial")
+        if orchestral_drums:
+            args_stage3.append("--orchestral-drums")
         if bench_idx:
             args_stage3.append("--benchmark")
 
@@ -2428,6 +2453,10 @@ def run_pipeline_for_song(
         args_stage4.append("--reencode-audio")
     if resolved_song_hints.get("lyrics_guard"):
         args_stage4.extend(["--lyrics-guard", str(resolved_song_hints["lyrics_guard"])])
+    if orchestral_drums:
+        args_stage4.append("--orchestral-drums")
+    if choral_harmonies or orchestral_drums:
+        args_stage4.append("--choral-harmonies")
 
     _rc4, stage4_stdout_str, stage4_stderr_str = _exec_stage(
         stage_label="Stage 4 Package Song",
@@ -2844,6 +2873,18 @@ def parse_args():
         choices=list(VALID_OUTPUT_TARGETS),
         help="MIDI output target ecosystem: 'rb3' (default strict RB3/Magma + YARG-safe), 'yarg' (+ [ld_range_shift]), or 'clonehero' (+ EVENTS lyrics)",
     )
+    parser.add_argument(
+        "--orchestral-drums",
+        action="store_true",
+        default=False,
+        help="Opt-in DED-80 orchestral percussion engine & choral harmony de-jitter/bleed gate",
+    )
+    parser.add_argument(
+        "--choral-harmonies",
+        action="store_true",
+        default=False,
+        help="Opt-in choral HARM2/HARM3 vibrato coalescing and string/flute bleed gate",
+    )
     return parser.parse_args()
 
 
@@ -2909,6 +2950,8 @@ def _run_song_worker(payload: dict) -> tuple[str, bool, list[dict]]:
         target=str(payload.get("target", DEFAULT_OUTPUT_TARGET)),
         precomputed_stems=(stem_dir, mix_wav),
         _deferred_audit_rows=deferred_rows,
+        orchestral_drums=bool(payload.get("orchestral_drums", False)),
+        choral_harmonies=bool(payload.get("choral_harmonies", False) or payload.get("orchestral_drums", False)),
     )
     return s["id"], bool(ok_audit), (deferred_rows or [])
 
@@ -2976,6 +3019,8 @@ def _execute_song_batch(
             "ogg_threads": worker_ogg_threads,
             "sync_bridge": sync_bridge_flag,
             "target": normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET)),
+            "orchestral_drums": bool(getattr(args, "orchestral_drums", False)),
+            "choral_harmonies": bool(getattr(args, "choral_harmonies", False) or getattr(args, "orchestral_drums", False)),
             "defer_shared_writes": use_multiproc,
         }
         for s in songs_list

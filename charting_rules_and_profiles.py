@@ -1075,6 +1075,8 @@ class SongChartJob:
     auto_polish: bool = True
     auto_dial: bool = True
     keep_versions: int = 2
+    orchestral_drums: bool = False
+    choral_harmonies: bool = False
 
     def __post_init__(self) -> None:
         self.target = normalize_output_target(self.target)
@@ -1125,6 +1127,8 @@ class SongChartJob:
             "auto_polish": bool(self.auto_polish),
             "auto_dial": bool(self.auto_dial),
             "keep_versions": int(self.keep_versions),
+            "orchestral_drums": bool(self.orchestral_drums),
+            "choral_harmonies": bool(self.choral_harmonies),
         }
 
     @classmethod
@@ -1198,6 +1202,8 @@ class SongChartJob:
             auto_polish=_coerce_bool_hint(raw.get("auto_polish"), True),
             auto_dial=_coerce_bool_hint(raw.get("auto_dial"), True),
             keep_versions=int(raw.get("keep_versions", 2)),
+            orchestral_drums=_coerce_bool_hint(raw.get("orchestral_drums"), False),
+            choral_harmonies=_coerce_bool_hint(raw.get("choral_harmonies"), False),
         )
 
     def to_chart_hints_entry(self) -> dict[str, Any]:

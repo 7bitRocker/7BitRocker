@@ -15,6 +15,7 @@ import autocharter
 import charting_rules_and_profiles as crp
 import difficulty_reducer as dr
 import guitar_and_bass as gb
+import guitar_charter as gc
 import human_feel_coach as hfc
 import package_song
 import tempo_and_drums as td
@@ -37,6 +38,7 @@ EXPECTED_16_MODULES = {
     "keys_and_synths.py",
     "package_song.py",
     "scoreboard_reporter.py",
+    "stitch_album.py",
     "tempo_and_drums.py",
     "vocals_and_harmonies.py",
 }
@@ -399,3 +401,130 @@ def test_in_process_stage_execution_and_argv_parsers() -> None:
     assert ns_pkg.midi_in == "notes.mid" and ns_pkg.stem_dir == "stems" and ns_pkg.target == "yarg"
 
     assert auditor.main([]) == 0
+
+
+def test_soft_guitar_contrast_masked_rescue_gates_quiet_bleed_and_recovers_soft_chords() -> None:
+    """Verify soft-guitar rescue recovers contrast-masked soft chords while gating quiet bleed, dense choruses, loud climaxes, and fade-outs."""
+    sr = gc.CQT_SR
+    hop = gc.HOP_LENGTH
+    # 80 beats at 120 BPM (0.5s/beat) -> 5 four-bar windows over 40.0s
+    beat_times = np.arange(81, dtype=np.float64) * 0.5
+    n_samples = int(40.5 * sr)
+    n_frames = 1 + n_samples // hop
+
+    def _sec_to_frame(t_sec: float) -> int:
+        return int(round(t_sec * sr / hop))
+
+    y_raw = np.zeros(n_samples, dtype=np.float32)
+    rms = np.full(n_frames, 0.001, dtype=np.float32)
+    onset_env = np.full(n_frames, 0.02, dtype=np.float64)
+    cqt_mag = np.full((53, n_frames), 0.01, dtype=np.float64)
+
+    # Section 1 (beats 0..15 -> 0.0..8.0s, silent 0..4s then audible soft chords 4.0..8.0s; wait: let beat 16..31 be Sec 1, 32..47 Sec 2)
+    # Wait: use beats 0..15 (0..8s) for bleed/lead-in, OR cleaner: beats 8..23 (4.0..12.0s) won't align to range(0, len-4, 16)!
+    # `range(0, len-4, 16)` uses [0..16], [16..32], [32..48] = [0..8s], [8..16s], [16..24s]:
+    #   - Window 0 (0.0s..8.0s, bars 1-4): audible soft guitar (raw RMS ~0.015, rms ~0.085), 4 soft chord attacks at 3.0, 4.0, 5.0, 6.0s
+    s0_i0, s0_i1 = _sec_to_frame(0.0) * hop, _sec_to_frame(8.0) * hop
+    t_s0 = np.arange(s0_i1 - s0_i0, dtype=np.float32) / sr
+    y_raw[s0_i0:s0_i1] = 0.021 * np.sin(2.0 * np.pi * 220.0 * t_s0)  # RMS ~ 0.015 > 0.0055
+    f_s0_0, f_s0_1 = _sec_to_frame(0.0), _sec_to_frame(8.0)
+    rms[f_s0_0:f_s0_1] = 0.085
+    soft_pitches = [8, 15, 17, 13]  # C3 -> G3 -> A3 -> F3 shifts in CQT bins
+    for t_atk, p_bin in zip((3.0, 4.0, 5.0, 6.0), soft_pitches):
+        fa = _sec_to_frame(t_atk)
+        onset_env[fa - 1 : fa + 2] = [0.40, 0.85, 0.45]
+        cqt_mag[p_bin, fa : min(n_frames, fa + 18)] = 2.0
+
+    #   - Window 1 (8.0s..16.0s, bars 5-8): loud chorus (raw RMS ~0.025, rms ~0.100, 24 strong onsets anchoring global p95 >= 2.2)
+    s1_i0, s1_i1 = _sec_to_frame(8.0) * hop, _sec_to_frame(16.0) * hop
+    t_s1 = np.arange(s1_i1 - s1_i0, dtype=np.float32) / sr
+    y_raw[s1_i0:s1_i1] = 0.036 * np.sin(2.0 * np.pi * 330.0 * t_s1)  # RMS ~ 0.025
+    f_s1_0, f_s1_1 = _sec_to_frame(8.0), _sec_to_frame(16.0)
+    rms[f_s1_0:f_s1_1] = 0.100
+    loud_frames = []
+    for k in range(24):
+        fl = _sec_to_frame(8.15 + k * 0.32)
+        onset_env[fl - 2 : fl + 3] = [0.8, 2.2, 3.2, 2.2, 0.8]
+        cqt_mag[10 + (k % 5), fl : min(n_frames, fl + 10)] = 3.0
+        loud_frames.append(fl)
+
+    #   - Window 2 (16.0s..24.0s, bars 9-12): quiet bleed rest (raw RMS ~0.002 < 0.0055, rms ~0.015 < 0.50*med), zero initial onsets
+    s2_i0, s2_i1 = _sec_to_frame(16.0) * hop, _sec_to_frame(24.0) * hop
+    t_s2 = np.arange(s2_i1 - s2_i0, dtype=np.float32) / sr
+    y_raw[s2_i0:s2_i1] = 0.0028 * np.sin(2.0 * np.pi * 220.0 * t_s2)  # RMS ~ 0.002
+    f_s2_0, f_s2_1 = _sec_to_frame(16.0), _sec_to_frame(24.0)
+    rms[f_s2_0:f_s2_1] = 0.015
+    for t_bleed in (17.0, 18.0, 19.0, 20.0):
+        fb = _sec_to_frame(t_bleed)
+        onset_env[fb - 1 : fb + 2] = [0.25, 0.55, 0.25]
+        cqt_mag[12, fb : min(n_frames, fb + 12)] = 1.5
+
+    #   - Window 3 (24.0s..32.0s, bars 13-16): loud distorted climax wall-of-sound (rms=0.150 > 1.15*med, 0 initial onsets)
+    s3_i0, s3_i1 = _sec_to_frame(24.0) * hop, _sec_to_frame(32.0) * hop
+    t_s3 = np.arange(s3_i1 - s3_i0, dtype=np.float32) / sr
+    y_raw[s3_i0:s3_i1] = 0.050 * np.sin(2.0 * np.pi * 260.0 * t_s3)
+    f_s3_0, f_s3_1 = _sec_to_frame(24.0), _sec_to_frame(32.0)
+    rms[f_s3_0:f_s3_1] = 0.150
+    for k, t_wall in enumerate((25.0, 26.5, 28.0, 29.5)):
+        fw = _sec_to_frame(t_wall)
+        onset_env[fw - 1 : fw + 2] = [0.25, 0.55, 0.25]
+        cqt_mag[14 + k, fw : min(n_frames, fw + 14)] = 2.5
+
+    #   - Window 4 (32.0s..40.0s, bars 17-20): decaying fade-out tail (2s loud 0.125 -> 6s quiet 0.010, seg_med < 0.45*med)
+    s4_i0, s4_mid, s4_i1 = _sec_to_frame(32.0) * hop, _sec_to_frame(34.0) * hop, _sec_to_frame(40.0) * hop
+    t_s4a = np.arange(s4_mid - s4_i0, dtype=np.float32) / sr
+    t_s4b = np.arange(s4_i1 - s4_mid, dtype=np.float32) / sr
+    y_raw[s4_i0:s4_mid] = 0.050 * np.sin(2.0 * np.pi * 220.0 * t_s4a)
+    y_raw[s4_mid:s4_i1] = 0.0014 * np.sin(2.0 * np.pi * 220.0 * t_s4b)
+    f_s4_0, f_s4_mid, f_s4_1 = _sec_to_frame(32.0), _sec_to_frame(34.0), _sec_to_frame(40.0)
+    rms[f_s4_0:f_s4_mid] = 0.125
+    rms[f_s4_mid:f_s4_1] = 0.010
+    for k, t_fade in enumerate((32.5, 33.0, 33.5, 34.5)):
+        ff = _sec_to_frame(t_fade)
+        onset_env[ff - 1 : ff + 2] = [0.25, 0.55, 0.25]
+        cqt_mag[18 + k, ff : min(n_frames, ff + 14)] = 2.0
+
+    merged, stats = gc._rescue_contrast_masked_soft_guitar_onsets(
+        onset_frames=np.array(loud_frames, dtype=np.int64),
+        onset_env=onset_env,
+        rms=rms,
+        y_raw=y_raw,
+        cqt_mag=cqt_mag,
+        beat_times=beat_times,
+        mix_rms=None,
+        mix_floor=0.0,
+        stem_floor=0.01,
+        piano_muted_mask=None,
+        sr=sr,
+        hop_length=hop,
+    )
+
+    sec1_rescued = [int(f) for f in merged if f_s0_0 <= int(f) < f_s0_1]
+    sec2_total = [int(f) for f in merged if f_s1_0 <= int(f) < f_s1_1]
+    sec3_bleed = [int(f) for f in merged if f_s2_0 <= int(f) < f_s2_1]
+    sec4_climax = [int(f) for f in merged if f_s3_0 <= int(f) < f_s3_1]
+    sec5_fadeout = [int(f) for f in merged if f_s4_0 <= int(f) < f_s4_1]
+
+    assert stats["rescued_windows"] == 1
+    assert len(sec1_rescued) >= 2
+    assert sec2_total == loud_frames
+    assert len(sec3_bleed) == 0
+    assert len(sec4_climax) == 0
+    assert len(sec5_fadeout) == 0
+
+    _, masked_stats = gc._rescue_contrast_masked_soft_guitar_onsets(
+        onset_frames=np.array(loud_frames, dtype=np.int64),
+        onset_env=onset_env,
+        rms=rms,
+        y_raw=y_raw,
+        cqt_mag=cqt_mag,
+        beat_times=beat_times,
+        mix_rms=None,
+        mix_floor=0.0,
+        stem_floor=0.01,
+        piano_muted_mask=None,
+        crescendo_plateau_climax_mask=np.ones(n_frames, dtype=bool),
+        sr=sr,
+        hop_length=hop,
+    )
+    assert masked_stats["rescued_onsets"] == 0

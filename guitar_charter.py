@@ -4449,6 +4449,169 @@ def _prepare_guitar_composite_audio(
     }
 
 
+def _rescue_contrast_masked_soft_guitar_onsets(
+    onset_frames: np.ndarray,
+    onset_env: np.ndarray,
+    rms: np.ndarray,
+    y_raw: np.ndarray | None,
+    cqt_mag: np.ndarray,
+    beat_times: np.ndarray | None,
+    mix_rms: np.ndarray | None,
+    mix_floor: float,
+    stem_floor: float,
+    piano_muted_mask: np.ndarray | None = None,
+    crescendo_plateau_climax_mask: np.ndarray | None = None,
+    sr: int = CQT_SR,
+    hop_length: int = HOP_LENGTH,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """
+    Recover audible soft-guitar onsets in starved 4-bar windows masked by louder choruses
+    using section-normalized peak picking gated by real RMS and CQT `fresh_attack`.
+    """
+    empty_stats = {"rescued_onsets": 0, "rescued_windows": 0}
+    if (
+        len(onset_env) <= 16
+        or cqt_mag.shape[1] <= 4
+        or len(rms) == 0
+        or beat_times is None
+        or len(beat_times) < 5
+    ):
+        return onset_frames, empty_stats
+
+    pos_rms = rms[rms > 1e-4]
+    if pos_rms.size == 0:
+        return onset_frames, empty_stats
+    med_active_rms = float(np.median(pos_rms))
+    if med_active_rms < 1e-4:
+        return onset_frames, empty_stats
+
+    pos_oenv = onset_env[onset_env > 1e-6]
+    if pos_oenv.size == 0:
+        return onset_frames, empty_stats
+    global_oenv_p95 = float(np.percentile(pos_oenv, 95))
+    if global_oenv_p95 <= 1e-6:
+        return onset_frames, empty_stats
+
+    n_total = min(len(onset_env), len(rms), int(cqt_mag.shape[1]))
+    existing_frames = [int(f) for f in onset_frames]
+    added_frames: list[int] = []
+    rescued_windows = 0
+    audible_stem_floor = max(float(stem_floor), 0.35 * med_active_rms)
+
+    for b_i in range(0, len(beat_times) - 4, 16):
+        s0 = float(beat_times[b_i])
+        s1 = float(beat_times[min(b_i + 16, len(beat_times) - 1)])
+        dur = s1 - s0
+        if dur < 1.0 or s1 < FIRST_GEM_MIN_SEC + 0.5:
+            continue
+
+        f0 = max(0, int(librosa.time_to_frames(s0, sr=sr, hop_length=hop_length)))
+        f1 = min(n_total, int(librosa.time_to_frames(s1, sr=sr, hop_length=hop_length)))
+        win_frames = f1 - f0
+        if win_frames < 8:
+            continue
+
+        if crescendo_plateau_climax_mask is not None:
+            pc_slice = crescendo_plateau_climax_mask[f0 : min(len(crescendo_plateau_climax_mask), f1)]
+            if pc_slice.size > 0 and float(np.mean(pc_slice)) >= 0.20:
+                continue
+
+        if piano_muted_mask is not None:
+            pm_slice = piano_muted_mask[f0 : min(len(piano_muted_mask), f1)]
+            unm = ~pm_slice
+            if len(unm) < win_frames:
+                unm = np.pad(unm, (0, win_frames - len(unm)), constant_values=True)
+            if float(np.mean(unm)) < 0.35:
+                continue
+        else:
+            unm = np.ones(win_frames, dtype=bool)
+
+        r_unm = rms[f0:f1][unm]
+        seg_rms = float(np.sqrt(np.mean(r_unm ** 2)))
+        seg_med_rms = float(np.median(r_unm))
+        if seg_rms < 0.50 * med_active_rms or seg_rms > 1.15 * med_active_rms:
+            continue
+        if seg_med_rms < 0.45 * med_active_rms:
+            continue
+
+        if y_raw is not None and len(y_raw) > 0:
+            i0 = max(0, int(round(s0 * sr)))
+            i1 = min(len(y_raw), int(round(s1 * sr)))
+            if i1 > i0:
+                raw_seg_rms = float(np.sqrt(np.mean(y_raw[i0:i1] ** 2)))
+                if raw_seg_rms < 0.0055:
+                    continue
+
+        cur_in_win = [f for f in existing_frames if f0 <= f < f1]
+        cur_nps = float(len(cur_in_win)) / dur
+        loc_oenv_p95 = float(np.percentile(onset_env[f0:f1][unm], 95))
+        if cur_nps >= 0.65 or loc_oenv_p95 >= 0.50 * global_oenv_p95:
+            continue
+
+        seg_o = onset_env[f0:f1].astype(np.float64, copy=True)
+        seg_o[~unm] = 0.0
+        o_ref = max(float(np.max(seg_o)), 0.12 * global_oenv_p95)
+        if o_ref <= 1e-8:
+            continue
+        seg_o_norm = seg_o / o_ref
+
+        cands = librosa.onset.onset_detect(
+            onset_envelope=seg_o_norm,
+            sr=sr,
+            hop_length=hop_length,
+            backtrack=False,
+            delta=0.14,
+            wait=8,
+            units="frames",
+        )
+        win_kept: list[int] = []
+        for cf in cands:
+            gf = f0 + int(cf)
+            if gf < 0 or gf >= n_total:
+                continue
+            if (
+                crescendo_plateau_climax_mask is not None
+                and gf < len(crescendo_plateau_climax_mask)
+                and bool(crescendo_plateau_climax_mask[gf])
+            ):
+                continue
+            if piano_muted_mask is not None and gf < len(piano_muted_mask) and bool(piano_muted_mask[gf]):
+                continue
+            if any(abs(gf - ex_f) <= 6 for ex_f in existing_frames):
+                continue
+            if any(abs(gf - kf) <= 6 for kf in added_frames) or any(abs(gf - kf) <= 6 for kf in win_kept):
+                continue
+            t_gf = float(librosa.frames_to_time(gf, sr=sr, hop_length=hop_length))
+            if t_gf < FIRST_GEM_MIN_SEC:
+                continue
+            if not is_onset_audible(t_gf, sr, mix_rms, mix_floor, rms, audible_stem_floor):
+                continue
+
+            sl_cur = np.mean(cqt_mag[:, gf : min(n_total, gf + 4)], axis=1)
+            sl_pre = np.mean(cqt_mag[:, max(0, gf - 4) : max(1, gf)], axis=1)
+            sv_cur = harmonic_sieve(sl_cur)
+            sv_pre = harmonic_sieve(sl_pre)
+            fr_cur = harmonic_sieve(np.maximum(sv_cur - 0.72 * sv_pre, 0.0))
+            max_sv_cur = float(np.max(sv_cur))
+            if max_sv_cur > 1e-6 and float(np.max(fr_cur)) >= 0.36 * max_sv_cur:
+                win_kept.append(gf)
+
+        max_add = max(0, int(round(2.2 * dur)) - len(cur_in_win))
+        if len(win_kept) > max_add:
+            win_kept = sorted(
+                sorted(win_kept, key=lambda x: (float(onset_env[x]), -x), reverse=True)[:max_add]
+            )
+        if win_kept:
+            added_frames.extend(win_kept)
+            rescued_windows += 1
+
+    if not added_frames:
+        return onset_frames, empty_stats
+
+    merged = np.array(sorted(set(existing_frames + added_frames)), dtype=np.int64)
+    return merged, {"rescued_onsets": len(added_frames), "rescued_windows": rescued_windows}
+
+
 def _extract_guitar_cqt_and_onsets(
     audio_ctx: dict,
     wav_path: str,
@@ -4791,6 +4954,29 @@ def _extract_guitar_cqt_and_onsets(
             ):
                 merged_mel_onsets.append(fm_i)
         onset_frames = np.array(sorted(set(merged_mel_onsets)), dtype=np.int64)
+
+    if role_name == "guitar" and not banjo_mode:
+        onset_frames, soft_stats = _rescue_contrast_masked_soft_guitar_onsets(
+            onset_frames=onset_frames,
+            onset_env=onset_env,
+            rms=rms,
+            y_raw=y_raw,
+            cqt_mag=cqt_mag,
+            beat_times=beat_times,
+            mix_rms=mix_rms,
+            mix_floor=mix_floor,
+            stem_floor=stem_floor,
+            piano_muted_mask=piano_muted_mask,
+            crescendo_plateau_climax_mask=crescendo_plateau_climax_mask,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+        )
+        if soft_stats["rescued_onsets"] > 0:
+            print(
+                f"  [SoftGuitarRescue] PART GUITAR: rescued +{soft_stats['rescued_onsets']} "
+                f"contrast-masked soft onsets across {soft_stats['rescued_windows']} starved 4-bar window(s)",
+                flush=True,
+            )
 
     if role_name == "guitar" and piano_muted_mask is not None and len(onset_frames) > 0:
         onset_frames = np.array(

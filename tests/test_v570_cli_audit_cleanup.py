@@ -177,11 +177,11 @@ def test_cli_7br_triage_dedup_clean_doctor_diff_and_queue_fallback(monkeypatch, 
     assert "+2" in diff_out
     assert "diff_guitar: 2 -> 4" in diff_out
 
-    # 6. cmd_doctor verifies environment and 0 import cycles across all 16 modules
+    # 6. cmd_doctor verifies environment and 0 import cycles across all 17 modules
     rc_doc = cli.cmd_doctor(parser.parse_args(["doctor"]))
     doc_out = capsys.readouterr().out
     assert rc_doc == 0
-    assert "0 cyclic imports across all 16 modules" in doc_out
+    assert "0 cyclic imports across all 17 modules" in doc_out
 
 
 def test_auditor_fast_tpqn_single_parse_and_16th_grid_audio_sync(monkeypatch, tmp_path):

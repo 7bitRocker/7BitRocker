@@ -53,7 +53,9 @@ from tempo_and_drums import (
     DRUM_ENGINE_VERSION,
     build_dynamic_conductor,
     build_drums_2x_track,
+    compute_sliding_window_rms_p95,
     detect_multiband_drums,
+    extract_other_percussive_foldin,
     load_beat_grid_meter,
     load_cached_drums_from_npz,
     save_drums_to_grid_npz,
@@ -473,6 +475,7 @@ def detect_preflight_stem_routing(
     mix_wav: str | None = None,
     stem_info: dict[str, dict] | None = None,
     resolved_hints: dict | None = None,
+    orchestral_drums: bool = False,
 ) -> dict:
     """
     Upgrade 1.2 & 1.3 (Pre-Flight Stem Ratio Detection & Disabled-Part Energy Re-Routing):
@@ -523,9 +526,26 @@ def detect_preflight_stem_routing(
 
     # 1. Drums routing
     auto_drumless = False
+    drums_p95_5s = 0.0
     drums_hint = hints.get("drums", None)
     if drums_hint not in (None, "auto"):
         drums_enabled = bool(drums_hint)
+    elif orchestral_drums and stem_dir and os.path.isdir(stem_dir):
+        drums_enabled = True
+        d_wav = os.path.join(stem_dir, "drums.wav")
+        o_wav = os.path.join(stem_dir, "other.wav")
+        try:
+            y_d_p = librosa.load(d_wav, sr=11025, mono=True)[0] if os.path.isfile(d_wav) else np.zeros(11025, dtype=np.float32)
+            drums_p95_5s = compute_sliding_window_rms_p95(y_d_p, sr=11025, window_sec=5.0, hop_sec=0.5)
+            if drums_p95_5s < 0.0018 and os.path.isfile(o_wav):
+                y_o_f = extract_other_percussive_foldin(o_wav, sr=11025, target_len=len(y_d_p))
+                y_comb_p = (y_d_p + y_o_f) if (y_o_f.size == y_d_p.size and y_o_f.size > 0) else y_d_p
+                drums_p95_5s = compute_sliding_window_rms_p95(y_comb_p, sr=11025, window_sec=5.0, hop_sec=0.5)
+        except Exception:
+            drums_p95_5s = max(d_rms, 0.0)
+        if drums_p95_5s < 0.0018:
+            drums_enabled = False
+            auto_drumless = True
     else:
         drums_enabled = True
         if mix_rms > 1e-5:
@@ -2003,6 +2023,12 @@ def parse_args(argv: list[str] | None = None):
         help="Benchmark mode: exempt benchmark_exempt chart_hints.json entries so official B01..B10 baselines remain isolated",
     )
     parser.add_argument(
+        "--orchestral-drums",
+        action="store_true",
+        default=False,
+        help="Opt-in DED-80 orchestral percussion classifier + HPSS other.wav fold-in + sliding-window gate",
+    )
+    parser.add_argument(
         "--target",
         default=DEFAULT_OUTPUT_TARGET,
         choices=list(VALID_OUTPUT_TARGETS),
@@ -3043,7 +3069,12 @@ def _compile_stage3_drums(ctx: dict) -> None:
             drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
             print(f"Loaded cached Stage 2 PART DRUMS from '{args.grid_out}' (tk={d_tk}, ch={d_ch})...", flush=True)
         else:
-            print(f"Detecting multiband PART DRUMS (tk={d_tk}, ch={d_ch} | Pro Toms, Crash, 4 Difficulties)...", flush=True)
+            use_orch_drums = bool(ctx.get("use_orchestral_drums", False))
+            print(
+                f"Detecting multiband PART DRUMS (tk={d_tk}, ch={d_ch} | "
+                f"{'Orchestral DED-80' if use_orch_drums else 'Pro Toms, Crash, 4 Difficulties'})...",
+                flush=True,
+            )
             y_drums, sr_drums = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
             drums_track, drum_counts = detect_multiband_drums(
                 y_drums,
@@ -3056,9 +3087,10 @@ def _compile_stage3_drums(ctx: dict) -> None:
                 drums_midi=drums_midi_arg,
                 drums_dial=d_dial,
                 auto_polish=use_auto_polish,
+                orchestral_drums=use_orch_drums,
             )
             save_drums_to_grid_npz(
-                args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial
+                args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial, orchestral_drums=use_orch_drums
             )
             drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
         if use_auto_dial and drums_track and getattr(args, "dial", None) is None and getattr(args, "drums_dial", None) is None:
@@ -3086,6 +3118,7 @@ def _compile_stage3_drums(ctx: dict) -> None:
                 )
                 d_dial = new_d_dial
                 routing["drums_dial"] = d_dial
+                use_orch_drums = bool(ctx.get("use_orchestral_drums", False))
                 y_drums_ad, sr_drums_ad = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
                 drums_track, drum_counts = detect_multiband_drums(
                     y_drums_ad,
@@ -3098,9 +3131,10 @@ def _compile_stage3_drums(ctx: dict) -> None:
                     drums_midi=drums_midi_arg,
                     drums_dial=d_dial,
                     auto_polish=use_auto_polish,
+                    orchestral_drums=use_orch_drums,
                 )
                 save_drums_to_grid_npz(
-                    args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial
+                    args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial, orchestral_drums=use_orch_drums
                 )
                 drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
         built_tracks_by_inst["drums"] = drums_track
@@ -3423,11 +3457,13 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
             f"  [InstrumentDials] guitar={g_dial}, bass={b_dial}, drums={d_dial}, keys={k_dial}, pro_keys={pk_dial}",
             flush=True,
         )
+    use_orch_drums = bool(getattr(args, "orchestral_drums", False))
     routing = detect_preflight_stem_routing(
         args.stem_dir,
         mix_wav=args.mix_wav,
         stem_info=stem_info,
         resolved_hints=resolved_hints,
+        orchestral_drums=use_orch_drums,
     )
     if (
         routing["matched_patterns"]
@@ -3505,21 +3541,37 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         pre_drums_track, pre_drum_counts = None, None
     else:
         pre_drums_track, pre_drum_counts = load_cached_drums_from_npz(
-            args.grid_out, drums_dial=d_dial, auto_polish=use_auto_polish
+            args.grid_out, drums_dial=d_dial, auto_polish=use_auto_polish, orchestral_drums=use_orch_drums
         )
     drums_rms_val = float(stem_info.get("drums", {}).get("rms", 0.0))
+    drums_gate_ok = bool(drums_rms_val >= 0.0035 and not is_acoustic_slap_drums)
+    if use_orch_drums:
+        min_orch_p95 = 0.0018 if d_dial >= 6 else 0.0025
+        if pre_drum_counts is not None and "Drums_P95_5s" in pre_drum_counts:
+            orch_p95_val = float(pre_drum_counts["Drums_P95_5s"])
+        else:
+            y_dr_chk = librosa.load(drums_wav, sr=11025, mono=True)[0] if os.path.exists(drums_wav) else np.zeros(11025, dtype=np.float32)
+            orch_p95_val = compute_sliding_window_rms_p95(y_dr_chk, sr=11025, window_sec=5.0, hop_sec=0.5)
+            if orch_p95_val < min_orch_p95 and os.path.exists(other_wav):
+                y_o_chk = extract_other_percussive_foldin(other_wav, sr=11025, target_len=len(y_dr_chk))
+                y_comb_chk = (y_dr_chk + y_o_chk) if (y_o_chk.size == y_dr_chk.size and y_o_chk.size > 0) else y_dr_chk
+                orch_p95_val = compute_sliding_window_rms_p95(y_comb_chk, sr=11025, window_sec=5.0, hop_sec=0.5)
+        drums_gate_ok = bool(orch_p95_val >= min_orch_p95)
     if (
         routing["drums_enabled"]
         and pre_drum_counts is None
-        and drums_rms_val >= 0.0035
-        and not is_acoustic_slap_drums
-        and os.path.exists(drums_wav)
+        and drums_gate_ok
+        and (os.path.exists(drums_wav) or use_orch_drums)
     ):
         print(
             f"Upgrading Stage 2 PART DRUMS cache to {DRUM_ENGINE_VERSION} (reusing cached beat_times from '{args.grid_out}')...",
             flush=True,
         )
-        y_dr_pre, sr_dr_pre = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
+        y_dr_pre, sr_dr_pre = (
+            librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
+            if os.path.exists(drums_wav)
+            else (np.zeros(int(max(1.0, float(beat_times[-1])) * DRUMS_SR), dtype=np.float32), DRUMS_SR)
+        )
         cand_drums_mid_pre = os.path.join(args.stem_dir, "_drumscript_drums.mid")
         pre_drums_track, pre_drum_counts = detect_multiband_drums(
             y_dr_pre,
@@ -3532,9 +3584,10 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
             drums_midi=(cand_drums_mid_pre if os.path.isfile(cand_drums_mid_pre) else None),
             drums_dial=d_dial,
             auto_polish=use_auto_polish,
+            orchestral_drums=use_orch_drums,
         )
         save_drums_to_grid_npz(
-            args.grid_out, beat_times, beat_ticks, global_bpm, pre_drums_track, pre_drum_counts, drums_dial=d_dial
+            args.grid_out, beat_times, beat_ticks, global_bpm, pre_drums_track, pre_drum_counts, drums_dial=d_dial, orchestral_drums=use_orch_drums
         )
         kick_ticks_arr = list(pre_drum_counts.get("Kick_Ticks", []))
 
@@ -3604,22 +3657,30 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
             )
             continue
         if inst == "drums" and not args.no_auto_skip_empty:
-            if is_acoustic_slap_drums:
-                drumless_skipped_msg = (
-                    f"Auto-skipped percussive guitar-slap bleed in drums.wav: "
-                    f"PART DRUMS (drums_rms={acoustic_bleed_info['drums_rms']:.4f} = "
-                    f"{acoustic_bleed_info['drums_to_guitar_ratio']*100.0:.1f}% of guitar_rms={acoustic_bleed_info['guitar_rms']:.4f}, "
-                    f"hat_ratio={acoustic_bleed_info.get('hat_ratio', 0.0):.3f}, "
-                    f"env_corr={acoustic_bleed_info.get('drums_env_corr', 0.0):.2f}, "
-                    f"onset_coin={acoustic_bleed_info.get('drums_onset_coincidence', 0.0)*100.0:.0f}%)"
-                )
-                continue
-            if drums_rms_val < 0.0035 or drum_onset_cnt < 25:
-                drumless_skipped_msg = (
-                    f"Auto-skipped silent drum stem (acoustic/drumless track): "
-                    f"PART DRUMS (drums_rms={drums_rms_val:.4f}, onsets={drum_onset_cnt})"
-                )
-                continue
+            if not use_orch_drums:
+                if is_acoustic_slap_drums:
+                    drumless_skipped_msg = (
+                        f"Auto-skipped percussive guitar-slap bleed in drums.wav: "
+                        f"PART DRUMS (drums_rms={acoustic_bleed_info['drums_rms']:.4f} = "
+                        f"{acoustic_bleed_info['drums_to_guitar_ratio']*100.0:.1f}% of guitar_rms={acoustic_bleed_info['guitar_rms']:.4f}, "
+                        f"hat_ratio={acoustic_bleed_info.get('hat_ratio', 0.0):.3f}, "
+                        f"env_corr={acoustic_bleed_info.get('drums_env_corr', 0.0):.2f}, "
+                        f"onset_coin={acoustic_bleed_info.get('drums_onset_coincidence', 0.0)*100.0:.0f}%)"
+                    )
+                    continue
+                if drums_rms_val < 0.0035 or drum_onset_cnt < 25:
+                    drumless_skipped_msg = (
+                        f"Auto-skipped silent drum stem (acoustic/drumless track): "
+                        f"PART DRUMS (drums_rms={drums_rms_val:.4f}, onsets={drum_onset_cnt})"
+                    )
+                    continue
+            else:
+                if (not drums_gate_ok) or drum_onset_cnt < 8:
+                    drumless_skipped_msg = (
+                        f"Auto-skipped silent orchestral drum stem: "
+                        f"PART DRUMS (drums_rms={drums_rms_val:.4f}, onsets={drum_onset_cnt})"
+                    )
+                    continue
         if inst == "keys" and is_ghost_piano and not args.no_auto_skip_empty and not force_keys_active:
             ghost_skipped_msg = (
                 f"Auto-skipped ghost piano stem (reclaimed into PART GUITAR): "
@@ -3633,6 +3694,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         if (
             not args.no_auto_skip_empty
             and not is_stem_active
+            and not (inst == "drums" and use_orch_drums and drums_gate_ok)
             and not (inst == "keys" and (preset.get("force_include_keys", False) or force_keys_active))
         ):
             skipped_insts.append(
@@ -3769,6 +3831,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         "emit_yarg_ld": emit_yarg_ld,
         "use_auto_polish": use_auto_polish,
         "use_auto_dial": use_auto_dial,
+        "use_orchestral_drums": use_orch_drums,
         "polish_summary_by_inst": polish_summary_by_inst,
         "auto_dial_adjustments": auto_dial_adjustments,
         "pre_drums_track": pre_drums_track,

@@ -1,0 +1,1687 @@
+"""
+Full Album Stitcher for 7-Bit Rocker (`v6.0.0`) -- `stitch_album.py` / `7br.py stitch-album`.
+
+Merges a chronologically ordered sequence of compiled, CARV-audited song packages
+(`notes.mid` + `.ogg` stems + cover art) into a single playable, sample-locked
+Format-1 Standard MIDI File (`480` TPQN) and multi-track `.ogg` package with zero
+cumulative audio/MIDI drift and full RB3/CARV compliance.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import sys
+import tempfile
+from typing import Any
+
+import librosa
+import numpy as np
+import pytakt as pt
+import soundfile as sf
+from pytakt import EventList, M_LYRIC, M_TEXT, M_TIMESIG, M_TRACKNAME, MetaEvent, NoteEvent, Pitch
+
+from auditor import audit_chart
+from charting_rules_and_profiles import (
+    DEFAULT_OUTPUT_TARGET,
+    DEFAULT_VELOCITY,
+    DIFFICULTY_REDUCTION_PROFILES,
+    MAX_BPM,
+    MIN_BPM,
+    PIPELINE_VERSION,
+    PRO_KEYS_VALID_WHITE_KEY_SHIFTS,
+    TICKS_8TH,
+    TICKS_16TH,
+    TICKS_32ND,
+    TICKS_64TH,
+    TICKS_BAR_4_4,
+    TICKS_QUARTER,
+    TPQN,
+    VALID_OUTPUT_TARGETS,
+    normalize_output_target,
+)
+from package_song import find_ffmpeg_executable, format_versioned_name, write_song_ini
+
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_OUTPUT_ROOT = os.path.join(ROOT_DIR, "Output")
+ALBUM_SR = 44100
+STEM_NAMES: tuple[str, ...] = ("song", "guitar", "bass", "drums", "keys", "vocals")
+
+CANONICAL_TRACK_ORDER: tuple[tuple[str, int], ...] = (
+    ("PART GUITAR", 1),
+    ("PART BASS", 2),
+    ("PART DRUMS", 10),
+    ("PART DRUMS_2X", 10),
+    ("PART KEYS", 3),
+    ("PART REAL_KEYS_X", 3),
+    ("PART REAL_KEYS_H", 3),
+    ("PART REAL_KEYS_M", 3),
+    ("PART REAL_KEYS_E", 3),
+    ("PART KEYS_ANIM_RH", 3),
+    ("PART KEYS_ANIM_LH", 3),
+    ("PART VOCALS", 4),
+    ("HARM1", 5),
+    ("HARM2", 6),
+    ("HARM3", 7),
+    ("EVENTS", 1),
+    ("BEAT", 1),
+)
+
+
+def _sanitize_prc_slug(raw_name: str, index_fallback: int = 1) -> str:
+    """Convert a song folder / title into a clean RB3 `[prc_<slug>]` Practice Mode identifier."""
+    slug = re.sub(r"\s*\(v\d+\.\d+\.\d+\)\s*$", "", str(raw_name or "").strip(), flags=re.IGNORECASE)
+    slug = re.sub(r"[^a-z0-9]+", "_", slug.lower()).strip("_")
+    if not slug:
+        slug = f"track_{index_fallback:02d}"
+    if len(slug) > 48:
+        slug = slug[:48].rstrip("_")
+    return f"[prc_{slug}]"
+
+
+def _extract_leading_track_num(name: str) -> tuple[int, str]:
+    m = re.match(r"^\s*(\d+)(?:[\s._-]+(.*))?$", str(name or ""))
+    if m:
+        return int(m.group(1)), str(name).lower()
+    return 9999, str(name).lower()
+
+
+def discover_album_packages(
+    album_dir: str = "",
+    output_root: str = DEFAULT_OUTPUT_ROOT,
+    packages: list[str] | None = None,
+) -> list[str]:
+    """
+    Resolve ordered compiled song package folders (`notes.mid` + `song.ogg`):
+      - If `packages` is supplied explicitly, validates and returns them in order.
+      - Else scans `album_dir` for audio tracks (or `_Stems` folders) in track order and selects
+        the newest matching `(v...)` build inside `output_root` for each track.
+    """
+    if packages:
+        out = [os.path.abspath(p) for p in packages]
+        for p in out:
+            if not os.path.isfile(os.path.join(p, "notes.mid")):
+                raise FileNotFoundError(f"Package missing notes.mid: '{p}'")
+        return out
+
+    if not album_dir or not os.path.isdir(album_dir):
+        raise FileNotFoundError(f"Album source directory not found: '{album_dir}'")
+    if not os.path.isdir(output_root):
+        raise FileNotFoundError(f"Output root directory not found: '{output_root}'")
+
+    song_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for fn in sorted(os.listdir(album_dir), key=_extract_leading_track_num):
+        fp = os.path.join(album_dir, fn)
+        if fn.startswith("_") or fn.startswith("."):
+            continue
+        if os.path.isfile(fp) and fn.lower().endswith((".wav", ".flac", ".mp3", ".ogg")) and not fn.lower().endswith("_fixed.wav"):
+            sid = os.path.splitext(fn)[0]
+            if sid not in seen_ids:
+                seen_ids.add(sid)
+                song_ids.append(sid)
+
+    if not song_ids:
+        raise FileNotFoundError(f"No audio tracks found in '{album_dir}'")
+
+    ver_suffix = f"({PIPELINE_VERSION})"
+    out_entries = [e for e in os.listdir(output_root) if os.path.isdir(os.path.join(output_root, e))]
+    resolved_dirs: list[str] = []
+    for sid in song_ids:
+        cands: list[tuple[float, str]] = []
+        exact_ver = f"{sid} {ver_suffix}"
+        for ent in out_entries:
+            ent_full = os.path.join(output_root, ent)
+            if not os.path.isfile(os.path.join(ent_full, "notes.mid")):
+                continue
+            if not os.path.isfile(os.path.join(ent_full, "song.ogg")):
+                continue
+            if ent == exact_ver or ent == sid or ent.startswith(f"{sid} (v") or ent.startswith(f"{sid} ["):
+                cands.append((os.path.getmtime(os.path.join(ent_full, "notes.mid")), ent_full))
+        if not cands:
+            raise FileNotFoundError(f"Compiled package not found in '{output_root}' for track '{sid}'")
+        cands.sort(key=lambda x: (1 if os.path.basename(x[1]) == exact_ver else 0, x[0]))
+        resolved_dirs.append(cands[-1][1])
+
+    return resolved_dirs
+
+
+def _decode_ogg_segment(ogg_path: str, target_frames: int, target_sr: int = ALBUM_SR) -> np.ndarray:
+    """Decode an `.ogg` stem into `(target_frames, 2)` float32 stereo PCM padded/trimmed cleanly."""
+    data, sr_in = sf.read(ogg_path, dtype="float32", always_2d=True)
+    if int(sr_in) != int(target_sr) and len(data) > 0:
+        ch_list = [
+            librosa.resample(data[:, c], orig_sr=int(sr_in), target_sr=int(target_sr))
+            for c in range(min(2, data.shape[1]))
+        ]
+        data = np.stack(ch_list, axis=1).astype(np.float32)
+    if data.shape[1] == 1:
+        data = np.repeat(data, 2, axis=1)
+    elif data.shape[1] > 2:
+        data = data[:, :2]
+    if len(data) < target_frames:
+        data = np.pad(data, ((0, target_frames - len(data)), (0, 0)), mode="constant")
+    elif len(data) > target_frames:
+        data = data[:target_frames]
+    return data.astype(np.float32, copy=False)
+
+
+def stitch_audio_stems(
+    package_dirs: list[str],
+    out_dir: str,
+    target_sr: int = ALBUM_SR,
+    reuse_audio: bool = False,
+) -> dict[str, Any]:
+    """
+    Sample-accurately concatenate compiled `.ogg` stems across `package_dirs`, inserting
+    sample-exact zero-filled silence where an optional stem is omitted on an individual song.
+    Streams via temporary WAV files to keep peak RAM bounded on 69-minute albums.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    active_stems: list[str] = ["song"]
+    for st in STEM_NAMES[1:]:
+        if any(os.path.isfile(os.path.join(p, f"{st}.ogg")) for p in package_dirs):
+            active_stems.append(st)
+
+    track_frames: list[int] = []
+    t_start_sec: list[float] = []
+    cum_frames = 0
+    for pkg in package_dirs:
+        max_f = 0
+        for st in STEM_NAMES:
+            op = os.path.join(pkg, f"{st}.ogg")
+            if os.path.isfile(op):
+                inf = sf.info(op)
+                f_est = int(round(float(inf.frames) * float(target_sr) / max(int(inf.samplerate), 1)))
+                if f_est > max_f:
+                    max_f = f_est
+        if max_f <= 0:
+            raise RuntimeError(f"No readable .ogg audio found in package '{pkg}'")
+        t_start_sec.append(float(cum_frames) / float(target_sr))
+        track_frames.append(max_f)
+        cum_frames += max_f
+
+    expected_total_sec = float(cum_frames) / float(target_sr)
+    if reuse_audio:
+        all_cached_ok = True
+        for st in active_stems:
+            cand_ogg = os.path.join(out_dir, f"{st}.ogg")
+            if not os.path.isfile(cand_ogg):
+                all_cached_ok = False
+                break
+            try:
+                dur_existing = float(sf.info(cand_ogg).duration)
+            except Exception:
+                all_cached_ok = False
+                break
+            if abs(dur_existing - expected_total_sec) > 0.25:
+                all_cached_ok = False
+                break
+        if all_cached_ok:
+            print(
+                f"  Reusing {len(active_stems)} existing stitched .ogg stem(s) ({expected_total_sec/60.0:.2f} min).",
+                flush=True,
+            )
+            return {
+                "active_stems": active_stems,
+                "track_frames": track_frames,
+                "t_start_sec": t_start_sec,
+                "track_durations_sec": [float(f) / float(target_sr) for f in track_frames],
+                "total_frames": cum_frames,
+                "total_sec": expected_total_sec,
+                "song_length_ms": int(round(expected_total_sec * 1000.0)),
+            }
+
+    ffmpeg_exe = find_ffmpeg_executable()
+    tmp_dir = tempfile.mkdtemp(prefix=f"stitch_audio_{os.getpid()}_", dir=out_dir)
+    silence_chunk = np.zeros((min(target_sr * 10, max(track_frames)), 2), dtype=np.float32)
+
+    try:
+        for st in active_stems:
+            tmp_wav = os.path.join(tmp_dir, f"{st}.wav")
+            out_ogg = os.path.join(out_dir, f"{st}.ogg")
+            with sf.SoundFile(tmp_wav, mode="w", samplerate=target_sr, channels=2, subtype="PCM_16") as wf:
+                for idx_p, pkg in enumerate(package_dirs):
+                    req_f = int(track_frames[idx_p])
+                    src_ogg = os.path.join(pkg, f"{st}.ogg")
+                    if os.path.isfile(src_ogg):
+                        pcm = _decode_ogg_segment(src_ogg, req_f, target_sr=target_sr)
+                        wf.write(pcm)
+                    else:
+                        rem = req_f
+                        while rem > 0:
+                            blk = min(rem, len(silence_chunk))
+                            wf.write(silence_chunk[:blk])
+                            rem -= blk
+
+            if ffmpeg_exe:
+                import subprocess
+
+                cmd = [
+                    ffmpeg_exe,
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    tmp_wav,
+                    "-c:a",
+                    "libvorbis",
+                    "-q:a",
+                    "6",
+                    out_ogg,
+                ]
+                subprocess.run(cmd, check=True)
+            else:
+                with sf.SoundFile(tmp_wav, mode="r") as rf, sf.SoundFile(
+                    out_ogg, mode="w", samplerate=target_sr, channels=2, format="OGG", subtype="VORBIS"
+                ) as wf_ogg:
+                    while True:
+                        blk = rf.read(4096, dtype="float32", always_2d=True)
+                        if len(blk) == 0:
+                            break
+                        wf_ogg.write(blk)
+            try:
+                os.remove(tmp_wav)
+            except OSError:
+                pass
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    return {
+        "active_stems": active_stems,
+        "track_frames": track_frames,
+        "t_start_sec": t_start_sec,
+        "track_durations_sec": [float(f) / float(target_sr) for f in track_frames],
+        "total_frames": cum_frames,
+        "total_sec": float(cum_frames) / float(target_sr),
+        "song_length_ms": int(round(float(cum_frames) * 1000.0 / float(target_sr))),
+    }
+
+
+def _parse_timesig_event(ev) -> tuple[int, int] | None:
+    if callable(getattr(ev, "numerator", None)) and callable(getattr(ev, "denominator", None)):
+        return int(ev.numerator()), int(ev.denominator())
+    val = getattr(ev, "value", None)
+    if isinstance(val, (bytes, bytearray)) and len(val) >= 2:
+        return int(val[0]), 1 << int(val[1])
+    if isinstance(val, (tuple, list)) and len(val) >= 2:
+        n_v = int(val[0])
+        d_raw = int(val[1])
+        d_v = (1 << d_raw) if (0 <= d_raw <= 5 and len(val) >= 4) else (d_raw if d_raw in (2, 4, 8, 16) else (1 << max(0, min(5, d_raw))))
+        return n_v, d_v
+    return None
+
+
+def _make_timesig_meta(tick: int, num: int, den: int) -> list:
+    el = pt.timesig(max(2, int(num)), int(den) if int(den) in (2, 4, 8, 16) else 4)
+    out = []
+    for ev in el.stream():
+        if getattr(ev, "mtype", None) == M_TIMESIG:
+            ev_c = ev.copy()
+            ev_c.t = int(tick)
+            ev_c.tk = 0
+            ev_c.dt = 0
+            out.append(ev_c)
+    return out
+
+
+def _make_tempo_meta(tick: int, bpm_val: float) -> list:
+    clamped = float(np.clip(float(bpm_val), MIN_BPM, MAX_BPM))
+    el = pt.tempo(clamped)
+    out = []
+    for ev in el.stream():
+        if getattr(ev, "mtype", None) == pt.M_TEMPO:
+            ev_c = ev.copy()
+            ev_c.t = int(tick)
+            ev_c.tk = 0
+            ev_c.dt = 0
+            out.append(ev_c)
+    return out
+
+
+def _integrate_tempo_segments(
+    tempo_list: list[tuple[int, float]],
+    target_tick: int,
+) -> float:
+    """Compute exact SMF integer-microsecond integrated seconds from local tick 0 to `target_tick`."""
+    t_list = sorted(tempo_list, key=lambda x: x[0]) if tempo_list else [(0, 120.0)]
+    cur_t = 0
+    cur_us = int(round(6e7 / float(np.clip(t_list[0][1], MIN_BPM, MAX_BPM))))
+    sec = 0.0
+    for ev_t, ev_bpm in t_list:
+        if ev_t >= target_tick:
+            break
+        if ev_t > cur_t:
+            dt_beats = float(ev_t - cur_t) / float(TPQN)
+            sec += dt_beats * (float(cur_us) / 1e6)
+            cur_t = ev_t
+        cur_us = int(round(6e7 / float(np.clip(ev_bpm, MIN_BPM, MAX_BPM))))
+    if target_tick > cur_t:
+        dt_beats = float(target_tick - cur_t) / float(TPQN)
+        sec += dt_beats * (float(cur_us) / 1e6)
+    return sec
+
+
+def _select_shared_me_viewport_shift(med_evs: list, easy_evs: list) -> int:
+    """Pick one single white-key shift in `{0, 5, 9}` shared identically by Medium and Easy Pro Keys."""
+    all_notes = [
+        int(ev.n)
+        for ev in list(med_evs) + list(easy_evs)
+        if isinstance(ev, NoteEvent) and 48 <= int(ev.n) <= 72
+    ]
+    if not all_notes:
+        return 5
+    best_shift = 5
+    best_cnt = -1
+    for cand_s in (5, 0, 9):
+        lo_c, hi_c = PRO_KEYS_VALID_WHITE_KEY_SHIFTS[cand_s]
+        cnt = sum(1 for p in all_notes if lo_c <= p <= hi_c)
+        if cnt > best_cnt:
+            best_cnt = cnt
+            best_shift = cand_s
+    return best_shift
+
+
+def _smooth_pro_keys_hard_seams(events: list, tk_num: int) -> list:
+    """
+    Preserve in-song Pro Keys Hard melodies while folding cross-song/rest phrases (`>= 960` ticks)
+    by octaves (`±12`) or boundary adjustment + updated white-key range shifts so cross-seam jumps
+    never exceed Hard's 11-semitone cap.
+    """
+    notes = [ev for ev in events if isinstance(ev, NoteEvent) and 48 <= int(ev.n) <= 72]
+    if not notes:
+        return list(events)
+    other_evs = [
+        ev for ev in events
+        if not (isinstance(ev, NoteEvent) and (48 <= int(ev.n) <= 72 or int(ev.n) in PRO_KEYS_VALID_WHITE_KEY_SHIFTS))
+    ]
+    existing_shifts = sorted(
+        [(int(ev.t), int(ev.n)) for ev in events if isinstance(ev, NoteEvent) and int(ev.n) in PRO_KEYS_VALID_WHITE_KEY_SHIFTS],
+        key=lambda x: x[0],
+    )
+
+    by_tick: dict[int, list[tuple[int, int]]] = {}
+    for ev in notes:
+        by_tick.setdefault(int(ev.t), []).append((int(ev.n), max(TICKS_64TH, int(ev.L))))
+    s_ticks = sorted(by_tick.keys())
+
+    # Split into continuous phrase islands separated by >= TICKS_HALF (960 ticks)
+    phrases: list[list[int]] = [[s_ticks[0]]]
+    for t_c in s_ticks[1:]:
+        if (t_c - phrases[-1][-1]) >= 960:
+            phrases.append([t_c])
+        else:
+            phrases[-1].append(t_c)
+
+    def _active_shift_at(t_q: int) -> int:
+        cur_s = existing_shifts[0][1] if existing_shifts else 5
+        for st_t, st_s in existing_shifts:
+            if st_t <= t_q:
+                cur_s = st_s
+            else:
+                break
+        return cur_s
+
+    out_notes: dict[int, list[tuple[int, int]]] = {}
+    shift_markers: list[tuple[int, int]] = []
+
+    prev_p: list[int] | None = None
+    last_emitted_shift: int | None = None
+    for idx_ph, ph_ticks in enumerate(phrases):
+        ph_first_t = ph_ticks[0]
+        ph_orig_ps = [p for t_q in ph_ticks for p, _ in by_tick[t_q]]
+        orig_shift = _active_shift_at(ph_first_t)
+
+        # If first phrase or already within 11st, preserve original notes & shifts
+        chosen_delta = 0
+        if prev_p is not None:
+            first_ps = sorted({p for p, _ in by_tick[ph_first_t]})
+            cur_jump = max(abs(c - p) for c in first_ps for p in prev_p)
+            if cur_jump > 11:
+                best_d = 0
+                best_j = cur_jump
+                for d_oct in (-12, 12, 0):
+                    shifted_all = [p + d_oct for p in ph_orig_ps]
+                    if all(48 <= p <= 72 for p in shifted_all):
+                        s_first = [p + d_oct for p in first_ps]
+                        j_val = max(abs(c - p) for c in s_first for p in prev_p)
+                        if j_val <= 11 and (best_j > 11 or abs(d_oct) < abs(best_d)):
+                            best_d = d_oct
+                            best_j = j_val
+                chosen_delta = best_d
+
+        # Apply whole-phrase octave delta if needed, else fold isolated boundary onset if jump still > 11
+        ph_mapped: dict[int, list[tuple[int, int]]] = {}
+        for t_q in ph_ticks:
+            ph_mapped[t_q] = [(int(np.clip(p + chosen_delta, 48, 72)), dur) for p, dur in by_tick[t_q]]
+
+        boundary_modified = False
+        if prev_p is not None:
+            first_mapped = sorted({p for p, _ in ph_mapped[ph_first_t]})
+            if max(abs(c - p) for c in first_mapped for p in prev_p) > 11:
+                boundary_modified = True
+                adj_first: list[tuple[int, int]] = []
+                for p, dur in ph_mapped[ph_first_t]:
+                    cands = [p + k * 12 for k in (-2, -1, 0, 1, 2) if 48 <= (p + k * 12) <= 72]
+                    cands_ok = [c for c in cands if all(abs(c - pp) <= 11 for pp in prev_p)]
+                    if cands_ok:
+                        adj_first.append((cands_ok[0], dur))
+                    else:
+                        lo_b = max(48, max(pp - 11 for pp in prev_p))
+                        hi_b = min(72, min(pp + 11 for pp in prev_p))
+                        adj_first.append((int(np.clip(p, lo_b, hi_b)), dur))
+                ph_mapped[ph_first_t] = adj_first
+
+        phrase_modified = (chosen_delta != 0) or boundary_modified
+        if not phrase_modified:
+            marker_t = 0 if idx_ph == 0 else ph_first_t
+            if idx_ph == 0 or last_emitted_shift != orig_shift:
+                shift_markers.append((marker_t, orig_shift))
+                last_emitted_shift = orig_shift
+            ph_last_t = ph_ticks[-1]
+            for sh_t, sh_s in existing_shifts:
+                if ph_first_t < sh_t <= ph_last_t and sh_s != last_emitted_shift:
+                    shift_markers.append((sh_t, sh_s))
+                    last_emitted_shift = sh_s
+            for t_q in ph_ticks:
+                out_notes[t_q] = ph_mapped[t_q]
+        else:
+            for i_tk, t_q in enumerate(ph_ticks):
+                cur_ps = [p for p, _ in ph_mapped[t_q]]
+                need_new = (idx_ph == 0 and i_tk == 0) or (last_emitted_shift is None)
+                if not need_new and last_emitted_shift is not None:
+                    lo_a, hi_a = PRO_KEYS_VALID_WHITE_KEY_SHIFTS[last_emitted_shift]
+                    if not all(lo_a <= p <= hi_a for p in cur_ps):
+                        need_new = True
+                if need_new:
+                    best_s = orig_shift
+                    best_rank = (-1, -1, -1)
+                    for cand_s in (0, 2, 4, 5, 7, 9):
+                        lo_c, hi_c = PRO_KEYS_VALID_WHITE_KEY_SHIFTS[cand_s]
+                        covers_cur = 1 if all(lo_c <= p <= hi_c for p in cur_ps) else 0
+                        fwd = 0
+                        for t_nxt in ph_ticks[i_tk:]:
+                            if all(lo_c <= pn <= hi_c for pn, _ in ph_mapped[t_nxt]):
+                                fwd += 1
+                            else:
+                                break
+                        rank = (covers_cur, fwd, 1 if cand_s == orig_shift else 0)
+                        if rank > best_rank:
+                            best_rank = rank
+                            best_s = cand_s
+                    lo_b, hi_b = PRO_KEYS_VALID_WHITE_KEY_SHIFTS[best_s]
+                    # Trim any still-ringing prior note whose pitch falls outside new shift viewport
+                    for t_prev in list(out_notes.keys()):
+                        if t_prev >= t_q:
+                            continue
+                        trimmed_list: list[tuple[int, int]] = []
+                        for p_pr, d_pr in out_notes[t_prev]:
+                            if t_prev + d_pr > t_q and not (lo_b <= p_pr <= hi_b):
+                                nd_pr = t_q - t_prev
+                                if nd_pr >= TICKS_64TH:
+                                    trimmed_list.append((p_pr, nd_pr))
+                            else:
+                                trimmed_list.append((p_pr, d_pr))
+                        out_notes[t_prev] = trimmed_list
+                    emit_t = 0 if (idx_ph == 0 and i_tk == 0) else t_q
+                    if last_emitted_shift != best_s or emit_t == 0:
+                        shift_markers.append((emit_t, best_s))
+                        last_emitted_shift = best_s
+                out_notes[t_q] = ph_mapped[t_q]
+
+        prev_p = sorted({p for p, _ in ph_mapped[ph_ticks[-1]]})
+
+    shift_markers.sort(key=lambda x: x[0])
+    # Final safety guard ensuring no sustained note crosses any range shift outside that shift's viewport
+    for idx_s in range(len(shift_markers) - 1):
+        sh_t, sh_s = shift_markers[idx_s + 1]
+        lo_n, hi_n = PRO_KEYS_VALID_WHITE_KEY_SHIFTS[sh_s]
+        for t_prev in list(out_notes.keys()):
+            if t_prev >= sh_t:
+                continue
+            fixed_prev: list[tuple[int, int]] = []
+            for p_pr, d_pr in out_notes[t_prev]:
+                if t_prev + d_pr > sh_t and not (lo_n <= p_pr <= hi_n):
+                    nd_pr = sh_t - t_prev
+                    if nd_pr >= TICKS_64TH:
+                        fixed_prev.append((p_pr, nd_pr))
+                else:
+                    fixed_prev.append((p_pr, d_pr))
+            out_notes[t_prev] = fixed_prev
+
+    out_evs = list(other_evs)
+    for t_s, p_s in shift_markers:
+        out_evs.append(NoteEvent(t=t_s, n=Pitch(p_s), L=120, v=96, tk=tk_num, ch=3))
+    for t_q in sorted(out_notes.keys()):
+        for p_v, dur_v in out_notes[t_q]:
+            out_evs.append(NoteEvent(t=t_q, n=Pitch(p_v), L=dur_v, v=96, tk=tk_num, ch=3))
+    return out_evs
+
+
+def _repair_stitched_pro_keys_medium_easy(
+    events: list,
+    trk_name: str,
+    tk_num: int,
+    fixed_shift: int = 5,
+) -> list:
+    """
+    Enforce RB3 Magma/CARV single fixed white-key viewport shift in `{0, 5, 9}` at tick 0
+    on `PART REAL_KEYS_M` and `PART REAL_KEYS_E`, running octave-folding Viterbi continuity
+    so both viewport containment and melodic jump caps (`<= 9st` M / `<= 7st` E) pass across songs.
+    """
+    best_shift = fixed_shift if fixed_shift in (0, 5, 9) else 5
+    other_non_shift = [
+        ev for ev in events
+        if not (isinstance(ev, NoteEvent) and (48 <= int(ev.n) <= 72 or int(ev.n) in PRO_KEYS_VALID_WHITE_KEY_SHIFTS))
+    ]
+    note_evs = [
+        ev for ev in events
+        if isinstance(ev, NoteEvent) and 48 <= int(ev.n) <= 72
+    ]
+    if not note_evs:
+        return other_non_shift
+
+    vp_lo, vp_hi = PRO_KEYS_VALID_WHITE_KEY_SHIFTS[best_shift]
+    is_easy = trk_name == "PART REAL_KEYS_E"
+    max_simul = 1 if is_easy else 2
+    max_span = 0 if is_easy else 9
+    max_jump = 7 if is_easy else 9
+
+    raw_by_tick: dict[int, list[tuple[int, int]]] = {}
+    for ev in note_evs:
+        raw_by_tick.setdefault(int(ev.t), []).append((int(ev.n), max(TICKS_64TH, int(ev.L))))
+
+    sorted_tks = sorted(raw_by_tick.keys())
+
+    def _octave_cands(p_raw: int) -> list[int]:
+        cs = sorted({p_raw + 12 * k for k in (-2, -1, 0, 1, 2) if vp_lo <= (p_raw + 12 * k) <= vp_hi})
+        if cs:
+            return cs
+        return [int(np.clip(p_raw, vp_lo, vp_hi))]
+
+    # Build valid octave-folded candidate states [(notes_durs_tuple, penalty)] per tick
+    tick_cands: list[list[tuple[tuple[tuple[int, int], ...], float]]] = []
+    vp_mid = 0.5 * (vp_lo + vp_hi)
+    for t_v in sorted_tks:
+        items = sorted(raw_by_tick[t_v], key=lambda x: x[0])
+        if len(items) == 1 or max_simul == 1:
+            p0, d0 = items[-1]
+            c_list = [(((pc, d0),), (0.0 if pc == p0 else 2.0) + 0.02 * abs(pc - vp_mid)) for pc in _octave_cands(p0)]
+        else:
+            p0, d0 = items[0]
+            p1, d1 = items[-1]
+            c0_all = _octave_cands(p0)
+            c1_all = _octave_cands(p1)
+            pairs_seen: set[tuple[int, int]] = set()
+            c_list = []
+            for a in c0_all:
+                for b in c1_all:
+                    lo_p, hi_p = (a, b) if a <= b else (b, a)
+                    if hi_p - lo_p <= max_span:
+                        key_p = (lo_p, hi_p)
+                        if key_p not in pairs_seen:
+                            pairs_seen.add(key_p)
+                            if lo_p == hi_p:
+                                st_tup = ((lo_p, max(d0, d1)),)
+                            else:
+                                st_tup = ((lo_p, d0), (hi_p, d1))
+                            pen = (0.0 if (a == p0 and b == p1) else 2.0) + 0.02 * abs(0.5 * (lo_p + hi_p) - vp_mid)
+                            c_list.append((st_tup, pen))
+            if not c_list:
+                for pc in _octave_cands(p1):
+                    c_list.append((((pc, d1),), 5.0 + 0.02 * abs(pc - vp_mid)))
+        tick_cands.append(c_list)
+
+    # Viterbi smoothing across ticks to obey jump <= max_jump inside [vp_lo, vp_hi]
+    n_t = len(sorted_tks)
+    dp_costs: list[list[float]] = [[c[1] for c in tick_cands[0]]]
+    dp_prev: list[list[int]] = [[-1] * len(tick_cands[0])]
+    for i_t in range(1, n_t):
+        prv_cands = tick_cands[i_t - 1]
+        cur_cands = tick_cands[i_t]
+        cur_costs: list[float] = []
+        cur_back: list[int] = []
+        prv_dp = dp_costs[i_t - 1]
+        for st_cur, u_pen in cur_cands:
+            c_lo, c_hi = st_cur[0][0], st_cur[-1][0]
+            best_c = float("inf")
+            best_j = 0
+            for j_p, (st_prv, _) in enumerate(prv_cands):
+                p_lo, p_hi = st_prv[0][0], st_prv[-1][0]
+                jmp = max(abs(c_hi - p_lo), abs(p_hi - c_lo))
+                trans = float(jmp * jmp) * 0.1 + (50000.0 + float(jmp) * 500.0 if jmp > max_jump else 0.0)
+                tot = prv_dp[j_p] + trans + u_pen
+                if tot < best_c:
+                    best_c = tot
+                    best_j = j_p
+            cur_costs.append(best_c)
+            cur_back.append(best_j)
+        dp_costs.append(cur_costs)
+        dp_prev.append(cur_back)
+
+    idx_sel = [0] * n_t
+    idx_sel[-1] = int(np.argmin(dp_costs[-1]))
+    for i_t in range(n_t - 2, -1, -1):
+        idx_sel[i_t] = dp_prev[i_t + 1][idx_sel[i_t + 1]]
+
+    chosen_by_tick: list[list[tuple[int, int]]] = [list(tick_cands[i_t][idx_sel[i_t]][0]) for i_t in range(n_t)]
+
+    # Hard clamp guarantee if any wide chord across a boundary still exceeds max_jump
+    for i_t in range(1, n_t):
+        p_lo, p_hi = chosen_by_tick[i_t - 1][0][0], chosen_by_tick[i_t - 1][-1][0]
+        c_items = chosen_by_tick[i_t]
+        c_lo, c_hi = c_items[0][0], c_items[-1][0]
+        if max(abs(c_hi - p_lo), abs(p_hi - c_lo)) > max_jump:
+            lo_b = max(vp_lo, p_hi - max_jump)
+            hi_b = min(vp_hi, p_lo + max_jump)
+            if lo_b <= hi_b:
+                chosen_by_tick[i_t] = [(int(np.clip(c_items[-1][0], lo_b, hi_b)), c_items[-1][1])]
+
+    clean_by_tick: dict[int, list[tuple[int, int]]] = {}
+    for idx_t, t_v in enumerate(sorted_tks):
+        items = sorted(chosen_by_tick[idx_t], key=lambda x: x[0])
+        if is_easy and idx_t + 1 < len(sorted_tks):
+            t_nxt = sorted_tks[idx_t + 1]
+            clipped: list[tuple[int, int]] = []
+            for p_v, d_v in items:
+                max_d = t_nxt - t_v
+                if max_d < TICKS_64TH:
+                    continue
+                clipped.append((p_v, min(d_v, max_d)))
+            items = clipped
+        if items:
+            clean_by_tick[t_v] = items
+
+    # Enforce same-pitch non-overlap and Medium <= 2 active overlaps / <= 9st active span
+    if not is_easy:
+        last_end_by_pitch: dict[int, int] = {}
+        active: list[tuple[int, int]] = []  # (end_t, pitch)
+        fixed_med: list[tuple[int, int, int]] = []
+        for t_v in sorted(clean_by_tick.keys()):
+            active = [(te, pp) for (te, pp) in active if te > t_v]
+            items = clean_by_tick[t_v]
+            # Clip previous active notes ending past t_v so simultaneous active stays <= 2 & <= 9st
+            cur_p_set = {p for p, _ in items}
+            for p_v, d_v in items:
+                # Truncate any previous note of same pitch ending past t_v
+                pass
+            if len(active) + len(items) > 2 or any(
+                abs(p_v - ap) > 9 for p_v, _ in items for (_, ap) in active
+            ):
+                # Trim overlapping active tails cleanly back to t_v (leaving >= 30t min dur)
+                trimmed_med: list[tuple[int, int, int]] = []
+                for mt, mp, md in fixed_med:
+                    if mt < t_v < mt + md:
+                        nd = t_v - mt
+                        if nd >= TICKS_64TH:
+                            trimmed_med.append((mt, mp, nd))
+                    else:
+                        trimmed_med.append((mt, mp, md))
+                fixed_med = trimmed_med
+                active = []
+            for p_v, d_v in items:
+                if any(mt < t_v + d_v and mt > t_v for mt, mp, _ in fixed_med):
+                    pass
+                fixed_med.append((t_v, p_v, d_v))
+                active.append((t_v + d_v, p_v))
+                last_end_by_pitch[p_v] = t_v + d_v
+        # Final same-pitch forward clip pass + next-tick overlap trim if needed
+        by_p_list: dict[int, list[list[int]]] = {}
+        for t_v, p_v, d_v in fixed_med:
+            by_p_list.setdefault(p_v, []).append([t_v, p_v, d_v])
+        final_triplets: list[tuple[int, int, int]] = []
+        for p_v, lst in by_p_list.items():
+            lst.sort(key=lambda x: x[0])
+            for k in range(len(lst) - 1):
+                avail = lst[k + 1][0] - lst[k][0]
+                if lst[k][2] > avail:
+                    lst[k][2] = avail
+            for t_v, pp, d_v in lst:
+                if d_v >= TICKS_64TH:
+                    final_triplets.append((t_v, pp, d_v))
+    else:
+        final_triplets = [
+            (t_v, p_v, d_v)
+            for t_v in sorted(clean_by_tick.keys())
+            for p_v, d_v in clean_by_tick[t_v]
+            if d_v >= TICKS_64TH
+        ]
+
+    out_evs: list = [
+        MetaEvent(0, M_TRACKNAME, trk_name, tk=tk_num, dt=0),
+        NoteEvent(t=0, n=Pitch(best_shift), L=120, v=96, tk=tk_num, ch=3),
+    ] + [
+        ev for ev in other_non_shift
+        if getattr(ev, "mtype", None) != M_TRACKNAME
+    ]
+    for t_v, p_v, d_v in sorted(final_triplets, key=lambda x: (x[0], x[1])):
+        out_evs.append(NoteEvent(t=t_v, n=Pitch(p_v), L=d_v, v=96, tk=tk_num, ch=3))
+    return out_evs
+
+
+def _repair_stitched_5lane_active_windows(
+    events: list,
+    trk_name: str,
+    tk_num: int,
+    ch_num: int,
+) -> list:
+    """
+    Fold isolated out-of-window Medium/Easy RBN consistency anchor notes when multi-song stitching
+    raises album-wide `color_totals[lane] > 2`, keeping every phrase strictly inside its active fret cap.
+    """
+    kept_events = list(events)
+    for diff_key, base_p in (("MEDIUM", 72), ("EASY", 60)):
+        prof = DIFFICULTY_REDUCTION_PROFILES["GUITAR_BASS"][diff_key]
+        rest_split = int(prof["min_rest_before_window_shift_ticks"])
+        max_span = int(prof["active_fret_count"]) - 1
+
+        by_t: dict[int, list[tuple[int, int, int]]] = {}
+        remainder: list = []
+        for ev in kept_events:
+            if isinstance(ev, NoteEvent) and base_p <= int(ev.n) <= base_p + 4:
+                by_t.setdefault(int(ev.t), []).append((int(ev.n) - base_p, int(ev.L), max(41, int(getattr(ev, "v", DEFAULT_VELOCITY)))))
+            else:
+                remainder.append(ev)
+
+        s_ticks = sorted(by_t.keys())
+        if len(s_ticks) < 6:
+            continue
+
+        color_totals: dict[int, int] = {}
+        for t_c in s_ticks:
+            for ln, _, _ in by_t[t_c]:
+                color_totals[ln] = color_totals.get(ln, 0) + 1
+
+        phrases: list[list[int]] = []
+        for t_c in s_ticks:
+            if not phrases or (t_c - phrases[-1][-1]) >= rest_split:
+                phrases.append([t_c])
+            else:
+                phrases[-1].append(t_c)
+
+        for p_ticks in phrases:
+            if len(p_ticks) < 4:
+                continue
+            p_lanes = sorted({ln for pt_i in p_ticks for ln, _, _ in by_t[pt_i]})
+            if len(p_lanes) < 2 or (p_lanes[-1] - p_lanes[0]) <= max_span:
+                continue
+
+            best_w = 0
+            best_in = -1
+            for cand_w in range(0, 5 - max_span):
+                in_cnt = sum(
+                    1
+                    for pt_i in p_ticks
+                    for ln, _, _ in by_t[pt_i]
+                    if cand_w <= ln <= cand_w + max_span
+                )
+                if in_cnt > best_in:
+                    best_in = in_cnt
+                    best_w = cand_w
+            w_hi = best_w + max_span
+
+            for pt_i in p_ticks:
+                cur_items = by_t[pt_i]
+                changed = False
+                mapped: dict[int, tuple[int, int]] = {}
+                for ln, dur_i, vel_i in cur_items:
+                    new_ln = ln
+                    if ln < best_w and color_totals.get(ln, 0) > 1:
+                        new_ln = best_w
+                    elif ln > w_hi and color_totals.get(ln, 0) > 1:
+                        new_ln = w_hi
+                    if new_ln != ln:
+                        changed = True
+                        color_totals[ln] = max(0, color_totals.get(ln, 0) - 1)
+                        color_totals[new_ln] = color_totals.get(new_ln, 0) + 1
+                    if new_ln not in mapped or dur_i > mapped[new_ln][0]:
+                        mapped[new_ln] = (dur_i, vel_i)
+                if changed:
+                    uniq_durs = {d for d, _ in mapped.values()}
+                    if len(mapped) > 1 and len(uniq_durs) > 1:
+                        eq_dur = max(30, min(uniq_durs))
+                        by_t[pt_i] = [(ln_k, eq_dur, v_k) for ln_k, (_, v_k) in sorted(mapped.items())]
+                    else:
+                        by_t[pt_i] = [(ln_k, d_k, v_k) for ln_k, (d_k, v_k) in sorted(mapped.items())]
+
+        rebuilt = list(remainder)
+        for t_c in s_ticks:
+            seen_ln: set[int] = set()
+            for ln, dur_i, vel_i in by_t[t_c]:
+                if ln not in seen_ln:
+                    seen_ln.add(ln)
+                    rebuilt.append(NoteEvent(t=t_c, n=Pitch(base_p + ln), L=dur_i, v=vel_i, tk=tk_num, ch=ch_num))
+        kept_events = rebuilt
+
+    return kept_events
+
+
+def stitch_midi_tracks(
+    package_dirs: list[str],
+    t_start_sec: list[float],
+    track_durations_sec: list[float],
+    album_title: str = "Christmas Portrait (Full Album)",
+    out_target: str = DEFAULT_OUTPUT_TARGET,
+) -> tuple[EventList, dict[str, Any]]:
+    """
+    Merge compiled Format-1 SMFs from `package_dirs` onto one sample-locked `480` TPQN
+    timeline aligned to `t_start_sec` with bar-aligned seam tempo/meter bridging,
+    `<= 25 ms` seam sustain clamping, Practice Mode song markers `[prc_*]`, and single
+    terminal `[end]`.
+    """
+    n_tracks = len(package_dirs)
+    assert n_tracks == len(t_start_sec) == len(track_durations_sec) and n_tracks >= 1
+
+    # Load all source MIDIs and extract metadata
+    scores: list[EventList] = []
+    trk_names_union: set[str] = set()
+    song_slugs: list[str] = []
+    max_drums_dial = 5
+
+    for idx, pkg in enumerate(package_dirs):
+        sc = pt.readsmf(os.path.join(pkg, "notes.mid"))
+        scores.append(sc)
+        song_slugs.append(_sanitize_prc_slug(os.path.basename(pkg), index_fallback=idx + 1))
+        for ev in sc.stream():
+            if getattr(ev, "mtype", None) == M_TRACKNAME:
+                t_nm = str(getattr(ev, "value", "")).strip()
+                if t_nm:
+                    trk_names_union.add(t_nm)
+            elif getattr(ev, "mtype", None) == M_TEXT:
+                txt = str(getattr(ev, "value", "")).strip()
+                m_dd = re.match(r"^drums_dial=(\d+)$", txt)
+                if m_dd:
+                    max_drums_dial = max(max_drums_dial, int(m_dd.group(1)))
+
+    active_ordered_tracks = [
+        (nm, ch) for (nm, ch) in CANONICAL_TRACK_ORDER
+        if nm in trk_names_union or nm in ("EVENTS", "BEAT")
+    ]
+    tk_by_name = {nm: idx + 1 for idx, (nm, _) in enumerate(active_ordered_tracks)}
+    ch_by_name = {nm: ch for (nm, ch) in active_ordered_tracks}
+
+    track0_events: list = list(pt.title(album_title).stream())[:1]
+
+    per_track_events: dict[str, list] = {nm: [MetaEvent(0, M_TRACKNAME, nm, tk=tk_by_name[nm], dt=0)] for nm, _ in active_ordered_tracks}
+    if "PART DRUMS" in per_track_events:
+        per_track_events["PART DRUMS"].extend([
+            MetaEvent(0, M_TEXT, "[mix 0 drums0]", tk=tk_by_name["PART DRUMS"]),
+            MetaEvent(120, M_TEXT, "[mix 1 drums0]", tk=tk_by_name["PART DRUMS"]),
+            MetaEvent(240, M_TEXT, "[mix 2 drums0]", tk=tk_by_name["PART DRUMS"]),
+            MetaEvent(360, M_TEXT, "[mix 3 drums0]", tk=tk_by_name["PART DRUMS"]),
+        ])
+        if max_drums_dial != 5:
+            per_track_events["PART DRUMS"].append(
+                MetaEvent(0, M_TEXT, f"drums_dial={max_drums_dial}", tk=tk_by_name["PART DRUMS"])
+            )
+    if "PART DRUMS_2X" in per_track_events:
+        per_track_events["PART DRUMS_2X"].extend([
+            MetaEvent(0, M_TEXT, "[mix 0 drums0]", tk=tk_by_name["PART DRUMS_2X"]),
+            MetaEvent(120, M_TEXT, "[mix 1 drums0]", tk=tk_by_name["PART DRUMS_2X"]),
+            MetaEvent(240, M_TEXT, "[mix 2 drums0]", tk=tk_by_name["PART DRUMS_2X"]),
+            MetaEvent(360, M_TEXT, "[mix 3 drums0]", tk=tk_by_name["PART DRUMS_2X"]),
+        ])
+
+    beat_tuples: list[tuple[int, int, int]] = []  # (global_tick, pitch 12/13, vel)
+    events_texts_global: list[tuple[int, str]] = []
+    music_start_tick_global: int | None = None
+    last_playable_global_end = 0
+    seam_info: list[dict[str, Any]] = []
+
+    cur_base_tick = 0
+    cur_actual_sec = 0.0
+    album_end_tick = 0
+
+    for idx_pkg, sc in enumerate(scores):
+        src_tk_map: dict[int, str] = {}
+        tempos_i: list[tuple[int, float]] = []
+        timesigs_i: list[tuple[int, int, int]] = []
+        raw_end_i = 0
+        raw_music_start_i = 0
+        raw_music_end_i = 0
+        max_content_i = 0
+        min_content_i: int | None = None
+        min_anchor_t: int | None = None
+
+        for ev in sc.stream():
+            if getattr(ev, "mtype", None) == M_TRACKNAME:
+                src_tk_map[int(getattr(ev, "tk", 0))] = str(getattr(ev, "value", "")).strip()
+
+        for ev in sc.stream():
+            tk_i = int(getattr(ev, "tk", 0))
+            t_ev = int(getattr(ev, "t", 0))
+            t_nm = src_tk_map.get(tk_i, "")
+            if getattr(ev, "mtype", None) == pt.M_TEMPO:
+                tempos_i.append((t_ev, float(ev.value)))
+            elif getattr(ev, "mtype", None) == M_TIMESIG:
+                parsed_ts = _parse_timesig_event(ev)
+                if parsed_ts is not None:
+                    timesigs_i.append((t_ev, parsed_ts[0], parsed_ts[1]))
+            elif t_nm == "EVENTS" and getattr(ev, "mtype", None) == M_TEXT:
+                txt = str(getattr(ev, "value", "")).strip()
+                if txt == "[end]":
+                    raw_end_i = max(raw_end_i, t_ev)
+                elif txt == "[music_start]":
+                    raw_music_start_i = t_ev
+                elif txt == "[music_end]":
+                    raw_music_end_i = max(raw_music_end_i, t_ev)
+            elif isinstance(ev, NoteEvent) and t_nm not in ("EVENTS", "BEAT", "PART KEYS_ANIM_RH", "PART KEYS_ANIM_LH"):
+                p = int(ev.n)
+                end_ev = t_ev + int(ev.L)
+                is_content = (
+                    (t_nm in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and (60 <= p <= 100 or 120 <= p <= 127))
+                    or (t_nm.startswith("PART REAL_KEYS") and 48 <= p <= 72)
+                    or (t_nm in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and (36 <= p <= 84 or p in (105, 116)))
+                )
+                if is_content:
+                    max_content_i = max(max_content_i, end_ev)
+                    if (
+                        (t_nm in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and 60 <= p <= 100)
+                        or (t_nm.startswith("PART REAL_KEYS") and 48 <= p <= 72)
+                        or (t_nm in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and 36 <= p <= 83)
+                    ):
+                        min_content_i = t_ev if min_content_i is None else min(min_content_i, t_ev)
+                if t_ev > 0 and (
+                    is_content
+                    or (t_nm in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and p in (103, 115, 116))
+                    or (t_nm.startswith("PART REAL_KEYS") and p in (115, 116))
+                ):
+                    min_anchor_t = t_ev if min_anchor_t is None else min(min_anchor_t, t_ev)
+
+        tempos_i.sort(key=lambda x: x[0])
+        if not tempos_i:
+            tempos_i = [(0, 120.0)]
+        timesigs_i.sort(key=lambda x: x[0])
+        if not timesigs_i:
+            timesigs_i = [(0, 4, 4)]
+
+        # Count-In Absorption: for song k >= 1, bridge directly onto its first music barline `ci_end_i`
+        first_ts_num, first_ts_den = timesigs_i[0][1], timesigs_i[0][2]
+        first_bar_ticks = max(2 * TPQN, int(round(first_ts_num * (4.0 * TPQN / float(first_ts_den)))))
+        if idx_pkg == 0:
+            ci_end_i = 0
+        else:
+            anchor_cand = min_anchor_t if min_anchor_t is not None else (min_content_i or 0)
+            ci_limit = anchor_cand
+            for ts_t, _, _ in timesigs_i:
+                if ts_t > 0:
+                    ci_limit = min(ci_limit, ts_t)
+            ci_end_i = max(0, (int(ci_limit) // first_bar_ticks) * first_bar_ticks)
+
+        ci_dur_i = _integrate_tempo_segments(tempos_i, ci_end_i) if ci_end_i > 0 else 0.0
+        target_music_sec_i = float(t_start_sec[idx_pkg]) + ci_dur_i
+
+        base_tk = cur_base_tick
+        if idx_pkg == 0:
+            music_base_tk = base_tk
+            song_start_actual_sec = cur_actual_sec
+        else:
+            rem_ci_sec = target_music_sec_i - cur_actual_sec
+            r_beats = (base_tk // TPQN) % 4
+            if r_beats == 0:
+                prefix_bars: list[tuple[int, int]] = []
+                min_n4 = 1
+            elif r_beats == 2:
+                prefix_bars = [(2, 4)]
+                min_n4 = 0
+            elif r_beats == 1:
+                prefix_bars = [(3, 4)]
+                min_n4 = 0
+            else:
+                prefix_bars = [(2, 4), (3, 4)]
+                min_n4 = 0
+
+            pre_beats = sum(num for num, _ in prefix_bars)
+            eff_gap = max(rem_ci_sec, 0.20)
+            n4 = max(min_n4, int(round((eff_gap * 2.0 - float(pre_beats)) / 4.0)))
+            while n4 > min_n4 and (((pre_beats + 4 * n4) * 60.0 / eff_gap) > 220.0):
+                n4 -= 1
+            while (((pre_beats + 4 * n4) * 60.0 / eff_gap) < 60.0) and n4 < 64:
+                n4 += 1
+
+            br_beats = pre_beats + 4 * n4
+            rem_ci_eff = max(rem_ci_sec, float(br_beats) * 60.0 / 290.0)
+            step_us = int(np.clip(round(rem_ci_eff * 1e6 / float(br_beats)), int(round(6e7 / MAX_BPM)), int(round(6e7 / MIN_BPM))))
+            actual_br_bpm = 6e7 / float(step_us)
+
+            track0_events.extend(_make_tempo_meta(base_tk, actual_br_bpm))
+            all_bars = prefix_bars + [(4, 4)] * n4
+            bt_cursor = base_tk
+            prev_ts: tuple[int, int] | None = None
+            for b_num, b_den in all_bars:
+                if prev_ts != (b_num, b_den):
+                    track0_events.extend(_make_timesig_meta(bt_cursor, b_num, b_den))
+                    prev_ts = (b_num, b_den)
+                for b_i in range(b_num):
+                    beat_tuples.append((bt_cursor + b_i * TPQN, 12 if b_i == 0 else 13, 96))
+                bt_cursor += b_num * TPQN
+
+            cur_actual_sec += float(br_beats * step_us) / 1e6
+            music_base_tk = base_tk + br_beats * TPQN
+            song_start_actual_sec = cur_actual_sec
+
+        # Determine trailing measure barline length for song i
+        last_ts_num, last_ts_den = timesigs_i[-1][1], timesigs_i[-1][2]
+        last_bar_ticks = max(2 * TPQN, int(round(last_ts_num * (4.0 * TPQN / float(last_ts_den)))))
+        if raw_end_i <= 0:
+            raw_end_i = ((max(max_content_i, TPQN) // last_bar_ticks) + 1) * last_bar_ticks
+
+        # Determine cut barline `seam_local` aligned cleanly on a measure boundary >= max_content_i + 80
+        last_ts_start = timesigs_i[-1][0]
+        bars_after_ts = max(1, int(np.ceil(max(0, (max_content_i + 80) - last_ts_start) / float(last_bar_ticks))))
+        min_content_bar = max(ci_end_i + last_bar_ticks, last_ts_start + bars_after_ts * last_bar_ticks)
+        if raw_end_i < min_content_bar:
+            raw_end_i = min_content_bar
+
+        candidate_cuts = list(range(min_content_bar, raw_end_i + 1, last_bar_ticks))
+        if not candidate_cuts:
+            candidate_cuts = [min_content_bar]
+
+        is_last_song = (idx_pkg == n_tracks - 1)
+        target_next_sec = float(t_start_sec[idx_pkg]) + float(track_durations_sec[idx_pkg])
+
+        if not is_last_song:
+            # Walk backward from raw_end_i toward min_content_bar picking largest barline fitting within target_next_sec
+            seam_local = candidate_cuts[0]
+            for cand_c in reversed(candidate_cuts):
+                sec_cand = song_start_actual_sec + (_integrate_tempo_segments(tempos_i, cand_c) - ci_dur_i)
+                if sec_cand <= target_next_sec:
+                    seam_local = cand_c
+                    break
+        else:
+            seam_local = candidate_cuts[-1]
+
+        # Collect Track 0 tempo & time-signature events from ci_end_i up to seam_local
+        ts_at_ci = max((ts for ts in timesigs_i if ts[0] <= ci_end_i), default=timesigs_i[0])
+        track0_events.extend(_make_timesig_meta(music_base_tk, ts_at_ci[1], ts_at_ci[2]))
+        for ts_t, ts_n, ts_d in timesigs_i:
+            if ci_end_i < ts_t < seam_local:
+                track0_events.extend(_make_timesig_meta(music_base_tk + (ts_t - ci_end_i), ts_n, ts_d))
+
+        bpm_at_ci = max((tp for tp in tempos_i if tp[0] <= ci_end_i), default=tempos_i[0])[1]
+        tempos_active: list[tuple[int, float]] = [(ci_end_i, bpm_at_ci)]
+        for tp_t, tp_b in tempos_i:
+            if ci_end_i < tp_t < seam_local:
+                tempos_active.append((tp_t, tp_b))
+
+        # Compress silent post-note bar tail slightly if last bar overshoots song.ogg and leaves < 0.9s bridge room
+        if not is_last_song:
+            sec_at_seam_pre = song_start_actual_sec + (
+                _integrate_tempo_segments(tempos_active, seam_local)
+                - (_integrate_tempo_segments(tempos_active, ci_end_i) if ci_end_i > 0 else 0.0)
+            )
+            if sec_at_seam_pre > target_next_sec + 0.35 and (seam_local - (max_content_i + 60)) >= 240:
+                silent_start = max_content_i + 60
+                if silent_start > ci_end_i:
+                    tempos_active = [(t, b) for (t, b) in tempos_active if t < silent_start]
+                    tempos_active.append((silent_start, 240.0))
+
+        for tp_t, tp_b in tempos_active:
+            track0_events.extend(_make_tempo_meta(music_base_tk + (tp_t - ci_end_i), tp_b))
+
+        # Clamp all track notes/phrases strictly >= 25 ms before seam_local (for intermediate seams)
+        tail_bpm = float(np.clip(tempos_active[-1][1], MIN_BPM, MAX_BPM))
+        margin_25ms_ticks = max(30, int(np.ceil(0.025 * (tail_bpm / 60.0) * float(TPQN))))
+        local_limit = seam_local if is_last_song else max(ci_end_i, seam_local - margin_25ms_ticks)
+
+        src_track_names = set(src_tk_map.values())
+        mirror_vox_to_harm1 = (
+            ("HARM1" in per_track_events)
+            and ("PART VOCALS" in src_track_names)
+            and ("HARM1" not in src_track_names)
+        )
+        song_beat_ticks: list[int] = []
+        disco_open: dict[str, bool] = {"PART DRUMS": False, "PART DRUMS_2X": False}
+        pk_pre_ci_shift: dict[str, int] = {}
+        pk_has_shift_at_ci: set[str] = set()
+
+        # Copy all instrument/vocal/BEAT events with offset music_base_tk + (t_ev - ci_end_i)
+        for ev in sc.stream():
+            tk_i = int(getattr(ev, "tk", 0))
+            t_nm = src_tk_map.get(tk_i, "")
+            if not t_nm or t_nm not in per_track_events:
+                continue
+            if getattr(ev, "mtype", None) in (M_TRACKNAME, pt.M_EOT):
+                continue
+            t_ev = int(getattr(ev, "t", 0))
+            out_tk = tk_by_name[t_nm]
+            out_ch = ch_by_name[t_nm]
+
+            if t_ev < ci_end_i:
+                if (
+                    t_nm.startswith("PART REAL_KEYS")
+                    and isinstance(ev, NoteEvent)
+                    and int(ev.n) in PRO_KEYS_VALID_WHITE_KEY_SHIFTS
+                ):
+                    pk_pre_ci_shift[t_nm] = int(ev.n)
+                continue
+
+            shifted_t = music_base_tk + (t_ev - ci_end_i)
+
+            if t_nm == "BEAT":
+                if isinstance(ev, NoteEvent) and t_ev <= (seam_local - TPQN):
+                    beat_tuples.append((shifted_t, int(ev.n), max(96, int(getattr(ev, "v", DEFAULT_VELOCITY)))))
+                    song_beat_ticks.append(t_ev)
+                continue
+
+            if t_nm == "EVENTS":
+                if getattr(ev, "mtype", None) == M_TEXT:
+                    txt = str(getattr(ev, "value", "")).strip()
+                    if not txt or txt in ("[end]", "[music_start]", "[music_end]") or txt.startswith("[prc_"):
+                        continue
+                    if txt in ("[phrase_start]", "[phrase_end]") or txt.startswith("[lyric "):
+                        if normalize_output_target(out_target) != "clonehero":
+                            continue
+                    safe_te = music_base_tk + min(t_ev - ci_end_i, max(0, (seam_local - ci_end_i) - TPQN))
+                    events_texts_global.append((safe_te, txt))
+                continue
+
+            if t_nm in ("PART DRUMS", "PART DRUMS_2X") and getattr(ev, "mtype", None) == M_TEXT:
+                txt = str(getattr(ev, "value", "")).strip()
+                if txt in ("[mix 0 drums0]", "[mix 1 drums0]", "[mix 2 drums0]") or txt.startswith("drums_dial="):
+                    continue
+                if txt == "[mix 3 drums0]" and t_ev == 360:
+                    continue
+                if t_ev < local_limit:
+                    if txt == "[mix 3 drums0d]":
+                        disco_open[t_nm] = True
+                    elif txt == "[mix 3 drums0]":
+                        disco_open[t_nm] = False
+
+            if isinstance(ev, NoteEvent):
+                if t_ev >= local_limit:
+                    continue
+                p = int(ev.n)
+                dur = int(ev.L)
+                vel = max(41, int(getattr(ev, "v", DEFAULT_VELOCITY)))
+                if t_ev == ci_end_i and t_nm.startswith("PART REAL_KEYS") and p in PRO_KEYS_VALID_WHITE_KEY_SHIFTS:
+                    pk_has_shift_at_ci.add(t_nm)
+                if t_ev + dur > local_limit:
+                    dur = local_limit - t_ev
+                    if t_nm in ("PART GUITAR", "PART BASS", "PART KEYS") and 60 <= p <= 100:
+                        if dur < 30:
+                            continue
+                        if 120 < dur <= 240:
+                            dur = 60
+                    elif t_nm in ("PART DRUMS", "PART DRUMS_2X") and 60 <= p <= 112:
+                        if dur < 30:
+                            continue
+                    elif t_nm in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and 36 <= p <= 83:
+                        if dur < 15:
+                            continue
+                    elif t_nm.startswith("PART REAL_KEYS") and 48 <= p <= 72:
+                        if dur < 30:
+                            continue
+                    elif dur < 15:
+                        continue
+                per_track_events[t_nm].append(
+                    NoteEvent(t=shifted_t, n=Pitch(p), L=dur, v=vel, tk=out_tk, ch=out_ch)
+                )
+                if mirror_vox_to_harm1 and t_nm == "PART VOCALS":
+                    per_track_events["HARM1"].append(
+                        NoteEvent(
+                            t=shifted_t,
+                            n=Pitch(p),
+                            L=dur,
+                            v=vel,
+                            tk=tk_by_name["HARM1"],
+                            ch=ch_by_name["HARM1"],
+                        )
+                    )
+                if (
+                    (t_nm in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and 60 <= p <= 100)
+                    or (t_nm.startswith("PART REAL_KEYS") and 48 <= p <= 72)
+                    or (t_nm in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and 36 <= p <= 83)
+                ):
+                    last_playable_global_end = max(last_playable_global_end, shifted_t + dur)
+            elif getattr(ev, "mtype", None) == M_LYRIC:
+                if t_ev < local_limit:
+                    lyr_val = getattr(ev, "value", "")
+                    per_track_events[t_nm].append(
+                        MetaEvent(shifted_t, M_LYRIC, lyr_val, tk=out_tk)
+                    )
+                    if mirror_vox_to_harm1 and t_nm == "PART VOCALS":
+                        per_track_events["HARM1"].append(
+                            MetaEvent(shifted_t, M_LYRIC, lyr_val, tk=tk_by_name["HARM1"])
+                        )
+            elif getattr(ev, "mtype", None) == M_TEXT:
+                if t_ev < local_limit:
+                    txt_val = str(getattr(ev, "value", ""))
+                    per_track_events[t_nm].append(
+                        MetaEvent(shifted_t, M_TEXT, txt_val, tk=out_tk)
+                    )
+                    if mirror_vox_to_harm1 and t_nm == "PART VOCALS":
+                        per_track_events["HARM1"].append(
+                            MetaEvent(shifted_t, M_TEXT, txt_val, tk=tk_by_name["HARM1"])
+                        )
+
+        # Carry over any active Pro Keys range shift from count-in onto music_base_tk
+        for pk_nm, sh_v in pk_pre_ci_shift.items():
+            if pk_nm not in pk_has_shift_at_ci and pk_nm in per_track_events:
+                per_track_events[pk_nm].append(
+                    NoteEvent(t=music_base_tk, n=Pitch(sh_v), L=120, v=96, tk=tk_by_name[pk_nm], ch=ch_by_name[pk_nm])
+                )
+
+        # Fill any trailing BEAT gap before seam_local - TPQN
+        if seam_local >= ci_end_i + TPQN:
+            last_bt = max(song_beat_ticks) if song_beat_ticks else (ci_end_i - TPQN)
+            for bt_fill in range(last_bt + TPQN, seam_local - TPQN + 1, TPQN):
+                ts_start, ts_num_f, ts_den_f = max(
+                    (ts for ts in timesigs_i if ts[0] <= bt_fill),
+                    default=timesigs_i[0],
+                )
+                bar_len_f = max(2 * TPQN, int(round(ts_num_f * (4.0 * TPQN / float(ts_den_f)))))
+                bp_f = 12 if ((bt_fill - ts_start) % bar_len_f == 0) else 13
+                beat_tuples.append((music_base_tk + (bt_fill - ci_end_i), bp_f, DEFAULT_VELOCITY))
+
+        # Close any open disco-flip state before entering the next song
+        for d_nm, is_open in disco_open.items():
+            if is_open and d_nm in per_track_events:
+                per_track_events[d_nm].append(
+                    MetaEvent(music_base_tk + (local_limit - ci_end_i), M_TEXT, "[mix 3 drums0]", tk=tk_by_name[d_nm])
+                )
+
+        # Practice Mode section marker for this song
+        if idx_pkg == 0:
+            ms_local = raw_music_start_i if raw_music_start_i > 0 else (min_content_i or 0)
+            ms_local = min(ms_local, min_content_i if min_content_i is not None else ms_local)
+            music_start_tick_global = base_tk + ms_local
+            prc_tick = music_start_tick_global
+        else:
+            prc_tick = base_tk
+        events_texts_global.append((prc_tick, song_slugs[idx_pkg]))
+
+        seg_elapsed_sec = _integrate_tempo_segments(tempos_active, seam_local) - (
+            _integrate_tempo_segments(tempos_active, ci_end_i) if ci_end_i > 0 else 0.0
+        )
+        cur_actual_sec = song_start_actual_sec + seg_elapsed_sec
+        cur_base_tick = music_base_tk + (seam_local - ci_end_i)
+
+        if is_last_song:
+            album_end_tick = cur_base_tick
+            if album_end_tick < last_playable_global_end + TPQN:
+                prev_end_tk = album_end_tick
+                album_end_tick += last_bar_ticks
+                for b_t in range(prev_end_tk, album_end_tick - TPQN + 1, TPQN):
+                    beat_tuples.append((b_t, 12 if ((b_t - prev_end_tk) % last_bar_ticks == 0) else 13, 96))
+
+        seam_info.append({
+            "song": os.path.basename(package_dirs[idx_pkg]),
+            "base_tick": music_base_tk,
+            "target_sec": float(target_music_sec_i),
+            "actual_sec": float(song_start_actual_sec),
+            "next_actual_sec": float(cur_actual_sec),
+            "drift_ms": (float(song_start_actual_sec) - float(target_music_sec_i)) * 1000.0,
+        })
+
+    # Recompute exact actual_sec per song cleanly from Track 0 events
+    track0_events.sort(key=lambda e: (int(e.t), 0 if getattr(e, "mtype", None) == M_TRACKNAME else 1))
+
+    # Enforce initial tick-0 range shift on PART REAL_KEYS_X / PART REAL_KEYS_H if keys enter after Track 0
+    for pk_dyn_name in ("PART REAL_KEYS_X", "PART REAL_KEYS_H"):
+        if pk_dyn_name in per_track_events:
+            pk_evs = per_track_events[pk_dyn_name]
+            pk_shifts = sorted(
+                [(int(e.t), int(e.n)) for e in pk_evs if isinstance(e, NoteEvent) and int(e.n) in PRO_KEYS_VALID_WHITE_KEY_SHIFTS],
+                key=lambda x: x[0],
+            )
+            if pk_shifts and pk_shifts[0][0] > 0:
+                pk_evs.append(
+                    NoteEvent(t=0, n=Pitch(pk_shifts[0][1]), L=120, v=96, tk=tk_by_name[pk_dyn_name], ch=ch_by_name[pk_dyn_name])
+                )
+
+    # Filter PART REAL_KEYS_X solo markers (115) ending within 2 bars (3840 ticks) of final [end]
+    if "PART REAL_KEYS_X" in per_track_events:
+        per_track_events["PART REAL_KEYS_X"] = [
+            ev for ev in per_track_events["PART REAL_KEYS_X"]
+            if not (isinstance(ev, NoteEvent) and int(ev.n) == 115 and (int(ev.t) + int(ev.L)) > (album_end_tick - 3840))
+        ]
+
+    # Repair Medium/Easy active fret windows on PART GUITAR & PART BASS when multi-song stitching raises color_totals
+    for gb_rep_name in ("PART GUITAR", "PART BASS"):
+        if gb_rep_name in per_track_events:
+            per_track_events[gb_rep_name] = _repair_stitched_5lane_active_windows(
+                per_track_events[gb_rep_name],
+                gb_rep_name,
+                tk_by_name[gb_rep_name],
+                ch_by_name[gb_rep_name],
+            )
+
+    # Smooth PART REAL_KEYS_H cross-song / cross-rest phrase octave shifts (<= 11st cap)
+    if "PART REAL_KEYS_H" in per_track_events:
+        per_track_events["PART REAL_KEYS_H"] = _smooth_pro_keys_hard_seams(
+            per_track_events["PART REAL_KEYS_H"], tk_by_name["PART REAL_KEYS_H"]
+        )
+
+    # Enforce PART REAL_KEYS_M and PART REAL_KEYS_E single shared album-wide fixed shift at tick 0
+    shared_me_shift = _select_shared_me_viewport_shift(
+        per_track_events.get("PART REAL_KEYS_M", []),
+        per_track_events.get("PART REAL_KEYS_E", []),
+    )
+    for pk_fixed_name in ("PART REAL_KEYS_M", "PART REAL_KEYS_E"):
+        if pk_fixed_name in per_track_events:
+            per_track_events[pk_fixed_name] = _repair_stitched_pro_keys_medium_easy(
+                per_track_events[pk_fixed_name],
+                pk_fixed_name,
+                tk_by_name[pk_fixed_name],
+                fixed_shift=shared_me_shift,
+            )
+
+    # Ensure PART REAL_KEYS_X Overdrive (116) matches PART KEYS Overdrive (116) identically
+    if "PART KEYS" in per_track_events and "PART REAL_KEYS_X" in per_track_events:
+        k5_od = {
+            (int(ev.t), int(ev.L))
+            for ev in per_track_events["PART KEYS"]
+            if isinstance(ev, NoteEvent) and int(ev.n) == 116
+        }
+        rx_od = {
+            (int(ev.t), int(ev.L))
+            for ev in per_track_events["PART REAL_KEYS_X"]
+            if isinstance(ev, NoteEvent) and int(ev.n) == 116
+        }
+        common_od = k5_od & rx_od if (k5_od != rx_od and len(k5_od & rx_od) > 0) else k5_od
+        per_track_events["PART KEYS"] = [
+            ev for ev in per_track_events["PART KEYS"]
+            if not (isinstance(ev, NoteEvent) and int(ev.n) == 116)
+        ] + [
+            NoteEvent(t=t_o, n=Pitch(116), L=l_o, v=DEFAULT_VELOCITY, tk=tk_by_name["PART KEYS"], ch=ch_by_name["PART KEYS"])
+            for t_o, l_o in sorted(common_od)
+        ]
+        per_track_events["PART REAL_KEYS_X"] = [
+            ev for ev in per_track_events["PART REAL_KEYS_X"]
+            if not (isinstance(ev, NoteEvent) and int(ev.n) == 116)
+        ] + [
+            NoteEvent(t=t_o, n=Pitch(116), L=l_o, v=DEFAULT_VELOCITY, tk=tk_by_name["PART REAL_KEYS_X"], ch=ch_by_name["PART REAL_KEYS_X"])
+            for t_o, l_o in sorted(common_od)
+        ]
+
+    # Ensure Endgame Overdrive cutoff (final 8/12 bars of album) across instrument & vocal tracks
+    aud_bar_ticks = max(2 * TPQN, int(round(timesigs_i[0][1] * (4.0 * TPQN / float(timesigs_i[0][2]))))) if scores else TICKS_BAR_4_4
+    init_bar_len = TICKS_BAR_4_4
+    for ev in track0_events:
+        if getattr(ev, "mtype", None) == M_TIMESIG and int(ev.t) == 0:
+            p_ts = _parse_timesig_event(ev)
+            if p_ts is not None:
+                init_bar_len = max(2 * TPQN, int(round(p_ts[0] * (4.0 * TPQN / float(p_ts[1])))))
+                break
+    endgame_solo_cut = album_end_tick - 12 * init_bar_len
+    for trk_nm, trk_evs in per_track_events.items():
+        if trk_nm not in ("EVENTS", "BEAT"):
+            per_track_events[trk_nm] = [
+                ev for ev in trk_evs
+                if not (isinstance(ev, NoteEvent) and int(ev.n) == 116 and int(ev.t) >= endgame_solo_cut)
+            ]
+
+    # Verify Vocal OD (116) >= 0.60s rest gap across song seams and keep PART VOCALS & HARM1 OD identical
+    if "PART VOCALS" in per_track_events:
+        pv_evs = per_track_events["PART VOCALS"]
+        pv_phrases = sorted([(int(e.t), int(e.t) + int(e.L)) for e in pv_evs if isinstance(e, NoteEvent) and int(e.n) == 105])
+        h1_phrases = sorted(
+            [(int(e.t), int(e.t) + int(e.L)) for e in per_track_events.get("HARM1", []) if isinstance(e, NoteEvent) and int(e.n) == 105]
+        )
+        # Drop any OD 116 not leaving >= 0.62s before next phrase on either PART VOCALS or HARM1
+        t0_tempos = sorted(
+            [(int(e.t), float(e.value)) for e in track0_events if getattr(e, "mtype", None) == pt.M_TEMPO],
+            key=lambda x: x[0],
+        )
+
+        def _g_tick_sec(tq: int) -> float:
+            return _integrate_tempo_segments(t0_tempos, tq)
+
+        bad_od_starts: set[int] = set()
+        for plist in (pv_phrases, h1_phrases):
+            for idx_ph in range(len(plist) - 1):
+                if _g_tick_sec(plist[idx_ph + 1][0]) - _g_tick_sec(plist[idx_ph][1]) < 0.62:
+                    bad_od_starts.add(plist[idx_ph][0])
+
+        for v_nm in ("PART VOCALS", "HARM1"):
+            if v_nm in per_track_events:
+                per_track_events[v_nm] = [
+                    ev for ev in per_track_events[v_nm]
+                    if not (isinstance(ev, NoteEvent) and int(ev.n) == 116 and int(ev.t) in bad_od_starts)
+                ]
+        if "PART VOCALS" in per_track_events and "HARM1" in per_track_events:
+            pv_phrase_spans = {(int(e.t), int(e.L)) for e in per_track_events["PART VOCALS"] if isinstance(e, NoteEvent) and int(e.n) == 105}
+            h1_phrase_spans = {(int(e.t), int(e.L)) for e in per_track_events["HARM1"] if isinstance(e, NoteEvent) and int(e.n) == 105}
+            pv_od_spans = {
+                (int(e.t), int(e.L))
+                for e in per_track_events["PART VOCALS"]
+                if isinstance(e, NoteEvent) and int(e.n) == 116
+            }
+            h1_od_spans = {
+                (int(e.t), int(e.L))
+                for e in per_track_events["HARM1"]
+                if isinstance(e, NoteEvent) and int(e.n) == 116
+            }
+            common_vox_od = sorted(
+                sp for sp in (pv_od_spans & h1_od_spans)
+                if sp in pv_phrase_spans and sp in h1_phrase_spans and sp[0] not in bad_od_starts
+            )
+            per_track_events["PART VOCALS"] = [
+                ev for ev in per_track_events["PART VOCALS"]
+                if not (isinstance(ev, NoteEvent) and int(ev.n) == 116)
+            ] + [
+                NoteEvent(t=t_o, n=Pitch(116), L=l_o, v=100, tk=tk_by_name["PART VOCALS"], ch=ch_by_name["PART VOCALS"])
+                for t_o, l_o in common_vox_od
+            ]
+            per_track_events["HARM1"] = [
+                ev for ev in per_track_events["HARM1"]
+                if not (isinstance(ev, NoteEvent) and int(ev.n) == 116)
+            ] + [
+                NoteEvent(t=t_o, n=Pitch(116), L=l_o, v=100, tk=tk_by_name["HARM1"], ch=ch_by_name["HARM1"])
+                for t_o, l_o in common_vox_od
+            ]
+
+    # Populate unified BEAT track (enforcing >= 1 upbeat per downbeat measure and <= album_end_tick - 480)
+    beat_tk = tk_by_name["BEAT"]
+    beat_ch = ch_by_name["BEAT"]
+    max_beat_limit = album_end_tick - TPQN
+    clean_beats = sorted({(int(bt), int(bp), int(bv)) for (bt, bp, bv) in beat_tuples if int(bt) <= max_beat_limit}, key=lambda x: (x[0], x[1]))
+    # Guard trailing lone downbeat 12
+    while clean_beats and clean_beats[-1][1] == 12:
+        clean_beats.pop()
+    for bt, bp, bv in clean_beats:
+        per_track_events["BEAT"].append(NoteEvent(t=bt, n=Pitch(bp), L=60, v=max(41, bv), tk=beat_tk, ch=beat_ch))
+
+    # Populate unified EVENTS track: single [music_start], 20 song [prc_*], [music_end], single final [end]
+    ev_tk = tk_by_name["EVENTS"]
+    ms_tick = music_start_tick_global if music_start_tick_global is not None else 0
+    me_tick = min(album_end_tick - 60, max(ms_tick + 120, last_playable_global_end + 120))
+    events_texts_global.append((ms_tick, "[music_start]"))
+    events_texts_global.append((max(ms_tick + 60, me_tick - 120), "[crowd_noclap]"))
+    events_texts_global.append((me_tick, "[music_end]"))
+    events_texts_global.append((album_end_tick, "[end]"))
+    events_texts_global.sort(key=lambda x: (int(x[0]), x[1]))
+    seen_ev_txt: set[tuple[int, str]] = set()
+    for t_txt, s_txt in events_texts_global:
+        if t_txt > album_end_tick:
+            continue
+        k_txt = (int(t_txt), str(s_txt))
+        if k_txt not in seen_ev_txt:
+            seen_ev_txt.add(k_txt)
+            per_track_events["EVENTS"].append(MetaEvent(int(t_txt), M_TEXT, str(s_txt), tk=ev_tk))
+
+    # Finalize Track 0 + all non-empty tracks
+    all_final_events = list(track0_events)
+    final_active_tracks: set[str] = set()
+    for nm, _ in active_ordered_tracks:
+        evs_n = per_track_events[nm]
+        if nm in ("EVENTS", "BEAT") or any(isinstance(e, NoteEvent) for e in evs_n):
+            if nm not in ("EVENTS", "BEAT"):
+                final_active_tracks.add(nm)
+            evs_n.sort(key=lambda e: (int(e.t), 0 if getattr(e, "mtype", None) == M_TRACKNAME else (1 if isinstance(e, MetaEvent) else 2), int(getattr(e, "n", 0))))
+            all_final_events.extend(evs_n)
+
+    final_score = EventList(all_final_events, duration=album_end_tick)
+    return final_score, {
+        "album_end_tick": album_end_tick,
+        "total_midi_sec": cur_actual_sec,
+        "song_sections": len(song_slugs),
+        "active_tracks": final_active_tracks,
+        "seams": seam_info,
+    }
+
+
+def stitch_album(
+    package_dirs: list[str],
+    out_dir: str,
+    name: str = "Christmas Portrait (Full Album)",
+    artist: str = "Carpenters",
+    album: str = "Christmas Portrait",
+    genre: str = "Holiday / Orchestral Pop",
+    year: str = "1978",
+    target: str = DEFAULT_OUTPUT_TARGET,
+    run_audit: bool = True,
+    reuse_audio: bool = False,
+) -> tuple[str, bool]:
+    """
+    End-to-end stitcher: merges compiled audio `.ogg` stems and `notes.mid`, writes `song.ini`
+    and `album.png`, and validates the stitched 69-minute album with CARV `auditor.py`.
+    Returns `(out_dir, audit_passed)`.
+    """
+    out_target = normalize_output_target(target)
+    os.makedirs(out_dir, exist_ok=True)
+    print(f"=== 7-Bit Rocker Album Stitcher ({PIPELINE_VERSION}) ===", flush=True)
+    print(f"Stitching {len(package_dirs)} compiled package(s) -> '{out_dir}' (target={out_target})...", flush=True)
+
+    audio_meta = stitch_audio_stems(package_dirs, out_dir=out_dir, target_sr=ALBUM_SR, reuse_audio=bool(reuse_audio))
+    print(
+        f"  Audio Stems Stitched: {audio_meta['total_sec']/60.0:.2f} min ({audio_meta['song_length_ms']} ms) | "
+        f"Active stems: {', '.join(audio_meta['active_stems'])}",
+        flush=True,
+    )
+
+    final_score, midi_meta = stitch_midi_tracks(
+        package_dirs=package_dirs,
+        t_start_sec=audio_meta["t_start_sec"],
+        track_durations_sec=audio_meta["track_durations_sec"],
+        album_title=name,
+        out_target=out_target,
+    )
+    out_mid = os.path.join(out_dir, "notes.mid")
+    final_score.writesmf(out_mid)
+
+    max_drift_ms = max((abs(float(s["drift_ms"])) for s in midi_meta["seams"]), default=0.0)
+    print(
+        f"  MIDI Stitched: {midi_meta['album_end_tick']} ticks ({midi_meta['total_midi_sec']/60.0:.2f} min) | "
+        f"{midi_meta['song_sections']} [prc_*] song markers | max seam drift={max_drift_ms:.2f} ms",
+        flush=True,
+    )
+
+    # Copy album cover art from first package (fallback to folder.jpg / cover.jpg)
+    art_dst = os.path.join(out_dir, "album.png")
+    for pkg in package_dirs:
+        cand_art = os.path.join(pkg, "album.png")
+        if os.path.isfile(cand_art):
+            shutil.copy2(cand_art, art_dst)
+            break
+
+    # Compute first track's BPM for song.ini metadata
+    init_bpm = 120.0
+    for ev in final_score.stream():
+        if getattr(ev, "mtype", None) == pt.M_TEMPO:
+            init_bpm = float(ev.value)
+            break
+
+    write_song_ini(
+        out_dir=out_dir,
+        song_length_ms=audio_meta["song_length_ms"],
+        name=name,
+        artist=artist,
+        album=album,
+        genre=genre,
+        year=year,
+        active_tracks=midi_meta["active_tracks"],
+        bpm=init_bpm,
+        chart_score=final_score,
+    )
+    # Write unversioned display name `name = Christmas Portrait (Full Album)` in stitched song.ini cleanly
+    ini_p = os.path.join(out_dir, "song.ini")
+    if os.path.isfile(ini_p):
+        with open(ini_p, "r", encoding="utf-8") as rf:
+            ini_txt = rf.read()
+        ini_txt = re.sub(r"^name\s*=.*$", f"name = {name}", ini_txt, count=1, flags=re.MULTILINE)
+        with open(ini_p, "w", encoding="utf-8") as wf:
+            wf.write(ini_txt)
+
+    if run_audit:
+        passed = bool(audit_chart(out_mid, target=out_target))
+        return out_dir, passed
+    return out_dir, True
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=f"7-Bit Rocker ({PIPELINE_VERSION}) -- Full Album Audio + MIDI Stitcher"
+    )
+    parser.add_argument(
+        "--album-dir",
+        default="",
+        help="Source album folder used to determine chronological track order in Output/",
+    )
+    parser.add_argument(
+        "--output-root",
+        default=DEFAULT_OUTPUT_ROOT,
+        help="Directory containing compiled song folders (default: Output/)",
+    )
+    parser.add_argument(
+        "--packages",
+        nargs="+",
+        default=None,
+        help="Explicit ordered list of compiled song folders to stitch",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default="",
+        help="Destination folder for stitched album package",
+    )
+    parser.add_argument("--name", default="Christmas Portrait (Full Album)", help="song.ini song title")
+    parser.add_argument("--artist", default="Carpenters", help="song.ini artist")
+    parser.add_argument("--album", default="Christmas Portrait", help="song.ini album")
+    parser.add_argument("--genre", default="Holiday / Orchestral Pop", help="song.ini genre")
+    parser.add_argument("--year", default="1978", help="song.ini year")
+    parser.add_argument(
+        "--target",
+        default=DEFAULT_OUTPUT_TARGET,
+        choices=list(VALID_OUTPUT_TARGETS),
+        help="CARV audit target ecosystem ('rb3' default, 'yarg', 'clonehero')",
+    )
+    parser.add_argument("--no-audit", action="store_true", help="Skip CARV auditor check after stitching")
+    parser.add_argument(
+        "--reuse-audio",
+        action="store_true",
+        help="Reuse matching-duration stitched .ogg stems in out_dir without re-encoding",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    pkgs = discover_album_packages(
+        album_dir=args.album_dir,
+        output_root=args.output_root,
+        packages=args.packages,
+    )
+    out_dir = args.out_dir
+    if not out_dir:
+        folder_base = format_versioned_name(f"{args.artist} - {args.name}", PIPELINE_VERSION)
+        out_dir = os.path.join(args.output_root, folder_base)
+    _, ok = stitch_album(
+        package_dirs=pkgs,
+        out_dir=out_dir,
+        name=args.name,
+        artist=args.artist,
+        album=args.album,
+        genre=args.genre,
+        year=args.year,
+        target=args.target,
+        run_audit=not bool(args.no_audit),
+        reuse_audio=bool(getattr(args, "reuse_audio", False)),
+    )
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

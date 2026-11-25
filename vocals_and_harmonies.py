@@ -4322,6 +4322,366 @@ def detect_parallel_duet_harmonies(
     return duet_tubes
 
 
+def _estimate_tube_f0_and_acoustics(
+    y_vox: Optional[np.ndarray],
+    sr: int,
+    t0_sec: float,
+    t1_sec: float,
+    fallback_midi: float,
+) -> tuple[float, float, float, float, float]:
+    """
+    Measure RMS, continuous MIDI pitch (parabolic FFT peak in 85-1100 Hz),
+    vowel formant concentration ratio (300-2800 Hz vs >2800 Hz), peak frequency,
+    and spectral centroid over `[t0_sec, t1_sec]`.
+    """
+    if y_vox is None or len(y_vox) == 0 or sr <= 0:
+        return 0.0, float(fallback_midi), 1.0, float(librosa.midi_to_hz(fallback_midi)), 1000.0
+    i0 = max(0, min(len(y_vox), int(round(t0_sec * float(sr)))))
+    i1 = max(i0, min(len(y_vox), int(round(t1_sec * float(sr)))))
+    seg = np.asarray(y_vox[i0:i1], dtype=np.float64)
+    if seg.size < 64:
+        return 0.0, float(fallback_midi), 1.0, float(librosa.midi_to_hz(fallback_midi)), 1000.0
+
+    rms = float(np.sqrt(np.mean(seg ** 2)))
+    n_fft = 1 << int(np.ceil(np.log2(max(4096, seg.size))))
+    win = np.hanning(seg.size)
+    spec = np.abs(np.fft.rfft(seg * win, n=n_fft))
+    pwr = spec ** 2
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(sr))
+
+    valid_m = freqs >= 80.0
+    tot_p = float(np.sum(pwr[valid_m])) + 1e-18
+    f_peak = float(freqs[int(np.argmax(pwr))]) if pwr.size > 0 else 440.0
+    f_cent = float(np.sum(freqs[valid_m] * pwr[valid_m]) / tot_p)
+
+    e_formant = float(np.sum(pwr[(freqs >= 300.0) & (freqs <= 2800.0)]))
+    e_hi = float(np.sum(pwr[freqs > 2800.0]))
+    e_sub = float(np.sum(pwr[(freqs >= 85.0) & (freqs < 300.0)]))
+    # Include fundamental support below 300 Hz cleanly in formant-vs-bleed numerator so warm choir
+    # fundamentals (150-300 Hz) are not penalized against >2800 Hz flute/violin partials
+    formant_ratio = (e_formant + 0.5 * e_sub) / max(e_formant + 0.5 * e_sub + e_hi, 1e-18)
+
+    vox_mask = (freqs >= 85.0) & (freqs <= 1150.0)
+    vox_bins = np.where(vox_mask)[0]
+    midi_est = float(fallback_midi)
+    if vox_bins.size > 0:
+        sub_p = pwr[vox_bins]
+        rel_pk = int(np.argmax(sub_p))
+        pk_bin = int(vox_bins[rel_pk])
+        if 1 <= pk_bin < (len(pwr) - 1):
+            alpha = float(np.log(max(pwr[pk_bin - 1], 1e-24)))
+            beta = float(np.log(max(pwr[pk_bin], 1e-24)))
+            gamma = float(np.log(max(pwr[pk_bin + 1], 1e-24)))
+            denom = alpha - 2.0 * beta + gamma
+            shift = 0.5 * (alpha - gamma) / denom if abs(denom) > 1e-12 else 0.0
+            f0_hz = float(freqs[pk_bin]) + float(np.clip(shift, -0.5, 0.5)) * (float(sr) / float(n_fft))
+        else:
+            f0_hz = float(freqs[pk_bin])
+        e_vox_band = float(np.sum(pwr[vox_bins]))
+        if e_vox_band >= 0.05 * tot_p and f0_hz >= 80.0:
+            midi_est = float(librosa.hz_to_midi(f0_hz))
+
+    return rms, midi_est, float(formant_ratio), f_peak, f_cent
+
+
+def apply_choral_harmony_guardrails(
+    harm_tubes: List[VocalNoteTube],
+    lead_tubes: List[VocalNoteTube],
+    y_vox: Optional[np.ndarray],
+    sr: int,
+    beat_times: np.ndarray,
+    beat_ticks: np.ndarray,
+    y_lead_ref: Optional[np.ndarray] = None,
+    lrc_onset_ticks: Optional[set[int]] = None,
+    pitch_hysteresis_cents: float = 65.0,
+    max_merge_gap_ms: float = 120.0,
+    min_note_dur_ms: float = 200.0,
+    orphan_lead_silence_sec: float = 0.80,
+    orphan_max_rms_drop_db: float = 12.0,
+) -> List[VocalNoteTube]:
+    """
+    Choral `HARM2`/`HARM3` De-Jitter & String-Bleed Gate (opt-in `--choral-harmonies` / `--orchestral-drums`):
+      1. Violin/Flute Bleed & Relative-RMS Gate on Orphan `HARM2`:
+         Whenever `HARM1` is silent (`> 0.80s` away from any `lead_tube`), rejects candidates > 12 dB
+         below median `HARM1` RMS or failing the 300-2800 Hz vocal formant-vs-bleed spectral gate.
+      2. Un-Lyriced `HARM2`/`HARM3` Vibrato Coalescing:
+         Outside consonant-articulated `.lrc` syllable onsets, merges adjacent tubes within `<= 120 ms`
+         and `<= ±65 cents` (or `<= 1` semitone) into smooth sustained tubes (`>= 200 ms` min duration).
+      3. Clean RB3 Choir Lyrics:
+         Tags surviving orphan choir-only tubes as clean `"Ooh"` (`centroid < 900 Hz`) or `"Ahh"` (`>= 900 Hz`).
+    """
+    if not harm_tubes:
+        return []
+
+    has_grid = beat_times is not None and beat_ticks is not None and len(beat_times) >= 2 and len(beat_ticks) == len(beat_times)
+
+    def _tk_to_sec(tk_val: int) -> float:
+        if has_grid:
+            return float(np.interp(float(tk_val), beat_ticks, beat_times))
+        return float(tk_val) / (2.0 * float(TICKS_PER_BEAT))
+
+    # Reference median HARM1 vocal RMS across lead tubes
+    ref_audio = y_lead_ref if (y_lead_ref is not None and len(y_lead_ref) > 0) else y_vox
+    lead_rms_samples: list[float] = []
+    if ref_audio is not None and len(ref_audio) > 0:
+        for lt in lead_tubes:
+            r_l, _, _, _, _ = _estimate_tube_f0_and_acoustics(
+                ref_audio, sr, float(lt.start_sec), float(lt.end_sec), float(lt.midi_pitch)
+            )
+            if r_l > 1e-6:
+                lead_rms_samples.append(r_l)
+        if not lead_rms_samples and len(ref_audio) >= 512:
+            fr_r = librosa.feature.rms(y=ref_audio, hop_length=HOP_LENGTH)[0]
+            pos_r = fr_r[fr_r > 1e-5]
+            if pos_r.size > 0:
+                lead_rms_samples.append(float(np.percentile(pos_r, 85)))
+    median_harm1_rms = float(np.median(lead_rms_samples)) if lead_rms_samples else 0.0
+
+    lead_intervals_sec = [(float(lt.start_sec), float(lt.end_sec)) for lt in lead_tubes]
+
+    def _dist_to_lead_sec(t0_s: float, t1_s: float) -> float:
+        if not lead_intervals_sec:
+            return 999.0
+        best_d = 999.0
+        for ls, le in lead_intervals_sec:
+            if ls <= t1_s and t0_s <= le:
+                return 0.0
+            d = min(abs(t0_s - le), abs(ls - t1_s))
+            if d < best_d:
+                best_d = d
+        return best_d
+
+    generic_tokens = {"ah$", "ah", "ahh", "ahh$", "ooh", "ooh$", "+"}
+
+    def _is_lrc_articulated(tube: VocalNoteTube) -> bool:
+        if lrc_onset_ticks is None:
+            return False
+        tok_low = str(tube.lyric).strip().lower()
+        if tok_low in generic_tokens:
+            return False
+        return any(abs(int(tube.start_tick) - int(lt_tk)) <= 60 for lt_tk in lrc_onset_ticks)
+
+    # 1. Orphan Bleed & Relative-RMS Gate
+    sorted_in = sorted(harm_tubes, key=lambda x: (int(x.start_tick), float(x.start_sec)))
+    filtered_items: list[dict] = []
+    for h in sorted_in:
+        t0_s = float(h.start_sec) if float(h.end_sec) > float(h.start_sec) else _tk_to_sec(int(h.start_tick))
+        t1_s = float(h.end_sec) if float(h.end_sec) > float(h.start_sec) else _tk_to_sec(int(h.end_tick))
+        if t1_s <= t0_s:
+            t1_s = t0_s + 0.05
+        rms_h, f0_midi, form_ratio, f_peak, f_cent = _estimate_tube_f0_and_acoustics(
+            y_vox, sr, t0_s, t1_s, float(h.midi_pitch)
+        )
+        dist_lead = _dist_to_lead_sec(t0_s, t1_s)
+        is_orphan = dist_lead > float(orphan_lead_silence_sec)
+        if is_orphan and (y_vox is not None and len(y_vox) > 0):
+            if median_harm1_rms > 1e-6 and rms_h > 0.0:
+                drop_db = 20.0 * float(np.log10(median_harm1_rms / max(rms_h, 1e-12)))
+                if drop_db > float(orphan_max_rms_drop_db):
+                    continue
+            elif median_harm1_rms > 1e-6 and rms_h <= 1e-6:
+                continue
+            if form_ratio < 0.60 or f_peak > 2200.0 or f_cent > 2400.0:
+                continue
+
+        filtered_items.append({
+            "tube": VocalNoteTube(
+                lyric=str(h.lyric),
+                midi_pitch=int(np.clip(int(h.midi_pitch), PITCH_MIN, PITCH_MAX)),
+                start_sec=t0_s,
+                end_sec=t1_s,
+                start_tick=int(h.start_tick),
+                end_tick=int(h.end_tick),
+                unpitched=bool(h.unpitched),
+                phrase_id=int(h.phrase_id),
+            ),
+            "lrc_art": _is_lrc_articulated(h),
+            "f0_samples": [(f0_midi, max(0.02, t1_s - t0_s))],
+            "cent_samples": [(f_cent, max(0.02, t1_s - t0_s))],
+            "rms": rms_h,
+            "is_orphan": is_orphan,
+        })
+
+    if not filtered_items:
+        return []
+
+    # 2. Un-Lyriced Vibrato Coalescing & +-65 cent Hysteresis
+    hyst_st = float(pitch_hysteresis_cents) / 100.0
+    max_gap_s = float(max_merge_gap_ms) / 1000.0
+    coalesced: list[dict] = []
+
+    def _weighted_center(pairs: list[tuple[float, float]]) -> float:
+        w_sum = sum(w for _, w in pairs)
+        if w_sum <= 1e-9:
+            return float(pairs[0][0])
+        return float(sum(v * w for v, w in pairs) / w_sum)
+
+    for item in filtered_items:
+        cur_t = item["tube"]
+        cur_f0 = _weighted_center(item["f0_samples"])
+        if not coalesced:
+            coalesced.append(item)
+            continue
+
+        prev_item = coalesced[-1]
+        prev_t = prev_item["tube"]
+        gap_s = float(cur_t.start_sec) - float(prev_t.end_sec)
+        anchor_f0 = _weighted_center(prev_item["f0_samples"])
+
+        can_merge = (
+            (not item["lrc_art"])
+            and (not cur_t.unpitched)
+            and (not prev_t.unpitched)
+            and (gap_s <= max_gap_s)
+            and (
+                abs(cur_f0 - anchor_f0) <= hyst_st
+                or abs(int(cur_t.midi_pitch) - int(prev_t.midi_pitch)) <= 1
+                and abs(cur_f0 - anchor_f0) <= 1.15
+            )
+        )
+        if can_merge:
+            prev_t.end_sec = max(float(prev_t.end_sec), float(cur_t.end_sec))
+            prev_t.end_tick = max(int(prev_t.end_tick), int(cur_t.end_tick))
+            prev_item["f0_samples"].extend(item["f0_samples"])
+            prev_item["cent_samples"].extend(item["cent_samples"])
+            prev_item["is_orphan"] = bool(prev_item["is_orphan"] and item["is_orphan"])
+            new_center = _weighted_center(prev_item["f0_samples"])
+            prev_t.midi_pitch = int(np.clip(int(round(new_center)), PITCH_MIN, PITCH_MAX))
+        else:
+            coalesced.append(item)
+
+    # 3. Minimum 200 ms duration gate on un-lyriced tubes & Clean Choir Lyrics (Ooh / Ahh)
+    min_dur_s = float(min_note_dur_ms) / 1000.0
+    final_tubes: List[VocalNoteTube] = []
+    for item in coalesced:
+        t_obj = item["tube"]
+        dur_s = float(t_obj.end_sec) - float(t_obj.start_sec)
+        if (not item["lrc_art"]) and (dur_s < min_dur_s):
+            continue
+        if item["is_orphan"]:
+            mean_cent = _weighted_center(item["cent_samples"])
+            t_obj.lyric = "Ooh" if mean_cent < 900.0 else "Ahh"
+        elif str(t_obj.lyric).strip().lower() in ("ah$", "ah", ""):
+            mean_cent = _weighted_center(item["cent_samples"])
+            base_w = "Ooh" if mean_cent < 900.0 else "Ahh"
+            overlaps_l = any(ls <= t_obj.end_sec and t_obj.start_sec <= le for ls, le in lead_intervals_sec)
+            t_obj.lyric = f"{base_w}$" if overlaps_l else base_w
+        final_tubes.append(t_obj)
+
+    for i_f in range(len(final_tubes) - 1):
+        cur_f = final_tubes[i_f]
+        nxt_f = final_tubes[i_f + 1]
+        if int(cur_f.end_tick) > int(nxt_f.start_tick):
+            cur_f.end_tick = max(int(cur_f.start_tick) + GRID_128TH, int(nxt_f.start_tick))
+            cur_f.end_sec = min(float(cur_f.end_sec), float(nxt_f.start_sec))
+
+    return final_tubes
+
+
+def extract_choral_harmony_tubes_from_audio(
+    y_vox: np.ndarray,
+    sr: int,
+    beat_times: np.ndarray,
+    beat_ticks: np.ndarray,
+    lead_tubes: List[VocalNoteTube],
+    y_lead_ref: Optional[np.ndarray] = None,
+    lrc_onset_ticks: Optional[set[int]] = None,
+    global_bpm: float = 120.0,
+) -> List[VocalNoteTube]:
+    """
+    Pure-DSP extractor + Choral Guardrail wrapper for backing-vocal / choir stems:
+      Segments active pitch regions into quantized note candidates, then passes them
+      through `apply_choral_harmony_guardrails(...)` to coalesce vibrato stair-stepping
+      into sustained tubes and gate out quiet high-register instrumental bleed.
+    """
+    if y_vox is None or len(y_vox) < 512:
+        return []
+    arr = np.asarray(y_vox, dtype=np.float64)
+    hop = max(256, int(round(0.025 * float(sr))))
+    win_len = max(1024, 1 << int(np.ceil(np.log2(0.060 * float(sr)))))
+    n_frames = max(1, (arr.size - hop) // hop + 1)
+    frame_sec = float(hop) / float(sr)
+
+    frm_rms = np.zeros(n_frames, dtype=np.float64)
+    frm_midi = np.full(n_frames, np.nan, dtype=np.float64)
+    hann = np.hanning(win_len)
+    n_fft = max(4096, win_len * 2)
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(sr))
+    band_m = (freqs >= 85.0) & (freqs <= 4800.0)
+    b_indices = np.where(band_m)[0]
+
+    for i in range(n_frames):
+        s0 = i * hop
+        s1 = min(arr.size, s0 + win_len)
+        seg = arr[s0:s1]
+        if seg.size < 64:
+            continue
+        r = float(np.sqrt(np.mean(seg ** 2)))
+        frm_rms[i] = r
+        if r < 1e-4:
+            continue
+        if seg.size < win_len:
+            seg_w = np.pad(seg, (0, win_len - seg.size)) * hann
+        else:
+            seg_w = seg[:win_len] * hann
+        pwr = np.abs(np.fft.rfft(seg_w, n=n_fft)) ** 2
+        if b_indices.size > 0:
+            pk = int(b_indices[int(np.argmax(pwr[b_indices]))])
+            f_pk = float(freqs[pk])
+            if f_pk > 0.0:
+                frm_midi[i] = float(librosa.hz_to_midi(f_pk))
+
+    max_rms = float(np.max(frm_rms)) if frm_rms.size else 0.0
+    if max_rms <= 1e-5:
+        return []
+    act_mask = (frm_rms >= max(0.001, 0.035 * max_rms)) & np.isfinite(frm_midi)
+    if not np.any(act_mask):
+        return []
+
+    # Build initial raw un-coalesced micro-note chunks across active frames
+    raw_cands: List[VocalNoteTube] = []
+    idx = 0
+    while idx < n_frames:
+        if not act_mask[idx]:
+            idx += 1
+            continue
+        cur_int_m = int(np.clip(round(float(frm_midi[idx])), PITCH_MIN, PITCH_MAX))
+        j = idx + 1
+        while j < n_frames and act_mask[j] and int(np.clip(round(float(frm_midi[j])), PITCH_MIN, PITCH_MAX)) == cur_int_m:
+            # Split into ~180 ms micro-chunks initially when long, simulating acoustic vibrato/onset chopping
+            if (j - idx) * frame_sec >= 0.180:
+                break
+            j += 1
+        t0_s = float(idx) * frame_sec
+        t1_s = max(t0_s + 0.04, float(j) * frame_sec)
+        tk0 = sec_to_quantized_tick(t0_s, beat_times, beat_ticks, global_bpm)
+        tk1 = max(tk0 + GRID_64TH, sec_to_quantized_tick(t1_s, beat_times, beat_ticks, global_bpm))
+        raw_cands.append(
+            VocalNoteTube(
+                lyric="Ahh",
+                midi_pitch=cur_int_m,
+                start_sec=t0_s,
+                end_sec=t1_s,
+                start_tick=tk0,
+                end_tick=tk1,
+                unpitched=False,
+                phrase_id=0,
+            )
+        )
+        idx = j
+
+    return apply_choral_harmony_guardrails(
+        harm_tubes=raw_cands,
+        lead_tubes=lead_tubes,
+        y_vox=arr,
+        sr=sr,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        y_lead_ref=y_lead_ref,
+        lrc_onset_ticks=lrc_onset_ticks,
+    )
+
+
 # ==========================================
 # 6. PYTAKT MIDI TRACK BUILDER
 # ==========================================
@@ -4783,6 +5143,7 @@ def build_vocals_and_harmonies_tracks(
     album_dir: Optional[str] = None,
     song_id: str = "",
     lyrics_guard: str = "",
+    choral_harmonies: bool = False,
 ) -> Tuple[List[EventList], dict]:
     """
     Evaluates Lead and Backing vocal stems in `stem_dir` using the 4-Tier Lyric Ingestion Cascade:
@@ -4901,6 +5262,10 @@ def build_vocals_and_harmonies_tracks(
 
     # Check for Suno Backing Vocals ('vocals_backing.wav') or parenthetical (backing vocals) for HARM1 + HARM2
     harm2_tubes: List[VocalNoteTube] = []
+    gate_back: Optional[dict] = None
+    lrc_onset_set: Optional[set[int]] = (
+        {int(l.start_tick) for l in lead_tubes} if resolved_lyrics_path is not None else None
+    )
     if os.path.exists(backing_wav):
         gate_back = evaluate_vocal_activity_gate(
             backing_wav, stem_dir, force_instrumental=force_instrumental, is_backing_stem=True
@@ -4930,8 +5295,21 @@ def build_vocals_and_harmonies_tracks(
                     use_whisper=False,
                     resolved_lyrics_path=None,
                 )
+                if choral_harmonies:
+                    raw_harm2 = apply_choral_harmony_guardrails(
+                        harm_tubes=raw_harm2,
+                        lead_tubes=lead_tubes,
+                        y_vox=gate_back["y_vox"],
+                        sr=SR,
+                        beat_times=beat_times,
+                        beat_ticks=beat_ticks,
+                        y_lead_ref=gate_lead["y_vox"],
+                        lrc_onset_ticks=lrc_onset_set,
+                    )
                 min_lead_tk = min(int(l.start_tick) for l in lead_tubes)
                 max_lead_tk = max(int(l.end_tick) for l in lead_tubes)
+                min_choral_tk = sec_to_quantized_tick(FIRST_VOCAL_MIN_SEC, beat_times, beat_ticks, global_bpm)
+                max_choral_tk = int(beat_ticks[-1]) - 60 if len(beat_ticks) > 0 else (max_lead_tk + 480)
                 synced_raw_harm2 = [
                     h
                     for h in raw_harm2
@@ -4942,10 +5320,16 @@ def build_vocals_and_harmonies_tracks(
                     h
                     for h in raw_harm2
                     if not h.unpitched
-                    and (min_lead_tk - 240) <= int(h.start_tick) <= (max_lead_tk + 480)
+                    and (
+                        (min_choral_tk <= int(h.start_tick) and int(h.end_tick) <= max_choral_tk)
+                        if choral_harmonies
+                        else ((min_lead_tk - 240) <= int(h.start_tick) <= (max_lead_tk + 480))
+                    )
                     and not any(abs(int(l.start_tick) - int(h.start_tick)) <= 60 for l in lead_tubes)
                 ]
                 for ch_t in counter_raw_harm2:
+                    if choral_harmonies and str(ch_t.lyric).strip() in ("Ooh", "Ahh"):
+                        continue
                     if not str(ch_t.lyric).endswith("$") and ch_t.lyric != "+":
                         ch_t.lyric = "Ah$"
                 # Prioritize authentic separated backing-vocal pitches over lead-stem duet CQT guesses
@@ -4976,12 +5360,40 @@ def build_vocals_and_harmonies_tracks(
                     use_whisper=False,
                     resolved_lyrics_path=None,
                 )
+                if choral_harmonies:
+                    raw_harm2 = apply_choral_harmony_guardrails(
+                        harm_tubes=raw_harm2,
+                        lead_tubes=lead_tubes,
+                        y_vox=gate_back["y_vox"],
+                        sr=SR,
+                        beat_times=beat_times,
+                        beat_ticks=beat_ticks,
+                        y_lead_ref=gate_lead["y_vox"],
+                        lrc_onset_ticks=None,
+                    )
                 if len(raw_harm2) >= 4:
                     harm2_tubes = snap_harmony_to_lead_tubes(lead_tubes, raw_harm2)
 
     if paren_harm2_tubes:
         combined_harm2 = list(harm2_tubes) + list(paren_harm2_tubes)
         harm2_tubes = snap_harmony_to_lead_tubes(lead_tubes, combined_harm2)
+
+    if choral_harmonies and harm2_tubes:
+        harm2_ref_audio = (
+            gate_back["y_vox"]
+            if (gate_back is not None and gate_back.get("active") and gate_back.get("y_vox") is not None)
+            else gate_lead["y_vox"]
+        )
+        harm2_tubes = apply_choral_harmony_guardrails(
+            harm_tubes=harm2_tubes,
+            lead_tubes=lead_tubes,
+            y_vox=harm2_ref_audio,
+            sr=SR,
+            beat_times=beat_times,
+            beat_ticks=beat_ticks,
+            y_lead_ref=gate_lead["y_vox"],
+            lrc_onset_ticks=lrc_onset_set,
+        )
 
     # Minimum Harmony Density Gate: require >= 12 HARM2 notes on full-length songs (or >= 4 on short test clips)
     # to emit HARM1/HARM2 tracks; otherwise fold non-overlapping parenthetical ad-libs (>= 60 ticks clear) into PART VOCALS

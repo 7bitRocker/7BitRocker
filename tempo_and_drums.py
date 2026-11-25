@@ -2909,6 +2909,841 @@ def load_or_run_drumscript_midi(
     return None
 
 
+def compute_sliding_window_rms_p95(
+    y: np.ndarray,
+    sr: int,
+    window_sec: float = 5.0,
+    hop_sec: float = 0.5,
+) -> float:
+    """
+    Compute the 95th-percentile RMS across sliding `window_sec` windows so episodic
+    orchestral marches and soft brush ballads pass discovery without diluting peaks
+    into multi-minute silent intros/tacet movements.
+    """
+    if y is None or y.size == 0:
+        return 0.0
+    arr = np.asarray(y, dtype=np.float32)
+    win = max(256, int(round(float(window_sec) * float(sr))))
+    hop = max(64, int(round(float(hop_sec) * float(sr))))
+    if arr.size <= win:
+        return float(np.sqrt(np.mean(arr ** 2)))
+    starts = range(0, arr.size - win + 1, hop)
+    sq = arr.astype(np.float64) ** 2
+    cs = np.concatenate(([0.0], np.cumsum(sq)))
+    win_rms = [float(np.sqrt(max(0.0, (cs[s + win] - cs[s]) / float(win)))) for s in starts]
+    if not win_rms:
+        return float(np.sqrt(np.mean(arr ** 2)))
+    return float(np.percentile(win_rms, 95))
+
+
+def extract_other_percussive_foldin(
+    other_wav: str | None,
+    sr: int = SR,
+    target_len: int | None = None,
+    attenuation_db: float = -5.0,
+) -> np.ndarray:
+    """
+    Extract percussive orchestral transients (sleigh bells, glockenspiel, woodblocks,
+    chimes, slapstick) from `other.wav` via HPSS (`margin=3.5`), apply a 40 Hz HPF +
+    onset-strength envelope gate (rejecting quiet string bow noise), attenuate by `-5.0 dB`,
+    and return a mono float32 buffer aligned to `target_len`.
+    """
+    if not other_wav or not os.path.isfile(other_wav):
+        return np.zeros(max(0, int(target_len or 0)), dtype=np.float32)
+    try:
+        y_other, _ = librosa.load(other_wav, sr=sr, mono=True)
+    except Exception:
+        return np.zeros(max(0, int(target_len or 0)), dtype=np.float32)
+
+    if target_len is not None and target_len > 0:
+        if len(y_other) < target_len:
+            y_other = np.pad(y_other, (0, target_len - len(y_other)), mode="constant")
+        elif len(y_other) > target_len:
+            y_other = y_other[:target_len]
+    if y_other.size < 512 or float(np.max(np.abs(y_other))) < 1e-5:
+        return np.zeros_like(y_other, dtype=np.float32)
+
+    _, y_perc = librosa.effects.hpss(y_other.astype(np.float32), margin=3.5)
+    y_hp = filter_drum_band(y_perc, sr, "highpass", 40.0).astype(np.float32)
+
+    oenv = librosa.onset.onset_strength(y=y_hp, sr=sr, hop_length=HOP_LENGTH)
+    f_rms = librosa.feature.rms(y=y_hp, hop_length=HOP_LENGTH)[0]
+    if oenv.size == 0 or float(np.max(oenv)) <= 1e-6:
+        return np.zeros_like(y_hp, dtype=np.float32)
+
+    env_thresh = max(float(np.percentile(oenv, 75)), 0.28 * float(np.max(oenv)))
+    active_f_rms = f_rms[f_rms > 1e-5]
+    rms_p95 = float(np.percentile(active_f_rms, 95)) if active_f_rms.size > 0 else float(np.max(f_rms))
+    rms_thresh = max(0.0022, 0.16 * rms_p95)
+
+    n_frames = min(len(oenv), len(f_rms))
+    pass_frames = np.where((oenv[:n_frames] >= env_thresh) & (f_rms[:n_frames] >= rms_thresh))[0]
+    if pass_frames.size == 0:
+        return np.zeros_like(y_hp, dtype=np.float32)
+
+    gate = np.zeros(len(y_hp), dtype=np.float32)
+    pre_samp = int(round(0.015 * sr))
+    post_samp = int(round(0.145 * sr))
+    taper = int(round(0.010 * sr))
+    for fr in pass_frames:
+        c_samp = int(fr) * HOP_LENGTH
+        s0 = max(0, c_samp - pre_samp)
+        s1 = min(len(gate), c_samp + post_samp)
+        if s1 <= s0:
+            continue
+        w = np.ones(s1 - s0, dtype=np.float32)
+        eff_taper = min(taper, (s1 - s0) // 2)
+        if eff_taper > 4:
+            w[:eff_taper] = np.linspace(0.0, 1.0, eff_taper, dtype=np.float32)
+            w[-eff_taper:] = np.linspace(1.0, 0.0, eff_taper, dtype=np.float32)
+        gate[s0:s1] = np.maximum(gate[s0:s1], w)
+
+    gain = float(10.0 ** (float(attenuation_db) / 20.0))
+    return (y_hp * gate * gain).astype(np.float32)
+
+
+def classify_orchestral_hit(
+    seg: np.ndarray,
+    sr: int,
+    state: dict | None = None,
+    onset_sec: float = 0.0,
+    ioi_sec: float | None = None,
+    has_snare_backbeat: bool = False,
+) -> dict:
+    """
+    Pure-DSP spectral + pitch-salience + temporal classifier for `--orchestral-drums` (DED-80 Pro Drums).
+    Preserves the strict RB3 Pro Drums contract: MIDI `110/111/112` mark Y/B/G gems as Mesh Toms;
+    omitting `110/111/112` renders `98/99/100` as Pro Cymbals.
+    Returns dict with keys: pitch, tom_marker, is_cymbal, kind, dropped, midi_f0, rms.
+    """
+    st = state if state is not None else {}
+    arr = np.asarray(seg, dtype=np.float64)
+    if arr.size < 32:
+        return {"pitch": None, "tom_marker": None, "is_cymbal": False, "kind": "silent", "dropped": True, "midi_f0": None, "rms": 0.0}
+
+    hit_rms = float(np.sqrt(np.mean(arr ** 2)))
+    head_n = min(arr.size, max(64, int(round(0.045 * sr))))
+    head_rms = float(np.sqrt(np.mean(arr[:head_n] ** 2)))
+    tail_s0 = min(arr.size, int(round(0.060 * sr)))
+    tail_s1 = min(arr.size, int(round(0.160 * sr)))
+    tail_rms = float(np.sqrt(np.mean(arr[tail_s0:tail_s1] ** 2))) if (tail_s1 - tail_s0) >= 32 else 0.0
+    tail_to_head_ratio = tail_rms / max(head_rms, 1e-9)
+
+    # Measure attack-to-half-amplitude decay time in 4 ms subframes for sharp whip/slapstick detection
+    sf_len = max(32, int(round(0.004 * sr)))
+    n_sf = max(1, arr.size // sf_len)
+    sf_rms = np.array([float(np.sqrt(np.mean(arr[i * sf_len : (i + 1) * sf_len] ** 2))) for i in range(n_sf)])
+    pk_idx = int(np.argmax(sf_rms))
+    pk_val = float(sf_rms[pk_idx]) if sf_rms.size else 0.0
+    post_sf = sf_rms[pk_idx:]
+    above_half = np.where(post_sf >= 0.45 * max(pk_val, 1e-9))[0]
+    crest_decay_ms = float((int(above_half[-1]) + 1) * (1000.0 * sf_len / float(sr))) if above_half.size > 0 else 5.0
+
+    # Zero-padded FFT over onset window for fine frequency & flatness estimation
+    n_pow2 = 1 << int(np.ceil(np.log2(max(8192, arr.size))))
+    win = np.hanning(arr.size)
+    spec = np.abs(np.fft.rfft(arr * win, n=n_pow2))
+    pwr = spec ** 2
+    freqs_hz = np.fft.rfftfreq(n_pow2, d=1.0 / float(sr))
+
+    valid_m = freqs_hz >= 35.0
+    total_e = float(np.sum(pwr[valid_m])) + 1e-18
+
+    def _band_stats(f_lo: float, f_hi: float) -> tuple[float, float]:
+        mask = (freqs_hz >= f_lo) & (freqs_hz <= f_hi)
+        bp = pwr[mask]
+        if bp.size == 0:
+            return 0.0, 1.0
+        e_frac = float(np.sum(bp)) / total_e
+        bp_pos = np.maximum(bp, 1e-24)
+        geom = float(np.exp(np.mean(np.log(bp_pos))))
+        arith = float(np.mean(bp_pos))
+        flat = float(np.clip(geom / max(arith, 1e-24), 0.0, 1.0))
+        return e_frac, flat
+
+    e_low, flat_low = _band_stats(55.0, 195.0)
+    e_sleigh, _ = _band_stats(5500.0, min(16000.0, 0.49 * sr))
+    e_bell, flat_bell = _band_stats(1200.0, 4800.0)
+    e_bell_hi, _ = _band_stats(2800.0, 4800.0)
+    e_wood, flat_wood = _band_stats(800.0, 2800.0)
+    e_high, _ = _band_stats(2400.0, min(14000.0, 0.49 * sr))
+
+    centroid_hz = float(np.sum(freqs_hz[valid_m] * pwr[valid_m]) / total_e)
+
+    # 1. Concert Bass Drum vs. Pitched Timpani (55-195 Hz dominant)
+    if e_low > 0.52:
+        low_mask = (freqs_hz >= 55.0) & (freqs_hz <= 200.0)
+        low_bins = np.where(low_mask)[0]
+        pitch_conf = 0.0
+        midi_f0: float | None = None
+        if low_bins.size > 0:
+            sub_p = pwr[low_bins]
+            rel_pk = int(np.argmax(sub_p))
+            pk_bin = int(low_bins[rel_pk])
+            f0_hz = float(freqs_hz[pk_bin])
+            # Harmonic salience ratio across fundamental + 2nd harmonic within +-12 Hz
+            h_mask = (np.abs(freqs_hz - f0_hz) <= 12.0) | (np.abs(freqs_hz - 2.0 * f0_hz) <= 16.0)
+            fund_range = (freqs_hz >= 45.0) & (freqs_hz <= 420.0)
+            pitch_conf = float(np.sum(pwr[h_mask]) / (np.sum(pwr[fund_range]) + 1e-18))
+            midi_f0 = float(librosa.hz_to_midi(max(f0_hz, 30.0)))
+
+        if pitch_conf > 0.65 and flat_low < 0.16 and midi_f0 is not None:
+            raw_lane = 99 if midi_f0 > 47.0 else 100
+            prev_midi = st.get("prev_timp_midi")
+            prev_lane = st.get("prev_timp_lane")
+            if prev_midi is not None and prev_lane is not None and raw_lane != prev_lane and abs(midi_f0 - float(prev_midi)) < 3.0:
+                chosen_lane = int(prev_lane)
+            else:
+                chosen_lane = int(raw_lane)
+                st["prev_timp_midi"] = float(midi_f0)
+                st["prev_timp_lane"] = chosen_lane
+            tom_m = 111 if chosen_lane == 99 else 112
+            return {
+                "pitch": chosen_lane,
+                "tom_marker": tom_m,
+                "is_cymbal": False,
+                "kind": "timpani_tom",
+                "dropped": False,
+                "midi_f0": midi_f0,
+                "rms": hit_rms,
+            }
+        return {
+            "pitch": 96,
+            "tom_marker": None,
+            "is_cymbal": False,
+            "kind": "concert_bass_drum",
+            "dropped": False,
+            "midi_f0": midi_f0,
+            "rms": hit_rms,
+        }
+
+    # 2. Sleigh-Bell Rebound Decimation & Blue Ride Relief (> 5.5 kHz dominant, e_low < 0.08)
+    if e_sleigh > 0.55 and e_low < 0.08:
+        prev_sb_sec = st.get("last_sleigh_sec")
+        prev_sb_rms = float(st.get("last_sleigh_rms", 0.0))
+        if prev_sb_sec is not None and onset_sec > 0.0:
+            eff_ioi = float(onset_sec) - float(prev_sb_sec)
+        elif ioi_sec is not None:
+            eff_ioi = float(ioi_sec)
+        else:
+            eff_ioi = 9.9
+        if prev_sb_sec is not None and 0.0 < eff_ioi < 0.160 and prev_sb_rms > 1e-7:
+            amp_ratio = hit_rms / prev_sb_rms
+            if 0.55 <= amp_ratio <= 0.88:
+                return {
+                    "pitch": None,
+                    "tom_marker": None,
+                    "is_cymbal": True,
+                    "kind": "sleigh_rebound_dropped",
+                    "dropped": True,
+                    "midi_f0": None,
+                    "rms": hit_rms,
+                }
+        st["last_sleigh_sec"] = float(onset_sec)
+        st["last_sleigh_rms"] = float(hit_rms)
+
+        if has_snare_backbeat:
+            st["yellow_cymbal_run"] = 0
+            return {
+                "pitch": 98,
+                "tom_marker": None,
+                "is_cymbal": True,
+                "kind": "sleigh_bell_yellow",
+                "dropped": False,
+                "midi_f0": None,
+                "rms": hit_rms,
+            }
+        st["yellow_cymbal_run"] = int(st.get("yellow_cymbal_run", 0)) + 1
+        use_blue_ride = bool(st["yellow_cymbal_run"] > 8 or st.get("pure_sleigh_ostinato", False))
+        return {
+            "pitch": 99 if use_blue_ride else 98,
+            "tom_marker": None,
+            "is_cymbal": True,
+            "kind": "sleigh_bell_ride" if use_blue_ride else "sleigh_bell_yellow",
+            "dropped": False,
+            "midi_f0": None,
+            "rms": hit_rms,
+        }
+
+    # 3. Woodblock ("Clip-Clop") vs. Slapstick / Whip-Crack (800-2800 Hz dominant, e_wood > 0.45)
+    # Yield only to genuinely bright/sustained metallic bells (>= 2500 Hz centroid or resonant > 2.8 kHz overtone sustain)
+    is_sustained_metallic_bell = bool(
+        e_bell > 0.40
+        and flat_bell < 0.12
+        and (centroid_hz >= 2500.0 or (tail_to_head_ratio >= 0.42 and (e_bell_hi > 0.12 or arr.size >= int(round(0.22 * sr)))))
+    )
+    if e_wood > 0.45 and not is_sustained_metallic_bell:
+        if flat_wood >= 0.14 and (crest_decay_ms < 40.0 or flat_wood >= 0.22):
+            return {
+                "pitch": 97,
+                "tom_marker": None,
+                "is_cymbal": False,
+                "kind": "whip_crack_snare",
+                "dropped": False,
+                "midi_f0": None,
+                "rms": hit_rms,
+            }
+        if flat_wood < 0.14:
+            last_wb = st.get("last_woodblock_sec")
+            if last_wb is None or (onset_sec - float(last_wb)) > 1.0:
+                toggle = 0
+            else:
+                toggle = int(st.get("woodblock_toggle", 0))
+            st["woodblock_toggle"] = toggle ^ 1
+            st["last_woodblock_sec"] = float(onset_sec)
+            if toggle == 0:
+                return {"pitch": 98, "tom_marker": 110, "is_cymbal": False, "kind": "woodblock_tom_y", "dropped": False, "midi_f0": None, "rms": hit_rms}
+            return {"pitch": 99, "tom_marker": 111, "is_cymbal": False, "kind": "woodblock_tom_b", "dropped": False, "midi_f0": None, "rms": hit_rms}
+
+    # 4. Tubular Bells / Chimes / Glockenspiel (1.2-4.8 kHz tonal peaks, e_bell > 0.40, flat < 0.12)
+    if e_bell > 0.40 and flat_bell < 0.12:
+        if centroid_hz >= 2600.0:
+            cym_p = 98
+        elif centroid_hz >= 1650.0:
+            cym_p = 99
+        else:
+            cym_p = 100
+        return {
+            "pitch": cym_p,
+            "tom_marker": None,
+            "is_cymbal": True,
+            "kind": "tubular_bell_cymbal",
+            "dropped": False,
+            "midi_f0": None,
+            "rms": hit_rms,
+        }
+
+    # 5. Standard Orchestral Kit Fallback (brush snare, ride, crash, hi-hat)
+    if e_high >= 0.28 and tail_to_head_ratio >= 0.35:
+        return {"pitch": 100, "tom_marker": None, "is_cymbal": True, "kind": "crash_cymbal", "dropped": False, "midi_f0": None, "rms": hit_rms}
+    if e_high >= 0.42 and centroid_hz >= 2800.0:
+        return {"pitch": 98, "tom_marker": None, "is_cymbal": True, "kind": "hihat_cymbal", "dropped": False, "midi_f0": None, "rms": hit_rms}
+    return {"pitch": 97, "tom_marker": None, "is_cymbal": False, "kind": "snare_brush", "dropped": False, "midi_f0": None, "rms": hit_rms}
+
+
+def enforce_ded80_orchestral_guardrails(
+    hits_by_tick: dict[int, list[dict]],
+    beat_times: np.ndarray,
+    beat_ticks: np.ndarray,
+) -> dict[int, list[dict]]:
+    """
+    Apply Donner DED-80 ergonomic & RB3 4-lane collision guardrails to classified orchestral hits:
+      1. Resolve same-tick Blue Ride (99 cym) vs Blue Tom Timpani (99+111) collisions in favor of Timpani Tom.
+      2. Enforce 2-Hand Tutti Cap (`Kick + max 2 hand gems`): if Crash + Snare + extras collide,
+         prioritize `Kick (96) + Red Snare (97) + Green Crash (100)`.
+      3. Cross-Kit Travel Veto: veto `Green Tom (100+112) <-> Yellow Cymbal (98)` transitions `< 110 ms`
+         by shifting the Yellow Cymbal accent to Blue Cymbal (`99`) or Green Crash (`100`).
+    """
+    out_by_tick: dict[int, list[dict]] = {}
+    for tick in sorted(hits_by_tick.keys()):
+        raw_hits = [dict(h) for h in hits_by_tick[tick] if not h.get("dropped", False) and h.get("pitch") is not None]
+        if not raw_hits:
+            continue
+
+        # Deduplicate same pitch per tick (Toms win over Cymbals if lane collides, e.g. Blue Tom 99+111 vs Blue Ride 99)
+        by_pitch: dict[int, dict] = {}
+        for h in raw_hits:
+            p = int(h["pitch"])
+            cur = by_pitch.get(p)
+            if cur is None:
+                by_pitch[p] = h
+            else:
+                if (h.get("tom_marker") is not None) and (cur.get("tom_marker") is None):
+                    by_pitch[p] = h
+                elif (cur.get("tom_marker") is not None) == (h.get("tom_marker") is not None):
+                    if float(h.get("rms", 0.0)) > float(cur.get("rms", 0.0)):
+                        by_pitch[p] = h
+
+        kicks = [by_pitch[96]] if 96 in by_pitch else []
+        hands = [h for p, h in by_pitch.items() if 97 <= p <= 100]
+
+        if len(hands) > 2:
+            has_snare = 97 in by_pitch
+            has_crash = (100 in by_pitch) and (by_pitch[100].get("tom_marker") is None)
+            if has_snare and has_crash:
+                hands = [by_pitch[97], by_pitch[100]]
+            else:
+                def _hand_prio(h: dict) -> tuple[int, float]:
+                    p = int(h["pitch"])
+                    tm = h.get("tom_marker")
+                    k_nm = str(h.get("kind", ""))
+                    if p == 100 and tm is None:
+                        rank = 6
+                    elif p == 97:
+                        rank = 5
+                    elif "timpani" in k_nm or tm in (111, 112):
+                        rank = 4
+                    elif "woodblock" in k_nm or tm == 110:
+                        rank = 3
+                    elif p == 99 and tm is None:
+                        rank = 2
+                    else:
+                        rank = 1
+                    return (rank, float(h.get("rms", 0.0)))
+
+                hands = sorted(hands, key=_hand_prio, reverse=True)[:2]
+
+        out_by_tick[tick] = kicks + sorted(hands, key=lambda h: int(h["pitch"]))
+
+    # Cross-Kit Travel Veto (< 110 ms between Green Tom 100+112 and Yellow Cymbal 98)
+    sorted_tks = sorted(out_by_tick.keys())
+    if len(beat_times) >= 2 and len(beat_ticks) >= 2:
+        tick_secs = {tk: float(np.interp(tk, beat_ticks, beat_times)) for tk in sorted_tks}
+    else:
+        tick_secs = {tk: float(tk) * (60.0 / 120.0 / float(TICKS_PER_BEAT)) for tk in sorted_tks}
+
+    def _has_green_tom(tk_q: int) -> bool:
+        return any(int(h["pitch"]) == 100 and h.get("tom_marker") == 112 for h in out_by_tick.get(tk_q, []))
+
+    def _shift_yellow_cym_if_needed(tk_q: int) -> None:
+        h_list = out_by_tick.get(tk_q, [])
+        occupied = {int(h["pitch"]) for h in h_list}
+        for h in h_list:
+            if int(h["pitch"]) == 98 and h.get("tom_marker") is None and not h.get("is_swell", False):
+                if 99 not in occupied:
+                    h["pitch"] = 99
+                    h["kind"] = "travel_veto_blue_cym"
+                    occupied.add(99)
+                elif 100 not in occupied:
+                    h["pitch"] = 100
+                    h["kind"] = "travel_veto_crash"
+                    occupied.add(100)
+
+    for idx_t, tk_cur in enumerate(sorted_tks):
+        if not _has_green_tom(tk_cur):
+            continue
+        t_cur_sec = tick_secs[tk_cur]
+        for j in range(idx_t - 1, -1, -1):
+            tk_p = sorted_tks[j]
+            if (t_cur_sec - tick_secs[tk_p]) * 1000.0 >= 110.0:
+                break
+            _shift_yellow_cym_if_needed(tk_p)
+        for j in range(idx_t + 1, len(sorted_tks)):
+            tk_n = sorted_tks[j]
+            if (tick_secs[tk_n] - t_cur_sec) * 1000.0 >= 110.0:
+                break
+            _shift_yellow_cym_if_needed(tk_n)
+
+    return out_by_tick
+
+
+def _detect_orchestral_drums(
+    y: np.ndarray,
+    sr: int,
+    beat_times: np.ndarray,
+    beat_ticks: np.ndarray,
+    mix_wav: str | None = DEFAULT_MIX_WAV,
+    stem_dir: str | None = None,
+    drums_dial: int = DEFAULT_INSTRUMENT_DIAL,
+    auto_polish: bool = False,
+):
+    """
+    Opt-in Orchestral & Brass/Percussion Drum Compiler (`--orchestral-drums`):
+      - Sliding-window `p95` 5-second RMS gating (handles episodic marches & brush ballads).
+      - HPSS (`margin=3.5`) + 40 Hz HPF + onset-gated `-5.0 dB` fold-in of `other.wav` transients.
+      - Timpani pitch-salience + 3st hysteresis + swell lanes (MIDI `127`, v=45), sleigh-bell
+        rebound decimation + Blue Ride relief, tubular bells, woodblock/whip-crack separation,
+        and DED-80 2-hand tutti & `< 110 ms` cross-kit travel guardrails.
+    """
+    d_dial_clamped = clamp_instrument_dial(drums_dial)
+    max_tick = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
+
+    eff_other_wav = os.path.join(stem_dir, "other.wav") if (stem_dir and os.path.isdir(stem_dir)) else None
+    y_other_fold = extract_other_percussive_foldin(eff_other_wav, sr=sr, target_len=len(y), attenuation_db=-5.0)
+    y_base = np.asarray(y, dtype=np.float32)
+    if y_other_fold.size == y_base.size and y_other_fold.size > 0:
+        y_orch = (y_base + y_other_fold).astype(np.float32)
+    else:
+        y_orch = y_base
+
+    drums_rms = float(np.sqrt(np.mean(y_base ** 2))) if y_base.size > 0 else 0.0
+    p95_5s_rms = compute_sliding_window_rms_p95(y_orch, sr=sr, window_sec=5.0, hop_sec=0.5)
+    min_p95_gate = 0.0018 if d_dial_clamped >= 6 else 0.0025
+
+    empty_diff = {
+        "Hard": {"gems": 0, "onsets": 0, "kicks": 0},
+        "Medium": {"gems": 0, "onsets": 0, "kicks": 0},
+        "Easy": {"gems": 0, "onsets": 0, "kicks": 0},
+    }
+    if p95_5s_rms < min_p95_gate or y_orch.size < 512:
+        return EventList([], duration=max_tick), {
+            "Drum_Engine_Version": DRUM_ENGINE_VERSION,
+            "Drum_Dial": d_dial_clamped,
+            "Orchestral_Drums": True,
+            "Onsets": 0,
+            "Drums_RMS": drums_rms,
+            "Drums_P95_5s": p95_5s_rms,
+            "Kick": 0,
+            "Kick_Fatigue_Dropped": 0,
+            "Snare": 0,
+            "Snare_Ghost_Dropped": 0,
+            "Hi-Hat": 0,
+            "HiHat_Y": 0,
+            "Ride": 0,
+            "Ride_B": 0,
+            "Crash": 0,
+            "Crash_G": 0,
+            "Snare_Wire_Debleed_Dropped": 0,
+            "Toms_Total": 0,
+            "Tom_Y": 0,
+            "Tom_B": 0,
+            "Tom_G": 0,
+            "Overdrive_Phrases": 0,
+            "Playable_Gems": 0,
+            "Kick_Ticks": [],
+            "Kick_Ticks_2X": [],
+            "Difficulties": empty_diff,
+        }
+
+    mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
+    global_bpm_est = (
+        float(60.0 / max(float(np.median(np.diff(beat_times))), 1e-3))
+        if len(beat_times) >= 2
+        else 120.0
+    )
+
+    y_low = filter_drum_band(y_orch, sr, "bandpass", [38.0, 200.0])
+    y_timp_swell = filter_drum_band(y_orch, sr, "bandpass", [65.0, 180.0])
+    y_mid = filter_drum_band(y_orch, sr, "bandpass", [190.0, 2800.0])
+    y_hi = filter_drum_band(y_orch, sr, "bandpass", [2400.0, min(14000.0, 0.48 * sr)])
+
+    rms_low = librosa.feature.rms(y=y_low, hop_length=HOP_LENGTH)[0]
+    rms_swell = librosa.feature.rms(y=y_timp_swell, hop_length=HOP_LENGTH)[0]
+    rms_mid = librosa.feature.rms(y=y_mid, hop_length=HOP_LENGTH)[0]
+    rms_hi = librosa.feature.rms(y=y_hi, hop_length=HOP_LENGTH)[0]
+    rms_full = librosa.feature.rms(y=y_orch, hop_length=HOP_LENGTH)[0]
+
+    def _band_floor(r: np.ndarray, mult: float = 0.25) -> float:
+        pos = r[r > 1e-5]
+        return float(np.percentile(pos, 15)) * mult if pos.size > 0 else 0.0
+
+    # Sensitivity scale for dial=6+ unlocks quiet orchestral brushes and crescendos cleanly
+    sens_scale = 0.78 if d_dial_clamped >= 6 else 1.0
+    fl_full = max(_band_floor(rms_full, 0.25), 0.0012 * sens_scale)
+    fl_low = max(_band_floor(rms_low, 0.22), 0.0012 * sens_scale)
+    fl_mid = max(_band_floor(rms_mid, 0.22), 0.0010 * sens_scale)
+    fl_hi = max(_band_floor(rms_hi, 0.22), 0.0008 * sens_scale)
+
+    def _snap_16th(t_sec: float) -> int:
+        raw_t = float(np.interp(t_sec, beat_times, beat_ticks))
+        return int(round(raw_t / GRID_16TH) * GRID_16TH)
+
+    # Detect multi-band orchestral onset candidates
+    low_t = librosa.onset.onset_detect(y=y_low, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.22 * sens_scale, wait=3)
+    mid_t = librosa.onset.onset_detect(y=y_mid, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.20 * sens_scale, wait=3)
+    hi_t = librosa.onset.onset_detect(y=y_hi, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.18 * sens_scale, wait=3)
+
+    # Identify Timpani Swells/Rolls: continuous 65-180 Hz RMS rise over >= 350 ms with >= 6 NPS low micro-onsets
+    frame_sec = HOP_LENGTH / float(sr)
+    min_swell_frames = max(6, int(round(0.350 / frame_sec)))
+    smooth_w = max(3, int(round(0.080 / frame_sec)))
+    swell_env = np.convolve(rms_swell, np.ones(smooth_w, dtype=np.float64) / float(smooth_w), mode="same") if rms_swell.size else rms_swell
+    d_swell = np.gradient(swell_env) if swell_env.size > 2 else np.zeros_like(swell_env)
+    low_t_list = sorted(float(t) for t in low_t if t >= FIRST_GEM_MIN_SEC)
+
+    swell_ranges_sec: list[tuple[float, float]] = []
+    idx_s = 0
+    while idx_s < len(d_swell):
+        if swell_env[idx_s] >= max(fl_low * 1.4, 0.003) and d_swell[idx_s] > 0.0:
+            j_s = idx_s + 1
+            while j_s < len(d_swell) and (d_swell[j_s] >= -1e-5 or swell_env[j_s] >= swell_env[j_s - 1] * 0.985):
+                j_s += 1
+            t0_sw = float(idx_s) * frame_sec
+            t1_sw = float(j_s) * frame_sec
+            dur_sw = t1_sw - t0_sw
+            if dur_sw >= 0.350 and t0_sw >= FIRST_GEM_MIN_SEC:
+                n_micro = sum(1 for lt in low_t_list if t0_sw - 0.04 <= lt <= t1_sw + 0.04)
+                nps_sw = float(n_micro) / max(dur_sw, 0.1)
+                peak_ratio = float(np.max(swell_env[idx_s:j_s])) / max(float(swell_env[idx_s]), 1e-6)
+                if nps_sw >= 6.0 and peak_ratio >= 1.35:
+                    swell_ranges_sec.append((t0_sw, t1_sw))
+            idx_s = j_s + 1
+        else:
+            idx_s += 1
+
+    def _in_swell(t_sec_q: float) -> bool:
+        return any((s0 - 0.03) <= t_sec_q <= (s1 + 0.03) for s0, s1 in swell_ranges_sec)
+
+    # Pre-scan mid-band candidates for Beat 2 / Beat 4 snare backbeats per measure
+    snare_backbeat_bars: set[int] = set()
+    for ts in mid_t:
+        ts_f = float(ts)
+        if not is_onset_audible(ts_f, sr, mix_rms, mix_floor, rms_mid, fl_mid):
+            continue
+        qt = _snap_16th(ts_f)
+        in_bar = qt % TICKS_PER_MEASURE
+        if in_bar in (TICKS_PER_BEAT, 3 * TICKS_PER_BEAT):
+            s0 = max(0, int(round(ts_f * sr)))
+            s1 = min(len(y_orch), s0 + int(round(0.08 * sr)))
+            if s1 - s0 >= 32:
+                seg_b = y_orch[s0:s1]
+                # Count as snare backbeat when 180-2500 Hz mid RMS meaningfully supports a snare/rim/whip
+                mid_seg_r = float(np.sqrt(np.mean(y_mid[s0:s1] ** 2)))
+                hi_seg_r = float(np.sqrt(np.mean(y_hi[s0:s1] ** 2)))
+                if mid_seg_r >= 0.35 * max(hi_seg_r, 1e-6):
+                    snare_backbeat_bars.add(qt // TICKS_PER_MEASURE)
+
+    # Collect per-(tick, band_role) onset times to classify independently while avoiding duplicate triggers
+    events_to_classify: list[tuple[int, float, str, float]] = []
+    seen_band_tick: set[tuple[int, str]] = set()
+    for role_nm, cand_arr, band_r, band_fl in (
+        ("low", low_t, rms_low, fl_low),
+        ("mid", mid_t, rms_mid, fl_mid),
+        ("hi", hi_t, rms_hi, fl_hi),
+    ):
+        for t_raw in cand_arr:
+            t_f = float(t_raw)
+            if _in_swell(t_f):
+                continue
+            if not is_onset_audible(t_f, sr, mix_rms, mix_floor, rms_full, fl_full):
+                if not is_onset_audible(t_f, sr, mix_rms, mix_floor, band_r, band_fl):
+                    continue
+            qt = _snap_16th(t_f)
+            if qt < 0 or qt >= max_tick:
+                continue
+            key = (qt, role_nm)
+            if key not in seen_band_tick:
+                seen_band_tick.add(key)
+                events_to_classify.append((qt, t_f, role_nm, float(np.max(band_r[max(0, min(len(band_r)-1, int(t_f / frame_sec))):min(len(band_r), int(t_f / frame_sec)+3)]))))
+
+    events_to_classify.sort(key=lambda x: (x[0], 0 if x[2] == "low" else (1 if x[2] == "mid" else 2)))
+
+    cls_state: dict = {
+        "pure_sleigh_ostinato": len(snare_backbeat_bars) == 0,
+    }
+    prev_t_by_role: dict[str, float] = {}
+    hits_by_tick: dict[int, list[dict]] = {}
+    win_samples = int(round(0.180 * sr))
+
+    for qt, t_f, role_nm, _ in events_to_classify:
+        s0 = max(0, int(round(t_f * sr)))
+        s1 = min(len(y_orch), s0 + win_samples)
+        if (s1 - s0) < 64:
+            continue
+        # Classify primarily on the isolated stem/foldin window; when low+mid coincide identically cleanly use y_orch
+        seg = y_orch[s0:s1]
+        if role_nm == "low" and any(r == "hi" and t0 == qt for t0, _, r, _ in events_to_classify):
+            seg = y_low[s0:s1]
+        elif role_nm == "hi" and any(r == "low" and t0 == qt for t0, _, r, _ in events_to_classify):
+            seg = y_hi[s0:s1]
+        ioi_s = (t_f - prev_t_by_role[role_nm]) if role_nm in prev_t_by_role else None
+        prev_t_by_role[role_nm] = t_f
+        bar_idx = qt // TICKS_PER_MEASURE
+        res = classify_orchestral_hit(
+            seg,
+            sr=sr,
+            state=cls_state,
+            onset_sec=t_f,
+            ioi_sec=ioi_s,
+            has_snare_backbeat=(bar_idx in snare_backbeat_bars),
+        )
+        if not res.get("dropped", False) and res.get("pitch") is not None:
+            hits_by_tick.setdefault(qt, []).append(res)
+
+    # Inject Timpani Swell/Roll 8th-note alternating Blue/Green Tom hits + Swell Lanes (127)
+    swell_lane_events: list[NoteEvent] = []
+    for s0_sec, s1_sec in swell_ranges_sec:
+        tk0 = max(int(_snap_16th(s0_sec) // GRID_8TH * GRID_8TH), int(round(float(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks)))))
+        tk1 = min(max_tick, int(round(float(np.interp(s1_sec, beat_times, beat_ticks)) / GRID_8TH) * GRID_8TH))
+        if (tk1 - tk0) < GRID_8TH:
+            continue
+        sw_ticks = list(range(tk0, tk1 + 1, GRID_8TH))
+        if len(sw_ticks) < 3:
+            continue
+        for idx_sw, sw_t in enumerate(sw_ticks[:-1]):
+            alt_b = (idx_sw % 2) == 0
+            hits_by_tick[sw_t] = [{
+                "pitch": 99 if alt_b else 100,
+                "tom_marker": 111 if alt_b else 112,
+                "is_cymbal": False,
+                "is_swell": True,
+                "kind": "timpani_swell_tom",
+                "dropped": False,
+                "rms": 0.1,
+            }]
+        # Release downbeat at sw_ticks[-1] (or following downbeat within 1 beat): resolve to Kick + Green Crash if hi peak lands
+        rel_t = sw_ticks[-1]
+        rel_sec = float(np.interp(rel_t, beat_ticks, beat_times))
+        rel_f = max(0, min(len(rms_hi) - 1, int(round(rel_sec / frame_sec))))
+        rel_hi = float(np.max(rms_hi[max(0, rel_f - 2) : min(len(rms_hi), rel_f + 4)])) if rms_hi.size else 0.0
+        if rel_hi >= max(fl_hi * 2.0, 0.006):
+            hits_by_tick[rel_t] = [
+                {"pitch": 96, "tom_marker": None, "is_cymbal": False, "kind": "timpani_release_kick", "dropped": False, "rms": 0.2},
+                {"pitch": 100, "tom_marker": None, "is_cymbal": True, "kind": "timpani_release_crash", "dropped": False, "rms": 0.2},
+            ]
+        lane_end = min(max_tick, sw_ticks[-2] + 15)
+        if lane_end - tk0 >= 60:
+            swell_lane_events.append(
+                NoteEvent(t=tk0, n=PITCH_ROLL_2LANE, L=lane_end - tk0, v=VEL_ROLL_LANE, tk=DRUMS_TRACK, ch=DRUMS_CHANNEL)
+            )
+
+    guarded_by_tick = enforce_ded80_orchestral_guardrails(hits_by_tick, beat_times=beat_times, beat_ticks=beat_ticks)
+
+    raw_kick_ticks = sorted(qt for qt, hs in guarded_by_tick.items() if any(int(h["pitch"]) == 96 for h in hs))
+    tom_assignments_raw = {}
+    for qt, hs in guarded_by_tick.items():
+        for h in hs:
+            tm = h.get("tom_marker")
+            if tm is not None:
+                lbl = "Tom_Y" if tm == 110 else ("Tom_B" if tm == 111 else "Tom_G")
+                tom_assignments_raw[qt] = (Pitch(int(h["pitch"])), Pitch(int(tm)), lbl)
+    filtered_kick_ticks, fatigue_dropped = pace_single_pedal_kicks(
+        raw_kick_ticks,
+        tom_tick_set=set(tom_assignments_raw.keys()),
+        global_bpm=global_bpm_est,
+        drums_dial=d_dial_clamped,
+    )
+    kept_kick_set = set(filtered_kick_ticks)
+
+    seen_pairs: set[tuple[int, int]] = set()
+    expert_note_events: list[NoteEvent] = []
+    tom_counts = {"Tom_Y": 0, "Tom_B": 0, "Tom_G": 0}
+    snare_ticks: list[int] = []
+    hihat_ticks: list[int] = []
+    ride_ticks: list[int] = []
+    crash_ticks: list[int] = []
+
+    def _emit_orch(tick_val: int, pitch_v: int, vel: int = NOTE_VELOCITY):
+        key = (int(tick_val), int(pitch_v))
+        if key not in seen_pairs:
+            seen_pairs.add(key)
+            expert_note_events.append(
+                NoteEvent(
+                    t=int(tick_val),
+                    n=Pitch(int(pitch_v)),
+                    L=TAP_GATE_TICKS,
+                    v=int(max(41, min(127, vel))),
+                    tk=DRUMS_TRACK,
+                    ch=DRUMS_CHANNEL,
+                )
+            )
+
+    for qt in sorted(guarded_by_tick.keys()):
+        for h in guarded_by_tick[qt]:
+            p = int(h["pitch"])
+            tm = h.get("tom_marker")
+            if p == 96:
+                if qt in kept_kick_set:
+                    _emit_orch(qt, 96, NOTE_VELOCITY)
+            elif tm is not None:
+                _emit_orch(qt, p, NOTE_VELOCITY)
+                _emit_orch(qt, int(tm), NOTE_VELOCITY)
+                if tm == 110:
+                    tom_counts["Tom_Y"] += 1
+                elif tm == 111:
+                    tom_counts["Tom_B"] += 1
+                else:
+                    tom_counts["Tom_G"] += 1
+            else:
+                vel_out = VEL_ACCENT if p == 100 else NOTE_VELOCITY
+                _emit_orch(qt, p, vel_out)
+                if p == 97:
+                    snare_ticks.append(qt)
+                elif p == 98:
+                    hihat_ticks.append(qt)
+                elif p == 99:
+                    ride_ticks.append(qt)
+                elif p == 100:
+                    crash_ticks.append(qt)
+
+    roll_126 = generate_drum_roll_lanes(expert_note_events, max_tick=max_tick, tk=DRUMS_TRACK, ch=DRUMS_CHANNEL)
+    roll_events = roll_126 + swell_lane_events
+    expert_note_events = enforce_drum_roll_lane_subdivision_cap(expert_note_events, roll_events)
+    drum_polish_log = {
+        "instrument": "DRUMS",
+        "locked_windows_count": 0,
+        "snapped_notes_count": 0,
+        "riffs_locked": 0,
+        "notes_snapped": 0,
+        "smoothed_notes_count": 0,
+        "stutters_smoothed": 0,
+        "details": [],
+    }
+    if auto_polish and expert_note_events:
+        prot_r = [(int(r.t), int(r.t + r.L)) for r in roll_events]
+        expert_note_events, sm_log = smooth_biomechanical_micro_stutters(
+            expert_note_events,
+            tempo_map_or_bpm=make_track0_tick_to_bpm_fn(beat_times, global_bpm_est),
+            instrument="DRUMS",
+            protected_ranges=prot_r,
+        )
+        drum_polish_log["smoothed_notes_count"] = int(sm_log.get("smoothed_notes_count", 0))
+        drum_polish_log["stutters_smoothed"] = int(sm_log.get("smoothed_notes_count", 0))
+        drum_polish_log["details"] = list(sm_log.get("details", []))
+
+    avatar_anim_events = generate_drum_avatar_animations(expert_note_events, tk=DRUMS_TRACK, ch=DRUMS_CHANNEL)
+    expert_note_events, disco_mix_events, _ = apply_disco_flip_to_expert_drums(
+        expert_note_events, tk=DRUMS_TRACK, ch=DRUMS_CHANNEL
+    )
+    reduced_drum_events, diff_counts = reduce_drum_difficulties(
+        expert_note_events + disco_mix_events,
+        tk=DRUMS_TRACK,
+        ch=DRUMS_CHANNEL,
+        global_bpm=global_bpm_est,
+        dial=d_dial_clamped,
+        tick_to_bpm_fn=make_track0_tick_to_bpm_fn(beat_times, global_bpm_est),
+    )
+
+    all_playable_ticks = sorted({int(ev.t) for ev in expert_note_events if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100})
+    od_events, od_count = generate_overdrive_phrases(
+        all_playable_ticks, max_tick=max_tick, tk=DRUMS_TRACK, ch=DRUMS_CHANNEL
+    )
+    mix_text_events = build_drum_mix_text_events(tk=DRUMS_TRACK, ch=DRUMS_CHANNEL)
+    if any(int(m.t) == 360 for m in disco_mix_events):
+        mix_text_events = [m for m in mix_text_events if int(m.t) != 360]
+    mix_text_events.extend(disco_mix_events)
+    if d_dial_clamped != DEFAULT_INSTRUMENT_DIAL:
+        mix_text_events.append(MetaEvent(0, M_TEXT, f"drums_dial={d_dial_clamped}", tk=DRUMS_TRACK))
+
+    all_events = (
+        mix_text_events
+        + avatar_anim_events
+        + expert_note_events
+        + reduced_drum_events
+        + od_events
+        + roll_events
+    )
+    all_events.sort(
+        key=lambda ev: (int(ev.t), 0 if isinstance(ev, MetaEvent) else 1, int(getattr(ev, "n", 0)))
+    )
+    drums_track = EventList(all_events, duration=max_tick)
+
+    final_exp_gems = [ev for ev in expert_note_events if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100]
+    final_exp_onsets = sorted({int(ev.t) for ev in final_exp_gems})
+    gem_counts = {
+        "Drum_Engine_Version": DRUM_ENGINE_VERSION,
+        "Drum_Dial": d_dial_clamped,
+        "Orchestral_Drums": True,
+        "Onsets": len(final_exp_onsets),
+        "Drums_RMS": drums_rms,
+        "Drums_P95_5s": p95_5s_rms,
+        "Kick": sum(1 for ev in final_exp_gems if int(ev.n) == 96),
+        "Kick_Fatigue_Dropped": fatigue_dropped,
+        "Snare": len(snare_ticks),
+        "Snare_Ghost_Dropped": 0,
+        "Hi-Hat": len(hihat_ticks),
+        "HiHat_Y": len(hihat_ticks),
+        "Ride": len(ride_ticks),
+        "Ride_B": len(ride_ticks),
+        "Crash": len(crash_ticks),
+        "Crash_G": len(crash_ticks),
+        "Snare_Wire_Debleed_Dropped": 0,
+        "Toms_Total": sum(tom_counts.values()),
+        "Tom_Y": tom_counts["Tom_Y"],
+        "Tom_B": tom_counts["Tom_B"],
+        "Tom_G": tom_counts["Tom_G"],
+        "Overdrive_Phrases": od_count,
+        "Roll_Lanes": len(roll_events),
+        "Veto_Stats": {},
+        "Playable_Gems": len(final_exp_gems),
+        "Kick_Ticks": sorted({int(ev.t) for ev in final_exp_gems if int(ev.n) == 96}),
+        "Kick_Ticks_2X": [int(t) for t in raw_kick_ticks],
+        "Difficulties": diff_counts,
+        "Polish_Summary": drum_polish_log,
+    }
+    return drums_track, gem_counts
+
+
 def detect_multiband_drums(
     y: np.ndarray,
     sr: int,
@@ -2921,14 +3756,27 @@ def detect_multiband_drums(
     auto_run_drumscript: bool = True,
     drums_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
+    orchestral_drums: bool = False,
 ):
     """
     Stage 2 Drum Compiler (v5.5.5):
       - Automatically discovers or executes `DrumScript` (`<stem_dir>/_drumscript_drums.mid`) when available
         and compiles via `build_hybrid_drums_from_midi` (DrumScript MIDI + DSP Audio Gate + RBN/C3 Rules).
+      - When `orchestral_drums=True`, routes via `_detect_orchestral_drums` (DED-80 orchestral engine).
       - Falls back seamlessly to pure-DSP 5-band sub-band onset detection when `DrumScript` is unavailable
         or `drums_rms < 0.0035`.
     """
+    if orchestral_drums:
+        return _detect_orchestral_drums(
+            y=y,
+            sr=sr,
+            beat_times=beat_times,
+            beat_ticks=beat_ticks,
+            mix_wav=mix_wav,
+            stem_dir=stem_dir,
+            drums_dial=drums_dial,
+            auto_polish=auto_polish,
+        )
     d_dial_clamped = clamp_instrument_dial(drums_dial)
     mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
     drums_rms = float(np.sqrt(np.mean(y**2))) if y.size > 0 else 0.0
@@ -4749,6 +5597,7 @@ def save_drums_to_grid_npz(
     drums_track: EventList,
     gem_counts: dict,
     drums_dial: int | None = None,
+    orchestral_drums: bool | None = None,
 ):
     """Save Stage 2 detected drum note events, `beat_grid_version`, `drum_engine_version`, `Drum_Dial`, and summary counts inside `<song>_beat_grid.npz`."""
     import json
@@ -4757,6 +5606,9 @@ def save_drums_to_grid_npz(
         return
     eff_dial = clamp_instrument_dial(
         drums_dial if drums_dial is not None else gem_counts.get("Drum_Dial", DEFAULT_INSTRUMENT_DIAL)
+    )
+    eff_orch = bool(
+        gem_counts.get("Orchestral_Drums", False) if orchestral_drums is None else orchestral_drums
     )
     rows = []
     disco_mix_rows: list[list[int | str]] = []
@@ -4773,6 +5625,7 @@ def save_drums_to_grid_npz(
     counts_copy["Drum_Engine_Version"] = DRUM_ENGINE_VERSION
     counts_copy["Beat_Grid_Version"] = BEAT_GRID_VERSION
     counts_copy["Drum_Dial"] = eff_dial
+    counts_copy["Orchestral_Drums"] = eff_orch
     counts_copy["Disco_Mix_Events"] = disco_mix_rows
     counts_json = json.dumps(counts_copy)
     # Preserve existing meter / downbeat / transient-alignment metadata saved by `extract_beat_grid`
@@ -4801,6 +5654,7 @@ def save_drums_to_grid_npz(
         beat_grid_version=np.array(BEAT_GRID_VERSION),
         drum_engine_version=np.array(DRUM_ENGINE_VERSION),
         drum_dial=np.int64(eff_dial),
+        drum_orchestral=np.bool_(eff_orch),
         drum_events_arr=drum_events_arr,
         drum_counts_json=np.array(counts_json),
         kick_ticks=kick_ticks_arr,
@@ -4815,13 +5669,15 @@ def load_cached_drums_from_npz(
     required_version: str | None = DRUM_ENGINE_VERSION,
     drums_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
+    orchestral_drums: bool = False,
 ) -> tuple[EventList | None, dict | None]:
-    """Load cached Stage 2 drum NoteEvents and counts from `<song>_beat_grid.npz` if `beat_grid_version`, `drum_engine_version`, and `Drum_Dial` match."""
+    """Load cached Stage 2 drum NoteEvents and counts from `<song>_beat_grid.npz` if `beat_grid_version`, `drum_engine_version`, `Orchestral_Drums`, and `Drum_Dial` match."""
     import json
 
     if not grid_out or not os.path.exists(grid_out):
         return None, None
     req_dial = clamp_instrument_dial(drums_dial)
+    req_orch = bool(orchestral_drums)
     try:
         with np.load(grid_out, allow_pickle=False) as data:
             if "drum_events_arr" not in data or "drum_counts_json" not in data:
@@ -4843,11 +5699,17 @@ def load_cached_drums_from_npz(
                 if "drum_dial" in data
                 else clamp_instrument_dial(counts.get("Drum_Dial", DEFAULT_INSTRUMENT_DIAL))
             )
-            if cached_dial != req_dial:
+            cached_orch = (
+                bool(data["drum_orchestral"].item())
+                if "drum_orchestral" in data
+                else bool(counts.get("Orchestral_Drums", False))
+            )
+            if cached_dial != req_dial or cached_orch != req_orch:
                 return None, None
             if required_version is not None and cached_ver != required_version:
                 return None, None
             counts["Drum_Dial"] = cached_dial
+            counts["Orchestral_Drums"] = cached_orch
             arr = np.array(data["drum_events_arr"], copy=True)
             beat_ticks = np.array(data["beat_ticks"], copy=True)
             beat_times = np.array(data["beat_times"], copy=True) if "beat_times" in data else None
@@ -5002,6 +5864,11 @@ def parse_args(argv: list[str] | None = None):
         help="Drums difficulty dial (1..10, overrides --dial; default 5)",
     )
     parser.add_argument(
+        "--orchestral-drums",
+        action="store_true",
+        help="Opt-in DED-80 orchestral percussion classifier + HPSS other.wav fold-in + sliding-window gate",
+    )
+    parser.add_argument(
         "--show",
         action="store_true",
         help="Open Pytakt Piano Roll viewer after writing MIDI",
@@ -5080,6 +5947,7 @@ def main(argv: list[str] | None = None) -> int:
     eff_drums_dial = clamp_instrument_dial(
         args.drums_dial if args.drums_dial is not None else args.dial
     )
+    use_orch_drums = bool(getattr(args, "orchestral_drums", False))
     drums_track, gem_counts = detect_multiband_drums(
         y,
         sr,
@@ -5090,6 +5958,7 @@ def main(argv: list[str] | None = None) -> int:
         stem_dir=args.stem_dir,
         drums_midi=args.drums_midi,
         drums_dial=eff_drums_dial,
+        orchestral_drums=use_orch_drums,
     )
     save_drums_to_grid_npz(
         args.grid_out,
@@ -5099,6 +5968,7 @@ def main(argv: list[str] | None = None) -> int:
         drums_track,
         gem_counts,
         drums_dial=eff_drums_dial,
+        orchestral_drums=use_orch_drums,
     )
     d_diff = gem_counts["Difficulties"]
 

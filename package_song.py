@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+from typing import Any
 import numpy as np
 import soundfile as sf
 import pytakt as pt
@@ -62,6 +63,52 @@ KNOWN_METADATA: dict[str, dict[str, str]] = {
         "grid_npz": os.path.join(DEFAULT_GRID_CACHE_DIR, "campus_beat_grid.npz"),
     },
 }
+
+
+def load_album_metadata(
+    search_dirs: list[str] | tuple[str, ...],
+    song_id: str,
+) -> dict[str, Any]:
+    """
+    Load optional per-track metadata for `song_id` from `album_metadata.json` across `search_dirs`.
+    Supports both `{"album": ..., "songs": {"<song_id>": {...}}}` and flat `{"<song_id>": {...}}`.
+    """
+    target_key = str(song_id or "").strip().lower()
+    if not target_key or not search_dirs:
+        return {}
+
+    seen_dirs: set[str] = set()
+    for raw_dir in search_dirs:
+        if not raw_dir:
+            continue
+        abs_dir = os.path.normcase(os.path.abspath(str(raw_dir)))
+        if abs_dir in seen_dirs or not os.path.isdir(str(raw_dir)):
+            continue
+        seen_dirs.add(abs_dir)
+
+        meta_path = os.path.join(str(raw_dir), "album_metadata.json")
+        if not os.path.isfile(meta_path):
+            continue
+        try:
+            with open(meta_path, "r", encoding="utf-8") as mf:
+                payload = json.load(mf)
+        except Exception:
+            continue
+        if not isinstance(payload, dict):
+            continue
+
+        top_defaults: dict[str, Any] = {
+            dk: str(payload[dk]).strip()
+            for dk in ("album", "genre_ini", "year", "artist")
+            if isinstance(payload.get(dk), str) and str(payload[dk]).strip()
+        }
+        songs_map = payload.get("songs") if isinstance(payload.get("songs"), dict) else payload
+        if not isinstance(songs_map, dict):
+            continue
+        for k_raw, v_raw in songs_map.items():
+            if str(k_raw).strip().lower() == target_key and isinstance(v_raw, dict):
+                return {**top_defaults, **v_raw}
+    return {}
 
 
 def is_multistem_folder(folder_path: str) -> bool:
@@ -154,12 +201,14 @@ def discover_songs(
                             break
                     if base in songs_by_id:
                         songs_by_id[base]["raw_stems_dir"] = full_p
+                        songs_by_id[base].setdefault("album_dir", test_songs_dir)
                     else:
                         songs_by_id[base] = {
                             "id": base,
                             "stem_dir": os.path.join(demucs_6s_dir, base),
                             "audio_path": None,
                             "raw_stems_dir": full_p,
+                            "album_dir": test_songs_dir,
                             "track_num": _parse_leading_track_num(base),
                         }
                 else:
@@ -1516,6 +1565,7 @@ def build_drum_fills_events_and_beat(
     lyrics_guard: str = "",
     target: str = DEFAULT_OUTPUT_TARGET,
     hints_dir: str | None = None,
+    choral_harmonies: bool = False,
 ) -> tuple[EventList, dict]:
     """
     Dynamically detect meter (`M_TIMESIG`) and active instrument tracks (PART GUITAR, PART BASS,
@@ -1849,6 +1899,7 @@ def build_drum_fills_events_and_beat(
             album_dir=album_dir,
             song_id=song_id,
             lyrics_guard=effective_lyrics_guard,
+            choral_harmonies=bool(choral_harmonies),
         )
     else:
         vocal_tracks, vocal_summary = [], {
@@ -2810,6 +2861,18 @@ def parse_args(argv: list[str] | None = None):
         choices=list(VALID_OUTPUT_TARGETS),
         help="MIDI output target ecosystem: 'rb3' (default strict RB3/Magma + YARG-safe), 'yarg' (+ [ld_range_shift]), or 'clonehero' (+ EVENTS lyrics)",
     )
+    parser.add_argument(
+        "--orchestral-drums",
+        action="store_true",
+        default=False,
+        help="Accepted with --choral-harmonies; enables choral HARM2/HARM3 de-jitter & string-bleed gate",
+    )
+    parser.add_argument(
+        "--choral-harmonies",
+        action="store_true",
+        default=False,
+        help="Enable choral HARM2/HARM3 vibrato coalescing and string/flute bleed gate",
+    )
     return parser.parse_args(argv)
 
 
@@ -2862,6 +2925,7 @@ def main(argv: list[str] | None = None) -> int:
         lyrics_guard=args.lyrics_guard,
         target=args.target,
         hints_dir=midi_in_dir,
+        choral_harmonies=bool(getattr(args, "choral_harmonies", False) or getattr(args, "orchestral_drums", False)),
     )
 
     if os.path.abspath(args.midi_in) != os.path.abspath(output_notes_mid):

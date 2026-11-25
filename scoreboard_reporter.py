@@ -938,6 +938,7 @@ ORDERED_16_MODULES: tuple[str, ...] = (
     "scoreboard_reporter.py",
     "auditor.py",
     "autocharter.py",
+    "stitch_album.py",
     "7br.py",
 )
 

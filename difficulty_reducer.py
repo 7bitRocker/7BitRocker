@@ -503,7 +503,7 @@ def reduce_5lane_difficulties(
         set(
             int(l)
             for ev in resolved_events
-            for l in ([min(ev["lanes"])] if (is_bass_track and ev.get("lanes")) else ev.get("lanes", []))
+            for l in ev.get("lanes", [])
             if 0 <= int(l) <= 4
         )
     )

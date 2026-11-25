@@ -190,6 +190,8 @@ def cmd_chart(args: argparse.Namespace) -> int:
         auto_polish=bool(args.auto_polish),
         auto_dial=bool(args.auto_dial),
         keep_versions=int(getattr(args, "keep_versions", 2) or 2),
+        orchestral_drums=bool(getattr(args, "orchestral_drums", False)),
+        choral_harmonies=bool(getattr(args, "choral_harmonies", False) or getattr(args, "orchestral_drums", False)),
     )
 
     matched, is_playtest, custom_input_dir = _resolve_songs_for_query(job.song_id)
@@ -669,6 +671,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "package_song",
         "auditor",
         "scoreboard_reporter",
+        "stitch_album",
     )
     mod_set = set(core_modules)
     adj: dict[str, set[str]] = {m: set() for m in core_modules}
@@ -859,6 +862,42 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_stitch_album(args: argparse.Namespace) -> int:
+    """Merge compiled packages into a single playable, zero-drift Full Album folder and run CARV audit."""
+    import stitch_album as sa
+
+    album_dir = str(getattr(args, "album_dir", "") or "").strip()
+    out_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
+    pkgs_arg = getattr(args, "packages", None) or None
+    if not album_dir and not pkgs_arg:
+        print("[7br stitch-album] Specify --album-dir <dir> or --packages <dir1> <dir2> ...", file=sys.stderr)
+        return 1
+
+    pkg_dirs = sa.discover_album_packages(
+        album_dir=album_dir,
+        output_root=out_root,
+        packages=pkgs_arg,
+    )
+    out_dir = str(getattr(args, "out_dir", "") or "").strip()
+    if not out_dir:
+        folder_base = format_versioned_name(f"{args.artist} - {args.name}", PIPELINE_VERSION)
+        out_dir = os.path.join(out_root, folder_base)
+
+    _, ok = sa.stitch_album(
+        package_dirs=pkg_dirs,
+        out_dir=out_dir,
+        name=str(args.name),
+        artist=str(args.artist),
+        album=str(args.album),
+        genre=str(args.genre),
+        year=str(args.year),
+        target=normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET)),
+        run_audit=not bool(getattr(args, "no_audit", False)),
+        reuse_audio=bool(getattr(args, "reuse_audio", False)),
+    )
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="7br.py",
@@ -895,6 +934,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_OUTPUT_TARGET,
         choices=list(VALID_OUTPUT_TARGETS),
         help="MIDI output target: 'rb3' (default strict RB3/Magma + YARG-safe), 'yarg' (+ [ld_range_shift]), or 'clonehero' (+ EVENTS lyrics)",
+    )
+    p_chart.add_argument(
+        "--orchestral-drums",
+        action="store_true",
+        default=False,
+        help="Opt-in DED-80 orchestral percussion classifier + HPSS fold-in + choral harmony guardrails",
+    )
+    p_chart.add_argument(
+        "--choral-harmonies",
+        action="store_true",
+        default=False,
+        help="Opt-in choral HARM2/HARM3 vibrato coalescing and string/flute bleed gate",
     )
     p_chart.add_argument("--keep-versions", type=int, default=2, help="Rolling N-version Output/ retention (default=2)")
     p_chart.add_argument("--verbose", action="store_true", help="Stream full Stage 2-5 compiler output before the summary card")
@@ -973,6 +1024,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--b", default="", help="Explicit path to newer Output/ package directory")
     p_diff.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT, help="Output root directory")
     p_diff.set_defaults(func=cmd_diff)
+
+    # 11. stitch-album
+    p_stitch = sub.add_parser(
+        "stitch-album",
+        help="Merge compiled song packages into a single zero-drift Full Album RB3/YARG package",
+    )
+    p_stitch.add_argument("--album-dir", default="", help="Source album directory for chronological track ordering")
+    p_stitch.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT, help="Output root directory")
+    p_stitch.add_argument("--packages", nargs="+", default=None, help="Explicit ordered list of compiled song folders")
+    p_stitch.add_argument("--out-dir", default="", help="Destination Full Album output folder")
+    p_stitch.add_argument("--name", default="Christmas Portrait (Full Album)", help="song.ini song title")
+    p_stitch.add_argument("--artist", default="Carpenters", help="song.ini artist")
+    p_stitch.add_argument("--album", default="Christmas Portrait", help="song.ini album")
+    p_stitch.add_argument("--genre", default="Holiday / Orchestral Pop", help="song.ini genre")
+    p_stitch.add_argument("--year", default="1978", help="song.ini year")
+    p_stitch.add_argument(
+        "--target",
+        default=DEFAULT_OUTPUT_TARGET,
+        choices=list(VALID_OUTPUT_TARGETS),
+        help="CARV audit target ('rb3' default, 'yarg', 'clonehero')",
+    )
+    p_stitch.add_argument("--no-audit", action="store_true", help="Skip CARV auditor check after stitching")
+    p_stitch.add_argument(
+        "--reuse-audio",
+        action="store_true",
+        help="Reuse matching-duration stitched .ogg stems in destination folder without re-encoding",
+    )
+    p_stitch.set_defaults(func=cmd_stitch_album)
 
     return parser
 
