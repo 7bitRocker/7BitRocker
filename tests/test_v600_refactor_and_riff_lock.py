@@ -528,3 +528,123 @@ def test_soft_guitar_contrast_masked_rescue_gates_quiet_bleed_and_recovers_soft_
         hop_length=hop,
     )
     assert masked_stats["rescued_onsets"] == 0
+
+
+def test_rhythm_split_fallback_preserves_full_band_guitar() -> None:
+    """Confirm RhythmSplit Fallback only overwrites PART GUITAR on drumless tracks, not full-band drums tracks."""
+    assert gb._should_rhythm_split_fallback_overwrite_guitar(
+        {"drums_enabled": True}, ["guitar", "bass", "drums", "keys"]
+    ) is False
+    assert gb._should_rhythm_split_fallback_overwrite_guitar(
+        {"drums_enabled": False}, ["guitar", "bass"]
+    ) is True
+    assert gb._should_rhythm_split_fallback_overwrite_guitar(
+        {"drums_enabled": True}, ["guitar", "bass"]
+    ) is True
+
+
+def test_spotlight_lead_guitar_solo_rescue_recovers_vocal_free_solo_and_skips_instrumentals() -> None:
+    """Verify LeadSoloRescue recovers vocal-free loud solo attacks while skipping vocal bars, instrumentals, and climaxes."""
+    sr = gc.CQT_SR
+    hop = gc.HOP_LENGTH
+    beat_times = np.arange(49, dtype=np.float64) * 0.5  # 24.0s across 12 four-beat bars at 120 BPM
+    n_samples = int(24.5 * sr)
+    n_frames = 1 + n_samples // hop
+
+    def _sec_to_frame(t_sec: float) -> int:
+        return int(round(t_sec * sr / hop))
+
+    t_audio = np.arange(n_samples, dtype=np.float32) / sr
+    y_raw = 0.025 * np.sin(2.0 * np.pi * 220.0 * t_audio)
+    yv_hygiene = 0.060 * np.sin(2.0 * np.pi * 300.0 * t_audio)
+    rms = np.full(n_frames, 0.080, dtype=np.float32)
+    onset_env = np.full(n_frames, 0.020, dtype=np.float64)
+    cqt_mag = np.full((53, n_frames), 0.010, dtype=np.float64)
+
+    # Bar 4 (6.0s..8.0s, beats 12..16): vocal-free spotlight guitar solo
+    s_solo_0, s_solo_1 = _sec_to_frame(6.0) * hop, _sec_to_frame(8.0) * hop
+    y_raw[s_solo_0:s_solo_1] = 0.056 * np.sin(2.0 * np.pi * 293.66 * t_audio[s_solo_0:s_solo_1])
+    yv_hygiene[s_solo_0:s_solo_1] = 0.0
+    f_solo_0, f_solo_1 = _sec_to_frame(6.0), _sec_to_frame(8.0)
+    rms[f_solo_0:f_solo_1] = 0.180
+
+    fa0 = _sec_to_frame(6.05)
+    onset_env[fa0] = 1.60
+    cqt_mag[12, fa0 : min(n_frames, fa0 + 8)] = 2.0
+    initial_frames = [fa0]
+
+    # 3 distinct-pitch attacks + 2 repeated-pitch double-stop re-attacks with sharp onset valley (val_r >= 4.0)
+    for t_atk, p_bin in zip((6.30, 6.55, 6.80), (15, 17, 19)):
+        fa = _sec_to_frame(t_atk)
+        onset_env[fa] = 0.90
+        cqt_mag[p_bin, fa : min(n_frames, fa + 8)] = 2.2
+    for t_rep in (7.05, 7.30):
+        fa = _sec_to_frame(t_rep)
+        onset_env[fa] = 0.90
+        cqt_mag[19, max(0, fa - 3) : fa] = 2.2
+        cqt_mag[19, fa : min(n_frames, fa + 8)] = 2.1  # fr_rat ~ 0.24 >= 0.18 with sharp val_r = 45.0
+
+    # Bars 5..12 (8.0s..24.0s): vocal verse with loud verse peaks anchoring global p95
+    for k in range(16):
+        fv = _sec_to_frame(8.25 + k * 0.95)
+        onset_env[max(0, fv - 1) : min(n_frames, fv + 3)] = [0.8, 2.8, 3.2, 1.0][: min(n_frames, fv + 3) - max(0, fv - 1)]
+        cqt_mag[8 + (k % 4), fv : min(n_frames, fv + 8)] = 2.5
+        initial_frames.append(fv)
+
+    merged, stats = gc._rescue_spotlight_lead_guitar_solo_onsets(
+        onset_frames=np.array(initial_frames, dtype=np.int64),
+        onset_env=onset_env,
+        rms=rms,
+        y_raw=y_raw,
+        yv_hygiene=yv_hygiene,
+        cqt_mag=cqt_mag,
+        beat_times=beat_times,
+        mix_rms=None,
+        mix_floor=0.0,
+        stem_floor=0.01,
+        piano_muted_mask=None,
+        crescendo_plateau_climax_mask=None,
+        sr=sr,
+        hop_length=hop,
+    )
+    solo_rescued = [int(f) for f in merged if f_solo_0 <= int(f) < f_solo_1 and int(f) not in initial_frames]
+    verse_rescued = [int(f) for f in merged if (int(f) < f_solo_0 or int(f) >= f_solo_1) and int(f) not in initial_frames]
+
+    assert stats["rescued_bars"] == 1
+    assert len(solo_rescued) >= 3
+    assert len(verse_rescued) == 0
+
+    # Instrumental guard: silent vocal stem must yield 0 rescued onsets
+    _, inst_stats = gc._rescue_spotlight_lead_guitar_solo_onsets(
+        onset_frames=np.array(initial_frames, dtype=np.int64),
+        onset_env=onset_env,
+        rms=rms,
+        y_raw=y_raw,
+        yv_hygiene=np.zeros_like(y_raw),
+        cqt_mag=cqt_mag,
+        beat_times=beat_times,
+        mix_rms=None,
+        mix_floor=0.0,
+        stem_floor=0.01,
+        sr=sr,
+        hop_length=hop,
+    )
+    assert inst_stats["rescued_onsets"] == 0
+
+    # MacroCrescendo climax exclusion guard must yield 0 rescued onsets
+    _, climax_stats = gc._rescue_spotlight_lead_guitar_solo_onsets(
+        onset_frames=np.array(initial_frames, dtype=np.int64),
+        onset_env=onset_env,
+        rms=rms,
+        y_raw=y_raw,
+        yv_hygiene=yv_hygiene,
+        cqt_mag=cqt_mag,
+        beat_times=beat_times,
+        mix_rms=None,
+        mix_floor=0.0,
+        stem_floor=0.01,
+        crescendo_plateau_climax_mask=np.ones(n_frames, dtype=bool),
+        sr=sr,
+        hop_length=hop,
+    )
+    assert climax_stats["rescued_onsets"] == 0

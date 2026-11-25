@@ -2636,6 +2636,14 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
     ctx["raw_guitar_events_for_bass"] = raw_guitar_events_for_bass
 
 
+def _should_rhythm_split_fallback_overwrite_guitar(
+    routing: dict,
+    active_insts: list[str] | tuple[str, ...],
+) -> bool:
+    """Only replace compiled PART GUITAR during RhythmSplit Fallback on drumless acoustic duos."""
+    return not bool(routing.get("drums_enabled", False) and ("drums" in active_insts))
+
+
 def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
     """Extract, solve, polish, auto-dial, and compile Stage 3 PART BASS (including rhythm split)."""
     args = ctx["args"]
@@ -2813,11 +2821,20 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
             and "guitar" in tk_lookup
             and os.path.exists(guitar_wav)
         ):
-            print(
-                f"  [RhythmSplit Fallback] Sub-180Hz bass stem silent ({len(bass_events)} notes) while PART GUITAR active "
-                f"({guitar_playable_gems} gems) -> splitting dual-guitar voices into PART GUITAR (upper) + PART BASS (lower)...",
-                flush=True,
-            )
+            overwrite_guitar = _should_rhythm_split_fallback_overwrite_guitar(routing, active_insts)
+            if overwrite_guitar:
+                print(
+                    f"  [RhythmSplit Fallback] Sub-180Hz bass stem silent ({len(bass_events)} notes) while PART GUITAR active "
+                    f"({guitar_playable_gems} gems) -> splitting dual-guitar voices into PART GUITAR (upper) + PART BASS (lower)...",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"  [RhythmSplit Fallback] Sub-180Hz bass stem silent ({len(bass_events)} notes) on full-band track "
+                    f"(drums active) -> deriving PART BASS from lower guitar register while preserving compiled PART GUITAR "
+                    f"({guitar_playable_gems} gems)...",
+                    flush=True,
+                )
             upper_evs, lower_evs, rhythm_split_cqt_mag, split_stats = extract_dual_guitar_rhythm_split(
                 guitar_wav=guitar_wav,
                 other_wav=other_wav if os.path.exists(other_wav) else None,
@@ -2833,27 +2850,28 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
             if lower_evs:
                 use_rhythm_split = True
                 routing["bass_mode"] = "rhythm_split"
-                routing["auto_acoustic_duo"] = True
                 rhythm_split_lower_events = lower_evs
-                if upper_evs:
-                    g_tk_fb, g_ch_fb = tk_lookup["guitar"]
-                    guitar_events = upper_evs
-                    guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
-                        guitar_events,
-                        beat_ticks=beat_ticks,
-                        global_bpm=global_bpm,
-                        tk=g_tk_fb,
-                        ch=g_ch_fb,
-                        medium_mode=medium_mode,
-                        guitar_dial=g_dial,
-                        auto_polish=use_auto_polish,
-                        audio_chroma=guitar_bar_chroma,
-                    )
-                    built_tracks_by_inst["guitar"] = guitar_track
-                    guitar_playable_gems = int(guitar_stats["playable_gems"])
-                    polish_summary_by_inst["guitar"] = dict(
-                        guitar_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
-                    )
+                if overwrite_guitar:
+                    routing["auto_acoustic_duo"] = True
+                    if upper_evs:
+                        g_tk_fb, g_ch_fb = tk_lookup["guitar"]
+                        guitar_events = upper_evs
+                        guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
+                            guitar_events,
+                            beat_ticks=beat_ticks,
+                            global_bpm=global_bpm,
+                            tk=g_tk_fb,
+                            ch=g_ch_fb,
+                            medium_mode=medium_mode,
+                            guitar_dial=g_dial,
+                            auto_polish=use_auto_polish,
+                            audio_chroma=guitar_bar_chroma,
+                        )
+                        built_tracks_by_inst["guitar"] = guitar_track
+                        guitar_playable_gems = int(guitar_stats["playable_gems"])
+                        polish_summary_by_inst["guitar"] = dict(
+                            guitar_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
+                        )
                 bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
                     events=list(lower_evs),
                     cqt_mag=rhythm_split_cqt_mag,

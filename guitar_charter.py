@@ -4612,6 +4612,188 @@ def _rescue_contrast_masked_soft_guitar_onsets(
     return merged, {"rescued_onsets": len(added_frames), "rescued_windows": rescued_windows}
 
 
+def _rescue_spotlight_lead_guitar_solo_onsets(
+    onset_frames: np.ndarray,
+    onset_env: np.ndarray,
+    rms: np.ndarray,
+    y_raw: np.ndarray | None,
+    yv_hygiene: np.ndarray | None,
+    cqt_mag: np.ndarray,
+    beat_times: np.ndarray | None,
+    mix_rms: np.ndarray | None,
+    mix_floor: float,
+    stem_floor: float,
+    piano_muted_mask: np.ndarray | None = None,
+    crescendo_plateau_climax_mask: np.ndarray | None = None,
+    sr: int = CQT_SR,
+    hop_length: int = HOP_LENGTH,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """
+    Recover compressed or overdriven pick attacks in vocal-free spotlight lead guitar solo bars
+    (`bar_g_rms >= 1.55 * med_g_rms` and silent vocals on an active-vocal track).
+    """
+    empty_stats = {"rescued_onsets": 0, "rescued_bars": 0}
+    if (
+        len(onset_env) <= 16
+        or cqt_mag.shape[1] <= 4
+        or len(rms) == 0
+        or beat_times is None
+        or len(beat_times) < 5
+        or yv_hygiene is None
+        or len(yv_hygiene) < 512
+    ):
+        return onset_frames, empty_stats
+
+    v_src = yv_hygiene[: len(y_raw)] if (y_raw is not None and len(y_raw) > 0) else yv_hygiene
+    v_rms = librosa.feature.rms(y=v_src, hop_length=hop_length)[0]
+    v_act = v_rms[v_rms > 0.008]
+    if v_act.size == 0 or (float(len(v_act)) / float(max(len(v_rms), 1))) < 0.15:
+        return onset_frames, empty_stats
+    med_v_rms = float(np.median(v_act))
+    if med_v_rms < 0.008:
+        return onset_frames, empty_stats
+
+    pos_g = rms[rms > 1e-4]
+    if pos_g.size == 0:
+        return onset_frames, empty_stats
+    med_g_rms = float(np.median(pos_g))
+    if med_g_rms < 1e-4:
+        return onset_frames, empty_stats
+
+    pos_oenv = onset_env[onset_env > 1e-6]
+    if pos_oenv.size == 0:
+        return onset_frames, empty_stats
+    global_oenv_p95 = float(np.percentile(pos_oenv, 95))
+    if global_oenv_p95 <= 1e-6:
+        return onset_frames, empty_stats
+
+    n_total = min(len(onset_env), len(rms), int(cqt_mag.shape[1]))
+    existing_frames = [int(f) for f in onset_frames]
+    added_frames: list[int] = []
+    rescued_bars = 0
+    audible_stem_floor = max(float(stem_floor), 0.50 * med_g_rms)
+
+    for b_i in range(0, len(beat_times) - 4, 4):
+        s0 = float(beat_times[b_i])
+        s1 = float(beat_times[min(b_i + 4, len(beat_times) - 1)])
+        dur = s1 - s0
+        if dur < 0.6 or s1 < FIRST_GEM_MIN_SEC + 0.5:
+            continue
+
+        f0 = max(0, int(librosa.time_to_frames(s0, sr=sr, hop_length=hop_length)))
+        f1 = min(n_total, int(librosa.time_to_frames(s1, sr=sr, hop_length=hop_length)))
+        win_frames = f1 - f0
+        if win_frames < 6:
+            continue
+
+        if crescendo_plateau_climax_mask is not None:
+            pc_slice = crescendo_plateau_climax_mask[f0 : min(len(crescendo_plateau_climax_mask), f1)]
+            if pc_slice.size > 0 and float(np.mean(pc_slice)) >= 0.20:
+                continue
+
+        if piano_muted_mask is not None:
+            pm_slice = piano_muted_mask[f0 : min(len(piano_muted_mask), f1)]
+            unm = ~pm_slice
+            if len(unm) < win_frames:
+                unm = np.pad(unm, (0, win_frames - len(unm)), constant_values=True)
+            if float(np.mean(unm)) < 0.50:
+                continue
+        else:
+            unm = np.ones(win_frames, dtype=bool)
+
+        r_g = rms[f0:f1][unm]
+        bar_g_rms = float(np.sqrt(np.mean(r_g ** 2)))
+        bar_g_med = float(np.median(r_g))
+        if bar_g_rms < 1.55 * med_g_rms or bar_g_med < 0.85 * med_g_rms:
+            continue
+
+        if y_raw is not None and len(y_raw) > 0:
+            i0 = max(0, int(round(s0 * sr)))
+            i1 = min(len(y_raw), int(round(s1 * sr)))
+            if i1 > i0 and float(np.sqrt(np.mean(y_raw[i0:i1] ** 2))) < 0.012:
+                continue
+
+        v_sl = v_rms[f0 : min(len(v_rms), f1)]
+        bar_v_rms = float(np.sqrt(np.mean(v_sl ** 2))) if v_sl.size > 0 else 0.0
+        if bar_v_rms > 0.25 * med_v_rms or bar_v_rms > 0.015:
+            continue
+
+        cur_in_bar = [f for f in existing_frames if f0 <= f < f1]
+        if len(cur_in_bar) >= 7:
+            continue
+
+        seg_o = onset_env[f0:f1].astype(np.float64, copy=True)
+        seg_o[~unm] = 0.0
+        o_ref = max(float(np.max(seg_o)), 0.20 * global_oenv_p95)
+        if o_ref <= 1e-8:
+            continue
+        seg_o_norm = seg_o / o_ref
+
+        cands = librosa.onset.onset_detect(
+            onset_envelope=seg_o_norm,
+            sr=sr,
+            hop_length=hop_length,
+            backtrack=False,
+            delta=0.10,
+            wait=3,
+            units="frames",
+        )
+        bar_kept: list[int] = []
+        for cf in cands:
+            gf = f0 + int(cf)
+            if gf < 0 or gf >= n_total:
+                continue
+            if (
+                crescendo_plateau_climax_mask is not None
+                and gf < len(crescendo_plateau_climax_mask)
+                and bool(crescendo_plateau_climax_mask[gf])
+            ):
+                continue
+            if piano_muted_mask is not None and gf < len(piano_muted_mask) and bool(piano_muted_mask[gf]):
+                continue
+            if (
+                any(abs(gf - ex_f) <= 4 for ex_f in existing_frames)
+                or any(abs(gf - kf) <= 4 for kf in added_frames)
+                or any(abs(gf - kf) <= 4 for kf in bar_kept)
+            ):
+                continue
+            t_gf = float(librosa.frames_to_time(gf, sr=sr, hop_length=hop_length))
+            if t_gf < FIRST_GEM_MIN_SEC:
+                continue
+            if not is_onset_audible(t_gf, sr, mix_rms, mix_floor, rms, audible_stem_floor):
+                continue
+
+            sl_cur = np.mean(cqt_mag[:, gf : min(n_total, gf + 4)], axis=1)
+            sl_pre = np.mean(cqt_mag[:, max(0, gf - 3) : max(1, gf)], axis=1)
+            sv_cur = harmonic_sieve(sl_cur)
+            sv_pre = harmonic_sieve(sl_pre)
+            fr_cur = harmonic_sieve(np.maximum(sv_cur - 0.72 * sv_pre, 0.0))
+            max_sv_cur = float(np.max(sv_cur))
+            if max_sv_cur > 1e-6:
+                fr_rat = float(np.max(fr_cur)) / max_sv_cur
+                pre_min = float(np.min(onset_env[max(0, gf - 3) : gf])) if gf > 0 else 0.0
+                val_r = float(onset_env[gf]) / max(pre_min, 1e-6)
+                if fr_rat >= 0.28 or (
+                    val_r >= 4.0 and fr_rat >= 0.18 and float(seg_o_norm[int(cf)]) >= 0.18
+                ):
+                    bar_kept.append(gf)
+
+        max_add = max(0, min(8, int(round(5.5 * dur))) - len(cur_in_bar))
+        if len(bar_kept) > max_add:
+            bar_kept = sorted(
+                sorted(bar_kept, key=lambda x: (float(onset_env[x]), -x), reverse=True)[:max_add]
+            )
+        if bar_kept:
+            added_frames.extend(bar_kept)
+            rescued_bars += 1
+
+    if not added_frames:
+        return onset_frames, empty_stats
+
+    merged = np.array(sorted(set(existing_frames + added_frames)), dtype=np.int64)
+    return merged, {"rescued_onsets": len(added_frames), "rescued_bars": rescued_bars}
+
+
 def _extract_guitar_cqt_and_onsets(
     audio_ctx: dict,
     wav_path: str,
@@ -4975,6 +5157,28 @@ def _extract_guitar_cqt_and_onsets(
             print(
                 f"  [SoftGuitarRescue] PART GUITAR: rescued +{soft_stats['rescued_onsets']} "
                 f"contrast-masked soft onsets across {soft_stats['rescued_windows']} starved 4-bar window(s)",
+                flush=True,
+            )
+        onset_frames, solo_stats = _rescue_spotlight_lead_guitar_solo_onsets(
+            onset_frames=onset_frames,
+            onset_env=onset_env,
+            rms=rms,
+            y_raw=y_raw,
+            yv_hygiene=yv_hygiene,
+            cqt_mag=cqt_mag,
+            beat_times=beat_times,
+            mix_rms=mix_rms,
+            mix_floor=mix_floor,
+            stem_floor=stem_floor,
+            piano_muted_mask=piano_muted_mask,
+            crescendo_plateau_climax_mask=crescendo_plateau_climax_mask,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+        )
+        if solo_stats["rescued_onsets"] > 0:
+            print(
+                f"  [LeadSoloRescue] PART GUITAR: rescued +{solo_stats['rescued_onsets']} "
+                f"spotlight lead-solo onsets across {solo_stats['rescued_bars']} vocal-free bar(s)",
                 flush=True,
             )
 
