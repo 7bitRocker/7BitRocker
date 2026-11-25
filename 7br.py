@@ -94,6 +94,16 @@ def clean_root_scratch_files(root_dir: str = ROOT_DIR, dry_run: bool = False) ->
     return removed
 
 
+def _load_ai_song_advisor():
+    """Lazily load the optional AI Song Advisor add-on, returning None if removed."""
+    try:
+        import addons.ai_song_advisor as addon
+        import addons.ai_song_advisor.cli as addon_cli
+        return addon, addon_cli
+    except ImportError:
+        return None
+
+
 def _resolve_songs_for_query(song_query: str) -> tuple[list[dict], bool, str]:
     """
     Search across `BENCHMARK_SONGS_DIR`, `DEFAULT_CHART_QUEUE_DIR`, and `TEST_SONGS_DIR`
@@ -202,6 +212,23 @@ def cmd_chart(args: argparse.Namespace) -> int:
     resep_flag = bool(getattr(args, "reseparate", False))
     reenc_flag = bool(getattr(args, "reencode_audio", False))
     prof_arg = "" if job.profile == "auto" else job.profile
+    explicit_cli_flags: set[str] = set()
+    if str(getattr(args, "profile", "auto") or "auto").strip().lower() != "auto":
+        explicit_cli_flags.add("profile")
+    if getattr(args, "parts", None) is not None:
+        explicit_cli_flags.add("parts")
+    if bool(getattr(args, "no_keys", False)):
+        explicit_cli_flags.add("no_keys")
+    if bool(getattr(args, "force_keys", False)):
+        explicit_cli_flags.add("force_keys")
+    if bool(getattr(args, "instrumental", False)):
+        explicit_cli_flags.add("instrumental")
+    if bool(getattr(args, "orchestral_drums", False)):
+        explicit_cli_flags.add("orchestral_drums")
+    if bool(getattr(args, "choral_harmonies", False)):
+        explicit_cli_flags.add("choral_harmonies")
+    if getattr(args, "dial", None) is not None:
+        explicit_cli_flags.add("dial")
 
     all_ok = True
     for s in matched:
@@ -213,17 +240,80 @@ def cmd_chart(args: argparse.Namespace) -> int:
             profile=prof_arg,
             is_benchmark=bool(s.get("bench_idx")),
         )
+        song_job = job
+        song_insts: list[str] | None = req_insts
+        song_force_keys: bool | None = force_keys
+        song_no_vocals: bool | None = no_vocals
+        song_no_keys: bool | None = bool(getattr(args, "no_keys", False))
+
+        if bool(getattr(args, "ai_advise", False)):
+            loaded_advisor = _load_ai_song_advisor()
+            if loaded_advisor is None:
+                print(
+                    "[AI Song Advisor] Add-on not installed (`addons/ai_song_advisor` missing); continuing with core DSP.",
+                    flush=True,
+                )
+            else:
+                addon_mod, _ = loaded_advisor
+                alb_dir = str(s.get("album_dir") or custom_input_dir or "")
+                in_dirs = [d for d in (custom_input_dir, alb_dir) if d]
+                adv = addon_mod.advise_song(
+                    s["id"],
+                    stem_dir=stem_dir,
+                    input_dirs=in_dirs or None,
+                    album_dir=alb_dir,
+                    backend=str(getattr(args, "ai_backend", "auto") or "auto"),
+                    model=str(getattr(args, "ai_model", "") or ""),
+                )
+                has_man, man_pats = addon_mod.has_manual_chart_hint(
+                    s["id"],
+                    title=str((adv.get("metadata") or {}).get("title") or ""),
+                    artist=str((adv.get("metadata") or {}).get("artist") or ""),
+                    input_dir=alb_dir,
+                )
+                song_job, applied_adv = addon_mod.apply_advice_to_job(
+                    job,
+                    adv,
+                    explicit_cli_flags=explicit_cli_flags,
+                    has_manual_hint=has_man,
+                )
+                if applied_adv:
+                    if "parts" not in explicit_cli_flags:
+                        song_insts = None
+                    if "force_keys" not in explicit_cli_flags:
+                        song_force_keys = None
+                    if "instrumental" not in explicit_cli_flags:
+                        song_no_vocals = None
+                    if "no_keys" not in explicit_cli_flags:
+                        song_no_keys = None
+                    print(
+                        f"  [AI Song Advisor] '{s['id']}' [{adv['backend']}, conf={adv['confidence']:.2f}]: "
+                        + ", ".join(applied_adv),
+                        flush=True,
+                    )
+                elif has_man:
+                    print(
+                        f"  [AI Song Advisor] '{s['id']}': manual chart_hints.json ({man_pats}) takes precedence.",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"  [AI Song Advisor] '{s['id']}' [{adv['backend']}, conf={adv['confidence']:.2f}]: "
+                        "no overrides needed.",
+                        flush=True,
+                    )
+
         stem_info = ac.inspect_stem_activity(stem_dir)
         g_key = ac.auto_detect_genre(stem_dir, stem_info, verbose=bool(args.verbose))
         run_kwargs = dict(
-            job=job,
+            job=song_job,
             song_entry=s,
             genre_key=g_key,
-            instruments=req_insts,
+            instruments=song_insts,
             auto_skip_empty=True,
             reseparate=False,
-            force_keys=force_keys,
-            no_vocals=no_vocals,
+            force_keys=song_force_keys,
+            no_vocals=song_no_vocals,
             refresh_drums=resep_flag,
             refresh_grid=resep_flag,
             use_whisper=bool(getattr(args, "whisper", False)),
@@ -234,7 +324,7 @@ def cmd_chart(args: argparse.Namespace) -> int:
             reencode_audio=bool(reenc_flag or resep_flag),
             audit_override=True,
             no_cache_override=bool(getattr(args, "no_cache", False)),
-            no_keys=bool(getattr(args, "no_keys", False)),
+            no_keys=song_no_keys,
             precomputed_stems=(stem_dir, mix_wav),
         )
         if args.verbose:
@@ -898,6 +988,19 @@ def cmd_stitch_album(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_advise(args: argparse.Namespace) -> int:
+    """Run the optional AI Song Advisor pre-flight lookup / hint generator."""
+    loaded = _load_ai_song_advisor()
+    if loaded is None:
+        print(
+            "[7br advise] Optional add-on `addons/ai_song_advisor` is not installed or was removed.",
+            file=sys.stderr,
+        )
+        return 1
+    _, addon_cli = loaded
+    return int(addon_cli.run_cli(args))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="7br.py",
@@ -948,6 +1051,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Opt-in choral HARM2/HARM3 vibrato coalescing and string/flute bleed gate",
     )
     p_chart.add_argument("--keep-versions", type=int, default=2, help="Rolling N-version Output/ retention (default=2)")
+    p_chart.add_argument("--ai-advise", action="store_true", help="Opt-in pre-flight AI Song Advisor hints (requires addons/ai_song_advisor)")
+    p_chart.add_argument(
+        "--ai-backend",
+        default="auto",
+        choices=["auto", "gemini", "openai", "ollama", "heuristic"],
+        help="Backend for --ai-advise (default: auto)",
+    )
+    p_chart.add_argument("--ai-model", default="", help="Optional model name override for --ai-advise")
     p_chart.add_argument("--verbose", action="store_true", help="Stream full Stage 2-5 compiler output before the summary card")
     p_chart.set_defaults(func=cmd_chart)
 
@@ -1052,6 +1163,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="Reuse matching-duration stitched .ogg stems in destination folder without re-encoding",
     )
     p_stitch.set_defaults(func=cmd_stitch_album)
+
+    # 12. advise (optional removable AI Song Advisor add-on)
+    p_advise = sub.add_parser(
+        "advise",
+        help="Optional AI + stem-grounded pre-flight Song Advisor (addons/ai_song_advisor)",
+    )
+    p_advise.add_argument("song", nargs="?", default="", help="Song ID or substring query")
+    p_advise.add_argument("--input-dir", default="", help="Album/song input directory (for batch advice or applying files)")
+    p_advise.add_argument(
+        "--backend",
+        default="auto",
+        choices=["auto", "gemini", "openai", "ollama", "heuristic"],
+        help="AI backend (`auto` tries gemini -> openai -> ollama -> heuristic)",
+    )
+    p_advise.add_argument("--model", default="", help="Optional model override for the selected backend")
+    p_advise.add_argument("--offline", action="store_true", help="Skip cloud/web queries and use local stems + caches/Ollama")
+    p_advise.add_argument("--refresh", action="store_true", help="Bypass advice disk cache")
+    p_advise.add_argument("--min-confidence", type=float, default=0.60, help="Minimum confidence required to emit chart hints (default=0.60)")
+    p_advise.add_argument("--apply", action="store_true", help="Write tagged AI entries into chart_hints.json & album_metadata.json")
+    p_advise.add_argument("--overwrite-ai", action="store_true", help="Overwrite existing AI-tagged entries when using --apply")
+    p_advise.add_argument("--clear-ai", action="store_true", help="Remove only AI-tagged entries from target directory and exit")
+    p_advise.add_argument("--json", dest="as_json", action="store_true", help="Emit full machine-readable JSON output")
+    p_advise.set_defaults(func=cmd_advise)
 
     return parser
 
