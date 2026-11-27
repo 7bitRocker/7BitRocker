@@ -1280,7 +1280,9 @@ def make_track0_tick_to_bpm_fn(beat_times: np.ndarray | None, global_bpm: float)
 
 
 def filter_drum_band(y: np.ndarray, sr: int, btype: str, cutoff):
-    """Apply 4th-order zero-phase Butterworth filter (butter + sosfiltfilt) with Nyquist clamping."""
+    """Apply 4th-order zero-phase Butterworth filter (butter + sosfiltfilt) with Nyquist & short-buffer guards."""
+    if y is None or len(y) <= 27:
+        return np.asarray(y, dtype=np.float32) if y is not None else np.zeros(0, dtype=np.float32)
     nyq_limit = 0.485 * float(sr)
     if isinstance(cutoff, (list, tuple, np.ndarray)):
         low = min(float(cutoff[0]), nyq_limit * 0.90)
@@ -3422,6 +3424,7 @@ def _detect_orchestral_drums(
     stem_dir: str | None = None,
     drums_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ):
     """
     Opt-in Orchestral & Brass/Percussion Drum Compiler (`--orchestral-drums`):
@@ -3771,6 +3774,7 @@ def _detect_orchestral_drums(
         global_bpm=global_bpm_est,
         dial=d_dial_clamped,
         tick_to_bpm_fn=make_track0_tick_to_bpm_fn(beat_times, global_bpm_est),
+        ticks_per_measure=ticks_per_measure,
     )
 
     all_playable_ticks = sorted({int(ev.t) for ev in expert_note_events if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100})
@@ -3847,6 +3851,7 @@ def detect_multiband_drums(
     drums_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
     orchestral_drums: bool = False,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ):
     """
     Stage 2 Drum Compiler (v5.5.5):
@@ -3866,6 +3871,7 @@ def detect_multiband_drums(
             stem_dir=stem_dir,
             drums_dial=drums_dial,
             auto_polish=auto_polish,
+            ticks_per_measure=ticks_per_measure,
         )
     d_dial_clamped = clamp_instrument_dial(drums_dial)
     mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
@@ -3944,6 +3950,7 @@ def detect_multiband_drums(
                 ai_mode=ai_mode,
                 drums_dial=d_dial_clamped,
                 auto_polish=auto_polish,
+                ticks_per_measure=ticks_per_measure,
             )
 
     global_bpm_est = (
@@ -4286,6 +4293,7 @@ def detect_multiband_drums(
         global_bpm=global_bpm_est,
         dial=d_dial_clamped,
         tick_to_bpm_fn=make_track0_tick_to_bpm_fn(beat_times, global_bpm_est),
+        ticks_per_measure=ticks_per_measure,
     )
 
     # 7. Drum Overdrive Phrases (Pitch 116) & [mix 0..3 drums0] Headers
@@ -5048,6 +5056,7 @@ def _finalize_hybrid_drum_track_and_counts(
     auto_polish: bool,
     tk: int,
     ch: int,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ) -> tuple[EventList, dict]:
     """Apply Expert vetoes, dynamic velocities, animations, reductions, Overdrive, and compile counts."""
     raw_kick_ticks = align_state["raw_kick_ticks"]
@@ -5231,6 +5240,7 @@ def _finalize_hybrid_drum_track_and_counts(
         global_bpm=global_bpm_est,
         dial=d_dial_clamped,
         tick_to_bpm_fn=make_track0_tick_to_bpm_fn(beat_times, global_bpm_est),
+        ticks_per_measure=ticks_per_measure,
     )
     all_playable_ticks = sorted(
         set(filtered_kick_ticks)
@@ -5328,6 +5338,7 @@ def build_hybrid_drums_from_midi(
     ai_mode: bool = False,
     drums_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ) -> tuple[EventList, dict]:
     """
     Hybrid (`MIDI Framework + DSP Audio Gate + RBN/C3 Rules`) `PART DRUMS` Compiler:
@@ -5661,6 +5672,7 @@ def build_hybrid_drums_from_midi(
         auto_polish=auto_polish,
         tk=tk,
         ch=ch,
+        ticks_per_measure=ticks_per_measure,
     )
 
 
@@ -5890,6 +5902,8 @@ def load_cached_drums_from_npz(
             final_core_gems = [ev for ev in expert_core if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100]
             counts["Playable_Gems"] = len(final_core_gems)
             counts["Onsets"] = len({int(ev.t) for ev in final_core_gems})
+            _ts_n_c, _ts_d_c, _ = load_beat_grid_meter(grid_out)
+            _bar_t_c = max(TICKS_PER_BEAT, int(round(int(_ts_n_c) * (4.0 * TICKS_PER_BEAT / float(max(1, int(_ts_d_c)))))))
             reduced_evs, new_diff_counts = reduce_drum_difficulties(
                 expert_core + disco_meta,
                 tk=tk,
@@ -5897,6 +5911,7 @@ def load_cached_drums_from_npz(
                 global_bpm=global_bpm_val,
                 dial=cached_dial,
                 tick_to_bpm_fn=make_track0_tick_to_bpm_fn(beat_times, global_bpm_val),
+                ticks_per_measure=_bar_t_c,
             )
             counts["Difficulties"] = new_diff_counts
             counts["Drum_Engine_Version"] = DRUM_ENGINE_VERSION
@@ -6070,6 +6085,7 @@ def main(argv: list[str] | None = None) -> int:
         args.drums_dial if args.drums_dial is not None else args.dial
     )
     use_orch_drums = bool(getattr(args, "orchestral_drums", False))
+    bar_ticks_s2 = max(TICKS_PER_BEAT, int(round(int(ts_num) * (4.0 * TICKS_PER_BEAT / float(max(1, int(ts_den)))))))
     drums_track, gem_counts = detect_multiband_drums(
         y,
         sr,
@@ -6081,6 +6097,7 @@ def main(argv: list[str] | None = None) -> int:
         drums_midi=args.drums_midi,
         drums_dial=eff_drums_dial,
         orchestral_drums=use_orch_drums,
+        ticks_per_measure=bar_ticks_s2,
     )
     save_drums_to_grid_npz(
         args.grid_out,

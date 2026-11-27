@@ -45,7 +45,8 @@ def _strip_parenthetical_suffixes(title: str) -> str:
     if not title:
         return ""
     cleaned = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", title).strip()
-    cleaned = re.sub(r"^\d{1,3}\s*[-._)\s]+\s*", "", cleaned).strip()
+    # Strip leading track numbers ('01 - ', '05. ', '2) ', or zero-padded '02 ') without mangling titles like '21 Guns' or '3 AM'
+    cleaned = re.sub(r"^(?:\d{1,3}\s*[-._)]+\s*|0\d\s+)", "", cleaned).strip()
     return cleaned or title.strip()
 
 
@@ -470,6 +471,13 @@ def fetch_and_save_for_song(
                 with open(p_test, "w", encoding="utf-8") as f:
                     f.write(content)
                 saved_paths.append(p_test)
+                if overwrite and ext == ".txt":
+                    stale_lrc = os.path.splitext(p_test)[0] + ".lrc"
+                    if os.path.isfile(stale_lrc):
+                        try:
+                            os.remove(stale_lrc)
+                        except OSError:
+                            pass
 
     # 2. Save in stems_demucs/htdemucs_6s/<song_id>/
     if stem_dir:
@@ -480,6 +488,13 @@ def fetch_and_save_for_song(
                 with open(p_stem, "w", encoding="utf-8") as f:
                     f.write(content)
                 saved_paths.append(p_stem)
+                if overwrite and ext == ".txt":
+                    stale_lrc = os.path.splitext(p_stem)[0] + ".lrc"
+                    if os.path.isfile(stale_lrc):
+                        try:
+                            os.remove(stale_lrc)
+                        except OSError:
+                            pass
 
     line_count = len([ln for ln in content.splitlines() if ln.strip()])
     print(

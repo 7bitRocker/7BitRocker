@@ -474,6 +474,7 @@ def compute_bar_synchronous_chroma(
     total_ticks: int | None = None,
     sr: int = 11025,
     tick_to_sec_fn: Callable[[int], float] | None = None,
+    ticks_per_measure: int = TICKS_BAR_4_4,
 ) -> np.ndarray | None:
     """
     Compute L2-normalized 12-bin bar-synchronous chroma `(12, total_bars)` aligned to the
@@ -546,25 +547,26 @@ def compute_bar_synchronous_chroma(
     else:
         _grid_t2s = None
 
+    bar_t = max(TPQN, int(ticks_per_measure or TICKS_BAR_4_4))
     eff_tick_to_sec = tick_to_sec_fn if tick_to_sec_fn is not None else _grid_t2s
     if total_ticks is not None and int(total_ticks) > 0:
         max_tick_val = int(total_ticks)
     elif bt_tk_arr is not None and bt_tk_arr.size > 0:
         max_tick_val = int(bt_tk_arr[-1])
     else:
-        max_tick_val = max(TICKS_BAR_4_4, int(round((dur_sec / 0.5) * float(TPQN))))
+        max_tick_val = max(bar_t, int(round((dur_sec / 0.5) * float(TPQN))))
 
     if eff_tick_to_sec is None:
         def _lin_t2s(tk_q: int) -> float:
             return (float(tk_q) / float(max(1, max_tick_val))) * dur_sec
         eff_tick_to_sec = _lin_t2s
 
-    total_bars = max(1, (max_tick_val // TICKS_BAR_4_4) + 1)
+    total_bars = max(1, (max_tick_val // bar_t) + 1)
     bch = np.zeros((12, total_bars), dtype=np.float64)
     scale_fr = float(eff_sr) / float(hop_c)
     for bi in range(total_bars):
-        f0 = int(round(float(eff_tick_to_sec(bi * TICKS_BAR_4_4)) * scale_fr))
-        f1 = int(round(float(eff_tick_to_sec((bi + 1) * TICKS_BAR_4_4)) * scale_fr))
+        f0 = int(round(float(eff_tick_to_sec(bi * bar_t)) * scale_fr))
+        f1 = int(round(float(eff_tick_to_sec((bi + 1) * bar_t)) * scale_fr))
         c0 = max(0, min(nf - 1, f0))
         c1 = max(c0 + 1, min(nf, f1))
         vec = np.mean(raw_ch[:, c0:c1], axis=1)
@@ -597,20 +599,22 @@ def _compute_pitch_or_chroma_similarity(
     audio_chroma: np.ndarray | None,
     total_ticks: int,
     win_ticks: int = WINDOW_4BAR_TICKS,
+    ticks_per_measure: int = TICKS_BAR_4_4,
 ) -> float:
     """Compute pitch contour / audio chroma cosine similarity across matched window pairs."""
     if not pairs:
         return 0.0
 
+    bar_t = max(TPQN, int(ticks_per_measure or TICKS_BAR_4_4))
     chroma_sim: float | None = None
     ch_time = _normalize_chroma_matrix(audio_chroma)
     if ch_time is not None:
         n_frames = ch_time.shape[1]
-        win_bars = max(1, int(round(float(win_ticks) / float(TICKS_BAR_4_4))))
-        max_bar_est = max(1, (max(int(total_ticks), start_b + win_ticks) // TICKS_BAR_4_4) + 1)
+        win_bars = max(1, int(round(float(win_ticks) / float(bar_t))))
+        max_bar_est = max(1, (max(int(total_ticks), start_b + win_ticks) // bar_t) + 1)
         if n_frames <= max_bar_est + 32:
-            ba = int(start_a) // TICKS_BAR_4_4
-            bb = int(start_b) // TICKS_BAR_4_4
+            ba = int(start_a) // bar_t
+            bb = int(start_b) // bar_t
             if ba >= 0 and bb >= 0 and (ba + win_bars) <= n_frames and (bb + win_bars) <= n_frames:
                 va = ch_time[:, ba : ba + win_bars].ravel()
                 vb = ch_time[:, bb : bb + win_bars].ravel()
@@ -716,6 +720,7 @@ def lock_repeating_riffs(
     instrument: str = "GUITAR",
     audio_chroma: np.ndarray | None = None,
     protected_ranges: list[tuple[int, int]] | None = None,
+    ticks_per_measure: int = TICKS_BAR_4_4,
 ) -> tuple[list[Any], dict[str, Any]]:
     """
     Identify repeating 4-bar (`7680`t) and 2-bar (`3840`t) phrases using 1-bar-strided
@@ -774,12 +779,14 @@ def lock_repeating_riffs(
     if len(slices) < MIN_2BAR_RIFF_ONSETS * 2:
         return list(events), empty_log
 
+    bar_t = max(TPQN, int(ticks_per_measure or TICKS_BAR_4_4))
+    win_4bar_t = 4 * bar_t
     max_ev_tick = max(int(s["tick"]) for s in slices)
     eff_total_ticks = max(
         int(total_ticks or 0),
-        ((max_ev_tick // WINDOW_4BAR_TICKS) + 1) * WINDOW_4BAR_TICKS,
+        ((max_ev_tick // win_4bar_t) + 1) * win_4bar_t,
     )
-    max_bar_all = max(1, (max(max_ev_tick, eff_total_ticks) // TICKS_BAR_4_4) + 1)
+    max_bar_all = max(1, (max(max_ev_tick, eff_total_ticks) // bar_t) + 1)
 
     ch_time = _normalize_chroma_matrix(audio_chroma)
     is_bar_chroma = bool(
@@ -796,9 +803,9 @@ def lock_repeating_riffs(
                 vb = ch_time[:, bar_b : bar_b + win_bars].ravel()
                 return _cosine_similarity(va, vb)
             return None
-        win_ticks = win_bars * TICKS_BAR_4_4
-        sa = bar_a * TICKS_BAR_4_4
-        sb = bar_b * TICKS_BAR_4_4
+        win_ticks = win_bars * bar_t
+        sa = bar_a * bar_t
+        sb = bar_b * bar_t
         max_t = max(int(eff_total_ticks), sb + win_ticks, 1)
         fa0 = int(np.clip(round((sa / float(max_t)) * n_cols), 0, max(0, n_cols - 1)))
         fa1 = int(np.clip(round(((sa + win_ticks) / float(max_t)) * n_cols), fa0 + 1, n_cols))
@@ -832,9 +839,9 @@ def lock_repeating_riffs(
         win_bars: int,
         pre_c_sim: float | None = None,
     ) -> dict[str, Any] | None:
-        win_ticks = win_bars * TICKS_BAR_4_4
-        sa = ba * TICKS_BAR_4_4
-        sb = bb * TICKS_BAR_4_4
+        win_ticks = win_bars * bar_t
+        sa = ba * bar_t
+        sb = bb * bar_t
         c_sim = pre_c_sim if pre_c_sim is not None else _window_chroma_sim(ba, bb, win_bars)
         min_c = CHROMA_SIM_4BAR_MIN if win_bars >= 4 else CHROMA_SIM_2BAR_MIN
         if c_sim is not None and c_sim < min_c:
@@ -905,7 +912,7 @@ def lock_repeating_riffs(
     for win_bars, min_on_w in ((4, MIN_RIFF_ONSETS), (2, MIN_2BAR_RIFF_ONSETS)):
         by_bar: dict[int, list[dict[str, Any]]] = {}
         for ws in working_slices:
-            by_bar.setdefault(int(ws["tick"]) // TICKS_BAR_4_4, []).append(ws)
+            by_bar.setdefault(int(ws["tick"]) // bar_t, []).append(ws)
         if not by_bar:
             break
         min_bar_trk = min(by_bar.keys())
@@ -1571,6 +1578,7 @@ def apply_auto_polish_pass(
     instrument: str = "GUITAR",
     audio_chroma: np.ndarray | None = None,
     protected_ranges: list[tuple[int, int]] | None = None,
+    ticks_per_measure: int = TICKS_BAR_4_4,
 ) -> tuple[list[Any], dict[str, Any]]:
     """
     Execute pre-reducer Closed-Loop Auto-Polish (`lock_repeating_riffs` +
@@ -1583,6 +1591,7 @@ def apply_auto_polish_pass(
         instrument=instrument,
         audio_chroma=audio_chroma,
         protected_ranges=protected_ranges,
+        ticks_per_measure=ticks_per_measure,
     )
     smoothed_evs, smooth_log = smooth_biomechanical_micro_stutters(
         events=locked_evs,
@@ -1786,6 +1795,7 @@ def calibrate_instrument_dial_closed_loop(
     tempo_map_or_bpm: float | Callable[[int], float] | list[tuple[int, float]] | None = None,
     beat_times: np.ndarray | list[float] | None = None,
     beat_ticks: np.ndarray | list[int] | None = None,
+    ticks_per_measure: int = TICKS_BAR_4_4,
 ) -> _DialCalibrationResult:
     """
     Closed-loop `--auto-dial` perceptual calibrator (`4..7`):
@@ -1819,21 +1829,22 @@ def calibrate_instrument_dial_closed_loop(
     med_stem, stem_active_ratio = _compute_active_stem_median(stem_arr)
     med_other, _ = _compute_active_stem_median(other_arr)
 
+    bar_t = max(TPQN, int(ticks_per_measure or TICKS_BAR_4_4))
     # Check PART DRUMS sustained 1X kick fatigue (>= 3.20 kicks/sec and >= 60 kicks over an 8-bar window)
     if rule_key == "DRUMS":
         if slices:
-            total_bars_d = max(8, (max_slice_tick // TICKS_BAR_4_4) + 1)
+            total_bars_d = max(8, (max_slice_tick // bar_t) + 1)
             kicks_by_bar_d: dict[int, int] = {}
             for s in slices:
                 if 0 in s["lanes"]:
-                    b_i = int(s["tick"]) // TICKS_BAR_4_4
+                    b_i = int(s["tick"]) // bar_t
                     kicks_by_bar_d[b_i] = kicks_by_bar_d.get(b_i, 0) + 1
             max_k_nps = 0.0
             max_k_sum = 0
             for b_start in range(0, max(1, total_bars_d - 7), 4):
                 k_sum = sum(kicks_by_bar_d.get(b_start + off, 0) for off in range(8))
-                t0_d = b_start * TICKS_BAR_4_4
-                t1_d = (b_start + 8) * TICKS_BAR_4_4
+                t0_d = b_start * bar_t
+                t1_d = (b_start + 8) * bar_t
                 win_8bar_sec_d = max(1.0, tick_to_sec(t1_d) - tick_to_sec(t0_d))
                 k_nps = float(k_sum) / win_8bar_sec_d
                 if k_sum >= 60 and k_nps > max_k_nps:
@@ -1955,7 +1966,7 @@ def calibrate_instrument_dial_closed_loop(
 
     # Check Expert Bass Blandness (< 15% lane variety over 8+ active bars)
     if rule_key == "BASS" and len(slices) >= 16:
-        active_bars = {int(s["tick"]) // TICKS_BAR_4_4 for s in slices}
+        active_bars = {int(s["tick"]) // bar_t for s in slices}
         if len(active_bars) >= 8:
             lane_counts: dict[int, int] = {}
             for s in slices:
@@ -2117,14 +2128,22 @@ def evaluate_human_feel_and_triage(
 
     tpqn = max(1, int(mf.ticks_per_beat))
 
-    # 1. Build Track 0 tempo map (tick -> sec and tick -> bpm)
+    # 1. Build Track 0 tempo & meter map (tick -> sec, tick -> bpm, dynamic ticks_per_measure)
     tempo_changes: list[tuple[int, int]] = [(0, 500000)]
+    bar_t_eval = max(tpqn, int(round(4.0 * tpqn)))
+    found_ts_eval = False
     if mf.tracks:
         abs_t = 0
         for msg in mf.tracks[0]:
             abs_t += int(msg.time)
             if msg.type == "set_tempo":
                 tempo_changes.append((abs_t, int(msg.tempo)))
+            elif msg.type == "time_signature" and not found_ts_eval:
+                ts_num_e = max(1, int(getattr(msg, "numerator", 4)))
+                ts_den_e = max(1, int(getattr(msg, "denominator", 4)))
+                bar_t_eval = max(tpqn, int(round(ts_num_e * (4.0 * tpqn / float(ts_den_e)))))
+                found_ts_eval = True
+    win_4bar_eval = 4 * bar_t_eval
     tempo_changes.sort(key=lambda x: x[0])
 
     seg_ticks: list[int] = []
@@ -2183,7 +2202,7 @@ def evaluate_human_feel_and_triage(
                 if trk_name in ("PART GUITAR", "PART BASS", "PART KEYS", "PART DRUMS", "PART DRUMS_2X"):
                     if 96 <= p <= 100:
                         tracks_onsets.setdefault(trk_name, {}).setdefault(abs_t, []).append(p - 96)
-                        active_bars_set.add(abs_t // TICKS_BAR_4_4)
+                        active_bars_set.add(abs_t // bar_t_eval)
                     elif trk_name == "PART DRUMS" and 110 <= p <= 112:
                         drum_toms.setdefault(abs_t, set()).add(p)
                     elif trk_name == "PART DRUMS_2X" and 110 <= p <= 112:
@@ -2191,13 +2210,13 @@ def evaluate_human_feel_and_triage(
                 elif trk_name == "PART REAL_KEYS_X":
                     if 48 <= p <= 72:
                         tracks_onsets.setdefault(trk_name, {}).setdefault(abs_t, []).append(p)
-                        active_bars_set.add(abs_t // TICKS_BAR_4_4)
+                        active_bars_set.add(abs_t // bar_t_eval)
                     elif p in PRO_KEYS_VALID_WHITE_KEY_SHIFTS or p in (0, 2, 4, 5, 7, 9):
                         pro_keys_shifts.append((abs_t, p))
                 elif trk_name in ("PART VOCALS", "HARM1", "HARM2"):
                     if 36 <= p <= 84 or p in (96, 97):
                         vocal_onset_ticks.append(abs_t)
-                        active_bars_set.add(abs_t // TICKS_BAR_4_4)
+                        active_bars_set.add(abs_t // bar_t_eval)
 
     if "PART DRUMS" not in tracks_onsets and "PART DRUMS_2X" in tracks_onsets:
         tracks_onsets["PART DRUMS"] = tracks_onsets.pop("PART DRUMS_2X")
@@ -2229,7 +2248,7 @@ def evaluate_human_feel_and_triage(
         }
 
     duration_sec = max(10.0, _tick_to_sec(max_song_tick))
-    total_bars = max(1, (max_song_tick // TICKS_BAR_4_4) + 1)
+    total_bars = max(1, (max_song_tick // bar_t_eval) + 1)
     musical_coverage = round(min(1.0, float(len(active_bars_set)) / float(max(1, total_bars))), 4)
 
     # 3. Riff Consistency & Biomechanical Smoothness evaluation
@@ -2262,6 +2281,7 @@ def evaluate_human_feel_and_triage(
                             _op,
                             total_ticks=max_song_tick,
                             tick_to_sec_fn=_tick_to_sec,
+                            ticks_per_measure=bar_t_eval,
                         )
                     _bch = _ogg_chroma_by_path[_norm_op]
                     if _bch is not None:
@@ -2280,7 +2300,7 @@ def evaluate_human_feel_and_triage(
         # 1-bar-strided 4-bar (with 2-bar fallback) bar-chroma-verified repeating riff evaluation
         by_bar_sd: dict[int, list[dict[str, Any]]] = {}
         for sd in slice_dicts:
-            by_bar_sd.setdefault(int(sd["tick"]) // TICKS_BAR_4_4, []).append(sd)
+            by_bar_sd.setdefault(int(sd["tick"]) // bar_t_eval, []).append(sd)
         max_bar_trk = max(by_bar_sd.keys()) if by_bar_sd else 0
 
         trk_riffs_found = 0
@@ -2316,7 +2336,7 @@ def evaluate_human_feel_and_triage(
             used_pair_bars: set[tuple[int, int]] = set()
             for ia in range(n_sw):
                 ba, wa = strided_wins[ia]
-                sa = ba * TICKS_BAR_4_4
+                sa = ba * bar_t_eval
                 for ib in range(ia + 1, n_sw):
                     bb, wb = strided_wins[ib]
                     if bb < ba + win_bars:
@@ -2333,7 +2353,7 @@ def evaluate_human_feel_and_triage(
                     # Avoid double-counting shifted copies of the exact same aligned riff pair
                     if any(abs(ba - pa) < win_bars and abs(bb - pb) < win_bars for pa, pb in used_pair_bars):
                         continue
-                    sb = bb * TICKS_BAR_4_4
+                    sb = bb * bar_t_eval
                     jac, prs = _match_window_onsets(wa, sa, wb, sb)
                     if jac < RHYTHM_JACCARD_MIN or not prs:
                         continue
@@ -2362,7 +2382,7 @@ def evaluate_human_feel_and_triage(
 
         wins: dict[int, list[dict[str, Any]]] = {}
         for sd in slice_dicts:
-            wins.setdefault(int(sd["tick"]) // WINDOW_4BAR_TICKS, []).append(sd)
+            wins.setdefault(int(sd["tick"]) // win_4bar_eval, []).append(sd)
 
         # Measure true 4-bar 4-fret hand-box shift density (`GRYB` <-> `RYBO` or `>= 3`-lane leaps) & anchor whiplash
         # Skip 4-fret guitar neck box-shift penalties on 5-lane PART KEYS (5 stationary fingers on G-R-Y-B-O).
@@ -2399,7 +2419,7 @@ def evaluate_human_feel_and_triage(
             if whip_w > 0 or shifts_w >= 14:
                 b0 = w_id * 4 + 1
                 b1 = b0 + 3
-                sec0 = _tick_to_sec(w_id * WINDOW_4BAR_TICKS)
+                sec0 = _tick_to_sec(w_id * win_4bar_eval)
                 sev = float(whip_w * 4.0 + shifts_w * 0.5)
                 friction_candidates.append(
                     (
@@ -2412,7 +2432,7 @@ def evaluate_human_feel_and_triage(
     bass_onsets = tracks_onsets.get("PART BASS", {})
     if len(bass_onsets) >= 24:
         b_ticks = sorted(bass_onsets.keys())
-        b_bars = sorted({t // TICKS_BAR_4_4 for t in b_ticks})
+        b_bars = sorted({t // bar_t_eval for t in b_ticks})
         if len(b_bars) >= 8:
             l_counts: dict[int, int] = {}
             for t in b_ticks:
@@ -2422,7 +2442,7 @@ def evaluate_human_feel_and_triage(
             if (1.0 - top_share) < 0.15:
                 b0 = b_bars[0] + 1
                 b1 = min(b_bars[-1] + 1, b0 + 7)
-                sec0 = _tick_to_sec((b0 - 1) * TICKS_BAR_4_4)
+                sec0 = _tick_to_sec((b0 - 1) * bar_t_eval)
                 friction_candidates.append(
                     (
                         6.5,
@@ -2448,12 +2468,12 @@ def evaluate_human_feel_and_triage(
         kicks_by_bar: dict[int, int] = {}
         for t in d_ticks:
             if 0 in drum_onsets[t]:
-                b_i = t // TICKS_BAR_4_4
+                b_i = t // bar_t_eval
                 kicks_by_bar[b_i] = kicks_by_bar.get(b_i, 0) + 1
         for b_start in range(0, max(1, total_bars - 7), 4):
             k_sum = sum(kicks_by_bar.get(b_start + off, 0) for off in range(8))
-            t0 = b_start * TICKS_BAR_4_4
-            t1 = (b_start + 8) * TICKS_BAR_4_4
+            t0 = b_start * bar_t_eval
+            t1 = (b_start + 8) * bar_t_eval
             win_sec = max(1.0, _tick_to_sec(t1) - _tick_to_sec(t0))
             k_nps = float(k_sum) / win_sec
             if k_sum >= 60 and k_nps >= 3.22:
@@ -2476,7 +2496,7 @@ def evaluate_human_feel_and_triage(
                 continue
             dt_ms = _ticks_to_ms(t_prev, t_cur, _tick_to_bpm)
             if dt_ms < 250.0:
-                b_num = (t_cur // TICKS_BAR_4_4) + 1
+                b_num = (t_cur // bar_t_eval) + 1
                 friction_candidates.append(
                     (
                         8.0,
@@ -2488,7 +2508,7 @@ def evaluate_human_feel_and_triage(
     if resolved_dir and os.path.isdir(resolved_dir):
         n_wins = max(4, total_bars // 4)
         win_bounds_sec = [
-            (_tick_to_sec(w_i * WINDOW_4BAR_TICKS), _tick_to_sec((w_i + 1) * WINDOW_4BAR_TICKS))
+            (_tick_to_sec(w_i * win_4bar_eval), _tick_to_sec((w_i + 1) * win_4bar_eval))
             for w_i in range(n_wins)
         ]
         other_ogg_cand = os.path.join(resolved_dir, "other.ogg")
@@ -2532,8 +2552,8 @@ def evaluate_human_feel_and_triage(
                 continue
             allow_missing_hook = (trk_name != "PART KEYS") or (act_ratio_s >= 0.15)
             for w_i in range(n_wins):
-                w_t0 = w_i * WINDOW_4BAR_TICKS
-                w_t1 = (w_i + 1) * WINDOW_4BAR_TICKS
+                w_t0 = w_i * win_4bar_eval
+                w_t1 = (w_i + 1) * win_4bar_eval
                 s_w0, s_w1 = win_bounds_sec[w_i]
                 win_sec = max(1.0, s_w1 - s_w0)
                 n_in_win = sum(1 for t in onsets_map if w_t0 <= t < w_t1)

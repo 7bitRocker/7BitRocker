@@ -66,7 +66,7 @@ def query_wikipedia_song_summary(
             timeout=FAST_HTTP_TIMEOUT,
         )
         if sum_resp.status_code != 200:
-            return {"ok": True, "page_title": chosen_title, "url": chosen_url, "extract": ""}
+            return {"ok": False, "status_code": sum_resp.status_code, "page_title": chosen_title, "url": chosen_url, "extract": ""}
         s_json = sum_resp.json()
         extract = str(s_json.get("extract") or "").strip()
         extract = re.sub(r"\s+", " ", extract)[:900]

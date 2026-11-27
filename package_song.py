@@ -922,8 +922,17 @@ def extract_audio_metadata(
         parent_name = os.path.basename(parent_dir)
         grandparent_dir = os.path.dirname(parent_dir)
         grandparent_name = os.path.basename(grandparent_dir)
-        if parent_name.lower() != "test songs":
-            if grandparent_name.lower() != "test songs" and grandparent_name:
+        _NON_ARTIST_DIRS = {
+            "test songs",
+            "benchmark songs",
+            "autocharter",
+            "output",
+            "output_archive",
+            "stems_demucs",
+            "htdemucs_6s",
+        }
+        if parent_name.lower() not in _NON_ARTIST_DIRS:
+            if grandparent_name and grandparent_name.lower() not in _NON_ARTIST_DIRS:
                 artist_hint = artist_hint or grandparent_name
                 album_hint = album_hint or parent_name
             else:
@@ -2098,8 +2107,9 @@ def build_drum_fills_events_and_beat(
     # 4. BEAT Track (tk=beat_tk, ch=1) — driven by actual Track-0 meter (`bar_ticks`, never hardcoded 1920!)
     beat_list = [MetaEvent(0, M_TRACKNAME, "BEAT", tk=beat_tk, ch=BEAT_CHANNEL)]
     beat_note_count = 0
-    max_beat_tick = end_tick - TICKS_PER_BEAT
-    for b_tick in range(0, max_beat_tick + 1, TICKS_PER_BEAT):
+    beat_step_ticks = (TICKS_PER_BEAT // 2) if (time_sig_den == 8 and (time_sig_num % 3) != 0) else TICKS_PER_BEAT
+    max_beat_tick = end_tick - beat_step_ticks
+    for b_tick in range(0, max_beat_tick + 1, beat_step_ticks):
         p_beat = PITCH_BEAT_DOWNBEAT if (b_tick % bar_ticks == 0) else PITCH_BEAT_SUBBEAT
         beat_list.append(
             NoteEvent(

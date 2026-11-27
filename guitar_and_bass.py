@@ -86,12 +86,9 @@ from guitar_charter import (
     FREEFORM_LANE_VELOCITY,
     EXPERT_PITCHES,
     PITCH_FORCE_HOPO,
-    PITCH_FORCE_STRUM,
     PITCH_SOLO,
     PITCH_OVERDRIVE,
-    PITCH_STRUM_LANE,
     PITCH_TRILL_LANE,
-    map_pitch_to_fretboard_anim,
     generate_fretboard_anim_and_handmaps,
     generate_5lane_trill_and_tremolo_lanes,
     generate_5lane_solo_markers,
@@ -106,8 +103,6 @@ from guitar_charter import (
     clamp_guitar_frequency_window,
     prune_simultaneous_harmonic_ghosts,
     prune_decay_tail_harmonic_ghosts,
-    _compute_section_flux_medians,
-    _lookup_flux_peak_and_section_median,
     mask_vocal_guitar_bleed,
     enforce_polyphony_and_min_duration,
     run_guitar_cqt_hygiene,
@@ -117,12 +112,10 @@ from guitar_charter import (
     apply_magnetic_grid_gravity,
     auto_calibrate_onsets,
     route_lead_dominance,
-    _extract_symbolic_hook_candidates,
     synthesize_ai_rhythm_pocket,
     enforce_riff_consistency,
     detect_and_tag_trill_sequences,
     detect_cqt_pitch_trills,
-    compute_macro_bar_rms,
     detect_macro_crescendo_arc,
     apply_macro_crescendo_subdivision,
     compute_piano_cross_bleed_dominance_mask,
@@ -142,7 +135,6 @@ from bass_charter import (
     collapse_bass_16th_flurries,
     route_bass_secondary_guitar,
     recover_low_synth_bass_notes,
-    recover_upper_neck_bass_notes,
     integrate_long_drought_bass_companion,
     select_bass_2note_chord_shape,
     enrich_bass_long_sustain_chords,
@@ -2578,6 +2570,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
         raw_guitar_events_for_bass = [
             dict(ev, pitches=list(ev.get("pitches", [60]))) for ev in guitar_events
         ]
+        bar_ticks_g = int(ctx.get("bar_ticks", TICKS_PER_MEASURE))
         guitar_bar_chroma = None
         if use_auto_polish and guitar_events:
             y_g_ch = rescued_gtr_box.get("y_guitar_composite")
@@ -2588,6 +2581,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 beat_times=beat_times,
                 beat_ticks=beat_ticks,
                 total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
+                ticks_per_measure=bar_ticks_g,
             )
         guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
             guitar_events,
@@ -2600,6 +2594,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
             auto_polish=use_auto_polish,
             emit_ld_range_shift=emit_yarg_ld,
             audio_chroma=guitar_bar_chroma,
+            ticks_per_measure=bar_ticks_g,
         )
         explicit_dials_set = set(routing.get("explicit_dials", []))
         if (
@@ -2609,7 +2604,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
             and getattr(args, "guitar_dial", None) is None
             and "GUITAR" not in explicit_dials_set
         ):
-            n_4bar_wins_g = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
+            n_4bar_wins_g = max(4, (int(beat_ticks[-1]) // bar_ticks_g) // 4) if len(beat_ticks) > 0 else 20
             g_win_rms = _fast_stem_window_rms(guitar_wav, n_4bar_wins_g)
             if g_win_rms is None:
                 g_win_rms = stem_info.get("guitar", {}).get("win_rms", [])
@@ -2628,6 +2623,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 duration_sec=song_dur_est,
                 beat_times=beat_times,
                 beat_ticks=beat_ticks,
+                ticks_per_measure=bar_ticks_g,
             )
             if new_g_dial != g_dial:
                 auto_dial_adjustments.append(
@@ -3099,6 +3095,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                 active_bass_pitches_by_bar.setdefault(b_bar_idx, []).extend(
                     int(p) for p in b_ev.get("pitches", [])
                 )
+            bar_ticks_b = int(ctx.get("bar_ticks", TICKS_PER_MEASURE))
             bass_bar_chroma = None
             if use_auto_polish and bass_events:
                 b_ch_src = guitar_wav if rhythm_split_lower_events is not None else bass_wav
@@ -3107,6 +3104,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                     beat_times=beat_times,
                     beat_ticks=beat_ticks,
                     total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
+                    ticks_per_measure=bar_ticks_b,
                 )
             bass_track, bass_hopos, bass_force_strums, bass_stats = build_bass_5lane_track(
                 bass_events,
@@ -3119,6 +3117,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                 auto_polish=use_auto_polish,
                 emit_ld_range_shift=emit_yarg_ld,
                 audio_chroma=bass_bar_chroma,
+                ticks_per_measure=bar_ticks_b,
             )
             explicit_dials_set_b = set(routing.get("explicit_dials", []))
             if (
@@ -3128,7 +3127,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                 and getattr(args, "bass_dial", None) is None
                 and "BASS" not in explicit_dials_set_b
             ):
-                n_4bar_wins_b = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
+                n_4bar_wins_b = max(4, (int(beat_ticks[-1]) // bar_ticks_b) // 4) if len(beat_ticks) > 0 else 20
                 b_ref_wav = guitar_wav if rhythm_split_lower_events is not None else bass_wav
                 b_win_rms = _fast_stem_window_rms(b_ref_wav, n_4bar_wins_b)
                 if b_win_rms is None:
@@ -3148,6 +3147,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                     duration_sec=song_dur_est,
                     beat_times=beat_times,
                     beat_ticks=beat_ticks,
+                    ticks_per_measure=bar_ticks_b,
                 )
                 if new_b_dial != b_dial:
                     auto_dial_adjustments.append(
@@ -3313,6 +3313,7 @@ def _compile_stage3_drums(ctx: dict) -> None:
                 drums_dial=d_dial,
                 auto_polish=use_auto_polish,
                 orchestral_drums=use_orch_drums,
+                ticks_per_measure=int(ctx.get("bar_ticks", TICKS_PER_MEASURE)),
             )
             save_drums_to_grid_npz(
                 args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial, orchestral_drums=use_orch_drums
@@ -3339,6 +3340,7 @@ def _compile_stage3_drums(ctx: dict) -> None:
                 duration_sec=song_dur_est,
                 beat_times=beat_times,
                 beat_ticks=beat_ticks,
+                ticks_per_measure=int(ctx.get("bar_ticks", TICKS_PER_MEASURE)),
             )
             if new_d_dial != d_dial:
                 auto_dial_adjustments.append(
@@ -3368,6 +3370,7 @@ def _compile_stage3_drums(ctx: dict) -> None:
                     drums_dial=d_dial,
                     auto_polish=use_auto_polish,
                     orchestral_drums=use_orch_drums,
+                    ticks_per_measure=int(ctx.get("bar_ticks", TICKS_PER_MEASURE)),
                 )
                 save_drums_to_grid_npz(
                     args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial, orchestral_drums=use_orch_drums
@@ -3458,6 +3461,7 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
             f"Transcribing PART KEYS + PART REAL_KEYS_X/H/M/E (tk={k_tk}, ch={k_ch} | {keys_mode_label}, Broken Chords, Intensity={args.intensity})...",
             flush=True,
         )
+        bar_ticks_k = int(ctx.get("bar_ticks", TICKS_PER_MEASURE))
         keys_track, keys_hopos, keys_force_strums, keys_stats, key_events_list = transcribe_and_build_keys_track(
             piano_wav=piano_wav,
             beat_times=beat_times,
@@ -3477,6 +3481,7 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
             keys_dial=k_dial,
             pro_keys_dial=pk_dial,
             auto_polish=use_auto_polish,
+            ticks_per_measure=bar_ticks_k,
         )
         explicit_dials_set_k = set(routing.get("explicit_dials", []))
         if (
@@ -3486,7 +3491,7 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
             and getattr(args, "keys_dial", None) is None
             and "KEYS_5LANE" not in explicit_dials_set_k
         ):
-            n_4bar_wins_k = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
+            n_4bar_wins_k = max(4, (int(beat_ticks[-1]) // bar_ticks_k) // 4) if len(beat_ticks) > 0 else 20
             p_win_rms = _fast_stem_window_rms(piano_wav, n_4bar_wins_k)
             if p_win_rms is None:
                 p_win_rms = stem_info.get("piano", {}).get("win_rms", [])
@@ -3510,6 +3515,7 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
                 raw_midi_path=args.stem_dir,
                 beat_times=beat_times,
                 beat_ticks=beat_ticks,
+                ticks_per_measure=bar_ticks_k,
             )
             if new_k_dial != k_dial:
                 auto_dial_adjustments.append(
@@ -3540,6 +3546,7 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
                     keys_dial=k_dial,
                     pro_keys_dial=pk_dial,
                     auto_polish=use_auto_polish,
+                    ticks_per_measure=bar_ticks_k,
                 )
         polish_summary_by_inst["keys"] = dict(
             keys_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
@@ -3547,11 +3554,11 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
         k_gems_compiled = int(keys_stats.get("playable_gems", 0))
         total_k_bars = max(
             1,
-            (int(beat_ticks[-1]) // TICKS_PER_MEASURE) if len(beat_ticks) > 0 else 1,
+            (int(beat_ticks[-1]) // bar_ticks_k) if len(beat_ticks) > 0 else 1,
         )
         active_k_bars = len(
             {
-                int(ev.t) // TICKS_PER_MEASURE
+                int(ev.t) // bar_ticks_k
                 for ev in keys_track
                 if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
             }
@@ -3649,6 +3656,7 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
                     beat_times=beat_times,
                     beat_ticks=beat_ticks,
                     total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
+                    ticks_per_measure=bar_ticks_k,
                 )
             mirror_trk, mirror_hopos, mirror_fstrums, mirror_stats = compile_key_events_to_guitar_mirror_track(
                 key_events=key_events_list,
@@ -3662,6 +3670,7 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
                 auto_polish=use_auto_polish,
                 emit_ld_range_shift=emit_yarg_ld,
                 audio_chroma=mirror_bar_chroma,
+                ticks_per_measure=bar_ticks_k,
             )
             if int(mirror_stats.get("playable_gems", 0)) > 0:
                 built_tracks_by_inst["guitar"] = mirror_trk
@@ -3849,6 +3858,8 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
         kick_ticks_arr = list(grid_data["kick_ticks"]) if "kick_ticks" in grid_data else None
     if not routing["drums_enabled"]:
         kick_ticks_arr = None
+    _ts_n_ctx, _ts_d_ctx, _bpb_ctx = load_beat_grid_meter(getattr(args, "grid_out", None))
+    _bar_ticks_ctx = max(TICKS_PER_BEAT, int(round(int(_ts_n_ctx) * (4.0 * TICKS_PER_BEAT / float(max(1, int(_ts_d_ctx)))))))
 
     use_auto_polish = bool(getattr(args, "auto_polish", False))
     use_auto_dial = bool(getattr(args, "auto_dial", False))
@@ -3908,6 +3919,7 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
             drums_dial=d_dial,
             auto_polish=use_auto_polish,
             orchestral_drums=use_orch_drums,
+            ticks_per_measure=_bar_ticks_ctx,
         )
         save_drums_to_grid_npz(
             args.grid_out, beat_times, beat_ticks, global_bpm, pre_drums_track, pre_drum_counts, drums_dial=d_dial, orchestral_drums=use_orch_drums
@@ -4134,7 +4146,8 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
         "beat_times": beat_times,
         "beat_ticks": beat_ticks,
         "global_bpm": global_bpm,
-        "beats_per_bar": int(load_beat_grid_meter(getattr(args, "grid_out", None))[2]),
+        "beats_per_bar": int(_bpb_ctx),
+        "bar_ticks": int(_bar_ticks_ctx),
         "kick_ticks_arr": kick_ticks_arr,
         "guitar_wav": guitar_wav,
         "bass_wav": bass_wav,

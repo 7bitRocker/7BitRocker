@@ -57,6 +57,8 @@ def _load_dotenv_map(dotenv_path: str | None = None) -> dict[str, str]:
                 val = v.strip()
                 if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
                     val = val[1:-1]
+                elif " #" in val:
+                    val = val.split(" #", 1)[0].strip()
                 out[key] = val
     except Exception:
         return {}

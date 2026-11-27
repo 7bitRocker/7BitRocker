@@ -1,7 +1,7 @@
 # AutoCharter Workspace Rules (Google Antigravity & GitHub Jules)
 
 ## 1. Project Overview & Philosophy
-AutoCharter (**7-Bit Rocker**, `v5.7.0`) is an automated Python rhythm-game charting pipeline in `C:\AutoCharter` targeting **Rock Band 3 Customs (Magma/CARV)** (default `--target rb3`), **YARG** (`--target yarg`), and **Clone Hero** (`--target clonehero`) Format-1 Standard MIDI Files (`notes.mid` at `480` ticks per quarter note).
+AutoCharter (**7-Bit Rocker**, `v6.1.0`) is an automated Python rhythm-game charting pipeline in `C:\AutoCharter` targeting **Rock Band 3 Customs (Magma/CARV)** (default `--target rb3`), **YARG** (`--target yarg`), and **Clone Hero** (`--target clonehero`) Format-1 Standard MIDI Files (`notes.mid` at `480` ticks per quarter note).
 Our primary engineering goal is **ergonomic human playability and strict RB3/C3 authoring compliance**, never naive 1-to-1 acoustic transcription.
 
 **Mandatory Domain & Architecture Reference:**
@@ -13,8 +13,8 @@ Always consult @[AutoCharter Playability & RB3/C3 Authoring Reference](research_
 1. **100% Pure DSP / Zero Neural Networks Inside Instrument Compilers:**
    * `guitar_charter.py`, `bass_charter.py`, `guitar_and_bass.py`, `tempo_and_drums.py`, `keys_and_synths.py`, `human_feel_coach.py`, and `difficulty_reducer.py` must use **100% deterministic DSP (`librosa`, `scipy`, `numpy`) and ZERO neural networks** for note transcription and 5-fret/drum/keys compilation (optional external `DrumScript` and `Transkun` pre-transcribed MIDIs are ingested purely as symbolic inputs verified against DSP audio gates).
    * **Never** import, load, cache, or run `Basic Pitch` (`basic_pitch`), `ONNX` (`onnxruntime`), `CloneCharter`, `MERT`, or `Beat This!` inside instrument charting scripts.
-2. **16-Module Strictly Acyclic DAG (`0` Import Cycles):**
-   * All `16` root `.py` modules must maintain **`0` cyclic imports under full `ast.walk`** (verified via `python 7br.py doctor` and `python 7br.py map`), with `charting_rules_and_profiles.py` and `vocals_and_harmonies.py` remaining pure zero-internal-import leaves.
+2. **17-Module Strictly Acyclic DAG (`0` Import Cycles):**
+   * All `17` root `.py` modules must maintain **`0` cyclic imports under full `ast.walk`** (verified via `python 7br.py doctor` and `python 7br.py map`), with `charting_rules_and_profiles.py` and `vocals_and_harmonies.py` remaining pure zero-internal-import leaves (`addons/ai_song_advisor` remains optional and decoupled).
 3. **Onset & Chord Gate Authority (`auto_calibrate_onsets` + CQT `fresh_attack`):**
    * `auto_calibrate_onsets` and the CQT `fresh_attack` (`0.55 * prev_sieved_slice`, `0.74` secondary-peak threshold on Guitar) harmonic sieve are the **sole authoritative onset and chord detectors**.
    * **Never** inject external uncalibrated onsets after `auto_calibrate_onsets`, and **never** override `fresh_attack` with external pitch/chord clusters. Pure-DSP CQT hygiene (`MIDI 36..88` frequency clamping, `+12/+19/+24` harmonic overtone ghost pruning, and `vocals.wav` `300–3000 Hz` crosstalk bleed masking) may only pre-filter CQT candidates at calibrated onset frames.
@@ -31,25 +31,27 @@ Always consult @[AutoCharter Playability & RB3/C3 Authoring Reference](research_
 
 ---
 
-## 2. Active 16-Module Acyclic Architecture (Root Directory)
-Keep all `16` active pipeline, discovery, reporting, auditing, and CLI modules in `C:\AutoCharter` (see [`ARCHITECTURE_MAP.md`](ARCHITECTURE_MAP.md)):
-1. **`charting_rules_and_profiles.py`:** Pure stdlib leaf (`PIPELINE_VERSION = "v5.7.0"`, `TPQN = 480`, `EXPERT_CHARTING_RULES`, `DIFFICULTY_REDUCTION_PROFILES`, `1..10` dial resolvers, `SongChartJob`).
-2. **`human_feel_coach.py`:** Stage 3.5 / 4.5 Auto-Polish (`lock_repeating_riffs`, `smooth_biomechanical_micro_stutters`), Track-0 conductor-synced `calibrate_instrument_dial_closed_loop`, honest `Human Flow %` / coverage reporting (`unavailable` / `insufficient_data` / `evaluation_failed`), `CHARTER_NOTES.md`, and `PLAYTEST_TRIAGE.md`.
-3. **`difficulty_reducer.py`:** Unified RBN/C3/CAT EMHX reducer across Guitar/Bass, Drums, 5-Lane Keys, and sustain-aware 25-Key Pro Keys.
+## 2. Active 17-Module Acyclic Architecture (Root Directory)
+Keep all `17` active pipeline, discovery, reporting, auditing, album-stitching, and CLI modules in `C:\AutoCharter` (see [`ARCHITECTURE_MAP.md`](ARCHITECTURE_MAP.md)):
+1. **`charting_rules_and_profiles.py`:** Pure stdlib leaf (`PIPELINE_VERSION = "v6.1.0"`, `TPQN = 480`, `EXPERT_CHARTING_RULES`, `DIFFICULTY_REDUCTION_PROFILES`, `1..10` dial resolvers, `SongChartJob`).
+2. **`human_feel_coach.py`:** Shared meter-aware `compute_bar_synchronous_chroma`, bounded per-song audio cache scope, Stage 3.5 / 4.5 Auto-Polish (`lock_repeating_riffs`, `smooth_biomechanical_micro_stutters`), Track-0 conductor-synced `calibrate_instrument_dial_closed_loop`, honest `Human Flow %` / coverage reporting (`unavailable` / `insufficient_data` / `evaluation_failed`), `CHARTER_NOTES.md`, and `PLAYTEST_TRIAGE.md`.
+3. **`difficulty_reducer.py`:** Unified RBN/C3/CAT EMHX reducer across Guitar/Bass, meter-aware Drums, 5-Lane Keys, and sustain-aware 25-Key Pro Keys.
 4. **`tempo_and_drums.py`:** Stage 2 causal rising-edge beat grid (`extract_beat_grid`, `BEAT_GRID_VERSION = "v5.7.0"`, dynamic pure-DSP meter/downbeat detection `4/4|3/4|6/8|2/4`, exact-tempo bar-aligned count-in, native `2x` re-tracking, centered `[0.25, 0.50, 0.25]` period smoothing + clamped trusted-anchor pinning + single-beat dropout repair), dynamic `CONDUCTOR` with tempo coalescing, and 3-Way Pro Drums + `PART DRUMS_2X` (`DRUM_ENGINE_VERSION = "v5.7.0"`).
-5. **`guitar_charter.py`:** Stage 3a pure-DSP `PART GUITAR` compiler, pick-attack rising-edge phase lock, cluster-safe `enforce_riff_consistency`, Viterbi 5-lane solver, and `MIDI 40–59` fret-hand animations.
-6. **`bass_charter.py`:** Stage 3a pure-DSP `PART BASS` compiler, `< 180 Hz` fundamental-gated extraction, `enrich_bass_long_sustain_chords`, `rhythm_split` acoustic duo split, and Velvet Handoff companion bass.
+5. **`guitar_charter.py`:** Stage 3a pure-DSP `PART GUITAR` compiler, pick-attack rising-edge phase lock, cluster-safe `enforce_riff_consistency`, Viterbi 5-lane solver, ergonomic fast-transition guardrails, and `MIDI 40–59` fret-hand animations.
+6. **`bass_charter.py`:** Stage 3a pure-DSP `PART BASS` compiler, vectorized `< 180 Hz` fundamental-gated extraction, `enrich_bass_long_sustain_chords`, `rhythm_split` acoustic duo split, and Velvet Handoff companion bass.
 7. **`keys_and_synths.py`:** Stage 3b sustain-aware 25-Key Pro Keys (`PART REAL_KEYS_X/H/M/E` + `PART KEYS_ANIM_RH/LH`) & decoupled 25-state Viterbi 5-Lane `PART KEYS` compiler (`Transkun` + CQT fallback).
-8. **`guitar_and_bass.py`:** Stage 3 cross-stem orchestrator, specificity-ordered `chart_hints.json` resolver (`benchmark_exempt` isolation for `B01..B10`), pre-flight stem router, and Master Band Unison & Overdrive Coordinator.
+8. **`guitar_and_bass.py`:** Stage 3 cross-stem orchestrator, dynamic meter propagation, specificity-ordered `chart_hints.json` resolver (`benchmark_exempt` isolation for `B01..B13`), pre-flight stem router, and Master Band Unison & Overdrive Coordinator.
 9. **`fetch_lyrics.py`:** Standalone LRCLIB `.lrc` / `.txt` lyric fetcher and version/duration sync guard.
 10. **`fetch_instruments.py`:** Standalone Web (MusicBrainz + iTunes + ID3) + local Stereo/Sub-Bass Stem Fingerprint discovery tool.
-11. **`vocals_and_harmonies.py`:** Pure zero-internal-import leaf for Stage 5 `PART VOCALS`, `HARM1`, and `HARM2` (`MIDI 36–83`, 4-tier `MMS_FA` CTC alignment, SHA-256 `_mms_fa_emissions.meta.json`, stem-backed unisons & pitch-verified harmonies).
-12. **`package_song.py`:** Stage 4 RB3/Clone Hero/YARG packager, Drum Fills (`120–124`), `EVENTS` & `BEAT`, uncharted-stem-preserving `song.ogg` mixing, strict Vorbis validation with v2 `.ogg_manifest.json`, CSC `song.ini` tiers, and `prune_old_song_outputs(keep_versions=2)`.
+11. **`vocals_and_harmonies.py`:** Pure zero-internal-import leaf for Stage 5 `PART VOCALS`, `HARM1`, and `HARM2` (`MIDI 36–83`, lazy `torch`/`torchaudio` 4-tier `MMS_FA` CTC alignment, SHA-256 `_mms_fa_emissions.meta.json`, stem-backed unisons & pitch-verified harmonies).
+12. **`package_song.py`:** Stage 4 RB3/Clone Hero/YARG packager, Drum Fills (`120–124`), `EVENTS` & odd-meter-safe `BEAT`, uncharted-stem-preserving `song.ogg` mixing, strict Vorbis validation with v2 `.ogg_manifest.json`, CSC `song.ini` tiers, and `prune_old_song_outputs(keep_versions=2)`.
 13. **`scoreboard_reporter.py`:** Acyclic scorecard parser, `SCOREBOARD.md` / `PLAYTEST_SONGS.md` / `SCOREBOARD_HISTORY.md` generator, Charter's Dashboard Summary Card, and `ARCHITECTURE_MAP.md` generator.
-14. **`auditor.py`:** RB3/Magma/CARV + ChartGenEval validator (`audit_chart`, full-sustain `audit_pro_keys_tracks`, `audit_vocal_tracks`, `audit_instrument_chart_and_difficulties`, `compute_song_ini_difficulty_tiers`).
-15. **`autocharter.py`:** Stage 1–5 master orchestrator (MP3 pre-conditioning, `song_id`-isolated batch Demucs staging, `_multistem_ingest_manifest.json`, `3.65s` lead-in normalizer (`>= 3.50s` RB3/YARG/CH rule), `--target rb3|yarg|clonehero`, `.build_manifest.json` fast-reuse).
-16. **`7br.py`:** Unified CLI (`chart`, `benchmark`, `queue --wave 1..4`, `triage`, `instruments`, `lyrics`, `clean`, `map`, `doctor`, `diff`).
+14. **`auditor.py`:** RB3/Magma/CARV + ChartGenEval validator (`audit_chart`, dynamic Track-0 meter checks, full-sustain `audit_pro_keys_tracks`, `audit_vocal_tracks`, `audit_instrument_chart_and_difficulties`, `compute_song_ini_difficulty_tiers`).
+15. **`stitch_album.py`:** Zero-drift gapless full-album stitcher combining compiled song packages into unified RB3/YARG album charts.
+16. **`autocharter.py`:** Stage 1–5 master orchestrator (MP3 pre-conditioning, `song_id`-isolated batch Demucs staging, `--split-stereo-stems`, `_multistem_ingest_manifest.json`, `3.65s` lead-in normalizer (`>= 3.50s` RB3/YARG/CH rule), `--target rb3|yarg|clonehero`, `.build_manifest.json` fast-reuse).
+17. **`7br.py`:** Unified CLI (`chart`, `benchmark`, `queue --wave 1..4`, `triage`, `instruments`, `lyrics`, `clean`, `map`, `doctor`, `diff`, `stitch-album`, `advise`).
 
+* **Optional Add-On (`addons/ai_song_advisor/`):** Decoupled LLM-assisted routing/metadata advisor (`--ai-advise` / `7br.py advise`).
 * **Ignored Legacy Folder (`legacy/`):** Do not modify or import from `legacy/` unless explicitly instructed.
 
 ---
@@ -86,6 +88,6 @@ Every code change must preserve and enforce these non-negotiable specifications 
 
 ## 4. Verification, Batch Execution & Handoff Workflow
 * Always run Python and `pytest` inside the `autocharter` Conda environment (`C:\Users\aebur\miniconda3\envs\autocharter\python.exe`).
-* Run `python 7br.py doctor`, `python 7br.py map`, and `pytest -q` (`83+` tests across `tests/test_*.py`) before running benchmarks.
+* Run `python 7br.py doctor`, `python 7br.py map`, and `pytest -q` (`185+` tests across `tests/test_*.py`) before running benchmarks.
 * **Separate Background Batch Runs:** Never chain `7br.py benchmark` and `7br.py queue` in a single blocking command; run `7br.py queue --wave 1..4` in chunked waves (`15–21` songs/wave).
 * **Milestone State Baton:** Keep `STATE.md` and `requirements-lock.txt` synchronized with the active `PIPELINE_VERSION`, `SCOREBOARD.md`, and `PLAYTEST_TRIAGE.md` tables at the close of each milestone.

@@ -2633,6 +2633,7 @@ def reduce_drum_difficulties(
     global_bpm: float = 120.0,
     dial: int = DEFAULT_INSTRUMENT_DIAL,
     tick_to_bpm_fn=None,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ) -> tuple[list[NoteEvent], dict]:
     """
     RBN / C3 Multi-Difficulty Reducer for PART DRUMS:
@@ -2699,8 +2700,9 @@ def reduce_drum_difficulties(
             if t_d > open_disco_t:
                 disco_flip_spans.append((open_disco_t, t_d))
             open_disco_t = None
+    bar_t = max(GRID_4TH, int(ticks_per_measure or TICKS_PER_MEASURE))
     if open_disco_t is not None:
-        disco_flip_spans.append((open_disco_t, max_ev_tick + TICKS_PER_MEASURE))
+        disco_flip_spans.append((open_disco_t, max_ev_tick + bar_t))
 
     def _is_disco_flipped(tick_q: int) -> bool:
         return any(d0 <= tick_q < d1 for (d0, d1) in disco_flip_spans)
@@ -2726,7 +2728,7 @@ def reduce_drum_difficulties(
         if isinstance(ev, NoteEvent):
             p = int(ev.n)
             t_ev = int(ev.t)
-            m_idx = t_ev // TICKS_PER_MEASURE
+            m_idx = t_ev // bar_t
             in_disco = _is_disco_flipped(t_ev)
             if 96 <= p <= 100:
                 if p == 98 and (t_ev not in raw_110_ticks) and (not in_disco):
@@ -2785,7 +2787,7 @@ def reduce_drum_difficulties(
     off16_snare_ticks = sorted(t_s for t_s in snare_vel_by_tick if ((t_s - eight_phase) % GRID_8TH) != 0)
     off16_snare_by_measure = {}
     for t_s in off16_snare_ticks:
-        m_s = t_s // TICKS_PER_MEASURE
+        m_s = t_s // bar_t
         off16_snare_by_measure[m_s] = off16_snare_by_measure.get(m_s, 0) + 1
     fill_measures = {
         m
@@ -2794,8 +2796,8 @@ def reduce_drum_difficulties(
     }
     subbar_fill_spans: list[tuple[int, int]] = []
     for m_f in sorted(fill_measures):
-        b_lo = m_f * TICKS_PER_MEASURE
-        b_hi = b_lo + TICKS_PER_MEASURE
+        b_lo = m_f * bar_t
+        b_hi = b_lo + bar_t
         m_tom_t = [t for t in all_tom_ticks if b_lo <= t < b_hi]
         m_sn16_t = [t for t in off16_snare_ticks if b_lo <= t < b_hi]
         burst_pts = sorted(set(m_tom_t + (m_sn16_t if len(m_sn16_t) >= 3 else [])))
@@ -2898,8 +2900,9 @@ def reduce_drum_difficulties(
     def _bar_max_bpm(m_q: int) -> float:
         if tick_to_bpm_fn is None:
             return bpm
-        b0 = int(m_q) * TICKS_PER_MEASURE
-        return max(_bpm_at(b0 + k_b * GRID_4TH) for k_b in range(4))
+        b0 = int(m_q) * bar_t
+        n_q_bar = max(1, bar_t // GRID_4TH)
+        return max(_bpm_at(b0 + k_b * GRID_4TH) for k_b in range(n_q_bar))
 
     med_rows: list[tuple[int, list[int]]] = []
     last_med_t = -999999
@@ -2912,10 +2915,10 @@ def reduce_drum_difficulties(
     for t in sorted_ticks:
         if (t - eight_phase) % GRID_8TH == 0:
             if any(_is_cymbal(t, l) and l in (2, 3) for l in by_tick[t]):
-                rh_8th_ticks_by_bar.setdefault(t // TICKS_PER_MEASURE, set()).add(t)
+                rh_8th_ticks_by_bar.setdefault(t // bar_t, set()).add(t)
 
     for t in sorted_ticks:
-        m_idx = t // TICKS_PER_MEASURE
+        m_idx = t // bar_t
         in_fill = _is_in_fill(t)
         loc_bpm_t = _bpm_at(t)
         bar_bpm_m = _bar_max_bpm(m_idx)
@@ -2980,7 +2983,7 @@ def reduce_drum_difficulties(
                     (not in_fill)
                     and not (bar_bpm_m >= med_single_kick_bpm and med_kicks_per_bar.get(m_idx, 0) >= 1)
                 )
-                if (has_kick or ((t - quarter_phase) % TICKS_PER_MEASURE == 0)) and can_pair_kick:
+                if (has_kick or ((t - quarter_phase) % bar_t == 0)) and can_pair_kick:
                     has_kick = True
                     out_lanes = [0, 4]
                 else:
@@ -2996,7 +2999,7 @@ def reduce_drum_difficulties(
                 else:
                     out_lanes = [0, hand_lanes[-1]]
             elif has_kick and len(hand_lanes) == 1:
-                if ((t - quarter_phase) % TICKS_PER_MEASURE == 0) or (1 not in hand_lanes and (t - quarter_phase) % GRID_4TH == 0):
+                if ((t - quarter_phase) % bar_t == 0) or (1 not in hand_lanes and (t - quarter_phase) % GRID_4TH == 0):
                     out_lanes = [0, hand_lanes[0]]
                 elif 1 in hand_lanes:
                     has_kick = False
@@ -3057,7 +3060,7 @@ def reduce_drum_difficulties(
         if not (is_roll_16th or (((t - eight_phase) % GRID_8TH == 0) and t > last_hard_t) or (t - last_hard_t >= GRID_8TH)):
             continue
 
-        m_idx = t // TICKS_PER_MEASURE
+        m_idx = t // bar_t
         in_fill = _is_in_fill(t)
         loc_bpm_t = _bpm_at(t)
         lanes = sorted(by_tick[t])
@@ -3129,11 +3132,11 @@ def reduce_drum_difficulties(
             non_db = [
                 idx for idx in cur_hard_kick_indices
                 if ((hard_rows[idx][0] - quarter_phase) % GRID_4TH == 0)
-                and ((hard_rows[idx][0] - quarter_phase) % TICKS_PER_MEASURE != 0)
+                and ((hard_rows[idx][0] - quarter_phase) % bar_t != 0)
             ]
             solo_db = [
                 idx for idx in cur_hard_kick_indices
-                if ((hard_rows[idx][0] - quarter_phase) % TICKS_PER_MEASURE == 0) and len(hard_rows[idx][1]) > 1
+                if ((hard_rows[idx][0] - quarter_phase) % bar_t == 0) and len(hard_rows[idx][1]) > 1
             ]
             drop_k_set: set[int] = set()
             for pool in (off_q, non_db, solo_db):
@@ -3180,7 +3183,7 @@ def reduce_drum_difficulties(
     last_easy_t = -999999
     easy_kicks_per_bar: dict[int, int] = {}
     for t in sorted_ticks:
-        m_idx = t // TICKS_PER_MEASURE
+        m_idx = t // bar_t
         in_fill = _is_in_fill(t)
         bar_bpm_m = _bar_max_bpm(m_idx)
         is_loud_bar = (
@@ -3309,7 +3312,7 @@ def reduce_drum_difficulties(
             if len(cur_ol) != 1 or len(h_ol) < 2:
                 continue
             cur_l = cur_ol[0]
-            m_idx = t_m // TICKS_PER_MEASURE
+            m_idx = t_m // bar_t
             loc_bpm_m = _bpm_at(t_m)
             bar_bpm_m = _bar_max_bpm(m_idx)
             added_l: int | None = None
@@ -3354,7 +3357,7 @@ def reduce_drum_difficulties(
                 loc_bpm_h = _bpm_at(t_h)
                 if loc_bpm_h >= 120.0 and any(0 < (t_h - ct) <= GRID_8TH for ct in med_crash_set):
                     continue
-                m_idx = t_h // TICKS_PER_MEASURE
+                m_idx = t_h // bar_t
                 bar_bpm_m = _bar_max_bpm(m_idx)
                 in_f = _is_in_fill(t_h)
                 h_hands = [x for x in ol_h if x > 0]
@@ -3413,14 +3416,14 @@ def reduce_drum_difficulties(
         if not _med_target_ok() and len(easy_rows) > 1:
             bar_counts: dict[int, int] = {}
             for t_e, _ in easy_rows:
-                b_e = t_e // TICKS_PER_MEASURE
+                b_e = t_e // bar_t
                 bar_counts[b_e] = bar_counts.get(b_e, 0) + 1
             kept_easy: list[tuple[int, list[int]]] = []
             for idx_e, (t_e, ol_e) in enumerate(easy_rows):
-                b_e = t_e // TICKS_PER_MEASURE
+                b_e = t_e // bar_t
                 if (
                     (not _med_target_ok())
-                    and (t_e % TICKS_PER_MEASURE != 0)
+                    and (t_e % bar_t != 0)
                     and bar_counts.get(b_e, 0) >= 2
                 ):
                     bar_counts[b_e] -= 1
@@ -3455,7 +3458,7 @@ def reduce_drum_difficulties(
     if easy_gem_final > med_gem_final and len(easy_rows) > 1:
         trimmed_easy: list[tuple[int, list[int]]] = []
         for t_e, ol_e in easy_rows:
-            if easy_gem_final > med_gem_final and (t_e % TICKS_PER_MEASURE != 0):
+            if easy_gem_final > med_gem_final and (t_e % bar_t != 0):
                 if len(ol_e) > 1:
                     ol_e = [ol_e[0]]
                     easy_gem_final -= 1

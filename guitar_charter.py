@@ -367,14 +367,23 @@ def generate_5lane_solo_markers(
 
 
 def bandpass_filter(y: np.ndarray, sr: int, low_hz: float, high_hz: float) -> np.ndarray:
-    """Apply 4th-order zero-phase Butterworth bandpass filter."""
-    sos = butter(4, [low_hz, high_hz], btype="bandpass", fs=sr, output="sos")
+    """Apply 4th-order zero-phase Butterworth bandpass filter with Nyquist & short-buffer guards."""
+    if y is None or len(y) <= 27:
+        return np.asarray(y, dtype=np.float32) if y is not None else np.zeros(0, dtype=np.float32)
+    nyq_limit = 0.485 * float(sr)
+    safe_lo = max(1.0, min(float(low_hz), nyq_limit * 0.90))
+    safe_hi = max(safe_lo + 10.0, min(float(high_hz), nyq_limit))
+    sos = butter(4, [safe_lo, safe_hi], btype="bandpass", fs=sr, output="sos")
     return sosfiltfilt(sos, y)
 
 
 def highpass_filter(y: np.ndarray, sr: int, cutoff_hz: float) -> np.ndarray:
-    """Apply 4th-order zero-phase Butterworth highpass filter."""
-    sos = butter(4, cutoff_hz, btype="highpass", fs=sr, output="sos")
+    """Apply 4th-order zero-phase Butterworth highpass filter with Nyquist & short-buffer guards."""
+    if y is None or len(y) <= 27:
+        return np.asarray(y, dtype=np.float32) if y is not None else np.zeros(0, dtype=np.float32)
+    nyq_limit = 0.485 * float(sr)
+    safe_cutoff = max(1.0, min(float(cutoff_hz), nyq_limit))
+    sos = butter(4, safe_cutoff, btype="highpass", fs=sr, output="sos")
     return sosfiltfilt(sos, y)
 
 
@@ -7372,6 +7381,7 @@ def build_guitar_5lane_track(
     emit_ld_range_shift: bool = False,
     emit_solo_markers: bool = False,
     audio_chroma: np.ndarray | None = None,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ):
     """
     Build 5-lane PART GUITAR / PART BASS track with upgraded playability:
@@ -8295,6 +8305,7 @@ def build_guitar_5lane_track(
             instrument="GUITAR",
             audio_chroma=audio_chroma,
             protected_ranges=prot_r,
+            ticks_per_measure=ticks_per_measure,
         )
         if guitar_polish_log["locked_windows_count"] > 0 or guitar_polish_log["smoothed_notes_count"] > 0:
             rebuilt_note_evs = []

@@ -89,6 +89,7 @@ def has_manual_chart_hint(
     artist: str = "",
     root_dir: str = ROOT_DIR,
     input_dir: str = "",
+    is_benchmark: bool = False,
 ) -> tuple[bool, list[str]]:
     """
     Check root and optional per-album `chart_hints.json` for non-AI manual rules
@@ -126,6 +127,8 @@ def has_manual_chart_hint(
             if str(pat).startswith("_") or not isinstance(cfg, dict):
                 continue
             if cfg.get("_source") == AI_SOURCE_TAG:
+                continue
+            if is_benchmark and bool(cfg.get("benchmark_exempt", False)):
                 continue
             if any(gb._pattern_matches_candidate(pat, c) for c in candidates):
                 manual_patterns.append(str(pat))
@@ -321,8 +324,10 @@ def apply_advice_to_album_files(
     if write_hints:
         import guitar_and_bass as gb
 
+        from charting_rules_and_profiles import PIPELINE_VERSION as _PV
+
         hints_doc = _load_or_init_json(
-            hints_path, {"_version": "v6.0.0", "presets": {}, "songs": {}}
+            hints_path, {"_version": _PV, "presets": {}, "songs": {}}
         )
         songs_hints = hints_doc.get("songs") if isinstance(hints_doc.get("songs"), dict) else hints_doc
         hints_changed = False

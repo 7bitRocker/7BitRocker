@@ -12,7 +12,6 @@ from charting_rules_and_profiles import (
     DEFAULT_VELOCITY,
     DIFFICULTY_REDUCTION_PROFILES,
     EXPERT_CHARTING_RULES,
-    HARD_LANE_VELOCITY,
     HARD_MIN_FIRST_GEM_SEC,
     MAX_BPM as PROFILE_MAX_BPM,
     MIN_BPM as PROFILE_MIN_BPM,
@@ -1583,18 +1582,6 @@ def audit_chart(midi_path: str, target: str | None = None) -> bool:
     return all_passed
 
 
-def print_audit_metrics(midi_path: str):
-    """Backwards-compatible helper to print key-value ChartGenEval metrics for `midi_path`."""
-    try:
-        score = pt.readsmf(midi_path)
-        metrics = get_chart_gen_eval_metrics(score)
-        for k, v in metrics.items():
-            if k != "per_track":
-                print(f"{k}: {v}")
-    except Exception:
-        pass
-
-
 def _map_difficulty_score_to_tier(score_val: float) -> int:
     """Map continuous instrument complexity score onto calibrated 0..6 song.ini tier."""
     s = float(score_val)
@@ -2473,11 +2460,24 @@ def audit_instrument_chart_and_difficulties(
                 dr_med_prof = DIFFICULTY_REDUCTION_PROFILES["DRUMS"]["MEDIUM"]
                 dr_med_q_kick_bpm = float(dr_med_prof["quarter_only_kicks_above_bpm"])
                 dr_med_1kick_bpm = float(dr_med_prof["single_kick_per_bar_at_or_above_bpm"])
+                bar_ticks_inst = int(
+                    (_precomputed_carv or {}).get("tempo_stats", {}).get("ticks_per_measure")
+                    or TICKS_PER_MEASURE
+                )
+                if bar_ticks_inst <= 0:
+                    bar_ticks_inst = TICKS_PER_MEASURE
+                for _ev_ts in score.stream():
+                    if getattr(_ev_ts, "tk", 0) == 0 and getattr(_ev_ts, "mtype", None) == pt.M_TIMESIG:
+                        if callable(getattr(_ev_ts, "numerator", None)) and callable(getattr(_ev_ts, "denominator", None)):
+                            _n_ts = int(_ev_ts.numerator())
+                            _d_ts = max(1, int(_ev_ts.denominator()))
+                            bar_ticks_inst = max(TICKS_QUARTER, int(round(_n_ts * (4.0 * TPQN / float(_d_ts)))))
+                            break
                 for t_cur in s_ticks:
                     lanes = set(by_t[t_cur])
                     if 0 in lanes and not _in_fill(t_cur):
                         loc_bpm = _bpm_at_tick(t_cur)
-                        m_idx = t_cur // TICKS_PER_MEASURE
+                        m_idx = t_cur // bar_ticks_inst
                         kicks_by_bar[m_idx] = kicks_by_bar.get(m_idx, 0) + 1
                         if loc_bpm > dr_med_q_kick_bpm and ((t_cur - quarter_phase) % TICKS_QUARTER) != 0:
                             _add_inst_err(
@@ -2492,12 +2492,25 @@ def audit_instrument_chart_and_difficulties(
 
             elif d_name == "Easy":
                 dr_easy_1kick_bpm = float(DIFFICULTY_REDUCTION_PROFILES["DRUMS"]["EASY"]["single_kick_per_bar_at_or_above_bpm"])
+                bar_ticks_easy = int(
+                    (_precomputed_carv or {}).get("tempo_stats", {}).get("ticks_per_measure")
+                    or TICKS_PER_MEASURE
+                )
+                if bar_ticks_easy <= 0:
+                    bar_ticks_easy = TICKS_PER_MEASURE
+                for _ev_ts in score.stream():
+                    if getattr(_ev_ts, "tk", 0) == 0 and getattr(_ev_ts, "mtype", None) == pt.M_TIMESIG:
+                        if callable(getattr(_ev_ts, "numerator", None)) and callable(getattr(_ev_ts, "denominator", None)):
+                            _n_ts = int(_ev_ts.numerator())
+                            _d_ts = max(1, int(_ev_ts.denominator()))
+                            bar_ticks_easy = max(TICKS_QUARTER, int(round(_n_ts * (4.0 * TPQN / float(_d_ts)))))
+                            break
                 kicks_by_bar_e: dict[int, int] = {}
                 bar_has_kick_e: set[int] = set()
                 bar_has_hat_ride_e: set[int] = set()
                 for t_cur in s_ticks:
                     lanes = sorted(set(by_t[t_cur]))
-                    m_idx = t_cur // TICKS_PER_MEASURE
+                    m_idx = t_cur // bar_ticks_easy
                     if 0 in lanes and len(lanes) > 1:
                         _add_inst_err(drm_name, f"Easy pairs Kick with hand gem {lanes} at tick {t_cur}")
                     if 4 in lanes and _is_cym(t_cur, 4) and len(lanes) > 1:

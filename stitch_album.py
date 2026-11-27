@@ -500,17 +500,18 @@ def _smooth_pro_keys_hard_seams(events: list, tk_num: int) -> list:
             first_mapped = sorted({p for p, _ in ph_mapped[ph_first_t]})
             if max(abs(c - p) for c in first_mapped for p in prev_p) > 11:
                 boundary_modified = True
-                adj_first: list[tuple[int, int]] = []
+                adj_by_pitch: dict[int, int] = {}
                 for p, dur in ph_mapped[ph_first_t]:
                     cands = [p + k * 12 for k in (-2, -1, 0, 1, 2) if 48 <= (p + k * 12) <= 72]
                     cands_ok = [c for c in cands if all(abs(c - pp) <= 11 for pp in prev_p)]
                     if cands_ok:
-                        adj_first.append((cands_ok[0], dur))
+                        new_p = cands_ok[0]
                     else:
                         lo_b = max(48, max(pp - 11 for pp in prev_p))
                         hi_b = min(72, min(pp + 11 for pp in prev_p))
-                        adj_first.append((int(np.clip(p, lo_b, hi_b)), dur))
-                ph_mapped[ph_first_t] = adj_first
+                        new_p = int(np.clip(p, lo_b, hi_b))
+                    adj_by_pitch[new_p] = max(int(dur), adj_by_pitch.get(new_p, 0))
+                ph_mapped[ph_first_t] = [(k_p, v_d) for k_p, v_d in sorted(adj_by_pitch.items())]
 
         phrase_modified = (chosen_delta != 0) or boundary_modified
         if not phrase_modified:
@@ -1206,7 +1207,7 @@ def stitch_midi_tracks(
                     pk_has_shift_at_ci.add(t_nm)
                 if t_ev + dur > local_limit:
                     dur = local_limit - t_ev
-                    if t_nm in ("PART GUITAR", "PART BASS", "PART KEYS") and 60 <= p <= 100:
+                    if t_nm in ("PART GUITAR", "PART BASS", "PART KEYS") and (60 <= p <= 102):
                         if dur < 30:
                             continue
                         if 120 < dur <= 240:
@@ -1270,15 +1271,17 @@ def stitch_midi_tracks(
                     NoteEvent(t=music_base_tk, n=Pitch(sh_v), L=120, v=96, tk=tk_by_name[pk_nm], ch=ch_by_name[pk_nm])
                 )
 
-        # Fill any trailing BEAT gap before seam_local - TPQN
+        # Fill any trailing BEAT gap before seam_local - beat_step
         if seam_local >= ci_end_i + TPQN:
             last_bt = max(song_beat_ticks) if song_beat_ticks else (ci_end_i - TPQN)
-            for bt_fill in range(last_bt + TPQN, seam_local - TPQN + 1, TPQN):
+            ts_last = max((ts for ts in timesigs_i if ts[0] <= max(0, last_bt)), default=timesigs_i[0])
+            step_bt = (TPQN // 2) if (ts_last[2] == 8 and (ts_last[1] % 3) != 0) else TPQN
+            for bt_fill in range(last_bt + step_bt, seam_local - step_bt + 1, step_bt):
                 ts_start, ts_num_f, ts_den_f = max(
                     (ts for ts in timesigs_i if ts[0] <= bt_fill),
                     default=timesigs_i[0],
                 )
-                bar_len_f = max(2 * TPQN, int(round(ts_num_f * (4.0 * TPQN / float(ts_den_f)))))
+                bar_len_f = max(2 * step_bt, int(round(ts_num_f * (4.0 * TPQN / float(ts_den_f)))))
                 bp_f = 12 if ((bt_fill - ts_start) % bar_len_f == 0) else 13
                 beat_tuples.append((music_base_tk + (bt_fill - ci_end_i), bp_f, DEFAULT_VELOCITY))
 

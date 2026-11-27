@@ -2883,6 +2883,7 @@ def compile_key_events_to_5lane_track(
     auto_polish: bool = False,
     emit_solo_markers: bool = False,
     audio_chroma: Optional[np.ndarray] = None,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ) -> Tuple[EventList, int, int, dict]:
     """
     Compile a list of `KeyEvent` objects into a 4-difficulty RB3/YARG `PART KEYS` Pytakt `EventList`
@@ -3051,6 +3052,7 @@ def compile_key_events_to_5lane_track(
             instrument="KEYS_5LANE",
             audio_chroma=audio_chroma,
             protected_ranges=prot_r,
+            ticks_per_measure=ticks_per_measure,
         )
         max_cn_k = int(EXPERT_CHARTING_RULES["KEYS_5LANE"].get("max_chord_notes", 3))
         tick_to_ev_map = {int(ke.tick_start): ke for ke in key_events}
@@ -3217,6 +3219,7 @@ def compile_key_events_to_guitar_mirror_track(
     auto_polish: bool = False,
     emit_ld_range_shift: bool = False,
     audio_chroma: Optional[np.ndarray] = None,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ) -> Tuple[EventList, int, int, dict]:
     """
     Mirror a `synth_lead` `KeyEvent` list onto `PART GUITAR` (`tk=1, ch=0`)
@@ -3388,6 +3391,7 @@ def compile_key_events_to_guitar_mirror_track(
             instrument="GUITAR",
             audio_chroma=audio_chroma,
             protected_ranges=None,
+            ticks_per_measure=ticks_per_measure,
         )
         if int(mirror_polish_log.get("riffs_locked", 0)) > 0 or int(mirror_polish_log.get("stutters_smoothed", 0)) > 0:
             rebuilt_m_notes: List[NoteEvent] = []
@@ -4193,6 +4197,7 @@ def transcribe_and_build_keys_track(
     keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
     pro_keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ) -> Tuple[EventList, int, int, dict, List[KeyEvent]]:
     """
     End-to-end Stage 3 Harmonix Pro-Keys-First Keyboard & Synth Pipeline (v5.5.0):
@@ -4369,6 +4374,7 @@ def transcribe_and_build_keys_track(
                 beat_times=beat_times,
                 beat_ticks=beat_ticks,
                 total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
+                ticks_per_measure=ticks_per_measure,
             )
 
     trk, h_cnt, fs_cnt, stats = compile_key_events_to_5lane_track(
@@ -4382,6 +4388,7 @@ def transcribe_and_build_keys_track(
         pro_keys_dial=pk_dial,
         auto_polish=auto_polish,
         audio_chroma=keys_bar_chroma,
+        ticks_per_measure=ticks_per_measure,
     )
     stats["keys_mode"] = effective_mode
     stats["synth_lead"] = bool(effective_mode == "synth_lead")
