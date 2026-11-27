@@ -2686,9 +2686,10 @@ def _run_pipeline_for_song_impl(
             if not existing_lyr and not os.path.exists(lrclib_marker):
                 from fetch_lyrics import fetch_and_save_for_song
 
-                fetch_and_save_for_song(song_entry, overwrite=False, known_metadata=known)
-                with open(lrclib_marker, "w", encoding="utf-8") as f:
-                    f.write("1\n")
+                lr_res = fetch_and_save_for_song(song_entry, overwrite=False, known_metadata=known)
+                if not (isinstance(lr_res, dict) and lr_res.get("network_error")):
+                    with open(lrclib_marker, "w", encoding="utf-8") as f:
+                        f.write("1\n")
         except Exception:
             pass
 

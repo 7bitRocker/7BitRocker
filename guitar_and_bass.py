@@ -624,63 +624,85 @@ def detect_preflight_stem_routing(
 
     reclaim_drumless_transients = bool((not drums_enabled) and d_rms >= 0.0005)
 
-    # 2. Guitar routing
+    # 2. Guitar, Bass & Solo-Piano routing ("standard" | "rhythm_split" | False)
     guitar_hint = hints.get("guitar", None)
-    guitar_enabled = True if guitar_hint is None else bool(guitar_hint)
-
-    # 3. Bass routing ("standard" | "rhythm_split" | False)
-    auto_acoustic_duo = False
     bass_hint = hints.get("bass", None)
-    if bass_hint == "rhythm_split":
-        bass_enabled = True
-        bass_mode = "rhythm_split"
-    elif bass_hint in (False, "disabled"):
+    keys_hint_raw = hints.get("keys", None)
+    if keys_hint_raw is None and "keys_enabled" in hints:
+        keys_hint_raw = hints.get("keys_enabled")
+
+    auto_solo_piano = bool(
+        (guitar_hint is None)
+        and (bass_hint is None)
+        and (keys_hint_raw not in (False, "disabled"))
+        and (hints.get("keys_enabled") is not False)
+        and (not drums_enabled)
+        and (p_rms >= 0.025)
+        and (g_rms < 0.012)
+        and (g_rms < 0.15 * p_rms)
+        and (b_rms < 0.005)
+        and (b_rms < 0.08 * p_rms)
+    )
+
+    if auto_solo_piano:
+        guitar_enabled = False
         bass_enabled = False
         bass_mode = "disabled"
-    elif bass_hint in (True, "standard"):
-        bass_enabled = True
-        bass_mode = "standard"
+        auto_acoustic_duo = False
     else:
-        bass_enabled = True
-        bass_mode = "standard"
-        go_rms = float(np.sqrt(g_rms**2 + o_rms**2))
-        if guitar_enabled and go_rms >= 0.015 and b_rms < 0.012 and b_rms < 0.12 * max(go_rms, 1e-6):
-            sub180_rms = 0.0
-            sub180_p95 = 0.0
-            b_wav = os.path.join(stem_dir, "bass.wav") if stem_dir else ""
-            if b_wav and os.path.isfile(b_wav) and b_rms > 1e-5:
-                try:
-                    y_b, sr_b = librosa.load(b_wav, sr=11025, mono=True)
-                    if y_b.size > 512:
-                        y_b180 = lowpass_sub200_filter(y_b, sr_b, cutoff_hz=180.0)
-                        sub180_rms = float(np.sqrt(np.mean(y_b180 ** 2)))
-                        sub180_p95 = float(np.percentile(np.abs(y_b180), 95))
-                except Exception:
-                    pass
-            near_zero_sub180 = (sub180_rms < 0.0022) and (sub180_p95 < 0.0045)
-            is_poly_gtr = False
-            g_wav = os.path.join(stem_dir, "guitar.wav") if stem_dir else ""
-            o_wav = os.path.join(stem_dir, "other.wav") if stem_dir else ""
-            if near_zero_sub180 and g_wav and os.path.isfile(g_wav):
-                try:
-                    y_g, sr_g = librosa.load(g_wav, sr=11025, mono=True)
-                    if o_wav and os.path.isfile(o_wav) and o_rms > 1e-4:
-                        y_o, _ = librosa.load(o_wav, sr=sr_g, mono=True)
-                        n_m = min(len(y_g), len(y_o))
-                        y_go = y_g[:n_m] + y_o[:n_m]
-                    else:
-                        y_go = y_g
-                    if y_go.size > 1024:
-                        y_lo_g = bandpass_filter(y_go, sr_g, 80.0, 280.0)
-                        y_hi_g = bandpass_filter(y_go, sr_g, 280.0, 1800.0)
-                        lo_r = float(np.sqrt(np.mean(y_lo_g ** 2)))
-                        hi_r = float(np.sqrt(np.mean(y_hi_g ** 2)))
-                        is_poly_gtr = (lo_r >= 0.0025) and (hi_r >= 0.0025)
-                except Exception:
-                    is_poly_gtr = g_rms >= 0.025
-            if near_zero_sub180 and is_poly_gtr:
-                bass_mode = "rhythm_split"
-                auto_acoustic_duo = True
+        guitar_enabled = True if guitar_hint is None else bool(guitar_hint)
+
+        auto_acoustic_duo = False
+        if bass_hint == "rhythm_split":
+            bass_enabled = True
+            bass_mode = "rhythm_split"
+        elif bass_hint in (False, "disabled"):
+            bass_enabled = False
+            bass_mode = "disabled"
+        elif bass_hint in (True, "standard"):
+            bass_enabled = True
+            bass_mode = "standard"
+        else:
+            bass_enabled = True
+            bass_mode = "standard"
+            go_rms = float(np.sqrt(g_rms**2 + o_rms**2))
+            if guitar_enabled and go_rms >= 0.015 and b_rms < 0.012 and b_rms < 0.12 * max(go_rms, 1e-6):
+                sub180_rms = 0.0
+                sub180_p95 = 0.0
+                b_wav = os.path.join(stem_dir, "bass.wav") if stem_dir else ""
+                if b_wav and os.path.isfile(b_wav) and b_rms > 1e-5:
+                    try:
+                        y_b, sr_b = librosa.load(b_wav, sr=11025, mono=True)
+                        if y_b.size > 512:
+                            y_b180 = lowpass_sub200_filter(y_b, sr_b, cutoff_hz=180.0)
+                            sub180_rms = float(np.sqrt(np.mean(y_b180 ** 2)))
+                            sub180_p95 = float(np.percentile(np.abs(y_b180), 95))
+                    except Exception:
+                        pass
+                near_zero_sub180 = (sub180_rms < 0.0022) and (sub180_p95 < 0.0045)
+                is_poly_gtr = False
+                g_wav = os.path.join(stem_dir, "guitar.wav") if stem_dir else ""
+                o_wav = os.path.join(stem_dir, "other.wav") if stem_dir else ""
+                if near_zero_sub180 and g_wav and os.path.isfile(g_wav):
+                    try:
+                        y_g, sr_g = librosa.load(g_wav, sr=11025, mono=True)
+                        if o_wav and os.path.isfile(o_wav) and o_rms > 1e-4:
+                            y_o, _ = librosa.load(o_wav, sr=sr_g, mono=True)
+                            n_m = min(len(y_g), len(y_o))
+                            y_go = y_g[:n_m] + y_o[:n_m]
+                        else:
+                            y_go = y_g
+                        if y_go.size > 1024:
+                            y_lo_g = bandpass_filter(y_go, sr_g, 80.0, 280.0)
+                            y_hi_g = bandpass_filter(y_go, sr_g, 280.0, 1800.0)
+                            lo_r = float(np.sqrt(np.mean(y_lo_g ** 2)))
+                            hi_r = float(np.sqrt(np.mean(y_hi_g ** 2)))
+                            is_poly_gtr = (lo_r >= 0.0025) and (hi_r >= 0.0025)
+                    except Exception:
+                        is_poly_gtr = g_rms >= 0.025
+                if near_zero_sub180 and is_poly_gtr:
+                    bass_mode = "rhythm_split"
+                    auto_acoustic_duo = True
 
     # 4. Keys routing ("standard" | "two_handed_boost" | "synth_lead" | False)
     auto_synth_lead = False
@@ -694,6 +716,9 @@ def detect_preflight_stem_routing(
         keys_enabled = True
         keys_mode = str(keys_hint)
     elif keys_hint in (True, "standard"):
+        keys_enabled = True
+        keys_mode = "standard"
+    elif auto_solo_piano:
         keys_enabled = True
         keys_mode = "standard"
     else:
@@ -725,7 +750,7 @@ def detect_preflight_stem_routing(
                 except Exception:
                     pass
 
-    fold_guitar_into_keys = bool(not guitar_enabled)
+    fold_guitar_into_keys = bool((not guitar_enabled) and (not auto_solo_piano))
     fold_disabled_keys_into_guitar = bool(
         hints.get("fold_disabled_keys_into_guitar", False)
         or str(hints.get("profile", "")).strip().lower() == "guitar_band_no_keys"
@@ -765,6 +790,7 @@ def detect_preflight_stem_routing(
         "keys_explicit": keys_hint is not None,
         "keys_mode": keys_mode,
         "auto_synth_lead": auto_synth_lead,
+        "auto_solo_piano": auto_solo_piano,
         "fold_guitar_into_keys": fold_guitar_into_keys,
         "fold_disabled_keys_into_guitar": fold_disabled_keys_into_guitar,
         "guitar_merge_other": guitar_merge_other,
@@ -1611,10 +1637,10 @@ def detect_ai_music_profile(
 
     # Signature 4: Hyper-Compressed AI Bass Dominance + Sparse Auxiliary Stems (or Severe Vocal Ducking >= 50%)
     bass_dominance = bass_rms >= 1.55 * max(guitar_rms, 1e-4)
-    low_aux_stems = (piano_rms + other_rms) < 0.30 * max(guitar_rms + bass_rms, 1e-6)
+    low_aux_stems = (piano_rms + other_rms) < 0.20 * max(guitar_rms + bass_rms, 1e-6)
     ultra_sparse_aux = (piano_rms + other_rms) < 0.09 * max(guitar_rms + bass_rms, 1e-6)
     sig_bass_dom_ai = bass_dominance and (
-        (low_aux_stems and (vocal_duck_ratio >= 0.34 or ultra_sparse_aux))
+        (low_aux_stems and (vocal_duck_ratio >= 0.42 or ultra_sparse_aux))
         or (vocal_duck_ratio >= 0.50)
     )
 

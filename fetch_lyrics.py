@@ -105,6 +105,7 @@ def query_lrclib(
     track: str,
     album: str = "",
     duration_sec: Optional[float] = None,
+    status_out: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Query LRCLIB `/api/get` and `/api/search` (with parenthetical-stripped fallback) and fast-fail on HTTP 502/503/504."""
     track_variants = [track.strip()]
@@ -114,6 +115,13 @@ def query_lrclib(
 
     artist_low = (artist or "").strip().lower()
     require_artist = bool(artist_low and artist_low != "unknown artist")
+    had_network_error = False
+    had_search_response = False
+
+    def _is_non_404_error(exc: BaseException) -> bool:
+        if isinstance(exc, urllib.error.HTTPError) and int(getattr(exc, "code", 0)) == 404:
+            return False
+        return True
 
     # 1. Try exact /api/get first across track variants (validated by _tokens_match)
     for t_var in track_variants:
@@ -129,10 +137,16 @@ def query_lrclib(
                     continue
                 if require_artist and ex_artist and not _tokens_match(artist, ex_artist):
                     continue
+                if status_out is not None:
+                    status_out["network_error"] = False
                 return exact
         except Exception as exc:
+            if _is_non_404_error(exc):
+                had_network_error = True
             if _is_gateway_outage_error(exc):
                 print(f"  [LRCLIB] Fast-fail gateway outage ({exc}) for '{artist} - {t_var}'.", flush=True)
+                if status_out is not None:
+                    status_out["network_error"] = True
                 return None
 
     # 2. Try /api/search across track variants
@@ -142,35 +156,57 @@ def query_lrclib(
         url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode(params)}"
         try:
             res = _http_get_json(url, retries=1, timeout=4.0)
+            if isinstance(res, list):
+                had_search_response = True
             if isinstance(res, list) and res:
                 data = res
                 break
         except Exception as exc:
+            if _is_non_404_error(exc):
+                had_network_error = True
             print(f"  [LRCLIB] Search request failed for '{artist} - {t_var}': {exc}", flush=True)
             if _is_gateway_outage_error(exc):
+                if status_out is not None:
+                    status_out["network_error"] = True
                 return None
 
         q_str = f"{artist} {t_var}".strip() if artist and artist.lower() != "unknown artist" else t_var
         q_url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode({'q': q_str})}"
         try:
             res = _http_get_json(q_url, retries=1, timeout=4.0)
+            if isinstance(res, list):
+                had_search_response = True
             if isinstance(res, list) and res:
                 data = res
                 break
         except Exception as exc:
+            if _is_non_404_error(exc):
+                had_network_error = True
             if _is_gateway_outage_error(exc):
                 print(f"  [LRCLIB] Fast-fail gateway outage ({exc}) for '{q_str}'.", flush=True)
+                if status_out is not None:
+                    status_out["network_error"] = True
                 return None
 
     if (not isinstance(data, list) or not data) and stripped_track:
         q_url = f"{LRCLIB_SEARCH_URL}?{urllib.parse.urlencode({'q': stripped_track})}"
         try:
             data = _http_get_json(q_url, retries=1, timeout=4.0)
-        except Exception:
+            if isinstance(data, list):
+                had_search_response = True
+        except Exception as exc:
+            if _is_non_404_error(exc):
+                had_network_error = True
+            if status_out is not None:
+                status_out["network_error"] = bool(had_network_error and not had_search_response)
             return None
 
     if not isinstance(data, list) or not data:
+        if status_out is not None:
+            status_out["network_error"] = bool(had_network_error and not had_search_response)
         return None
+    if status_out is not None:
+        status_out["network_error"] = False
 
     album_low = (album or "").strip().lower()
     synced_cands: List[tuple[tuple[int, float, int], Dict[str, Any]]] = []
@@ -410,10 +446,23 @@ def fetch_and_save_for_song(
 
     unpadded_dur = get_unpadded_track_duration_sec(song_entry)
     print(f"Querying LRCLIB for '{artist_name}' - '{track_name}' (song_id='{song_id}')...", flush=True)
-    record = query_lrclib(artist=artist_name, track=track_name, album=album_name, duration_sec=unpadded_dur)
+    q_status: Dict[str, Any] = {}
+    record = query_lrclib(
+        artist=artist_name,
+        track=track_name,
+        album=album_name,
+        duration_sec=unpadded_dur,
+        status_out=q_status,
+    )
     if not record:
         print(f"  -> No LRCLIB match found for '{song_id}' (will use Tier 4 Acoustic Vowel Fallback).", flush=True)
-        return {"song_id": song_id, "found": False, "tier": "Tier 4 (Acoustic Fallback)", "paths": []}
+        return {
+            "song_id": song_id,
+            "found": False,
+            "tier": "Tier 4 (Acoustic Fallback)",
+            "paths": [],
+            "network_error": bool(q_status.get("network_error", False)),
+        }
 
     synced = (record.get("syncedLyrics") or "").strip()
     plain = (record.get("plainLyrics") or "").strip()

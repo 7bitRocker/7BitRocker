@@ -678,7 +678,12 @@ def detect_meter_and_downbeats(
     chosen_score = sc4
     runner_up = max(sc3, sc2)
 
-    if sc3 > sc4 + 0.18 and ac3 > ac4 + 0.10 and con3 > con4 + 0.12:
+    if (
+        sc3 > sc4 + 0.32
+        and sc3 >= 2.00 * max(sc4, 0.05)
+        and ac3 > ac4 + 0.10
+        and con3 > con4 + 0.12
+    ):
         if is_compound_68:
             time_sig_num, time_sig_den, beats_per_bar = 6, 8, 3
         else:

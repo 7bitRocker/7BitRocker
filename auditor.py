@@ -2230,9 +2230,10 @@ def audit_instrument_chart_and_difficulties(
                                 f"{gb_name}: {d_name} sustain at tick {t_cur} (L={max_d}) leaves < {req_gap_gb}t CAT gap before {t_nxt}"
                             )
                         req_min_gb = get_guitar_sustain_min_ticks(loc_bpm_s)
-                        if max_d < req_min_gb - 1:
+                        min_post_gap_gb = max(241, req_min_gb - req_gap_gb)
+                        if max_d < min_post_gap_gb - 1:
                             warnings.append(
-                                f"{gb_name}: {d_name} sustain at tick {t_cur} (L={max_d}) below {req_min_gb}t CAT floor at {loc_bpm_s:.0f} BPM"
+                                f"{gb_name}: {d_name} sustain at tick {t_cur} (L={max_d}) below {min_post_gap_gb}t post-gap CAT floor at {loc_bpm_s:.0f} BPM"
                             )
                 if len(lanes) == 3 and (0 in lanes and 4 in lanes):
                     _add_inst_err(gb_name, f"{d_name} forbidden G+O 3-note chord {lanes} at tick {t_cur}")
