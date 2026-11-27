@@ -32,7 +32,17 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "gemini", "openai", "ollama", "heuristic"],
         help="AI backend (`auto` tries gemini -> openai -> ollama -> zero-key heuristic)",
     )
-    p.add_argument("--model", default="", help="Optional model override for the selected backend")
+    p.add_argument(
+        "--model",
+        default="",
+        help="Optional model override (e.g. `auto` smart hydrogen<->neon router, `gemini-4-hydrogen`, `gemini-4-neon`)",
+    )
+    p.add_argument(
+        "--thinking",
+        default="",
+        choices=["", "low", "medium", "high", "xhigh"],
+        help="Optional Gemini 4 thinking level (`low`, `medium`, `high`, `xhigh`)",
+    )
     p.add_argument("--offline", action="store_true", help="Skip cloud/web queries and use local stems + caches/Ollama")
     p.add_argument("--refresh", action="store_true", help="Bypass advice disk cache")
     p.add_argument(
@@ -53,35 +63,92 @@ def _discover_targets(song_query: str, input_dir: str) -> list[dict[str, Any]]:
     import fetch_instruments as fi
 
     eff_input = os.path.abspath(input_dir) if input_dir else ""
+    q = song_query.strip()
     if eff_input and os.path.isdir(eff_input):
         songs = ac.discover_songs(test_songs_dir=eff_input, only_in_test_dir=True, benchmark_mode=False)
-        if song_query.strip():
-            matched = ac.match_songs_query(songs, song_query.strip(), album_mode=False)
+        if q:
+            q_low = q.lower()
+            matched = (
+                [s for s in songs if str(s.get("id") or "").strip().lower() == q_low]
+                or [s for s in songs if q_low in str(s.get("id") or "").strip().lower()]
+                or ac.match_songs_query(songs, q, album_mode=False)
+            )
             if matched:
                 return matched
         elif songs:
             return songs
 
-    if song_query.strip():
-        q = song_query.strip()
+    if q:
+        if ";" in q:
+            out: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            for sub_q in (part.strip() for part in q.split(";") if part.strip()):
+                for entry in _discover_targets(sub_q, input_dir):
+                    eid = str(entry.get("id") or "").lower()
+                    if eid and eid not in seen_ids:
+                        seen_ids.add(eid)
+                        out.append(entry)
+            return out
+
+        q_low = q.lower()
+        discovered_entries: list[dict[str, Any]] = []
         for d in (ac.BENCHMARK_SONGS_DIR, ac.DEFAULT_CHART_QUEUE_DIR, ac.TEST_SONGS_DIR):
             if os.path.isdir(d):
-                found = ac.discover_songs(test_songs_dir=d, only_in_test_dir=True, benchmark_mode=(d == ac.BENCHMARK_SONGS_DIR))
-                matched = ac.match_songs_query(found, q, album_mode=False)
-                if matched:
-                    return matched
+                discovered_entries.extend(
+                    ac.discover_songs(
+                        test_songs_dir=d,
+                        only_in_test_dir=True,
+                        benchmark_mode=(d == ac.BENCHMARK_SONGS_DIR),
+                    )
+                )
+
+        stem_entries: list[dict[str, Any]] = []
         if os.path.isdir(fi.DEFAULT_STEMS_ROOT):
-            q_low = q.lower()
-            stem_hits = [
+            stem_entries = [
                 {"id": d, "stem_dir": os.path.join(fi.DEFAULT_STEMS_ROOT, d)}
                 for d in sorted(os.listdir(fi.DEFAULT_STEMS_ROOT))
-                if os.path.isdir(os.path.join(fi.DEFAULT_STEMS_ROOT, d)) and q_low in d.lower()
+                if os.path.isdir(os.path.join(fi.DEFAULT_STEMS_ROOT, d))
             ]
-            if stem_hits:
-                return stem_hits
+
+        # 1. Exact case-insensitive ID match across queue/benchmark dirs, then stems root
+        for pool in (discovered_entries, stem_entries):
+            exact = [s for s in pool if str(s.get("id") or "").strip().lower() == q_low]
+            if exact:
+                return exact
+
+        # 2. Exact case-insensitive substring match (keeps track numbers like "18 Sleigh Ride")
+        for pool in (discovered_entries, stem_entries):
+            sub = [s for s in pool if q_low in str(s.get("id") or "").strip().lower()]
+            if sub:
+                return sub
+
+        # 3. Fuzzy / folder / album fallback on queue & benchmark dirs only when exact/substring missed
+        if discovered_entries:
+            matched = ac.match_songs_query(discovered_entries, q, album_mode=False)
+            if matched:
+                return matched
+
         return [{"id": q, "stem_dir": os.path.join(fi.DEFAULT_STEMS_ROOT, q)}]
 
     return []
+
+
+def _resolve_normalized_stem_dir(entry: dict[str, Any]) -> str:
+    """Prefer normalized 6-stem directory (`guitar.wav`, etc.) over raw Colab `raw_stems_dir`."""
+    candidates = [
+        str(entry.get("stem_dir") or ""),
+        str(entry.get("raw_stems_dir") or ""),
+    ]
+    for cand in candidates:
+        if cand and os.path.isdir(cand) and any(
+            os.path.isfile(os.path.join(cand, f"{stem}.wav"))
+            for stem in ("guitar", "bass", "drums", "piano", "other", "vocals")
+        ):
+            return cand
+    for cand in candidates:
+        if cand and os.path.isdir(cand):
+            return cand
+    return ""
 
 
 def run_cli(args: argparse.Namespace) -> int:
@@ -106,9 +173,7 @@ def run_cli(args: argparse.Namespace) -> int:
     results: list[dict[str, Any]] = []
     for entry in targets:
         sid = str(entry.get("id") or "")
-        sdir = str(entry.get("raw_stems_dir") or entry.get("stem_dir") or "")
-        if sdir and not os.path.isdir(sdir):
-            sdir = ""
+        sdir = _resolve_normalized_stem_dir(entry)
         alb_dir = str(entry.get("album_dir") or input_dir or "")
         in_dirs = [d for d in (input_dir, alb_dir) if d and os.path.isdir(d)]
         adv = advise_song(
@@ -118,6 +183,7 @@ def run_cli(args: argparse.Namespace) -> int:
             album_dir=alb_dir,
             backend=str(getattr(args, "backend", "auto") or "auto"),
             model=str(getattr(args, "model", "") or ""),
+            thinking_level=str(getattr(args, "thinking", "") or ""),
             offline=bool(getattr(args, "offline", False)),
             refresh=bool(getattr(args, "refresh", False)),
             min_confidence=float(getattr(args, "min_confidence", DEFAULT_MIN_CONFIDENCE)),

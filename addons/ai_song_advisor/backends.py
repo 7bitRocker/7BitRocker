@@ -8,11 +8,55 @@ from typing import Any
 
 import requests
 
-from .schema import ADVICE_JSON_SCHEMA
+from .schema import ADVICE_JSON_SCHEMA, sanitize_and_veto_advice
 
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+NEON_GEMINI_MODEL = "gemini-4-neon"
+AUTO_ESCALATE_CONFIDENCE = 0.78
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_OLLAMA_MODEL = "llama3.2"
+VALID_THINKING_LEVELS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
+DEFAULT_DOTENV_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    ".env",
+)
+
+
+def _load_dotenv_map(dotenv_path: str | None = None) -> dict[str, str]:
+    """Parse key=value pairs from `.env` without mutating `os.environ`."""
+    path = dotenv_path or DEFAULT_DOTENV_PATH
+    if not path or not os.path.isfile(path):
+        return {}
+    out: dict[str, str] = {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                if "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                key = k.strip()
+                if not key:
+                    continue
+                val = v.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                    val = val[1:-1]
+                out[key] = val
+    except Exception:
+        return {}
+    return out
+
+
+def _get_config_value(key: str, dotenv_path: str | None = None) -> str:
+    """Resolve config key from `os.environ` first, then gitignored `.env`."""
+    env_val = (os.environ.get(key) or "").strip()
+    if env_val:
+        return env_val
+    return (_load_dotenv_map(dotenv_path).get(key) or "").strip()
 
 SYSTEM_PROMPT = (
     "You are an expert rhythm-game charter and music archivist advising AutoCharter (7-Bit Rocker, RB3/YARG MIDI). "
@@ -20,11 +64,21 @@ SYSTEM_PROMPT = (
     "recommend conservative, high-precision routing hints (`chart_hints.json` fields) and clean metadata. "
     "RULES:\n"
     "1. Audio stem evidence ALWAYS outranks prior beliefs about a studio lineup.\n"
-    "2. Never set `bass='rhythm_split'` if `drums_rms >= 0.015` (full-band tracks with upright/thin mono bass still keep drums).\n"
-    "3. Never set `vocals=false` if `vocals_rms >= 0.025`, and never set `drums=false` if `drums_rms >= 0.015`.\n"
-    "4. Only adjust dials (`guitar_dial`, `bass_dial`, `drums_dial`, `keys_dial`, `pro_keys_dial`) away from 5 within [4, 7] "
-    "when there is a concrete reason (e.g., dial 6 for masked guitar solo or dense piano lead; leave default 5 as null).\n"
-    "5. Omit uncertain hint keys as null rather than guessing, and report honest `confidence` in [0.0, 1.0].\n"
+    "2. Keep `profile` strictly for structural routing (`full_band`, `guitar_band_no_keys`, `acoustic_duo`, "
+    "`piano_ballad`, `two_handed_keys`, `synth_heavy`), and put musical style in `genre` "
+    "(`indie_rock`, `folk_banjo`, `classic_rock`, `keys_indie`). Use `guitar_voice` (`auto`, `lead_priority`, "
+    "`rhythm_pocket`, `left`, `right`) to spotlight vintage mono/surf/twin-guitar leads (`lead_priority`), "
+    "Motown/soul/funk/ska/reggae Beat 2 & 4 pocket chops (`rhythm_pocket`), or panned lead sides (`left`/`right`).\n"
+    "3. Never set `bass='rhythm_split'` if `drums_rms >= 0.015` (full-band tracks with upright/thin mono bass still keep drums).\n"
+    "4. Never set `bass='standard'` on thin mono bass stems (`bass_rms < 0.010` or `bass_sub180_p95 < 0.006`) so AutoCharter's full-band bass fallback remains enabled.\n"
+    "5. Never set `vocals=false` if `vocals_rms >= 0.025`, and never set `drums=false` if `drums_rms >= 0.015`. "
+    "Setting `keys=false` is safe for sparse auxiliary cameo piano (`transkun_piano_notes < 75` or `< 18%` active bars); "
+    "for sparse cameo piano (e.g., vintage rock-n-roll with brief piano fills), ALWAYS use `profile='full_band'` "
+    "with `keys=false` rather than `profile='guitar_band_no_keys'`, reserving `guitar_band_no_keys` strictly for "
+    "recordings with zero keyboards/horns/strings so piano/other stays isolated in `song.ogg` without folding into `PART GUITAR`.\n"
+    "6. Leave all difficulty dials (`guitar_dial`, `bass_dial`, `drums_dial`, `keys_dial`, `pro_keys_dial`) as null "
+    "so AutoCharter's closed-loop AutoDial manages perceptual density cleanly.\n"
+    "7. Omit uncertain hint keys as null rather than guessing, and report honest `confidence` in [0.0, 1.0].\n"
     "Return strictly valid JSON matching the schema."
 )
 
@@ -137,67 +191,277 @@ def _extract_interactions_rest_text(payload: dict[str, Any]) -> str:
     raise ValueError("Gemini Interactions REST response contained no model output text.")
 
 
-def _call_gemini(
+def _extract_year_int(raw_year: Any) -> int | None:
+    """Parse a 4-digit release year when present."""
+    m = re.search(r"(19\d{2}|20\d{2})", str(raw_year or ""))
+    return int(m.group(1)) if m else None
+
+
+def select_gemini_model_for_song(
+    song_context: dict[str, Any],
+    requested_model: str = "",
+    requested_thinking: str = "",
+) -> tuple[str, str, list[str]]:
+    """
+    Choose between `gemini-4-hydrogen` (fast/low-cost default) and `gemini-4-neon`
+    (deep reasoning for complex mixes) when `model='auto'`, or honor explicit overrides.
+    """
+    raw_m = (requested_model or _get_config_value("GEMINI_ADVISOR_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    raw_t = (requested_thinking or _get_config_value("GEMINI_THINKING_LEVEL") or "").strip().lower()
+    explicit_t = raw_t if raw_t in VALID_THINKING_LEVELS else ""
+
+    if raw_m.lower() != "auto":
+        return raw_m, explicit_t, [f"explicit model={raw_m}"]
+
+    fp = dict(song_context.get("stem_fingerprint") or {})
+    has_stems = bool(fp.get("stem_dir_exists"))
+    is_drumless = bool(fp.get("is_drumless", False))
+    is_dual_duo = bool(fp.get("is_dual_guitar_or_bassless_duo", False))
+    is_acoustic_thumb_bass = bool(fp.get("is_acoustic_thumb_bass", False))
+    is_ghost_piano = bool(fp.get("is_ghost_piano", False))
+
+    d_rms = float(fp.get("drums_rms", 0.0))
+    g_rms = float(fp.get("guitar_rms", 0.0))
+    b_rms = float(fp.get("bass_rms", 0.0))
+    b_sub = float(fp.get("bass_sub180_p95", 0.0))
+    p_rms = float(fp.get("piano_rms", 0.0))
+    o_rms = float(fp.get("other_rms", 0.0))
+    g_decorr = float(fp.get("guitar_stereo_decorr", 0.0))
+    g_side_mid = float(fp.get("guitar_side_mid_ratio", 0.0))
+
+    itunes = dict(song_context.get("itunes") or {})
+    mb = dict(song_context.get("musicbrainz") or {})
+    wiki = dict(song_context.get("wikipedia") or {})
+    artist = str(song_context.get("artist") or "").strip()
+    year_int = _extract_year_int(song_context.get("year"))
+    text_blob = " ".join(
+        filter(
+            None,
+            [
+                str(song_context.get("song_id") or ""),
+                str(song_context.get("title") or ""),
+                str(song_context.get("genre") or ""),
+                str(itunes.get("genre") or ""),
+                " ".join(str(x) for x in (mb.get("tags") or [])),
+                str(wiki.get("description") or ""),
+                str(wiki.get("extract") or ""),
+            ],
+        )
+    ).lower()
+
+    reasons: list[str] = []
+    if (
+        has_stems
+        and not is_drumless
+        and d_rms >= 0.015
+        and g_rms >= 0.025
+        and (b_rms < 0.010 or b_sub < 0.006 or (year_int is not None and year_int <= 1972))
+    ):
+        reasons.append("vintage/thin-bass full-band mix")
+
+    if has_stems and (
+        is_dual_duo
+        or is_acoustic_thumb_bass
+        or (g_rms >= 0.035 and 0.15 <= g_decorr <= 0.45 and g_side_mid >= 0.35)
+    ):
+        reasons.append("dual-guitar/asymmetric stereo mix")
+
+    has_cues = any(
+        kw in text_blob
+        for kw in ("medley", "overture", "orchestra", "symphony", "unplugged", "live", "instrumental")
+    )
+    if (
+        has_stems
+        and (
+            (not is_ghost_piano and 0.008 <= p_rms <= 0.025 and g_rms >= 0.020)
+            or (o_rms >= 0.025 and o_rms >= 0.9 * max(g_rms, 1e-6))
+        )
+    ) or has_cues:
+        reasons.append("borderline keys/arrangement complexity")
+
+    if (not artist) or (not itunes.get("ok") and not mb.get("ok") and not wiki.get("ok")):
+        reasons.append("sparse reference metadata")
+
+    if reasons:
+        return NEON_GEMINI_MODEL, (explicit_t or "medium"), reasons
+    return DEFAULT_GEMINI_MODEL, (explicit_t or "low"), ["clean modern full-band mix -> fast hydrogen"]
+
+
+def _call_gemini_single(
     song_context: dict[str, Any],
     *,
-    model: str = "",
+    api_key: str,
+    model: str,
+    thinking_level: str = "",
     timeout: float = 30.0,
 ) -> dict[str, Any]:
-    """
-    Call Gemini API using the current Interactions API (`gemini-4-hydrogen` default)
-    with Google Search grounding and strict JSON schema output.
-    Prefers `google-genai` SDK >= 3.x and falls back to the REST endpoint cleanly.
-    """
-    api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY (or GOOGLE_API_KEY) is not set.")
-
-    eff_model = (model or os.environ.get("GEMINI_ADVISOR_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    """Execute a single Gemini Interactions API query with Search grounding and free-tier fallback."""
+    eff_model = model.strip() or DEFAULT_GEMINI_MODEL
+    eff_thinking = thinking_level.strip().lower()
+    gen_cfg = {"thinking_level": eff_thinking} if eff_thinking in VALID_THINKING_LEVELS else None
     prompt = build_advisor_prompt(song_context)
     req_format = {
         "type": "text",
         "mime_type": "application/json",
         "schema": ADVICE_JSON_SCHEMA,
     }
-    tools = [{"type": "google_search"}]
 
     try:
         from google import genai  # type: ignore
     except ImportError:
         genai = None
 
-    if genai is not None:
-        client = genai.Client(api_key=api_key)
-        interaction = client.interactions.create(
-            model=eff_model,
-            system_instruction=SYSTEM_PROMPT,
-            input=prompt,
-            tools=tools,
-            response_format=req_format,
-            store=False,
-        )
-        return _extract_json_object(interaction.output_text or "")
+    def _invoke(use_search: bool) -> dict[str, Any]:
+        if genai is not None:
+            client = genai.Client(api_key=api_key)
+            sdk_kwargs: dict[str, Any] = {
+                "model": eff_model,
+                "system_instruction": SYSTEM_PROMPT,
+                "input": prompt,
+                "response_format": req_format,
+                "store": False,
+            }
+            if use_search:
+                sdk_kwargs["tools"] = [{"type": "google_search"}]
+            if gen_cfg:
+                sdk_kwargs["generation_config"] = gen_cfg
+            interaction = client.interactions.create(**sdk_kwargs)
+            return _extract_json_object(interaction.output_text or "")
 
-    resp = requests.post(
-        "https://generativelanguage.googleapis.com/v1beta/interactions",
-        headers={
-            "x-goog-api-key": api_key,
-            "Content-Type": "application/json",
-            "Api-Revision": "2026-05-20",
-        },
-        json={
+        body: dict[str, Any] = {
             "model": eff_model,
             "system_instruction": SYSTEM_PROMPT,
             "input": prompt,
-            "tools": tools,
             "response_format": req_format,
             "store": False,
-        },
+        }
+        if use_search:
+            body["tools"] = [{"type": "google_search"}]
+        if gen_cfg:
+            body["generation_config"] = gen_cfg
+        resp = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            headers={
+                "x-goog-api-key": api_key,
+                "Content-Type": "application/json",
+                "Api-Revision": "2026-05-20",
+            },
+            json=body,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        raw_txt = _extract_interactions_rest_text(resp.json())
+        return _extract_json_object(raw_txt)
+
+    try:
+        return _invoke(use_search=True)
+    except Exception:
+        out = _invoke(use_search=False)
+        notes = list(out.get("arrangement_notes") or []) if isinstance(out.get("arrangement_notes"), list) else []
+        notes.append("gemini ran without google_search grounding (free-tier fallback)")
+        out["arrangement_notes"] = notes
+        return out
+
+
+def _call_gemini(
+    song_context: dict[str, Any],
+    *,
+    model: str = "",
+    thinking_level: str = "",
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """
+    Call Gemini API via Interactions API (`gemini-4-hydrogen` default, `gemini-4-neon`,
+    or `auto` smart Hydrogen <-> Neon router with confidence/veto escalation).
+    """
+    api_key = (_get_config_value("GEMINI_API_KEY") or _get_config_value("GOOGLE_API_KEY")).strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY (or GOOGLE_API_KEY) is not set.")
+
+    raw_req = (model or _get_config_value("GEMINI_ADVISOR_MODEL") or DEFAULT_GEMINI_MODEL).strip()
+    is_auto = raw_req.lower() == "auto"
+    chosen_model, chosen_thinking, reasons = select_gemini_model_for_song(
+        song_context,
+        requested_model=model,
+        requested_thinking=thinking_level,
+    )
+
+    if not is_auto:
+        out = _call_gemini_single(
+            song_context,
+            api_key=api_key,
+            model=chosen_model,
+            thinking_level=chosen_thinking,
+            timeout=timeout,
+        )
+        out["_resolved_model"] = chosen_model
+        out["_routing_reasons"] = reasons
+        return out
+
+    if chosen_model == NEON_GEMINI_MODEL:
+        try:
+            out = _call_gemini_single(
+                song_context,
+                api_key=api_key,
+                model=NEON_GEMINI_MODEL,
+                thinking_level=chosen_thinking,
+                timeout=timeout,
+            )
+            out["_resolved_model"] = NEON_GEMINI_MODEL
+            out["_routing_reasons"] = reasons
+            return out
+        except Exception:
+            fallback_t = thinking_level if thinking_level in VALID_THINKING_LEVELS else "medium"
+            out = _call_gemini_single(
+                song_context,
+                api_key=api_key,
+                model=DEFAULT_GEMINI_MODEL,
+                thinking_level=fallback_t,
+                timeout=timeout,
+            )
+            notes = list(out.get("arrangement_notes") or []) if isinstance(out.get("arrangement_notes"), list) else []
+            notes.append("neon unavailable on API tier; fell back to gemini-4-hydrogen")
+            out["arrangement_notes"] = notes
+            out["_resolved_model"] = DEFAULT_GEMINI_MODEL
+            out["_routing_reasons"] = reasons + ["fallback->hydrogen"]
+            return out
+
+    out = _call_gemini_single(
+        song_context,
+        api_key=api_key,
+        model=DEFAULT_GEMINI_MODEL,
+        thinking_level=chosen_thinking,
         timeout=timeout,
     )
-    resp.raise_for_status()
-    raw_txt = _extract_interactions_rest_text(resp.json())
-    return _extract_json_object(raw_txt)
+    sanitized = sanitize_and_veto_advice(out, stem_fp=song_context.get("stem_fingerprint"))
+    if sanitized["confidence"] < AUTO_ESCALATE_CONFIDENCE or sanitized["vetoes"]:
+        esc_t = thinking_level if thinking_level in VALID_THINKING_LEVELS else "medium"
+        try:
+            neon_out = _call_gemini_single(
+                song_context,
+                api_key=api_key,
+                model=NEON_GEMINI_MODEL,
+                thinking_level=esc_t,
+                timeout=timeout,
+            )
+            notes = (
+                list(neon_out.get("arrangement_notes") or [])
+                if isinstance(neon_out.get("arrangement_notes"), list)
+                else []
+            )
+            notes.append("auto-escalated gemini-4-hydrogen -> gemini-4-neon (low confidence or stem veto)")
+            neon_out["arrangement_notes"] = notes
+            neon_out["_resolved_model"] = NEON_GEMINI_MODEL
+            neon_out["_routing_reasons"] = reasons + ["escalated->neon"]
+            return neon_out
+        except Exception:
+            notes = list(out.get("arrangement_notes") or []) if isinstance(out.get("arrangement_notes"), list) else []
+            notes.append("auto-escalation to gemini-4-neon unavailable; kept gemini-4-hydrogen")
+            out["arrangement_notes"] = notes
+
+    out["_resolved_model"] = DEFAULT_GEMINI_MODEL
+    out["_routing_reasons"] = reasons
+    return out
 
 
 def _call_openai(
@@ -207,12 +471,12 @@ def _call_openai(
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     """Call OpenAI Chat Completions (or compatible `OPENAI_BASE_URL`) with JSON object output."""
-    api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+    api_key = _get_config_value("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY is not set.")
 
-    base_url = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
-    eff_model = (model or os.environ.get("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL).strip()
+    base_url = (_get_config_value("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+    eff_model = (model or _get_config_value("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL).strip()
     prompt = build_advisor_prompt(song_context)
 
     resp = requests.post(
@@ -239,7 +503,7 @@ def _call_openai(
 
 
 def _ollama_host() -> str:
-    return (os.environ.get("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
+    return (_get_config_value("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
 
 
 def _probe_ollama(host: str | None = None, timeout: float = 1.5) -> bool:
@@ -259,7 +523,7 @@ def _call_ollama(
 ) -> dict[str, Any]:
     """Call local Ollama `/api/chat` with `format='json'`."""
     host = _ollama_host()
-    eff_model = (model or os.environ.get("OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL).strip()
+    eff_model = (model or _get_config_value("OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL).strip()
     prompt = build_advisor_prompt(song_context)
     resp = requests.post(
         f"{host}/api/chat",
@@ -345,7 +609,7 @@ def _call_heuristic(song_context: dict[str, Any]) -> dict[str, Any]:
         notes.append("orchestral/choral credits or text cues detected")
 
     if "banjo" in text_blob and (not has_stems or g_rms >= 0.015):
-        hints["profile"] = "folk_banjo"
+        hints["genre"] = "folk_banjo"
         notes.append("banjo cue detected in metadata/references")
 
     is_inst_cue = any(kw in text_blob for kw in ("instrumental", "overture"))
@@ -356,18 +620,57 @@ def _call_heuristic(song_context: dict[str, Any]) -> dict[str, Any]:
         hints["vocals"] = False
         notes.append("instrumental cue confirmed by quiet vocals")
 
-    # Vintage mono rock 'n' roll (weak sub-bass + hot guitar solo + full drums) benefits from gentle lead emphasis
+    # Vintage mono/stereo rock 'n' roll & surf vs. Motown/funk pocket comping:
+    # steer orthogonal `genre` + `guitar_voice` without bumping `guitar_dial` (which disables AutoDial).
     year_str = str(song_context.get("year") or "")
+    is_pocket_comp_style = any(
+        kw in text_blob
+        for kw in ("motown", "smokey robinson", "funk", "soul", "ska", "reggae", "r&b")
+    )
     is_vintage_rock = bool(
         year_str.isdigit()
         and int(year_str) <= 1972
-        and any(kw in text_blob for kw in ("rock and roll", "rock 'n' roll", "motown", "guitar solo", "chuck berry"))
+        and (
+            is_pocket_comp_style
+            or any(
+                kw in text_blob
+                for kw in (
+                    "rock and roll",
+                    "rock 'n' roll",
+                    "rock & roll",
+                    "surf rock",
+                    "rockabilly",
+                    "guitar solo",
+                    "chuck berry",
+                    "ventures",
+                )
+            )
+        )
     )
-    if has_stems and not is_drumless and d_rms >= 0.015 and g_rms >= 0.030 and b_sub < 0.003:
+    is_electric_guitar_instrumental = bool(
+        has_stems
+        and not is_drumless
+        and v_rms < 0.0020
+        and d_rms >= 0.015
+        and g_rms >= 0.045
+        and p_rms < 0.006
+    )
+    if is_electric_guitar_instrumental:
+        hints["vocals"] = False
+        hints.setdefault("profile", "full_band")
+        hints.setdefault("genre", "classic_rock")
+        hints.setdefault("guitar_voice", "lead_priority")
+        notes.append("instrumental electric-guitar spotlight: kept full_band profile, classic_rock genre, guitar_voice=lead_priority")
+    elif is_pocket_comp_style and has_stems and not is_drumless and d_rms >= 0.015 and g_rms >= 0.012:
+        hints.setdefault("profile", "full_band")
+        hints.setdefault("guitar_voice", "rhythm_pocket")
+        notes.append("pocket-comping mix (Motown/soul/funk/ska): set guitar_voice=rhythm_pocket")
+    elif has_stems and not is_drumless and d_rms >= 0.015 and g_rms >= 0.030 and b_sub < 0.006:
         hints.setdefault("profile", "full_band")
         if is_vintage_rock:
-            hints["guitar_dial"] = 6
-            notes.append("vintage mono full-band recording: preserved full-band profile and nudged guitar_dial=6")
+            hints.setdefault("genre", "classic_rock")
+            hints.setdefault("guitar_voice", "lead_priority")
+            notes.append("vintage full-band recording: set classic_rock genre and guitar_voice=lead_priority")
         else:
             notes.append("full-band recording with thin sub-bass: preserved full-band profile")
 
@@ -396,6 +699,7 @@ def run_backend(
     *,
     backend: str = "auto",
     model: str = "",
+    thinking_level: str = "",
     offline: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """
@@ -407,7 +711,7 @@ def run_backend(
         return "heuristic", _call_heuristic(song_context)
 
     if req_backend == "gemini":
-        return "gemini", _call_gemini(song_context, model=model)
+        return "gemini", _call_gemini(song_context, model=model, thinking_level=thinking_level)
     if req_backend == "openai":
         return "openai", _call_openai(song_context, model=model)
     if req_backend == "ollama":
@@ -419,9 +723,9 @@ def run_backend(
     # Auto mode: cascade through configured/reachable providers -> heuristic fallback
     candidates: list[tuple[str, Any]] = []
     if not offline:
-        if (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip():
-            candidates.append(("gemini", lambda: _call_gemini(song_context, model=model)))
-        if (os.environ.get("OPENAI_API_KEY") or "").strip():
+        if _get_config_value("GEMINI_API_KEY") or _get_config_value("GOOGLE_API_KEY"):
+            candidates.append(("gemini", lambda: _call_gemini(song_context, model=model, thinking_level=thinking_level)))
+        if _get_config_value("OPENAI_API_KEY"):
             candidates.append(("openai", lambda: _call_openai(song_context, model=model)))
     if _probe_ollama():
         candidates.append(("ollama", lambda: _call_ollama(song_context, model=model)))

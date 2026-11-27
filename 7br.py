@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-7-Bit Rocker (`v5.6.3`) -- Unified CLI Entry Point (`7br.py`).
+7-Bit Rocker (`v6.1.0`) -- Unified CLI Entry Point (`7br.py`).
 
 Subcommands:
   - `python 7br.py chart "<song>" [--dial N] [--no-keys] [--instrumental] [--no-auto-dial] [--no-auto-polish] [--verbose]`
@@ -33,7 +33,11 @@ from charting_rules_and_profiles import (
     DEFAULT_OUTPUT_TARGET,
     PIPELINE_VERSION,
     SongChartJob,
+    VALID_GENRES,
+    VALID_GUITAR_VOICES,
     VALID_OUTPUT_TARGETS,
+    normalize_genre,
+    normalize_guitar_voice,
     normalize_output_target,
 )
 from human_feel_coach import (
@@ -104,10 +108,37 @@ def _load_ai_song_advisor():
         return None
 
 
-def _resolve_songs_for_query(song_query: str) -> tuple[list[dict], bool, str]:
+def _match_songs_exact_first(songs: list[dict], query: str) -> list[dict]:
+    """Match songs by exact ID, then exact substring (preserving track numbers), then fuzzy query."""
+    import autocharter as ac
+
+    q = str(query or "").strip()
+    if not q or not songs:
+        return []
+    if ";" in q:
+        out: list[dict] = []
+        seen: set[str] = set()
+        for sub_q in (part.strip() for part in q.split(";") if part.strip()):
+            for entry in _match_songs_exact_first(songs, sub_q):
+                eid = str(entry.get("id") or "")
+                if eid and eid not in seen:
+                    seen.add(eid)
+                    out.append(entry)
+        return out
+    q_low = q.lower()
+    exact = [s for s in songs if str(s.get("id") or "").strip().lower() == q_low]
+    if exact:
+        return exact
+    sub = [s for s in songs if q_low in str(s.get("id") or "").strip().lower()]
+    if sub:
+        return sub
+    return ac.match_songs_query(songs, q, album_mode=False)
+
+
+def _resolve_songs_for_query(song_query: str, input_dir: str = "") -> tuple[list[dict], bool, str]:
     """
-    Search across `BENCHMARK_SONGS_DIR`, `DEFAULT_CHART_QUEUE_DIR`, and `TEST_SONGS_DIR`
-    for `song_query` and return `(matched_songs, is_playtest, custom_input_dir)`.
+    Search across `input_dir` (if provided), `BENCHMARK_SONGS_DIR`, `DEFAULT_CHART_QUEUE_DIR`,
+    and `TEST_SONGS_DIR` for `song_query` and return `(matched_songs, is_playtest, custom_input_dir)`.
     """
     import autocharter as ac
 
@@ -115,37 +146,85 @@ def _resolve_songs_for_query(song_query: str) -> tuple[list[dict], bool, str]:
     if not q:
         return [], False, ""
 
-    # 1. Try Benchmark Songs dir first so B01..B10 keep their canonical B0X- prefix and scorecard
-    if os.path.isdir(ac.BENCHMARK_SONGS_DIR):
-        songs_bench = ac.discover_songs(
-            test_songs_dir=ac.BENCHMARK_SONGS_DIR,
-            only_in_test_dir=True,
-            benchmark_mode=True,
-        )
-        matched = ac.match_songs_query(songs_bench, q, album_mode=False)
-        if matched:
-            return matched, False, ""
-
-    # 2. Try Playtest Queue dir
-    if os.path.isdir(ac.DEFAULT_CHART_QUEUE_DIR):
-        songs_queue = ac.discover_songs(
-            test_songs_dir=ac.DEFAULT_CHART_QUEUE_DIR,
+    eff_input = os.path.abspath(input_dir) if str(input_dir or "").strip() else ""
+    if eff_input and os.path.isdir(eff_input):
+        songs_in = ac.discover_songs(
+            test_songs_dir=eff_input,
             only_in_test_dir=True,
             benchmark_mode=False,
         )
-        matched = ac.match_songs_query(songs_queue, q, album_mode=False)
-        if matched:
-            return matched, True, ac.DEFAULT_CHART_QUEUE_DIR
+        matched_in = _match_songs_exact_first(songs_in, q)
+        if matched_in:
+            return matched_in, True, eff_input
 
-    # 3. Try default Test Songs + cached Demucs stems (record in playtest_scorecards so official 10-song SCOREBOARD.md stays pure)
-    songs_test = ac.discover_songs(
-        test_songs_dir=ac.TEST_SONGS_DIR,
-        only_in_test_dir=False,
-        benchmark_mode=False,
+    sources: list[tuple[list[dict], bool, str]] = []
+    if os.path.isdir(ac.BENCHMARK_SONGS_DIR):
+        sources.append(
+            (
+                ac.discover_songs(
+                    test_songs_dir=ac.BENCHMARK_SONGS_DIR,
+                    only_in_test_dir=True,
+                    benchmark_mode=True,
+                ),
+                False,
+                "",
+            )
+        )
+    if os.path.isdir(ac.DEFAULT_CHART_QUEUE_DIR):
+        sources.append(
+            (
+                ac.discover_songs(
+                    test_songs_dir=ac.DEFAULT_CHART_QUEUE_DIR,
+                    only_in_test_dir=True,
+                    benchmark_mode=False,
+                ),
+                True,
+                ac.DEFAULT_CHART_QUEUE_DIR,
+            )
+        )
+    sources.append(
+        (
+            ac.discover_songs(
+                test_songs_dir=ac.TEST_SONGS_DIR,
+                only_in_test_dir=False,
+                benchmark_mode=False,
+            ),
+            True,
+            "",
+        )
     )
-    matched = ac.match_songs_query(songs_test, q, album_mode=False)
-    if matched:
-        return matched, True, ""
+
+    if ";" in q:
+        matched_multi: list[dict] = []
+        seen_ids: set[str] = set()
+        out_playtest = False
+        out_cdir = ""
+        for sub_q in (part.strip() for part in q.split(";") if part.strip()):
+            sub_m, sub_pt, sub_cd = _resolve_songs_for_query(sub_q, input_dir="")
+            for entry in sub_m:
+                eid = str(entry.get("id") or "")
+                if eid and eid not in seen_ids:
+                    seen_ids.add(eid)
+                    matched_multi.append(entry)
+                    out_playtest = out_playtest or sub_pt
+                    out_cdir = out_cdir or sub_cd
+        return matched_multi, out_playtest, out_cdir
+
+    q_low = q.lower()
+    for songs_pool, is_pt, c_dir in sources:
+        exact = [s for s in songs_pool if str(s.get("id") or "").strip().lower() == q_low]
+        if exact:
+            return exact, is_pt, c_dir
+
+    for songs_pool, is_pt, c_dir in sources:
+        sub = [s for s in songs_pool if q_low in str(s.get("id") or "").strip().lower()]
+        if sub:
+            return sub, is_pt, c_dir
+
+    for songs_pool, is_pt, c_dir in sources:
+        matched = ac.match_songs_query(songs_pool, q, album_mode=False)
+        if matched:
+            return matched, is_pt, c_dir
 
     return [], False, ""
 
@@ -181,12 +260,20 @@ def cmd_chart(args: argparse.Namespace) -> int:
     force_keys = resolved_req["force_keys"]
     no_vocals = resolved_req["no_vocals"]
 
+    raw_vsuf = str(getattr(args, "version_suffix", "") or "").strip()
+    if not raw_vsuf and bool(getattr(args, "ai_advise", False)):
+        raw_vsuf = "ai"
+    if raw_vsuf.lower() in ("none", "off"):
+        raw_vsuf = ""
+
     job = SongChartJob(
         song_path=str(args.song),
         song_id=str(args.song),
         tag=PIPELINE_VERSION,
         target=out_target,
         profile=str(getattr(args, "profile", "auto") or "auto"),
+        genre=normalize_genre(getattr(args, "genre", "auto")),
+        guitar_voice=normalize_guitar_voice(getattr(args, "guitar_voice", "auto")),
         keys=("disabled" if getattr(args, "no_keys", False) else ("standard" if force_keys else "auto")),
         vocals=(False if no_vocals else "auto"),
         dials={
@@ -202,9 +289,12 @@ def cmd_chart(args: argparse.Namespace) -> int:
         keep_versions=int(getattr(args, "keep_versions", 2) or 2),
         orchestral_drums=bool(getattr(args, "orchestral_drums", False)),
         choral_harmonies=bool(getattr(args, "choral_harmonies", False) or getattr(args, "orchestral_drums", False)),
+        split_stereo_stems=bool(getattr(args, "split_stereo_stems", False)),
+        version_suffix=raw_vsuf,
     )
 
-    matched, is_playtest, custom_input_dir = _resolve_songs_for_query(job.song_id)
+    eff_input_dir = str(getattr(args, "input_dir", "") or "").strip()
+    matched, is_playtest, custom_input_dir = _resolve_songs_for_query(job.song_id, input_dir=eff_input_dir)
     if not matched:
         print(f"[7br chart] No song matching '{job.song_id}' found.", file=sys.stderr)
         return 1
@@ -215,6 +305,10 @@ def cmd_chart(args: argparse.Namespace) -> int:
     explicit_cli_flags: set[str] = set()
     if str(getattr(args, "profile", "auto") or "auto").strip().lower() != "auto":
         explicit_cli_flags.add("profile")
+    if normalize_genre(getattr(args, "genre", "auto")) != "auto":
+        explicit_cli_flags.add("genre")
+    if normalize_guitar_voice(getattr(args, "guitar_voice", "auto")) != "auto":
+        explicit_cli_flags.add("guitar_voice")
     if getattr(args, "parts", None) is not None:
         explicit_cli_flags.add("parts")
     if bool(getattr(args, "no_keys", False)):
@@ -239,6 +333,7 @@ def cmd_chart(args: argparse.Namespace) -> int:
             no_keys=bool(getattr(args, "no_keys", False)),
             profile=prof_arg,
             is_benchmark=bool(s.get("bench_idx")),
+            split_stereo_stems=(True if getattr(args, "split_stereo_stems", False) else None),
         )
         song_job = job
         song_insts: list[str] | None = req_insts
@@ -264,6 +359,8 @@ def cmd_chart(args: argparse.Namespace) -> int:
                     album_dir=alb_dir,
                     backend=str(getattr(args, "ai_backend", "auto") or "auto"),
                     model=str(getattr(args, "ai_model", "") or ""),
+                    thinking_level=str(getattr(args, "ai_thinking", "") or ""),
+                    refresh=bool(getattr(args, "ai_refresh", False)),
                 )
                 has_man, man_pats = addon_mod.has_manual_chart_hint(
                     s["id"],
@@ -276,6 +373,7 @@ def cmd_chart(args: argparse.Namespace) -> int:
                     adv,
                     explicit_cli_flags=explicit_cli_flags,
                     has_manual_hint=has_man,
+                    allow_ai_dials=bool(getattr(args, "ai_allow_dials", False)),
                 )
                 if applied_adv:
                     if "parts" not in explicit_cli_flags:
@@ -286,6 +384,26 @@ def cmd_chart(args: argparse.Namespace) -> int:
                         song_no_vocals = None
                     if "no_keys" not in explicit_cli_flags:
                         song_no_keys = None
+                    new_prof_arg = "" if song_job.profile == "auto" else song_job.profile
+                    if s.get("raw_stems_dir") and (
+                        (prof_arg == "guitar_band_no_keys") != (new_prof_arg == "guitar_band_no_keys")
+                    ):
+                        stem_dir, mix_wav = ac.ensure_stems_and_mix(
+                            s,
+                            stem_mode="6s",
+                            reseparate=resep_flag,
+                            no_keys=bool(song_no_keys),
+                            profile=new_prof_arg,
+                            is_benchmark=bool(s.get("bench_idx")),
+                            split_stereo_stems=(
+                                True
+                                if (
+                                    getattr(args, "split_stereo_stems", False)
+                                    or getattr(song_job, "split_stereo_stems", False)
+                                )
+                                else None
+                            ),
+                        )
                     print(
                         f"  [AI Song Advisor] '{s['id']}' [{adv['backend']}, conf={adv['confidence']:.2f}]: "
                         + ", ".join(applied_adv),
@@ -304,7 +422,14 @@ def cmd_chart(args: argparse.Namespace) -> int:
                     )
 
         stem_info = ac.inspect_stem_activity(stem_dir)
-        g_key = ac.auto_detect_genre(stem_dir, stem_info, verbose=bool(args.verbose))
+        cli_genre_arg = normalize_genre(getattr(args, "genre", "auto"))
+        job_genre = normalize_genre(getattr(song_job, "genre", "auto"))
+        if cli_genre_arg != "auto":
+            g_key = cli_genre_arg
+        elif job_genre != "auto":
+            g_key = job_genre
+        else:
+            g_key = ac.auto_detect_genre(stem_dir, stem_info, verbose=bool(args.verbose))
         run_kwargs = dict(
             job=song_job,
             song_entry=s,
@@ -351,7 +476,8 @@ def cmd_chart(args: argparse.Namespace) -> int:
         bench_idx = s.get("bench_idx")
         if bench_idx and not str(base_out).startswith(f"B{int(bench_idx):02d}- "):
             base_out = f"B{int(bench_idx):02d}- {base_out}"
-        out_dir = os.path.join(ac.OUTPUT_ROOT, format_versioned_name(base_out, PIPELINE_VERSION))
+        eff_ver = ac._resolve_effective_version_label(song_job.version_suffix)
+        out_dir = os.path.join(ac.OUTPUT_ROOT, format_versioned_name(base_out, eff_ver))
         if not os.path.isdir(out_dir):
             cand = _find_latest_packaged_output_for_song(s["id"], base_out, output_root=ac.OUTPUT_ROOT)
             if cand:
@@ -362,7 +488,7 @@ def cmd_chart(args: argparse.Namespace) -> int:
 
 
 def cmd_benchmark(args: argparse.Namespace) -> int:
-    """Run the 10-song official benchmark (`SCOREBOARD.md`)."""
+    """Run the 13-song official benchmark (`SCOREBOARD.md`)."""
     cmd = [
         PYTHON_EXE,
         os.path.join(ROOT_DIR, "autocharter.py"),
@@ -1014,6 +1140,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compile & audit a single song (or substring match) and print the 10-line Charter's Dashboard Summary Card",
     )
     p_chart.add_argument("song", help="Song ID, title, or substring match")
+    p_chart.add_argument("--input-dir", default="", help="Optional custom album/song input directory")
     p_chart.add_argument("--dial", type=int, default=None, help="Global instrument difficulty dial (1..10, default=5)")
     p_chart.add_argument("--guitar-dial", type=int, default=None, help="PART GUITAR difficulty dial (1..10)")
     p_chart.add_argument("--bass-dial", type=int, default=None, help="PART BASS difficulty dial (1..10)")
@@ -1021,6 +1148,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_chart.add_argument("--keys-dial", type=int, default=None, help="PART KEYS difficulty dial (1..10)")
     p_chart.add_argument("--pro-keys-dial", type=int, default=None, help="PART REAL_KEYS difficulty dial (1..10)")
     p_chart.add_argument("--profile", default="auto", help="Routing profile override (default: auto)")
+    p_chart.add_argument(
+        "--genre",
+        default="auto",
+        choices=list(VALID_GENRES),
+        help="Genre charting preset override (default: auto)",
+    )
+    p_chart.add_argument(
+        "--guitar-voice",
+        default="auto",
+        choices=list(VALID_GUITAR_VOICES),
+        help="Orthogonal PART GUITAR voice spotlighting mode (auto, lead_priority, rhythm_pocket, left, right)",
+    )
     p_chart.add_argument("--parts", default=None, help="Explicit comma-separated active parts (e.g. guitar,bass,drums)")
     p_chart.add_argument("--no-keys", action="store_true", help="Force-disable PART KEYS and keys.ogg")
     p_chart.add_argument("--force-keys", action="store_true", help="Force PART KEYS even if ghost-piano bleed is detected")
@@ -1050,6 +1189,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Opt-in choral HARM2/HARM3 vibrato coalescing and string/flute bleed gate",
     )
+    p_chart.add_argument(
+        "--split-stereo-stems",
+        action="store_true",
+        default=False,
+        help="Split stereo audio into independent Left and Right mono stems via htdemucs_ft (for hard-panned 1960s stereo)",
+    )
     p_chart.add_argument("--keep-versions", type=int, default=2, help="Rolling N-version Output/ retention (default=2)")
     p_chart.add_argument("--ai-advise", action="store_true", help="Opt-in pre-flight AI Song Advisor hints (requires addons/ai_song_advisor)")
     p_chart.add_argument(
@@ -1058,12 +1203,39 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "gemini", "openai", "ollama", "heuristic"],
         help="Backend for --ai-advise (default: auto)",
     )
-    p_chart.add_argument("--ai-model", default="", help="Optional model name override for --ai-advise")
+    p_chart.add_argument(
+        "--ai-model",
+        default="",
+        help="Optional model override for --ai-advise (`auto` smart hydrogen<->neon router, `gemini-4-hydrogen`, `gemini-4-neon`)",
+    )
+    p_chart.add_argument(
+        "--ai-thinking",
+        default="",
+        choices=["", "low", "medium", "high", "xhigh"],
+        help="Optional Gemini 4 thinking level override (`low`, `medium`, `high`, `xhigh`)",
+    )
+    p_chart.add_argument(
+        "--ai-allow-dials",
+        action="store_true",
+        default=False,
+        help="Opt-in: allow --ai-advise to override instrument dials (disables AutoDial on overridden parts)",
+    )
+    p_chart.add_argument(
+        "--ai-refresh",
+        action="store_true",
+        default=False,
+        help="Bypass AI Song Advisor disk cache for this run",
+    )
+    p_chart.add_argument(
+        "--version-suffix",
+        default="",
+        help="Optional version suffix (e.g. 'ai' -> (v6.0.0-ai); defaults to 'ai' when --ai-advise is enabled, pass 'none' to disable)",
+    )
     p_chart.add_argument("--verbose", action="store_true", help="Stream full Stage 2-5 compiler output before the summary card")
     p_chart.set_defaults(func=cmd_chart)
 
     # 2. benchmark
-    p_bench = sub.add_parser("benchmark", help="Run the 10-song official benchmark (SCOREBOARD.md)")
+    p_bench = sub.add_parser("benchmark", help="Run the 13-song official benchmark (SCOREBOARD.md)")
     p_bench.add_argument("--workers", type=int, default=4, help="Parallel worker processes (default=4)")
     p_bench.add_argument("--no-cache", action="store_true", help="Force full recompilation")
     p_bench.add_argument("--tag", default="", help="Optional benchmark snapshot tag")
@@ -1120,7 +1292,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.set_defaults(func=cmd_clean)
 
     # 8. map
-    p_map = sub.add_parser("map", help="Generate ARCHITECTURE_MAP.md via AST inspection across all 16 root modules")
+    p_map = sub.add_parser("map", help="Generate ARCHITECTURE_MAP.md via AST inspection across all 17 root modules")
     p_map.add_argument("--out", default="", help="Optional custom output path for ARCHITECTURE_MAP.md")
     p_map.set_defaults(func=cmd_map)
 
@@ -1177,7 +1349,17 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "gemini", "openai", "ollama", "heuristic"],
         help="AI backend (`auto` tries gemini -> openai -> ollama -> heuristic)",
     )
-    p_advise.add_argument("--model", default="", help="Optional model override for the selected backend")
+    p_advise.add_argument(
+        "--model",
+        default="",
+        help="Optional model override (`auto` smart hydrogen<->neon router, `gemini-4-hydrogen`, `gemini-4-neon`)",
+    )
+    p_advise.add_argument(
+        "--thinking",
+        default="",
+        choices=["", "low", "medium", "high", "xhigh"],
+        help="Optional Gemini 4 thinking level (`low`, `medium`, `high`, `xhigh`)",
+    )
     p_advise.add_argument("--offline", action="store_true", help="Skip cloud/web queries and use local stems + caches/Ollama")
     p_advise.add_argument("--refresh", action="store_true", help="Bypass advice disk cache")
     p_advise.add_argument("--min-confidence", type=float, default=0.60, help="Minimum confidence required to emit chart hints (default=0.60)")

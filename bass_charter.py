@@ -853,6 +853,30 @@ def apply_bass_pocket_and_crescendo_subdivision(
         raw_dur = int(ev.get("raw_dur", TAP_GATE_TICKS))
         next_t = sorted_ticks[idx_e + 1] if (idx_e + 1 < len(sorted_ticks)) else (t_start + raw_dur)
         span_end = min(t_start + raw_dur, next_t)
+        if rms_sub_180_raw is not None and len(rms_sub_180_raw) > 0 and (span_end - t_start) >= GRID_HALF:
+            f_s0 = _tick_to_frame(t_start, len(rms_sub_180_raw))
+            f_s1 = _tick_to_frame(span_end, len(rms_sub_180_raw))
+            if f_s1 > f_s0 + 5:
+                sil_fl = max(0.18 * med_act_sub, 1e-4)
+                run_sil = 0
+                f_sil_start = None
+                for f_chk in range(f_s0 + 2, f_s1 + 1):
+                    if float(rms_sub_180_raw[f_chk]) < sil_fl:
+                        if run_sil == 0:
+                            f_sil_start = f_chk
+                        run_sil += 1
+                        if run_sil >= 4 and f_sil_start is not None:
+                            t_sil_s = float(librosa.frames_to_time(f_sil_start, sr=sr, hop_length=HOP_LENGTH))
+                            tk_sil = (
+                                int(round(float(np.interp(t_sil_s, beat_times, beat_ticks))))
+                                if (beat_times is not None and beat_ticks is not None and len(beat_times) >= 2)
+                                else int(round(t_sil_s / 0.5 * TICKS_PER_BEAT))
+                            )
+                            span_end = min(span_end, max(t_start + TAP_GATE_TICKS, tk_sil))
+                            break
+                    else:
+                        run_sil = 0
+                        f_sil_start = None
         if raw_dur < GRID_HALF or (span_end - t_start) < GRID_HALF:
             continue
 
@@ -2976,7 +3000,14 @@ def extract_bass_f0_notes(
                     else:
                         t_end_tb = float(librosa.frames_to_time(f_end_tb, sr=sr, hop_length=HOP_LENGTH))
                         tk_end_tb = int(round(float(np.interp(t_end_tb, beat_times, beat_ticks)) - float(t_cur_tb)))
-                        ev_tb["raw_dur"] = max(int(ev_tb.get("raw_dur", TAP_GATE_TICKS)), min(dt_nxt_tb - gap_tb, tk_end_tb))
+                        tail_seg = rms_sub_180_raw[f_end_tb:f1_tb]
+                        if len(tail_seg) >= 4 and float(np.median(tail_seg)) < rest_gate_180:
+                            ev_tb["raw_dur"] = min(
+                                int(ev_tb.get("raw_dur", TAP_GATE_TICKS)),
+                                max(TAP_GATE_TICKS, min(dt_nxt_tb - gap_tb, tk_end_tb)),
+                            )
+                        else:
+                            ev_tb["raw_dur"] = max(int(ev_tb.get("raw_dur", TAP_GATE_TICKS)), min(dt_nxt_tb - gap_tb, tk_end_tb))
     for ev_tb in deduped_events:
         ev_tb["is_true_bass"] = True
     return deduped_events
@@ -3645,6 +3676,277 @@ def extract_dual_guitar_rhythm_split(
         "lower_events": len(lower_events),
         "median_split_midi": round(med_split_midi, 2),
         "midi_min": midi_min,
+    }
+
+
+def extract_full_band_low_register_bass(
+    guitar_wav: str | None = None,
+    bass_wav: str | None = None,
+    other_wav: str | None = None,
+    mix_wav: str | None = DEFAULT_MIX_WAV,
+    y_guitar: np.ndarray | None = None,
+    y_bass: np.ndarray | None = None,
+    y_other: np.ndarray | None = None,
+    sr: int = CQT_SR,
+    beat_times: np.ndarray | None = None,
+    beat_ticks: np.ndarray | None = None,
+    bass_dial: int = DEFAULT_INSTRUMENT_DIAL,
+) -> tuple[list[dict], np.ndarray, dict]:
+    """
+    Full-Band Low-Register Walking-Bass Fallback (45-240 Hz):
+      Recover quarter-note and crisp 8th-note walking-bass runs from `guitar.wav + bass.wav`
+      when a full-band (`drums=True`) recording has a near-silent vintage mono bass stem
+      so `PART GUITAR` remains untouched while `PART BASS` locks tightly to the walking line.
+    """
+    midi_min = 28  # E1 (41.2 Hz)
+    n_fund_bins = 28  # E1..G3 (MIDI 28..55)
+    n_bins = 40  # E1..G4 (MIDI 28..67, includes +12 octave support)
+
+    yg: np.ndarray | None = None
+    if y_guitar is not None:
+        yg = np.asarray(y_guitar, dtype=np.float32).copy()
+    elif guitar_wav and os.path.exists(guitar_wav):
+        yg, _ = librosa.load(guitar_wav, sr=sr, mono=True)
+    if yg is None or yg.size < 512:
+        return [], np.zeros((n_bins, 1), dtype=np.float32), {"lower_events": 0, "midi_min": midi_min}
+    if yg.ndim == 2:
+        yg = 0.5 * (yg[0] + yg[1]) if yg.shape[0] <= 4 else np.mean(yg, axis=1)
+
+    y_comp = yg.astype(np.float32).copy()
+    yb: np.ndarray | None = None
+    if y_bass is not None:
+        yb = np.asarray(y_bass, dtype=np.float32)
+    elif bass_wav and os.path.exists(bass_wav):
+        try:
+            yb, _ = librosa.load(bass_wav, sr=sr, mono=True)
+        except Exception:
+            yb = None
+    if yb is not None and yb.size >= 512:
+        if yb.ndim == 2:
+            yb = 0.5 * (yb[0] + yb[1]) if yb.shape[0] <= 4 else np.mean(yb, axis=1)
+        nb = min(len(y_comp), len(yb))
+        y_comp[:nb] = y_comp[:nb] + 1.0 * yb[:nb]
+
+    yo: np.ndarray | None = None
+    if y_other is not None:
+        yo = np.asarray(y_other, dtype=np.float32)
+    elif other_wav and os.path.exists(other_wav):
+        try:
+            yo, _ = librosa.load(other_wav, sr=sr, mono=True)
+        except Exception:
+            yo = None
+    if yo is not None and yo.size >= 512:
+        if yo.ndim == 2:
+            yo = 0.5 * (yo[0] + yo[1]) if yo.shape[0] <= 4 else np.mean(yo, axis=1)
+        no = min(len(y_comp), len(yo))
+        y_comp[:no] = y_comp[:no] + 0.35 * bandpass_filter(yo[:no], sr, 45.0, 220.0)
+
+    if float(np.max(np.abs(y_comp))) <= 1e-7:
+        return [], np.zeros((n_bins, 1), dtype=np.float32), {"lower_events": 0, "midi_min": midi_min}
+
+    y_low = bandpass_filter(y_comp, sr, 45.0, 240.0)
+    y_att = bandpass_filter(y_comp, sr, 140.0, 420.0)
+    y_cqt_raw = bandpass_filter(y_comp, sr, 40.0, 520.0)
+    if float(np.max(np.abs(y_cqt_raw))) <= 1e-7 or float(np.max(np.abs(y_low))) <= 1e-7:
+        return [], np.zeros((n_bins, 1), dtype=np.float32), {"lower_events": 0, "midi_min": midi_min}
+
+    y_cqt = librosa.util.normalize(y_cqt_raw)
+    cqt_low = np.abs(
+        librosa.cqt(
+            y=y_cqt,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+            fmin=float(librosa.midi_to_hz(midi_min)),
+            n_bins=n_bins,
+            bins_per_octave=BINS_PER_OCTAVE,
+        )
+    )
+    num_frames = int(cqt_low.shape[1])
+    if num_frames <= 2:
+        return [], cqt_low, {"lower_events": 0, "midi_min": midi_min}
+
+    rms_low = librosa.feature.rms(y=y_low, hop_length=HOP_LENGTH)[0]
+    oenv_low = (
+        librosa.onset.onset_strength(y=librosa.util.normalize(y_low), sr=sr, hop_length=HOP_LENGTH)
+        if float(np.max(np.abs(y_low))) > 1e-7
+        else np.zeros(num_frames, dtype=np.float32)
+    )
+    oenv_att = (
+        librosa.onset.onset_strength(y=librosa.util.normalize(y_att), sr=sr, hop_length=HOP_LENGTH)
+        if float(np.max(np.abs(y_att))) > 1e-7
+        else np.zeros(num_frames, dtype=np.float32)
+    )
+    n_oe = min(len(oenv_low), len(oenv_att), num_frames)
+    low_p90 = float(np.percentile(oenv_low[oenv_low > 0], 90)) if np.any(oenv_low > 0) else 1.0
+    att_p90 = float(np.percentile(oenv_att[oenv_att > 0], 90)) if np.any(oenv_att > 0) else 1.0
+    oenv_blend = np.zeros(num_frames, dtype=np.float64)
+    if n_oe > 0:
+        oenv_blend[:n_oe] = 0.72 * (oenv_low[:n_oe] / max(low_p90, 1e-6)) + 0.28 * (
+            oenv_att[:n_oe] / max(att_p90, 1e-6)
+        )
+    pos_oe = oenv_blend[oenv_blend > 1e-6]
+    med_oenv = float(np.median(pos_oe)) if pos_oe.size > 0 else 0.20
+
+    act_rms_vals = rms_low[rms_low > 1e-4]
+    if act_rms_vals.size == 0:
+        return [], cqt_low, {"lower_events": 0, "midi_min": midi_min}
+    med_active_rms = float(np.median(act_rms_vals))
+    low_floor = max(0.0020, 0.22 * med_active_rms)
+    sub_60_mask = float(np.sqrt(np.mean(bandpass_filter(y_comp, sr, 40.0, 62.0) ** 2)))
+    strong_sub_energy = bool(sub_60_mask >= 0.45 * float(np.sqrt(np.mean(y_low ** 2))))
+
+    mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
+
+    if beat_times is None or beat_ticks is None or len(beat_times) < 2:
+        total_dur_s = float(librosa.frames_to_time(num_frames, sr=sr, hop_length=HOP_LENGTH))
+        n_b = max(4, int(np.ceil(total_dur_s / 0.5)) + 2)
+        beat_times = np.arange(n_b, dtype=np.float64) * 0.5
+        beat_ticks = np.arange(n_b, dtype=np.int64) * TICKS_PER_BEAT
+
+    total_audio_sec = float(len(y_comp)) / float(sr)
+    b_dial_clamped = clamp_instrument_dial(bass_dial)
+    dens_mult = 1.0 + 0.04 * float(b_dial_clamped - DEFAULT_INSTRUMENT_DIAL)
+
+    slots: list[tuple[float, int, bool, int]] = []
+    for bi in range(len(beat_times)):
+        t_q = float(beat_times[bi])
+        if FIRST_GEM_MIN_SEC <= t_q <= max(FIRST_GEM_MIN_SEC, total_audio_sec - 0.05):
+            slots.append((t_q, int(round(float(beat_ticks[bi]))), False, bi))
+        if bi + 1 < len(beat_times):
+            t_mid = 0.5 * (t_q + float(beat_times[bi + 1]))
+            tk_mid = int(round(0.5 * (float(beat_ticks[bi]) + float(beat_ticks[bi + 1]))))
+            if FIRST_GEM_MIN_SEC <= t_mid <= max(FIRST_GEM_MIN_SEC, total_audio_sec - 0.05):
+                slots.append((t_mid, tk_mid, True, bi))
+
+    lower_raw: list[dict] = []
+    prev_bin: int | None = None
+    for s_idx, (t_slot, q_tk, is_offbeat, bi) in enumerate(slots):
+        f_on = int(np.clip(librosa.time_to_frames(t_slot, sr=sr, hop_length=HOP_LENGTH), 0, num_frames - 1))
+        if not is_onset_audible(t_slot, sr, mix_rms, mix_floor, rms_low, low_floor * 0.75):
+            continue
+        f_r0 = max(0, min(f_on, len(rms_low) - 1))
+        f_r1 = min(len(rms_low), f_r0 + 5)
+        slot_rms = float(np.mean(rms_low[f_r0:f_r1])) if f_r1 > f_r0 else 0.0
+        if slot_rms < low_floor:
+            continue
+
+        f_win_end = min(num_frames, f_on + 5)
+        cqt_slice = np.mean(cqt_low[:, f_on:f_win_end], axis=1)
+        sieved_slice = harmonic_sieve(cqt_slice)
+        sal = np.zeros(n_fund_bins, dtype=np.float64)
+        for b_i in range(n_fund_bins):
+            v_b = float(cqt_slice[b_i])
+            if (b_i + 12) < len(cqt_slice):
+                v_b += 0.55 * float(cqt_slice[b_i + 12])
+            if (midi_min + b_i) < 33 and not strong_sub_energy:
+                v_b *= 0.75
+            sal[b_i] = 0.70 * v_b + 0.30 * float(sieved_slice[b_i])
+
+        med_sal = float(np.median(sal)) + 1e-7
+        raw_dom_bin = int(np.argmax(sal))
+        dom_bin = raw_dom_bin
+        dom_val = float(sal[dom_bin])
+        if prev_bin is not None and abs(dom_bin - prev_bin) > 7:
+            lo_w = max(0, prev_bin - 7)
+            hi_w = min(n_fund_bins, prev_bin + 8)
+            if hi_w > lo_w:
+                cand_rel = int(np.argmax(sal[lo_w:hi_w]))
+                cand_bin = lo_w + cand_rel
+                if float(sal[cand_bin]) >= 0.80 * dom_val:
+                    dom_bin = cand_bin
+                    dom_val = float(sal[dom_bin])
+
+        oe_w0 = max(0, f_on - 1)
+        oe_w1 = min(len(oenv_blend), f_on + 3)
+        local_oenv = float(np.max(oenv_blend[oe_w0:oe_w1])) if oe_w1 > oe_w0 else 0.0
+
+        pitch_changed = (prev_bin is None) or (dom_bin != prev_bin)
+        if not is_offbeat:
+            if dom_val < (1.55 / dens_mult) * med_sal:
+                continue
+            if not (
+                pitch_changed
+                or local_oenv >= (0.55 / dens_mult) * med_oenv
+                or (bi % 2 == 0 and slot_rms >= 0.75 * med_active_rms)
+            ):
+                continue
+        else:
+            if dom_val < (1.75 / dens_mult) * med_sal or local_oenv < (1.30 / dens_mult) * med_oenv:
+                continue
+            if not (pitch_changed or local_oenv >= 1.65 * med_oenv):
+                continue
+
+        f_next_lim = num_frames
+        if s_idx + 1 < len(slots):
+            f_next_lim = min(
+                num_frames,
+                max(f_on + 2, int(librosa.time_to_frames(slots[s_idx + 1][0], sr=sr, hop_length=HOP_LENGTH))),
+            )
+        pk_rms, f_rel = measure_rms_attack_and_release(rms_low, f_on, f_next_lim)
+        t_rel = float(librosa.frames_to_time(f_rel, sr=sr, hop_length=HOP_LENGTH))
+        tk_on = float(np.interp(t_slot, beat_times, beat_ticks))
+        tk_rel = float(np.interp(t_rel, beat_times, beat_ticks))
+        raw_d = max(TAP_GATE_TICKS, int(round(tk_rel - tk_on)))
+
+        b_pos = int(np.clip(np.searchsorted(beat_times, t_slot, side="right") - 1, 0, len(beat_times) - 2))
+        dt_b = max(1e-4, float(beat_times[b_pos + 1] - beat_times[b_pos]))
+        loc_bpm = float(np.clip(60.0 / dt_b, 40.0, 300.0))
+
+        sec_ratio = 0.0
+        sec_iv = 7
+        for iv in (7, 5, 12):
+            if (dom_bin + iv) < len(sieved_slice) and float(sieved_slice[dom_bin]) > 1e-7:
+                r_iv = float(sieved_slice[dom_bin + iv]) / float(sieved_slice[dom_bin])
+                req_iv_r = 0.45 if iv == 12 else 0.35
+                if r_iv >= req_iv_r and r_iv > sec_ratio:
+                    sec_ratio = r_iv
+                    sec_iv = iv
+
+        prev_bin = dom_bin
+        lower_raw.append(
+            {
+                "tick": int(round(q_tk / float(GRID_8TH)) * GRID_8TH),
+                "tick_raw": tk_on,
+                "pitches": [int(midi_min + dom_bin)],
+                "raw_dur": raw_d,
+                "rel_offset": int(f_rel - f_on),
+                "strength": dom_val,
+                "attack_rms": float(max(pk_rms, slot_rms)),
+                "sub_rms": float(max(pk_rms, slot_rms)),
+                "sub_180_rms": float(max(pk_rms, slot_rms)),
+                "pluck_ratio": float(max(1.20, local_oenv / max(med_oenv, 1e-6))),
+                "sub_pluck_ratio": float(max(1.20, local_oenv / max(med_oenv, 1e-6))),
+                "secondary_harmonic_ratio": sec_ratio,
+                "secondary_harmonic_interval": sec_iv,
+                "is_banjo_or_trill": False,
+                "is_trill": False,
+                "is_rhythm_split_lower": True,
+                "is_rhythm_split": True,
+                "is_true_bass": True,
+                "hopo_threshold_ticks": 160,
+                "local_bpm": loc_bpm,
+            }
+        )
+
+    if lower_raw:
+        lower_raw = apply_magnetic_grid_gravity(lower_raw, is_bass=True, ai_mode=False)
+        lo_by_t: dict[int, dict] = {}
+        for ev_l in lower_raw:
+            tl = int(ev_l["tick"])
+            if tl not in lo_by_t or float(ev_l["strength"]) > float(lo_by_t[tl]["strength"]):
+                lo_by_t[tl] = ev_l
+        lower_events = [lo_by_t[t] for t in sorted(lo_by_t.keys())]
+        lower_events = collapse_bass_16th_flurries(lower_events, min_reattack_ratio=1.30)
+        lower_events = enforce_riff_consistency(
+            lower_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role="bass"
+        )
+    else:
+        lower_events = []
+
+    return lower_events, cqt_low, {
+        "lower_events": len(lower_events),
+        "midi_min": midi_min,
+        "low_floor": round(low_floor, 5),
     }
 
 

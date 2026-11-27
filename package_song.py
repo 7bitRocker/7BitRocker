@@ -62,6 +62,30 @@ KNOWN_METADATA: dict[str, dict[str, str]] = {
         "mix_wav": os.path.join(DEFAULT_TEST_SONGS_DIR, "campus_fixed.wav"),
         "grid_npz": os.path.join(DEFAULT_GRID_CACHE_DIR, "campus_beat_grid.npz"),
     },
+    "Go Tell It on the Mountain": {
+        "name": "Go Tell It on the Mountain",
+        "artist": "Smokey Robinson & The Miracles",
+        "album": "The Season for Miracles",
+        "genre_ini": "Soul / Motown",
+        "year": "1970",
+        "out_folder": "Go Tell It on the Mountain",
+    },
+    "Run, Rudolph, Run": {
+        "name": "Run, Rudolph, Run",
+        "artist": "Chuck Berry",
+        "album": "St. Louis to Liverpool",
+        "genre_ini": "Rock & Roll / Holiday",
+        "year": "1958",
+        "out_folder": "Run, Rudolph, Run",
+    },
+    "Sleigh Ride (1965)": {
+        "name": "Sleigh Ride (1965)",
+        "artist": "The Ventures",
+        "album": "The Ventures' Christmas Album",
+        "genre_ini": "Surf Rock / Holiday",
+        "year": "1965",
+        "out_folder": "Sleigh Ride (1965)",
+    },
 }
 
 
@@ -2660,6 +2684,7 @@ def write_song_ini(
     beat_ticks: np.ndarray | None = None,
     diff_guitar_override: int | None = None,
     diff_bass_override: int | None = None,
+    version_label: str = PIPELINE_VERSION,
 ):
     """Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks."""
     if active_tracks is None:
@@ -2740,20 +2765,21 @@ def write_song_ini(
     else:
         diff_band_val = 3
 
-    full_name = format_versioned_name(name, PIPELINE_VERSION)
-    charter = f"AutoCharter ({PIPELINE_VERSION})"
-    loading_phrase = f"AutoCharter {PIPELINE_VERSION} Generated Chart"
+    eff_ver = str(version_label or PIPELINE_VERSION).strip() or PIPELINE_VERSION
+    full_name = format_versioned_name(name, eff_ver)
+    charter = f"AutoCharter ({eff_ver})"
+    loading_phrase = f"AutoCharter {eff_ver} Generated Chart"
 
     if timestamp and tag:
-        charter = f"AutoCharter ({PIPELINE_VERSION} | {tag} | {timestamp})"
+        charter = f"AutoCharter ({eff_ver} | {tag} | {timestamp})"
 
         if gem_counts:
             counts_str = " | ".join(
                 f"{k}: {v}" for k, v in gem_counts.items() if k in ["Expert", "Hard", "Medium", "Easy"]
             )
-            loading_phrase = f"Build: {timestamp} ({PIPELINE_VERSION}) | BPM: {bpm:.1f}\nGems: {counts_str}"
+            loading_phrase = f"Build: {timestamp} ({eff_ver}) | BPM: {bpm:.1f}\nGems: {counts_str}"
         else:
-            loading_phrase = f"Build: {timestamp} ({PIPELINE_VERSION}) | BPM: {bpm:.1f}"
+            loading_phrase = f"Build: {timestamp} ({eff_ver}) | BPM: {bpm:.1f}"
 
     album_track_line = ""
     if album_track is not None and str(album_track).strip() != "":
@@ -2849,6 +2875,7 @@ def parse_args(argv: list[str] | None = None):
     )
     parser.add_argument("--timestamp", default="", help="Build timestamp")
     parser.add_argument("--tag", default="", help="Build tag")
+    parser.add_argument("--version-label", default="", help="Optional full version tag (e.g. 'v6.0.0-ai')")
     parser.add_argument("--bpm", default=120.0, type=float, help="Global BPM")
     parser.add_argument("--gem-counts", default="", help="JSON string of gem counts")
     parser.add_argument("--song-id", default="", help="Original Song ID for ogg reuse")
@@ -2878,10 +2905,11 @@ def parse_args(argv: list[str] | None = None):
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    eff_ver = str(getattr(args, "version_label", "") or "").strip() or PIPELINE_VERSION
     out_parent = os.path.dirname(os.path.abspath(args.out_dir))
     out_base = os.path.basename(os.path.abspath(args.out_dir))
     if not re.search(r"\[\d{8}_\d{4}[^\]]*\]\s*$", out_base):
-        args.out_dir = os.path.join(out_parent, format_versioned_name(out_base, PIPELINE_VERSION))
+        args.out_dir = os.path.join(out_parent, format_versioned_name(out_base, eff_ver))
     os.makedirs(args.out_dir, exist_ok=True)
     output_notes_mid = os.path.join(args.out_dir, "notes.mid")
 
@@ -3017,6 +3045,7 @@ def main(argv: list[str] | None = None) -> int:
         beat_ticks=beat_ticks,
         diff_guitar_override=(csc_g_tier if csc_g_tier >= 0 else None),
         diff_bass_override=(csc_b_tier if csc_b_tier >= 0 else None),
+        version_label=eff_ver,
     )
     print(
         f"4. Generated '{ini_path}' (song_length = {song_length_ms} ms, "

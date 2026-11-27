@@ -32,7 +32,7 @@ from typing import Any
 # 1. GLOBAL MIDI GRID & ENGINE BOUNDARY CONSTANTS (`TPQN = 480`)
 # ==============================================================================
 
-PIPELINE_VERSION: str = "v6.0.0"
+PIPELINE_VERSION: str = "v6.1.0"
 """Canonical AutoCharter (7-Bit Rocker) pipeline release version tag."""
 
 VALID_OUTPUT_TARGETS: tuple[str, ...] = ("rb3", "yarg", "clonehero")
@@ -40,6 +40,24 @@ VALID_OUTPUT_TARGETS: tuple[str, ...] = ("rb3", "yarg", "clonehero")
 
 DEFAULT_OUTPUT_TARGET: str = "rb3"
 """Default MIDI output target: strict Rock Band 3 (Magma) & YARG compliant."""
+
+VALID_GUITAR_VOICES: tuple[str, ...] = ("auto", "lead_priority", "rhythm_pocket", "left", "right")
+"""Supported orthogonal PART GUITAR voice spotlighting modes."""
+
+VALID_GENRES: tuple[str, ...] = ("auto", "indie_rock", "folk_banjo", "classic_rock", "keys_indie")
+"""Supported genre charting presets orthogonal to routing profiles."""
+
+
+def normalize_guitar_voice(val: Any) -> str:
+    """Normalize and validate an orthogonal `guitar_voice` routing hint."""
+    s = str(val or "auto").strip().lower()
+    return s if s in VALID_GUITAR_VOICES else "auto"
+
+
+def normalize_genre(val: Any) -> str:
+    """Normalize and validate an orthogonal `genre` preset hint."""
+    s = str(val or "auto").strip().lower()
+    return s if s in VALID_GENRES else "auto"
 
 OUTPUT_TARGET_PROFILES: dict[str, dict[str, Any]] = {
     "rb3": {
@@ -1062,6 +1080,8 @@ class SongChartJob:
     tag: str = PIPELINE_VERSION
     target: str = DEFAULT_OUTPUT_TARGET
     profile: str = "auto"
+    genre: str = "auto"
+    guitar_voice: str = "auto"
     drums: bool | str = "auto"
     guitar: bool = True
     bass: bool | str = "auto"
@@ -1077,9 +1097,13 @@ class SongChartJob:
     keep_versions: int = 2
     orchestral_drums: bool = False
     choral_harmonies: bool = False
+    split_stereo_stems: bool = False
+    version_suffix: str = ""
 
     def __post_init__(self) -> None:
         self.target = normalize_output_target(self.target)
+        self.genre = normalize_genre(self.genre)
+        self.guitar_voice = normalize_guitar_voice(self.guitar_voice)
         base_dials = _default_job_dials()
         alias_map = {
             "KEYS": "KEYS_5LANE",
@@ -1105,6 +1129,7 @@ class SongChartJob:
         self.dials = base_dials
         self.explicit_dials = clean_explicit
         self.keep_versions = max(1, int(self.keep_versions))
+        self.version_suffix = str(self.version_suffix or "").strip()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize `SongChartJob` to a plain JSON-serializable dictionary."""
@@ -1114,6 +1139,8 @@ class SongChartJob:
             "tag": str(self.tag),
             "target": str(self.target),
             "profile": str(self.profile),
+            "genre": str(self.genre),
+            "guitar_voice": str(self.guitar_voice),
             "drums": self.drums,
             "guitar": bool(self.guitar),
             "bass": self.bass,
@@ -1129,6 +1156,8 @@ class SongChartJob:
             "keep_versions": int(self.keep_versions),
             "orchestral_drums": bool(self.orchestral_drums),
             "choral_harmonies": bool(self.choral_harmonies),
+            "split_stereo_stems": bool(self.split_stereo_stems),
+            "version_suffix": str(self.version_suffix),
         }
 
     @classmethod
@@ -1147,6 +1176,8 @@ class SongChartJob:
         tag = str(raw.get("tag", PIPELINE_VERSION) or PIPELINE_VERSION)
         target = normalize_output_target(raw.get("target", DEFAULT_OUTPUT_TARGET))
         profile = str(raw.get("profile", "auto") or "auto")
+        genre = normalize_genre(raw.get("genre", "auto"))
+        guitar_voice = normalize_guitar_voice(raw.get("guitar_voice", "auto"))
 
         drums_val: bool | str = raw.get("drums", "auto")
         if isinstance(drums_val, str) and drums_val.strip().lower() in ("true", "false"):
@@ -1190,6 +1221,8 @@ class SongChartJob:
             tag=tag,
             target=target,
             profile=profile,
+            genre=genre,
+            guitar_voice=guitar_voice,
             drums=drums_val,
             guitar=guitar_val,
             bass=bass_val,
@@ -1204,6 +1237,8 @@ class SongChartJob:
             keep_versions=int(raw.get("keep_versions", 2)),
             orchestral_drums=_coerce_bool_hint(raw.get("orchestral_drums"), False),
             choral_harmonies=_coerce_bool_hint(raw.get("choral_harmonies"), False),
+            split_stereo_stems=_coerce_bool_hint(raw.get("split_stereo_stems"), False),
+            version_suffix=str(raw.get("version_suffix", "") or "").strip(),
         )
 
     def to_chart_hints_entry(self) -> dict[str, Any]:
@@ -1225,6 +1260,10 @@ class SongChartJob:
             "auto_polish": bool(self.auto_polish),
             "auto_dial": bool(self.auto_dial),
         }
+        if self.genre != "auto":
+            entry["genre"] = str(self.genre)
+        if self.guitar_voice != "auto":
+            entry["guitar_voice"] = str(self.guitar_voice)
         if self.drums != "auto":
             entry["drums"] = bool(self.drums)
         if self.bass != "auto":
@@ -1233,5 +1272,7 @@ class SongChartJob:
             entry["keys"] = False if self.keys in (False, "disabled") else str(self.keys)
         if self.vocals != "auto":
             entry["vocals"] = bool(self.vocals)
+        if self.split_stereo_stems:
+            entry["split_stereo_stems"] = True
         return entry
 

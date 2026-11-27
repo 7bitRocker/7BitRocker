@@ -18,11 +18,24 @@ VALID_PROFILES: frozenset[str] = frozenset(
         "piano_ballad",
         "two_handed_keys",
         "synth_heavy",
-        "folk_banjo",
-        "keys_indie",
-        "classic_rock",
+    }
+)
+VALID_GENRES: frozenset[str] = frozenset(
+    {
+        "auto",
         "indie_rock",
-        "punk_rock",
+        "folk_banjo",
+        "classic_rock",
+        "keys_indie",
+    }
+)
+VALID_GUITAR_VOICES: frozenset[str] = frozenset(
+    {
+        "auto",
+        "lead_priority",
+        "rhythm_pocket",
+        "left",
+        "right",
     }
 )
 VALID_PRESETS: frozenset[str] = frozenset(
@@ -63,6 +76,8 @@ ADVICE_JSON_SCHEMA: dict[str, Any] = {
             "type": "object",
             "properties": {
                 "profile": {"type": "string"},
+                "genre": {"type": ["string", "null"]},
+                "guitar_voice": {"type": ["string", "null"]},
                 "preset": {"type": ["string", "null"]},
                 "drums": {"type": ["boolean", "string", "null"]},
                 "guitar": {"type": ["boolean", "null"]},
@@ -151,10 +166,25 @@ def _sanitize_raw_hints(raw_hints: Any) -> dict[str, Any]:
     clean: dict[str, Any] = {}
 
     prof = raw_hints.get("profile")
-    if isinstance(prof, str) and prof.strip().lower() in VALID_PROFILES:
+    if isinstance(prof, str):
         p_norm = prof.strip().lower()
-        if p_norm != "auto":
-            clean["profile"] = p_norm
+        if p_norm in VALID_PROFILES:
+            if p_norm != "auto":
+                clean["profile"] = p_norm
+        elif p_norm in VALID_GENRES and p_norm != "auto":
+            clean["genre"] = p_norm
+
+    genre_val = raw_hints.get("genre")
+    if isinstance(genre_val, str) and genre_val.strip().lower() in VALID_GENRES:
+        g_norm = genre_val.strip().lower()
+        if g_norm != "auto":
+            clean["genre"] = g_norm
+
+    gv_val = raw_hints.get("guitar_voice")
+    if isinstance(gv_val, str) and gv_val.strip().lower() in VALID_GUITAR_VOICES:
+        gv_norm = gv_val.strip().lower()
+        if gv_norm != "auto":
+            clean["guitar_voice"] = gv_norm
 
     preset = raw_hints.get("preset")
     if isinstance(preset, str) and preset.strip().lower() in VALID_PRESETS:
@@ -236,9 +266,16 @@ def sanitize_and_veto_advice(
         g_rms = float(fp.get("guitar_rms", 0.0))
         p_rms = float(fp.get("piano_rms", 0.0))
         o_rms = float(fp.get("other_rms", 0.0))
+        b_rms = float(fp.get("bass_rms", 0.0))
         b_sub = float(fp.get("bass_sub180_p95", 0.0))
         is_drumless = bool(fp.get("is_drumless", False))
         is_ghost_piano = bool(fp.get("is_ghost_piano", False))
+        tk_notes = fp.get("transkun_piano_notes")
+        p_act_ratio = fp.get("piano_active_bar_ratio")
+        is_sparse_cameo_piano = bool(
+            (tk_notes is not None and int(tk_notes) < 75)
+            or (p_act_ratio is not None and float(p_act_ratio) < 0.18)
+        )
 
         if chart_hints.get("vocals") is False and v_rms >= 0.025:
             chart_hints.pop("vocals", None)
@@ -265,16 +302,45 @@ def sanitize_and_veto_advice(
                 vetoes.append(
                     f"vetoed bass='rhythm_split' (drums_rms={d_rms:.4f}, bass_sub180_p95={b_sub:.5f})"
                 )
+        elif chart_hints.get("bass") == "standard" and (b_rms < 0.010 or b_sub < 0.006):
+            chart_hints.pop("bass", None)
+            vetoes.append(
+                f"cleared bass='standard' on thin bass stem (bass_rms={b_rms:.4f}, bass_sub180_p95={b_sub:.5f}) "
+                "to preserve full-band bass fallback"
+            )
 
         if chart_hints.get("keys") == "two_handed_boost" and p_rms < 0.0035 and o_rms < 0.008:
             chart_hints.pop("keys", None)
             vetoes.append(f"vetoed keys='two_handed_boost' (quiet piano_rms={p_rms:.4f}, other_rms={o_rms:.4f})")
 
-        if chart_hints.get("keys") is False and p_rms >= 0.022 and not is_ghost_piano:
+        if chart_hints.get("keys") is False and p_rms >= 0.022 and not is_ghost_piano and not is_sparse_cameo_piano:
             chart_hints.pop("keys", None)
             if chart_hints.get("profile") == "guitar_band_no_keys":
                 chart_hints.pop("profile", None)
             vetoes.append(f"vetoed keys=False (strong piano_rms={p_rms:.4f} >= 0.022)")
+
+        if (
+            chart_hints.get("profile") == "guitar_band_no_keys"
+            and ((p_rms >= 0.006 and not is_ghost_piano) or o_rms >= 0.012)
+        ):
+            chart_hints["profile"] = "full_band"
+            chart_hints.pop("guitar_merge_other", None)
+            if chart_hints.get("keys") is None and is_sparse_cameo_piano:
+                chart_hints["keys"] = False
+            vetoes.append(
+                f"downgraded profile='guitar_band_no_keys' -> 'full_band' "
+                f"(active other_rms={o_rms:.4f}, piano_rms={p_rms:.4f}; keys=False preserved without folding into guitar)"
+            )
+
+        if (
+            chart_hints.get("guitar_merge_other") is True
+            and chart_hints.get("profile") not in ("guitar_band_no_keys", "acoustic_duo")
+            and (o_rms >= 0.012 or (p_rms >= 0.006 and not is_ghost_piano))
+        ):
+            chart_hints.pop("guitar_merge_other", None)
+            vetoes.append(
+                f"vetoed guitar_merge_other=True (active non-guitar stem other_rms={o_rms:.4f}, piano_rms={p_rms:.4f})"
+            )
 
         if chart_hints.get("guitar") is False and g_rms >= 0.020:
             chart_hints.pop("guitar", None)

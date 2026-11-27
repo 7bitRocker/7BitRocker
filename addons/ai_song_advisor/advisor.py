@@ -67,16 +67,19 @@ def _make_cache_key(
     model: str,
     offline: bool,
     stem_fp: dict[str, Any],
+    thinking_level: str = "",
 ) -> str:
-    return "::".join(
-        [
-            song_id.strip().lower(),
-            (backend or "auto").strip().lower(),
-            (model or "").strip().lower(),
-            "offline" if offline else "online",
-            _stem_fingerprint_signature(stem_fp),
-        ]
-    )
+    parts = [
+        song_id.strip().lower(),
+        (backend or "auto").strip().lower(),
+        (model or "").strip().lower(),
+        "offline" if offline else "online",
+        _stem_fingerprint_signature(stem_fp),
+    ]
+    clean_think = str(thinking_level or "").strip().lower()
+    if clean_think:
+        parts.append(f"think={clean_think}")
+    return "::".join(parts)
 
 
 def has_manual_chart_hint(
@@ -138,6 +141,7 @@ def advise_song(
     album_dir: str = "",
     backend: str = "auto",
     model: str = "",
+    thinking_level: str = "",
     offline: bool = False,
     refresh: bool = False,
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
@@ -158,7 +162,7 @@ def advise_song(
         extra_meta=extra_meta,
     )
     stem_fp = dict(song_ctx.get("stem_fingerprint") or {})
-    cache_key = _make_cache_key(song_id, backend, model, offline, stem_fp)
+    cache_key = _make_cache_key(song_id, backend, model, offline, stem_fp, thinking_level=thinking_level)
     cache = load_advice_cache(cache_path)
 
     cached = None if refresh else cache.get(cache_key)
@@ -171,13 +175,15 @@ def advise_song(
             song_ctx,
             backend=backend,
             model=model,
+            thinking_level=thinking_level,
             offline=offline,
         )
         from_cache = False
         cache[cache_key] = {
             "song_id": song_id,
             "backend": used_backend,
-            "model": model or "",
+            "model": str(raw_resp.get("_resolved_model") or model or ""),
+            "routing_reasons": list(raw_resp.get("_routing_reasons") or []),
             "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "raw_response": raw_resp,
         }
@@ -186,6 +192,12 @@ def advise_song(
     result = sanitize_and_veto_advice(raw_resp, stem_fp=stem_fp, min_confidence=min_confidence)
     result["song_id"] = song_id
     result["backend"] = used_backend
+    result["model"] = str(raw_resp.get("_resolved_model") or (cached.get("model") if isinstance(cached, dict) else "") or model or "")
+    result["routing_reasons"] = list(
+        raw_resp.get("_routing_reasons")
+        or (cached.get("routing_reasons") if isinstance(cached, dict) else None)
+        or []
+    )
     result["cached"] = from_cache
     result["stem_fingerprint"] = stem_fp
     result["context_sources"] = {
@@ -379,10 +391,12 @@ def apply_advice_to_job(
     *,
     explicit_cli_flags: set[str] | None = None,
     has_manual_hint: bool = False,
+    allow_ai_dials: bool = False,
 ) -> tuple[Any, list[str]]:
     """
     Return a copy of `SongChartJob` updated with non-conflicting `chart_hints` from `advice`.
-    Never overrides explicit CLI flags or existing manual `chart_hints.json` rules.
+    Never overrides explicit CLI flags or existing manual `chart_hints.json` rules, and keeps
+    closed-loop AutoDial active unless `allow_ai_dials=True`.
     """
     job_copy = copy.deepcopy(job)
     applied: list[str] = []
@@ -397,6 +411,14 @@ def apply_advice_to_job(
     if ch.get("profile") and "profile" not in flags and str(job_copy.profile or "auto").lower() in ("", "auto"):
         job_copy.profile = str(ch["profile"])
         applied.append(f"profile={job_copy.profile}")
+
+    if ch.get("genre") and "genre" not in flags and str(getattr(job_copy, "genre", "auto") or "auto").lower() in ("", "auto"):
+        job_copy.genre = str(ch["genre"])
+        applied.append(f"genre={job_copy.genre}")
+
+    if ch.get("guitar_voice") and "guitar_voice" not in flags and str(getattr(job_copy, "guitar_voice", "auto") or "auto").lower() in ("", "auto"):
+        job_copy.guitar_voice = str(ch["guitar_voice"])
+        applied.append(f"guitar_voice={job_copy.guitar_voice}")
 
     if "drums" in ch and "drums" not in flags and "parts" not in flags and job_copy.drums == "auto":
         job_copy.drums = ch["drums"]
@@ -436,17 +458,18 @@ def apply_advice_to_job(
             setattr(job_copy, b_attr, True)
             applied.append(f"{b_attr}=True")
 
-    exp_dials = dict(getattr(job_copy, "explicit_dials", {}) or {})
-    for h_key, job_key in _DIAL_JOB_MAP.items():
-        if ch.get(h_key) is None:
-            continue
-        if h_key in flags or "dial" in flags or job_key in exp_dials:
-            continue
-        d_val = int(ch[h_key])
-        job_copy.dials[job_key] = d_val
-        exp_dials[job_key] = d_val
-        applied.append(f"{h_key}={d_val}")
-    job_copy.explicit_dials = exp_dials
+    if allow_ai_dials:
+        exp_dials = dict(getattr(job_copy, "explicit_dials", {}) or {})
+        for h_key, job_key in _DIAL_JOB_MAP.items():
+            if ch.get(h_key) is None:
+                continue
+            if h_key in flags or "dial" in flags or job_key in exp_dials:
+                continue
+            d_val = int(ch[h_key])
+            job_copy.dials[job_key] = d_val
+            exp_dials[job_key] = d_val
+            applied.append(f"{h_key}={d_val}")
+        job_copy.explicit_dials = exp_dials
 
     return job_copy, applied
 
@@ -460,11 +483,20 @@ def format_advice_card(advice: dict[str, Any]) -> str:
     title = meta.get("title") or advice.get("song_id") or ""
     extra_meta = " | ".join(x for x in (meta.get("album"), meta.get("year"), meta.get("genre_ini")) if x)
     cache_tag = "cached" if advice.get("cached") else "fresh"
+    model_name = str(advice.get("model") or "").strip()
+    backend_label = f"{advice.get('backend')}/{model_name}" if model_name else str(advice.get("backend"))
+    routing_reasons = [
+        str(x).strip()
+        for x in (advice.get("routing_reasons") or [])
+        if str(x).strip() and not str(x).strip().startswith("explicit model=")
+    ]
 
     lines = [
-        f"• {advice.get('song_id')}  [{advice.get('backend')}, {cache_tag}, conf={advice.get('confidence', 0.0):.2f}]",
+        f"• {advice.get('song_id')}  [{backend_label}, {cache_tag}, conf={advice.get('confidence', 0.0):.2f}]",
         f"  Metadata : {artist} — {title}" + (f" ({extra_meta})" if extra_meta else ""),
     ]
+    if routing_reasons:
+        lines.append(f"  Router   : {'; '.join(routing_reasons)}")
     if fp.get("stem_dir_exists"):
         lines.append(
             f"  Stems    : gtr={fp.get('guitar_rms', 0.0):.4f}, bass={fp.get('bass_rms', 0.0):.4f} "

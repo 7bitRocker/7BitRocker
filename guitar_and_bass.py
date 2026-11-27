@@ -35,8 +35,12 @@ from charting_rules_and_profiles import (
     OUTPUT_TARGET_PROFILES,
     PIPELINE_VERSION,
     SongChartJob,
+    VALID_GENRES,
+    VALID_GUITAR_VOICES,
     VALID_OUTPUT_TARGETS,
     clamp_instrument_dial,
+    normalize_genre,
+    normalize_guitar_voice,
     normalize_output_target,
     resolve_instrument_dial_params,
 )
@@ -142,6 +146,7 @@ from bass_charter import (
     select_bass_2note_chord_shape,
     enrich_bass_long_sustain_chords,
     extract_dual_guitar_rhythm_split,
+    extract_full_band_low_register_bass,
     extract_bass_f0_notes,
     sanitize_bass_open_notes_and_hopos,
     build_bass_5lane_track,
@@ -345,6 +350,8 @@ def resolve_song_chart_hints(
     cli_keys_dial: int | None = None,
     cli_pro_keys_dial: int | None = None,
     is_benchmark: bool = False,
+    cli_guitar_voice: str | None = None,
+    cli_genre: str | None = None,
 ) -> dict:
     """
     Upgrade 1.1:
@@ -414,10 +421,13 @@ def resolve_song_chart_hints(
     if resolved.get("keys_enabled") is False or resolved.get("keys") in (False, "disabled"):
         resolved["keys"] = False
         resolved["keys_enabled"] = False
-    if resolved.get("profile") == "guitar_band_no_keys" or resolved.get("keys") is False:
+        resolved.setdefault("active_insts", ["guitar", "bass", "drums"])
+    if resolved.get("profile") == "guitar_band_no_keys" or resolved.get("fold_disabled_keys_into_guitar") is True:
         resolved.setdefault("fold_disabled_keys_into_guitar", True)
         resolved.setdefault("guitar_merge_other", True)
         resolved.setdefault("active_insts", ["guitar", "bass", "drums"])
+    else:
+        resolved.setdefault("fold_disabled_keys_into_guitar", False)
 
     if cli_parts is not None and str(cli_parts).strip() != "":
         tokens = [
@@ -465,6 +475,16 @@ def resolve_song_chart_hints(
     resolved["keys_dial"] = _pick_dial(cli_keys_dial, "keys_dial")
     resolved["pro_keys_dial"] = _pick_dial(cli_pro_keys_dial, "pro_keys_dial")
 
+    resolved["guitar_voice"] = normalize_guitar_voice(
+        cli_guitar_voice
+        if (cli_guitar_voice and str(cli_guitar_voice).strip().lower() not in ("", "auto"))
+        else combined_raw.get("guitar_voice", "auto")
+    )
+    resolved["genre"] = normalize_genre(
+        cli_genre
+        if (cli_genre and str(cli_genre).strip().lower() not in ("", "auto"))
+        else combined_raw.get("genre", "auto")
+    )
     resolved["matched_patterns"] = matched_keys
     resolved["has_manual_hint"] = bool(matched_keys or (cli_profile and str(cli_profile).strip()))
     return resolved
@@ -689,7 +709,8 @@ def detect_preflight_stem_routing(
 
     fold_guitar_into_keys = bool(not guitar_enabled)
     fold_disabled_keys_into_guitar = bool(
-        keys_enabled is False or hints.get("fold_disabled_keys_into_guitar", False)
+        hints.get("fold_disabled_keys_into_guitar", False)
+        or str(hints.get("profile", "")).strip().lower() == "guitar_band_no_keys"
     )
     guitar_merge_other = bool(hints.get("guitar_merge_other", False) or fold_disabled_keys_into_guitar)
     synth_to_guitar = bool(hints.get("synth_to_guitar", False))
@@ -730,6 +751,8 @@ def detect_preflight_stem_routing(
         "fold_disabled_keys_into_guitar": fold_disabled_keys_into_guitar,
         "guitar_merge_other": guitar_merge_other,
         "synth_to_guitar": synth_to_guitar,
+        "guitar_voice": normalize_guitar_voice(hints.get("guitar_voice", "auto")),
+        "genre": normalize_genre(hints.get("genre", "auto")),
         "vocals": hints.get("vocals"),
         "vocals_enabled": (True if hints.get("vocals") is None else bool(hints.get("vocals"))),
         "lyrics_guard": lyrics_guard,
@@ -1643,7 +1666,9 @@ def auto_detect_genre(
         (g_crest >= 3.15 and g_duty < 0.42 and g_pluck >= 1.00)
         or (o_crest >= 3.15 and o_duty < 0.42 and o_pluck >= 1.00)
     )
-    warm_bass = (b_crest < 2.65) or (b_rms < 0.045)
+    # Punchy electric bass (crest >= 2.65 with active RMS >= 0.006) must not trigger folk_banjo;
+    # warm folk bass (crest < 2.65) or genuinely bass-less acoustic banjo (rms < 0.006) qualifies.
+    warm_bass = (b_crest < 2.65) or (b_rms < 0.006)
     quiet_piano = p_rms < 0.005
 
     if has_spiky_pluck and warm_bass and quiet_piano:
@@ -1703,6 +1728,8 @@ def extract_cqt_notes(
     out_rescued_audio: dict | None = None,
     guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
     bass_dial: int = DEFAULT_INSTRUMENT_DIAL,
+    guitar_voice: str = "auto",
+    beats_per_bar: int = 4,
 ) -> list[dict]:
     """
     Backward-compatible CQT dispatcher:
@@ -1760,6 +1787,8 @@ def extract_cqt_notes(
         piano_dominance_gate=bool(piano_dominance_gate if piano_bleed_guard_path is None else bool(piano_bleed_guard_path)),
         out_rescued_audio=out_rescued_audio,
         guitar_dial=guitar_dial,
+        guitar_voice=guitar_voice,
+        beats_per_bar=beats_per_bar,
     )
 
 
@@ -1885,8 +1914,14 @@ def parse_args(argv: list[str] | None = None):
     parser.add_argument(
         "--genre",
         default="auto",
-        choices=["auto", "indie_rock", "folk_banjo", "classic_rock", "keys_indie"],
+        choices=list(VALID_GENRES),
         help="Genre charting preset ('auto' detects folk_banjo vs indie_rock from stem profile)",
+    )
+    parser.add_argument(
+        "--guitar-voice",
+        default="auto",
+        choices=list(VALID_GUITAR_VOICES),
+        help="Orthogonal PART GUITAR voice spotlighting mode (auto, lead_priority, rhythm_pocket, left, right)",
     )
     parser.add_argument(
         "--instruments",
@@ -2449,6 +2484,8 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 out_rescued_audio=rescued_gtr_box,
                 guitar_dial=g_dial,
                 bass_dial=b_dial,
+                guitar_voice=str(routing.get("guitar_voice", "auto")),
+                beats_per_bar=int(ctx.get("beats_per_bar", 4)),
             )
             if use_ai_mode and os.path.exists(bass_wav):
                 ai_pocket_anchors = extract_ai_guitar_pocket_anchors(
@@ -2568,6 +2605,8 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                         out_rescued_audio=rescued_gtr_box,
                         guitar_dial=g_dial,
                         bass_dial=b_dial,
+                        guitar_voice=str(routing.get("guitar_voice", "auto")),
+                        beats_per_bar=int(ctx.get("beats_per_bar", 4)),
                     )
                     raw_guitar_events_for_bass = [
                         dict(ev, pitches=list(ev.get("pitches", [60]))) for ev in guitar_events
@@ -2644,6 +2683,40 @@ def _should_rhythm_split_fallback_overwrite_guitar(
     return not bool(routing.get("drums_enabled", False) and ("drums" in active_insts))
 
 
+def _should_allow_full_band_sparse_bass_fallback(
+    raw_bass_stem_count: int,
+    cur_bass_count: int,
+    guitar_playable_gems: int | None,
+    routing: dict,
+    active_insts: list[str] | tuple[str, ...],
+    bass_rms: float | None = None,
+    guitar_rms: float | None = None,
+) -> bool:
+    """
+    Allow full-band RhythmSplit Fallback (`bass` only, keeping `PART GUITAR` intact) when
+    `bass.wav` yielded `0` sub-180Hz notes (or only weak mono Demucs bleed `< 0.015` RMS) and
+    sparse synth/bleed recovery falls far short of the guitar chart.
+    """
+    if cur_bass_count < 10:
+        return True
+    if (
+        not _should_rhythm_split_fallback_overwrite_guitar(routing, active_insts)
+        and guitar_playable_gems is not None
+        and guitar_playable_gems >= 150
+        and cur_bass_count < max(10, int(0.22 * guitar_playable_gems))
+    ):
+        if raw_bass_stem_count == 0:
+            return True
+        if (
+            bass_rms is not None
+            and float(bass_rms) < 0.015
+            and (guitar_rms is None or float(guitar_rms) <= 1e-6 or float(bass_rms) <= 0.30 * float(guitar_rms))
+            and raw_bass_stem_count < max(80, int(0.15 * guitar_playable_gems))
+        ):
+            return True
+    return False
+
+
 def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
     """Extract, solve, polish, auto-dial, and compile Stage 3 PART BASS (including rhythm split)."""
     args = ctx["args"]
@@ -2689,6 +2762,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
     if "bass" in tk_lookup:
         b_tk, b_ch = tk_lookup["bass"]
         bass_ctx: dict = {}
+        raw_bass_stem_count = 0
         if rhythm_split_lower_events is not None:
             print(
                 f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | Dual-Guitar Lower Voice Rhythm/Thumb Split, Intensity={args.intensity})...",
@@ -2773,6 +2847,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                     )
 
             keys_is_active = "keys" in tk_lookup
+            raw_bass_stem_count = len(bass_events)
             bass_events, synth_rec_cnt, synth_rec_bars = recover_low_synth_bass_notes(
                 bass_events=bass_events,
                 beat_times=beat_times,
@@ -2812,7 +2887,23 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
             )
 
         if (
-            len(bass_events) < 10
+            _should_allow_full_band_sparse_bass_fallback(
+                raw_bass_stem_count=(raw_bass_stem_count if rhythm_split_lower_events is None else len(bass_events)),
+                cur_bass_count=len(bass_events),
+                guitar_playable_gems=guitar_playable_gems,
+                routing=routing,
+                active_insts=active_insts,
+                bass_rms=(
+                    float((stem_info.get("bass") or {}).get("rms", 0.0))
+                    if isinstance(stem_info, dict) and "bass" in stem_info
+                    else None
+                ),
+                guitar_rms=(
+                    float((stem_info.get("guitar") or {}).get("rms", 0.0))
+                    if isinstance(stem_info, dict) and "guitar" in stem_info
+                    else None
+                ),
+            )
             and rhythm_split_lower_events is None
             and not routing.get("bass_explicit", False)
             and guitar_playable_gems is not None
@@ -2828,25 +2919,37 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                     f"({guitar_playable_gems} gems) -> splitting dual-guitar voices into PART GUITAR (upper) + PART BASS (lower)...",
                     flush=True,
                 )
+                upper_evs, lower_evs, rhythm_split_cqt_mag, split_stats = extract_dual_guitar_rhythm_split(
+                    guitar_wav=guitar_wav,
+                    other_wav=other_wav if os.path.exists(other_wav) else None,
+                    drums_wav=drums_wav if (routing["reclaim_drumless_transients"] and os.path.exists(drums_wav)) else None,
+                    mix_wav=args.mix_wav,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    intensity=args.intensity,
+                    reclaim_drums_transients=routing["reclaim_drumless_transients"],
+                    guitar_dial=g_dial,
+                    bass_dial=b_dial,
+                )
+                fallback_midi_min = 36
             else:
                 print(
-                    f"  [RhythmSplit Fallback] Sub-180Hz bass stem silent ({len(bass_events)} notes) on full-band track "
-                    f"(drums active) -> deriving PART BASS from lower guitar register while preserving compiled PART GUITAR "
+                    f"  [FullBandBassFallback] Sub-180Hz bass stem silent/sparse ({len(bass_events)} notes) on full-band track "
+                    f"(drums active) -> extracting 45-240Hz walking bass while preserving compiled PART GUITAR "
                     f"({guitar_playable_gems} gems)...",
                     flush=True,
                 )
-            upper_evs, lower_evs, rhythm_split_cqt_mag, split_stats = extract_dual_guitar_rhythm_split(
-                guitar_wav=guitar_wav,
-                other_wav=other_wav if os.path.exists(other_wav) else None,
-                drums_wav=drums_wav if (routing["reclaim_drumless_transients"] and os.path.exists(drums_wav)) else None,
-                mix_wav=args.mix_wav,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-                intensity=args.intensity,
-                reclaim_drums_transients=routing["reclaim_drumless_transients"],
-                guitar_dial=g_dial,
-                bass_dial=b_dial,
-            )
+                upper_evs = []
+                lower_evs, rhythm_split_cqt_mag, split_stats = extract_full_band_low_register_bass(
+                    guitar_wav=guitar_wav,
+                    bass_wav=bass_wav if os.path.exists(bass_wav) else None,
+                    other_wav=other_wav if os.path.exists(other_wav) else None,
+                    mix_wav=args.mix_wav,
+                    beat_times=beat_times,
+                    beat_ticks=beat_ticks,
+                    bass_dial=b_dial,
+                )
+                fallback_midi_min = int(split_stats.get("midi_min", 28))
             if lower_evs:
                 use_rhythm_split = True
                 routing["bass_mode"] = "rhythm_split"
@@ -2875,7 +2978,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                 bass_events, bass_chord_stats = enrich_bass_long_sustain_chords(
                     events=list(lower_evs),
                     cqt_mag=rhythm_split_cqt_mag,
-                    midi_min=36,
+                    midi_min=fallback_midi_min,
                     beat_times=beat_times,
                     beat_ticks=beat_ticks,
                     ticks_per_beat=TICKS_PER_BEAT,
@@ -3316,6 +3419,47 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
         polish_summary_by_inst["keys"] = dict(
             keys_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
         )
+        k_gems_compiled = int(keys_stats.get("playable_gems", 0))
+        total_k_bars = max(
+            1,
+            (int(beat_ticks[-1]) // TICKS_PER_MEASURE) if len(beat_ticks) > 0 else 1,
+        )
+        active_k_bars = len(
+            {
+                int(ev.t) // TICKS_PER_MEASURE
+                for ev in keys_track
+                if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
+            }
+        )
+        k_bar_ratio = float(active_k_bars) / float(total_k_bars)
+        is_auto_keys_gate = bool(
+            not args.no_auto_skip_empty
+            and not args.force_keys
+            and routing["keys_enabled"] is None
+            and routing["keys_mode"] == "standard"
+            and not bool((ctx.get("preset") or {}).get("force_include_keys", False))
+        )
+        if is_auto_keys_gate and k_gems_compiled < 45 and k_bar_ratio < 0.15:
+            print(
+                f"  [SparseKeysSkip] Auto-skipped sparse PART KEYS ({k_gems_compiled} gems across "
+                f"{active_k_bars}/{total_k_bars} bars = {k_bar_ratio * 100.0:.1f}%; "
+                f"piano audio preserved in song.ogg without folding into guitar)",
+                flush=True,
+            )
+            active_insts = [inst_k for inst_k in active_insts if inst_k != "keys"]
+            track_headers, tk_lookup = build_headers_fn(active_insts)
+            pro_keys_tracks_map = {}
+            pro_keys_stats_map = {}
+            ctx["active_insts"] = active_insts
+            ctx["track_headers"] = track_headers
+            ctx["tk_lookup"] = tk_lookup
+            ctx["k_dial"] = k_dial
+            ctx["guitar_playable_gems"] = guitar_playable_gems
+            ctx["pro_keys_tracks_map"] = pro_keys_tracks_map
+            ctx["pro_keys_stats_map"] = pro_keys_stats_map
+            ctx["mirrored_synth_to_guitar"] = mirrored_synth_to_guitar
+            return
+
         built_tracks_by_inst["keys"] = keys_track
         pro_keys_tracks_map = dict(keys_stats.get("pro_keys_tracks") or {})
         pro_keys_stats_map = dict(keys_stats.get("pro_keys_stats") or {})
@@ -3462,6 +3606,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         cli_keys_dial=getattr(args, "keys_dial", None),
         cli_pro_keys_dial=getattr(args, "pro_keys_dial", None),
         is_benchmark=stage3_is_benchmark,
+        cli_guitar_voice=getattr(args, "guitar_voice", None),
+        cli_genre=(None if getattr(args, "genre", "auto") == "auto" else getattr(args, "genre", None)),
     )
     out_target = normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET))
     emit_yarg_ld = bool(OUTPUT_TARGET_PROFILES[out_target]["emit_yarg_ld_range_shift"])
@@ -3529,7 +3675,12 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         and routing["bass_mode"] != "rhythm_split"
         and not routing["bass_explicit"]
     )
-    genre_key = detected_genre if args.genre == "auto" else args.genre
+    hint_genre = str(routing.get("genre", "auto") or "auto").strip().lower()
+    genre_key = (
+        args.genre
+        if args.genre != "auto"
+        else (hint_genre if hint_genre in GENRE_PRESETS else detected_genre)
+    )
     preset = GENRE_PRESETS[genre_key]
 
     use_banjo_mode = bool(args.banjo_mode or preset["banjo_mode"])
@@ -3829,6 +3980,7 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         "beat_times": beat_times,
         "beat_ticks": beat_ticks,
         "global_bpm": global_bpm,
+        "beats_per_bar": int(load_beat_grid_meter(getattr(args, "grid_out", None))[2]),
         "kick_ticks_arr": kick_ticks_arr,
         "guitar_wav": guitar_wav,
         "bass_wav": bass_wav,

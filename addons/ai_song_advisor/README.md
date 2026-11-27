@@ -9,7 +9,7 @@ It combines **verified song references** (MusicBrainz, iTunes, Wikipedia, ID3/al
 | Backend | Requirements | Grounding & Schema |
 |---|---|---|
 | **`auto`** (default) | Tries `gemini` → `openai` → local `ollama` → `heuristic` | Best available |
-| **`gemini`** | `GEMINI_API_KEY` or `GOOGLE_API_KEY` (uses `google-genai` >= 3.x or Interactions REST; default model `gemini-4-hydrogen`) | Built-in `google_search` + strict JSON Schema |
+| **`gemini`** | `GEMINI_API_KEY` or `GOOGLE_API_KEY` (uses `google-genai` >= 3.x or Interactions REST; default `gemini-4-hydrogen`, or `--model auto` for smart `hydrogen` ↔ `neon` routing) | Built-in `google_search` + strict JSON Schema |
 | **`openai`** | `OPENAI_API_KEY` (optional `OPENAI_BASE_URL` / `OPENAI_MODEL`, default `gpt-4o-mini`) | JSON object mode |
 | **`ollama`** | Local/remote Ollama (`OLLAMA_HOST`, default `http://localhost:11434`, `OLLAMA_MODEL`, default `llama3.2`) | Local JSON chat |
 | **`heuristic`** | **Zero API keys required** (free, deterministic) | Wikipedia + MusicBrainz + iTunes + stem fingerprint |

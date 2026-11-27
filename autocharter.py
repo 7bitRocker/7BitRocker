@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import io
 import contextlib
@@ -13,7 +14,11 @@ from charting_rules_and_profiles import (
     OUTPUT_TARGET_PROFILES,
     PIPELINE_VERSION,
     SongChartJob,
+    VALID_GENRES,
+    VALID_GUITAR_VOICES,
     VALID_OUTPUT_TARGETS,
+    normalize_genre,
+    normalize_guitar_voice,
     normalize_output_target,
 )
 from guitar_and_bass import (
@@ -962,6 +967,96 @@ def precondition_audio_to_mix_wav(
     return os.path.isfile(mix_wav)
 
 
+def separate_split_stereo_stems(
+    src_wav: str,
+    stem_dir: str,
+    demucs_exe: str = DEMUCS_EXE,
+    threads: int = 4,
+) -> bool:
+    """
+    Split a stereo audio file into independent Left and Right dual-mono WAVs, run
+    `demucs -n htdemucs_ft` on each side separately, and recombine L/R stems into
+    `stem_dir` (`drums.wav`, `bass.wav`, `guitar.wav` from `other`, `vocals.wav`,
+    and silent `piano.wav` / `other.wav`). Returns `False` if the source is mono.
+    """
+    import shutil
+    import tempfile
+    import numpy as np
+
+    if not src_wav or not os.path.isfile(src_wav):
+        return False
+    data, sr = _sf.read(src_wav, dtype="float32", always_2d=True)
+    if data.ndim != 2 or data.shape[1] < 2:
+        return False
+
+    os.makedirs(stem_dir, exist_ok=True)
+    os.makedirs(DEMUCS_OUT_ROOT, exist_ok=True)
+    base_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(src_wav))[0]).strip("_") or "track"
+    left_stereo = np.column_stack([data[:, 0], data[:, 0]])
+    right_stereo = np.column_stack([data[:, 1], data[:, 1]])
+    n_jobs = max(1, min(8, int(threads)))
+
+    print(
+        f"Running Split-Stereo Dual-Mono Demucs separation (-n htdemucs_ft -j {n_jobs}) on '{src_wav}'...",
+        flush=True,
+    )
+    with tempfile.TemporaryDirectory(prefix=".split_stereo_ft_", dir=DEMUCS_OUT_ROOT) as tmp_root:
+        in_dir = os.path.join(tmp_root, "in")
+        out_dir = os.path.join(tmp_root, "out")
+        os.makedirs(in_dir, exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
+        wav_l = os.path.join(in_dir, f"{base_name}_splitL.wav")
+        wav_r = os.path.join(in_dir, f"{base_name}_splitR.wav")
+        _sf.write(wav_l, left_stereo, int(sr), subtype="PCM_16")
+        _sf.write(wav_r, right_stereo, int(sr), subtype="PCM_16")
+
+        subprocess.run(
+            [demucs_exe, "-n", "htdemucs_ft", "-j", str(n_jobs), "-o", out_dir, wav_l],
+            check=True,
+            timeout=1800,
+        )
+        subprocess.run(
+            [demucs_exe, "-n", "htdemucs_ft", "-j", str(n_jobs), "-o", out_dir, wav_r],
+            check=True,
+            timeout=1800,
+        )
+
+        dir_l = os.path.join(out_dir, "htdemucs_ft", f"{base_name}_splitL")
+        dir_r = os.path.join(out_dir, "htdemucs_ft", f"{base_name}_splitR")
+        stem_map = (
+            ("drums.wav", "drums.wav"),
+            ("bass.wav", "bass.wav"),
+            ("other.wav", "guitar.wav"),
+            ("vocals.wav", "vocals.wav"),
+        )
+        n_frames_ref = int(data.shape[0])
+        sr_out = int(sr)
+        for src_fn, dst_fn in stem_map:
+            p_l = os.path.join(dir_l, src_fn)
+            p_r = os.path.join(dir_r, src_fn)
+            if not (os.path.isfile(p_l) and os.path.isfile(p_r)):
+                raise RuntimeError(f"Missing split-stereo htdemucs_ft stem '{src_fn}' in '{dir_l}' / '{dir_r}'")
+            yl, srl = _sf.read(p_l, dtype="float32", always_2d=True)
+            yr, _ = _sf.read(p_r, dtype="float32", always_2d=True)
+            n_min = min(int(yl.shape[0]), int(yr.shape[0]))
+            n_frames_ref = n_min
+            sr_out = int(srl)
+            stereo_comb = np.column_stack([yl[:n_min, 0], yr[:n_min, 0]])
+            dst_p = os.path.join(stem_dir, dst_fn)
+            tmp_dst = f"{dst_p}.{os.getpid()}.tmp.wav"
+            _sf.write(tmp_dst, stereo_comb, sr_out, subtype="PCM_16")
+            shutil.move(tmp_dst, dst_p)
+
+        silence = np.zeros((n_frames_ref, 2), dtype=np.float32)
+        for silent_fn in ("piano.wav", "other.wav"):
+            dst_s = os.path.join(stem_dir, silent_fn)
+            tmp_s = f"{dst_s}.{os.getpid()}.tmp.wav"
+            _sf.write(tmp_s, silence, sr_out, subtype="PCM_16")
+            shutil.move(tmp_s, dst_s)
+
+    return True
+
+
 def ensure_stems_and_mix(
     song_entry: dict,
     stem_mode: str = "6s",
@@ -972,8 +1067,9 @@ def ensure_stems_and_mix(
     stem_mode_explicit: bool = False,
     sync_bridge: bool = False,
     is_benchmark: bool = False,
+    split_stereo_stems: bool | None = None,
 ) -> tuple[str, str]:
-    """Ensure 44.1kHz stereo mix WAV and Demucs stem separation (`hybrid` or `6s`) exist for `song_entry`."""
+    """Ensure 44.1kHz stereo mix WAV and Demucs stem separation (`hybrid`, `6s`, or `split_stereo_ft`) exist for `song_entry`."""
     song_id = song_entry["id"]
     stem_dir = song_entry["stem_dir"]
     meta = KNOWN_METADATA.get(song_id, {})
@@ -987,7 +1083,8 @@ def ensure_stems_and_mix(
         mix_wav = default_cache_mix
     grid_npz = meta.get("grid_npz", os.path.join(GRID_CACHE_DIR, f"{song_id}_beat_grid.npz"))
 
-    if fold_keys_and_other_into_guitar is None:
+    res_h: dict = {}
+    if fold_keys_and_other_into_guitar is None or split_stereo_stems is None:
         prof_norm = str(profile or "").strip().lower()
         artist_cand = meta.get("artist") or song_entry.get("artist_hint", "")
         album_cand = meta.get("album") or song_entry.get("album_hint", "")
@@ -1004,14 +1101,22 @@ def ensure_stems_and_mix(
             )
         except Exception:
             res_h = {}
-        fold_keys_and_other_into_guitar = bool(
-            no_keys
-            or prof_norm == "guitar_band_no_keys"
-            or res_h.get("profile") == "guitar_band_no_keys"
-            or res_h.get("fold_disabled_keys_into_guitar") is True
-            or res_h.get("keys_enabled") is False
-            or res_h.get("keys") is False
-        )
+        if fold_keys_and_other_into_guitar is None:
+            fold_keys_and_other_into_guitar = bool(
+                prof_norm == "guitar_band_no_keys"
+                or res_h.get("profile") == "guitar_band_no_keys"
+                or res_h.get("fold_disabled_keys_into_guitar") is True
+            )
+
+    raw_stems_dir = song_entry.get("raw_stems_dir")
+    eff_split_stereo = (
+        bool(split_stereo_stems)
+        if split_stereo_stems is not None
+        else bool(res_h.get("split_stereo_stems", False))
+    )
+    if eff_split_stereo and not (raw_stems_dir and os.path.isdir(raw_stems_dir)):
+        stem_mode = "split_stereo_ft"
+        stem_mode_explicit = True
 
     if not os.path.exists(mix_wav) and song_entry.get("audio_path"):
         precondition_audio_to_mix_wav(song_entry["audio_path"], mix_wav)
@@ -1039,7 +1144,6 @@ def ensure_stems_and_mix(
         "other_with_folded_stems.wav.meta.json",
     )
 
-    raw_stems_dir = song_entry.get("raw_stems_dir")
     if raw_stems_dir and os.path.isdir(raw_stems_dir):
         import json as _ms_chk_json
 
@@ -1170,6 +1274,17 @@ def ensure_stems_and_mix(
                 ft_dir = os.path.join(DEMUCS_OUT_ROOT, "htdemucs_ft", src_base)
                 s6_dir = os.path.join(DEMUCS_OUT_ROOT, "htdemucs_6s", src_base)
                 fuse_hybrid_demucs_stems(ft_dir, s6_dir, stem_dir)
+            elif stem_mode == "split_stereo_ft":
+                split_in = mix_wav if os.path.isfile(mix_wav) else demucs_src
+                did_split = separate_split_stereo_stems(split_in, stem_dir, demucs_exe=DEMUCS_EXE)
+                if not did_split:
+                    stem_mode = "6s"
+                    print(f"Input '{split_in}' is mono; falling back to htdemucs_6s separation...", flush=True)
+                    subprocess.run(
+                        [DEMUCS_EXE, "-n", "htdemucs_6s", "-j", "8", "-o", DEMUCS_OUT_ROOT, demucs_src],
+                        check=True,
+                        timeout=1800,
+                    )
             else:
                 print(f"Running Demucs 6-stem separation (-n htdemucs_6s -j 8) on '{demucs_src}'...", flush=True)
                 subprocess.run(
@@ -1253,6 +1368,7 @@ def batch_preseparate_stems(
     songs: list[dict],
     stem_mode: str = "6s",
     reseparate: bool = False,
+    split_stereo_stems: bool = False,
 ) -> None:
     """
     When running a multi-song batch in 6-stem Demucs mode, stage each pending track under an
@@ -1264,14 +1380,28 @@ def batch_preseparate_stems(
     import shutil
     import tempfile
 
-    if stem_mode != "6s" or len(songs) < 2 or not os.path.isfile(DEMUCS_EXE):
+    if stem_mode != "6s" or split_stereo_stems or len(songs) < 2 or not os.path.isfile(DEMUCS_EXE):
         return
 
+    hints_map_pre = load_chart_hints(root_dir=ROOT_DIR)
     pending_entries: list[dict] = []
     pending_srcs: list[str] = []
     for s in songs:
         if s.get("raw_stems_dir") and os.path.isdir(s["raw_stems_dir"]):
             continue
+        meta_s = KNOWN_METADATA.get(s.get("id", ""), {})
+        try:
+            rh_s = resolve_song_chart_hints(
+                song_id=str(s.get("id", "")),
+                title=str(meta_s.get("name") or s.get("id") or ""),
+                hints_map=hints_map_pre,
+                artist=str(meta_s.get("artist") or s.get("artist_hint", "")),
+                is_benchmark=bool(s.get("bench_idx")),
+            )
+            if bool(rh_s.get("split_stereo_stems", False)):
+                continue
+        except Exception:
+            pass
         s_dir = s["stem_dir"]
         if not reseparate and os.path.isfile(os.path.join(s_dir, "drums.wav")):
             continue
@@ -1540,6 +1670,17 @@ def _read_donor_song_ini_metadata(base_out_folder: str, song_id: str) -> dict:
     return out
 
 
+def _resolve_effective_version_label(version_suffix: str = "") -> str:
+    """Build a safe version label such as `v6.0.0-ai` from an optional suffix (default `v6.0.0`)."""
+    raw = str(version_suffix or "").strip()
+    if not raw or raw.lower() in ("none", "off"):
+        return PIPELINE_VERSION
+    clean = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw.lstrip("-")).strip("-.")
+    if not clean or clean.lower() in ("none", "off"):
+        return PIPELINE_VERSION
+    return f"{PIPELINE_VERSION}-{clean}"
+
+
 def run_pipeline_for_job(
     job: SongChartJob,
     song_entry: dict,
@@ -1573,6 +1714,10 @@ def run_pipeline_for_job(
     _deferred_audit_rows: list | None = None,
     orchestral_drums: bool | None = None,
     choral_harmonies: bool | None = None,
+    version_suffix: str = "",
+    guitar_voice: str | None = None,
+    mute_keys_audio: bool = False,
+    split_stereo_stems: bool | None = None,
 ):
     """
     Execute the AutoCharter Stage 2-4 pipeline directly from a canonical `SongChartJob`
@@ -1600,11 +1745,17 @@ def run_pipeline_for_job(
     )
     eff_no_vocals = (job.vocals is False) if no_vocals is None else bool(no_vocals)
     eff_profile = "" if str(job.profile or "auto").strip().lower() in ("", "auto") else str(job.profile).strip()
+    eff_guitar_voice = normalize_guitar_voice(guitar_voice if guitar_voice is not None else getattr(job, "guitar_voice", "auto"))
+    eff_genre = genre_key
+    if str(eff_genre or "auto").strip().lower() == "auto":
+        job_genre = normalize_genre(getattr(job, "genre", "auto"))
+        if job_genre != "auto":
+            eff_genre = job_genre
     exp_dials = job.explicit_dials or {}
 
     return run_pipeline_for_song(
         song_entry=song_entry,
-        genre_key=genre_key,
+        genre_key=eff_genre,
         instruments=eff_insts,
         auto_skip_empty=auto_skip_empty,
         tag=str(job.tag or ""),
@@ -1645,6 +1796,14 @@ def run_pipeline_for_job(
         job=job,
         orchestral_drums=bool(job.orchestral_drums) if orchestral_drums is None else bool(orchestral_drums),
         choral_harmonies=bool(job.choral_harmonies or job.orchestral_drums) if choral_harmonies is None else bool(choral_harmonies),
+        version_suffix=str(version_suffix or getattr(job, "version_suffix", "") or ""),
+        guitar_voice=eff_guitar_voice,
+        mute_keys_audio=bool(mute_keys_audio),
+        split_stereo_stems=(
+            bool(getattr(job, "split_stereo_stems", False))
+            if split_stereo_stems is None
+            else bool(split_stereo_stems)
+        ),
     )
 
 
@@ -1692,13 +1851,25 @@ def run_pipeline_for_song(
     job: SongChartJob | None = None,
     orchestral_drums: bool = False,
     choral_harmonies: bool = False,
+    version_suffix: str = "",
+    guitar_voice: str = "auto",
+    mute_keys_audio: bool = False,
+    split_stereo_stems: bool | None = None,
 ):
     """Run Stage 2 (if needed), Stage 3 (`guitar_and_bass.py`), and Stage 4 (`package_song.py`)."""
+    guitar_voice = normalize_guitar_voice(guitar_voice)
     if job is not None:
+        if split_stereo_stems is None and bool(getattr(job, "split_stereo_stems", False)):
+            split_stereo_stems = True
+    if job is not None:
+        if guitar_voice == "auto":
+            guitar_voice = normalize_guitar_voice(getattr(job, "guitar_voice", "auto"))
         if not orchestral_drums and bool(getattr(job, "orchestral_drums", False)):
             orchestral_drums = True
         if not choral_harmonies and bool(getattr(job, "choral_harmonies", False)):
             choral_harmonies = True
+        if not version_suffix and getattr(job, "version_suffix", ""):
+            version_suffix = str(job.version_suffix or "")
         if not tag:
             tag = str(job.tag or "")
         out_target = normalize_output_target(job.target)
@@ -1749,6 +1920,7 @@ def run_pipeline_for_song(
             stem_mode_explicit=bool(stem_mode_explicit),
             sync_bridge=bool(sync_bridge),
             is_benchmark=bool(bench_idx),
+            split_stereo_stems=split_stereo_stems,
         )
 
     extracted_meta = extract_audio_metadata(
@@ -1819,8 +1991,9 @@ def run_pipeline_for_song(
     if vocals_only:
         prev_pkg_dir = _find_latest_packaged_output_for_song(song_id, base_out_folder)
 
+    eff_version = _resolve_effective_version_label(version_suffix)
     out_base_unversioned = out_folder
-    out_folder = format_versioned_name(out_folder, PIPELINE_VERSION)
+    out_folder = format_versioned_name(out_folder, eff_version)
 
     out_dir = os.path.join(OUTPUT_ROOT, out_folder)
     os.makedirs(out_dir, exist_ok=True)
@@ -1844,6 +2017,14 @@ def run_pipeline_for_song(
         cli_keys_dial=keys_dial,
         cli_pro_keys_dial=pro_keys_dial,
         is_benchmark=bool(bench_idx),
+        cli_guitar_voice=(guitar_voice if guitar_voice != "auto" else None),
+        cli_genre=(genre_key if str(genre_key or "auto").strip().lower() != "auto" else None),
+    )
+    eff_guitar_voice = normalize_guitar_voice(resolved_song_hints.get("guitar_voice", guitar_voice))
+    eff_split_stereo_opt = (
+        bool(split_stereo_stems)
+        if split_stereo_stems is not None
+        else bool(resolved_song_hints.get("split_stereo_stems", False))
     )
     effective_no_vocals = bool(no_vocals or (resolved_song_hints.get("vocals") is False))
 
@@ -1903,7 +2084,7 @@ def run_pipeline_for_song(
             _resolved_lyric_hash = ""
 
     cur_build_opts = {
-        "pipeline_version": PIPELINE_VERSION,
+        "pipeline_version": eff_version,
         "target": out_target,
         "drum_engine_version": DRUM_ENGINE_VERSION,
         "beat_grid_version": BEAT_GRID_VERSION,
@@ -1924,6 +2105,9 @@ def run_pipeline_for_song(
         "use_whisper": bool(use_whisper),
         "lyrics_path": os.path.abspath(lyrics_path) if lyrics_path else "",
         "profile": str(profile or ""),
+        "guitar_voice": str(eff_guitar_voice),
+        "split_stereo_stems": bool(eff_split_stereo_opt),
+        "mute_keys_audio": bool(mute_keys_audio),
         "parts_override": str(parts_override or ""),
         "is_benchmark": bool(bench_idx),
         "guitar_dial": int(resolved_song_hints.get("guitar_dial", 5)),
@@ -2156,6 +2340,7 @@ def run_pipeline_for_song(
                     chart_score=sc_cached,
                     beat_times=bt_times,
                     beat_ticks=bt_ticks,
+                    version_label=eff_version,
                 )
 
                 if keep_versions:
@@ -2311,6 +2496,8 @@ def run_pipeline_for_song(
             args_stage3.append("--force-keys")
         if profile:
             args_stage3.extend(["--profile", str(profile)])
+        if eff_guitar_voice != "auto":
+            args_stage3.extend(["--guitar-voice", str(eff_guitar_voice)])
         if parts_override:
             args_stage3.extend(["--parts", str(parts_override)])
         if custom_input_dir:
@@ -2445,7 +2632,7 @@ def run_pipeline_for_song(
         args_stage4.extend(["--lyrics", str(lyrics_path)])
     if effective_no_vocals:
         args_stage4.append("--instrumental")
-    if no_keys and not resolved_song_hints.get("fold_disabled_keys_into_guitar"):
+    if mute_keys_audio or resolved_song_hints.get("mute_keys_audio") is True:
         args_stage4.append("--mute-keys-audio")
     if use_whisper:
         args_stage4.append("--whisper")
@@ -2453,6 +2640,8 @@ def run_pipeline_for_song(
         args_stage4.append("--reencode-audio")
     if resolved_song_hints.get("lyrics_guard"):
         args_stage4.extend(["--lyrics-guard", str(resolved_song_hints["lyrics_guard"])])
+    if eff_version != PIPELINE_VERSION:
+        args_stage4.extend(["--version-label", eff_version])
     if orchestral_drums:
         args_stage4.append("--orchestral-drums")
     if choral_harmonies or orchestral_drums:
@@ -2647,8 +2836,14 @@ def parse_args():
     parser.add_argument(
         "--genre",
         default="auto",
-        choices=["auto", "indie_rock", "folk_banjo", "classic_rock", "keys_indie"],
+        choices=list(VALID_GENRES),
         help="Genre charting preset",
+    )
+    parser.add_argument(
+        "--guitar-voice",
+        default="auto",
+        choices=list(VALID_GUITAR_VOICES),
+        help="Orthogonal PART GUITAR voice spotlighting mode (auto, lead_priority, rhythm_pocket, left, right)",
     )
     parser.add_argument(
         "--instruments",
@@ -2885,6 +3080,17 @@ def parse_args():
         default=False,
         help="Opt-in choral HARM2/HARM3 vibrato coalescing and string/flute bleed gate",
     )
+    parser.add_argument(
+        "--version-suffix",
+        default="",
+        help="Optional suffix appended to version tag, e.g. 'ai' -> (v6.0.0-ai)",
+    )
+    parser.add_argument(
+        "--split-stereo-stems",
+        action="store_true",
+        default=False,
+        help="Split stereo audio into independent Left and Right mono stems via htdemucs_ft (for hard-panned 1960s stereo)",
+    )
     return parser.parse_args()
 
 
@@ -2901,6 +3107,7 @@ def _run_song_worker(payload: dict) -> tuple[str, bool, list[dict]]:
         stem_mode_explicit=bool(payload.get("stem_mode_explicit", False)),
         sync_bridge=bool(payload.get("sync_bridge", False)),
         is_benchmark=bool(s.get("bench_idx")),
+        split_stereo_stems=(True if payload.get("split_stereo_stems", False) else None),
     )
     stem_info = inspect_stem_activity(stem_dir)
     g_key = (
@@ -2952,6 +3159,9 @@ def _run_song_worker(payload: dict) -> tuple[str, bool, list[dict]]:
         _deferred_audit_rows=deferred_rows,
         orchestral_drums=bool(payload.get("orchestral_drums", False)),
         choral_harmonies=bool(payload.get("choral_harmonies", False) or payload.get("orchestral_drums", False)),
+        version_suffix=str(payload.get("version_suffix", "") or ""),
+        guitar_voice=str(payload.get("guitar_voice", "auto") or "auto"),
+        split_stereo_stems=(True if payload.get("split_stereo_stems", False) else None),
     )
     return s["id"], bool(ok_audit), (deferred_rows or [])
 
@@ -3021,6 +3231,9 @@ def _execute_song_batch(
             "target": normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET)),
             "orchestral_drums": bool(getattr(args, "orchestral_drums", False)),
             "choral_harmonies": bool(getattr(args, "choral_harmonies", False) or getattr(args, "orchestral_drums", False)),
+            "version_suffix": str(getattr(args, "version_suffix", "") or ""),
+            "guitar_voice": normalize_guitar_voice(getattr(args, "guitar_voice", "auto")),
+            "split_stereo_stems": bool(getattr(args, "split_stereo_stems", False)),
             "defer_shared_writes": use_multiproc,
         }
         for s in songs_list
@@ -3181,7 +3394,12 @@ def main():
             prune_stale_benchmark_scorecards(
                 songs, pre_tag=f"pre_{args.tag or 'benchmark'}"
             )
-        batch_preseparate_stems(songs, stem_mode=args.stem_mode, reseparate=args.reseparate)
+        batch_preseparate_stems(
+            songs,
+            stem_mode=args.stem_mode,
+            reseparate=args.reseparate,
+            split_stereo_stems=bool(getattr(args, "split_stereo_stems", False)),
+        )
         failed_audits = _execute_song_batch(
             songs_list=songs,
             args=args,
@@ -3242,7 +3460,12 @@ def main():
                 f"=== Queued {len(matched_list)} tracks for '{query_str}': {[s['id'] for s in matched_list]} ===",
                 flush=True,
             )
-        batch_preseparate_stems(matched_list, stem_mode=args.stem_mode, reseparate=args.reseparate)
+        batch_preseparate_stems(
+            matched_list,
+            stem_mode=args.stem_mode,
+            reseparate=args.reseparate,
+            split_stereo_stems=bool(getattr(args, "split_stereo_stems", False)),
+        )
         failed_audits = _execute_song_batch(
             songs_list=matched_list,
             args=args,

@@ -45,8 +45,8 @@ EXPECTED_16_MODULES = {
 
 
 def test_v600_versions_and_acyclic_16_module_ast_dag() -> None:
-    """Confirm v6.0.0 pipeline version, preserved beat/drum cache versions, and 0-cycle 16-module DAG."""
-    assert crp.PIPELINE_VERSION == "v6.0.0"
+    """Confirm v6.1.0 pipeline version, preserved beat/drum cache versions, and 0-cycle 16-module DAG."""
+    assert crp.PIPELINE_VERSION == "v6.1.0"
     assert td.DRUM_ENGINE_VERSION == "v5.7.0"
     assert td.BEAT_GRID_VERSION == "v5.7.0"
 
@@ -88,10 +88,10 @@ def test_v600_versions_and_acyclic_16_module_ast_dag() -> None:
 
 
 def test_chart_hints_presets_expansion_and_unknown_warning(tmp_path: Path, capsys) -> None:
-    """Verify named preset inheritance, multi-preset layering, unknown-preset warning, and 32-song parity."""
+    """Verify named preset inheritance, multi-preset layering, unknown-preset warning, and song-hint parity."""
     hints_path = REPO_ROOT / "chart_hints.json"
     raw = json.loads(hints_path.read_text(encoding="utf-8"))
-    assert raw["_version"] == "v6.0.0"
+    assert raw["_version"] == "v6.1.0"
     assert {
         "guitar_band_instrumental",
         "piano_instrumental",
@@ -99,10 +99,10 @@ def test_chart_hints_presets_expansion_and_unknown_warning(tmp_path: Path, capsy
         "piano_ballad_two_handed",
         "acoustic_duo_merge",
     }.issubset(set(raw.get("presets", {}).keys()))
-    assert len(raw.get("songs", {})) == 32
+    assert len(raw.get("songs", {})) == 33
 
     expanded = gb.load_chart_hints(root_dir=str(REPO_ROOT), input_dir=str(tmp_path))
-    assert len(expanded) == 32
+    assert len(expanded) == 33
 
     # Multi-preset list entry ("*Footprint Of Feelings*") inherits folk_piano_guitar_merge + piano_instrumental
     resolved_fpf = gb.resolve_song_chart_hints(
@@ -541,6 +541,15 @@ def test_rhythm_split_fallback_preserves_full_band_guitar() -> None:
     assert gb._should_rhythm_split_fallback_overwrite_guitar(
         {"drums_enabled": True}, ["guitar", "bass"]
     ) is True
+    assert gb._should_allow_full_band_sparse_bass_fallback(
+        0, 76, 713, {"drums_enabled": True}, ["guitar", "bass", "drums"]
+    ) is True
+    assert gb._should_allow_full_band_sparse_bass_fallback(
+        20, 76, 713, {"drums_enabled": True}, ["guitar", "bass", "drums"]
+    ) is False
+    assert gb._should_allow_full_band_sparse_bass_fallback(
+        0, 76, 713, {"drums_enabled": False}, ["guitar", "bass"]
+    ) is False
 
 
 def test_spotlight_lead_guitar_solo_rescue_recovers_vocal_free_solo_and_skips_instrumentals() -> None:
@@ -648,3 +657,245 @@ def test_spotlight_lead_guitar_solo_rescue_recovers_vocal_free_solo_and_skips_in
         hop_length=hop,
     )
     assert climax_stats["rescued_onsets"] == 0
+
+
+def test_auto_detect_genre_rejects_punchy_electric_bass_from_folk_banjo() -> None:
+    """Confirm punchy electric bass routes surf/classic rock out of folk_banjo while preserving true folk/banjo."""
+    sleigh_like = {
+        "guitar": {"rms": 0.0655, "crest": 3.70, "sustain_duty": 0.31, "hi_pluck_ratio": 1.12, "active": True},
+        "bass": {"rms": 0.0147, "crest": 3.40, "active": True},
+        "piano": {"rms": 0.0045, "active": False},
+        "other": {"rms": 0.0064, "crest": 2.40, "sustain_duty": 0.50, "hi_pluck_ratio": 0.40, "active": False},
+    }
+    assert gb.auto_detect_genre("nonexistent_sleigh_dir", sleigh_like, verbose=False) == "classic_rock"
+
+    warm_folk = {
+        "guitar": {"rms": 0.0649, "crest": 3.42, "sustain_duty": 0.33, "hi_pluck_ratio": 1.21, "active": True},
+        "bass": {"rms": 0.1593, "crest": 2.15, "active": True},
+        "piano": {"rms": 0.0001, "active": False},
+        "other": {"rms": 0.0253, "crest": 2.90, "sustain_duty": 0.40, "hi_pluck_ratio": 0.90, "active": True},
+    }
+    assert gb.auto_detect_genre("nonexistent_folk_dir", warm_folk, verbose=False) == "folk_banjo"
+
+    solo_banjo = {
+        "guitar": {"rms": 0.0550, "crest": 3.60, "sustain_duty": 0.25, "hi_pluck_ratio": 1.35, "active": True},
+        "bass": {"rms": 0.0020, "crest": 3.40, "active": False},
+        "piano": {"rms": 0.0005, "active": False},
+        "other": {"rms": 0.0150, "crest": 3.20, "sustain_duty": 0.30, "hi_pluck_ratio": 1.10, "active": True},
+    }
+    assert gb.auto_detect_genre("nonexistent_banjo_dir", solo_banjo, verbose=False) == "folk_banjo"
+
+
+def test_stereo_spotlight_isolates_panned_lead_over_rhythm(tmp_path: Path) -> None:
+    """Verify asymmetrically panned lead-over-rhythm cancels shared backup rhythm while balanced dual stereo does not."""
+    sr = gc.CQT_SR
+    dur_sec = 24.0
+    n_samp = int(dur_sec * sr)
+    t = np.arange(n_samp, dtype=np.float32) / float(sr)
+
+    # Rhythmic backup strums (center/right): gentle-decay chords in 440-660 Hz every 0.25s
+    rhythm = np.zeros(n_samp, dtype=np.float32)
+    step_rhythm = int(0.25 * sr)
+    for k, s0 in enumerate(range(0, n_samp, step_rhythm)):
+        seg_n = min(step_rhythm, n_samp - s0)
+        tt = np.arange(seg_n, dtype=np.float32) / float(sr)
+        env = np.exp(-tt / 0.22).astype(np.float32)
+        f_base = 440.0 if (k % 2 == 0) else 523.25
+        rhythm[s0 : s0 + seg_n] = 0.14 * env * (
+            np.sin(2.0 * np.pi * f_base * tt) + 0.7 * np.sin(2.0 * np.pi * (1.5 * f_base) * tt)
+        )
+
+    # Sharp panned lead plucks (Left): low fundamentals 147-220 Hz + crisp upper harmonics 2x/3x
+    lead = np.zeros(n_samp, dtype=np.float32)
+    step_lead = int(0.20 * sr)
+    lead_freqs = (146.83, 164.81, 196.00, 220.00)
+    for k, s0 in enumerate(range(0, n_samp, step_lead)):
+        seg_n = min(step_lead, n_samp - s0)
+        tt = np.arange(seg_n, dtype=np.float32) / float(sr)
+        env = np.exp(-tt / 0.045).astype(np.float32)
+        f0 = lead_freqs[k % len(lead_freqs)]
+        lead[s0 : s0 + seg_n] = 0.24 * env * (
+            np.sin(2.0 * np.pi * f0 * tt)
+            + 0.55 * np.sin(2.0 * np.pi * (2.0 * f0) * tt)
+            + 0.45 * np.sin(2.0 * np.pi * (3.0 * f0) * tt)
+        )
+
+    # Add steady floor hum to guarantee non-zero variance everywhere
+    y_L = lead + 0.85 * rhythm + 0.002 * np.sin(2.0 * np.pi * 110.0 * t)
+    y_R = rhythm + 0.002 * np.sin(2.0 * np.pi * 110.0 * t)
+    panned_wav = tmp_path / "panned_lead_over_rhythm.wav"
+    gc._sf.write(str(panned_wav), np.column_stack([y_L, y_R]), sr)
+
+    y_out, _, stats = gc.build_stereo_spotlight_guitar_signal(str(panned_wav), sr=sr, win_sec=1.0)
+    assert stats["is_stereo_split"] is True
+    assert stats["panned_lead_isolated"] is True
+    assert stats["lead_side"] == "Left"
+
+    def _lead_to_rhythm_ratio(sig: np.ndarray) -> float:
+        lo = gc.bandpass_filter(sig, sr, 110.0, 250.0)
+        hi = gc.bandpass_filter(sig, sr, 400.0, 800.0)
+        return float(np.sqrt(np.mean(lo * lo))) / max(float(np.sqrt(np.mean(hi * hi))), 1e-8)
+
+    y_mono = 0.5 * (y_L + y_R)
+    assert _lead_to_rhythm_ratio(y_out) > 1.8 * _lead_to_rhythm_ratio(y_mono)
+
+    # Balanced dual-guitar alternating L/R plucks every 1.0s must NOT activate panned_lead_isolated
+    y_bal_L = np.zeros(n_samp, dtype=np.float32)
+    y_bal_R = np.zeros(n_samp, dtype=np.float32)
+    for sec_i in range(int(dur_sec)):
+        s0 = sec_i * sr
+        s1 = min(n_samp, (sec_i + 1) * sr)
+        target = y_bal_L if (sec_i % 2 == 0) else y_bal_R
+        for sub_off in range(0, s1 - s0, step_lead):
+            seg_n = min(step_lead, s1 - s0 - sub_off)
+            tt = np.arange(seg_n, dtype=np.float32) / float(sr)
+            target[s0 + sub_off : s0 + sub_off + seg_n] = 0.25 * np.exp(-tt / 0.04) * np.sin(
+                2.0 * np.pi * 523.25 * tt
+            )
+    bal_wav = tmp_path / "balanced_dual_stereo.wav"
+    gc._sf.write(str(bal_wav), np.column_stack([y_bal_L + 0.001, y_bal_R - 0.001]), sr)
+
+    _, _, bal_stats = gc.build_stereo_spotlight_guitar_signal(str(bal_wav), sr=sr, win_sec=1.0)
+    assert bal_stats["is_stereo_split"] is True
+    assert bal_stats["panned_lead_isolated"] is False
+
+
+def test_decode_melodic_guitar_pitch_voice_prevents_octave_pingpong_and_allows_section_reset() -> None:
+    """Verify phrase-level pitch Viterbi avoids octave ping-pongs while allowing register shifts across rests."""
+    n_bins = 53
+    midi_min = 36
+
+    def _slice(peaks: dict[int, float]) -> np.ndarray:
+        arr = np.zeros(n_bins, dtype=np.float64)
+        for p_midi, amp in peaks.items():
+            arr[p_midi - midi_min] = amp
+        return arr
+
+    # Phrase 1 (t=4.00..5.00s): melodic G4/A4 line with momentary stronger C3 bleed and G5 harmonic ghost
+    sieved = [
+        _slice({67: 1.00}),                       # G4
+        _slice({69: 1.00}),                       # A4
+        _slice({67: 0.85, 48: 1.00}),             # C3 slightly louder, G4 continues line
+        _slice({69: 0.80, 79: 1.00, 67: 0.45}),   # G5 >= E5 with G4 (-12) fundamental active
+        _slice({67: 1.00}),                       # G4
+        # Phrase 2 after >1.25s rest (t=7.00..7.50s): legitimate shift down to C3 riff
+        _slice({48: 1.00}),
+        _slice({48: 1.00}),
+        _slice({50: 1.00}),
+    ]
+    times = [4.00, 4.25, 4.50, 4.75, 5.00, 7.00, 7.25, 7.50]
+    decoded_midi = [
+        midi_min + b for b in gc._decode_melodic_guitar_pitch_voice(sieved, times, midi_min=midi_min)
+    ]
+    assert decoded_midi[:5] == [67, 69, 67, 69, 67]
+    assert decoded_midi[5:] == [48, 48, 50]
+
+
+def test_detect_cqt_pitch_trills_rejects_vibrato_shimmer_and_keeps_discrete_trill() -> None:
+    """Confirm 1-semitone vibrato shimmer is rejected while genuine discrete trills are detected."""
+    sr = gc.CQT_SR
+    beat_times = np.arange(0, 32, dtype=np.float64) * 0.4  # 150 BPM
+    beat_ticks = np.arange(0, 32, dtype=np.int64) * 480
+
+    # 1. Near-parity 1-semitone vibrato boundary shimmer (1.05x) must NOT become a trill
+    cqt_vib = np.full((53, 24), 0.05, dtype=np.float64)
+    for idx_f in range(12):
+        f_abs = 6 + idx_f
+        if idx_f % 2 == 0:
+            cqt_vib[20, f_abs] = 1.05
+            cqt_vib[21, f_abs] = 1.00
+        else:
+            cqt_vib[20, f_abs] = 1.00
+            cqt_vib[21, f_abs] = 1.05
+    assert gc.detect_cqt_pitch_trills(cqt_vib, 36, 6, 18, sr, beat_times, beat_ticks) == []
+
+    # 2. Clear 2-semitone discrete alternating trill (holding >=2 frames per note, >=1.6x dominance, >=2.50s)
+    cqt_tr = np.full((53, 200), 0.02, dtype=np.float64)
+    for idx_f in range(12):
+        f_abs = 150 + idx_f
+        high_b = 20 if ((idx_f // 2) % 2 == 0) else 22
+        low_b = 22 if high_b == 20 else 20
+        cqt_tr[high_b, f_abs] = 1.80
+        cqt_tr[low_b, f_abs] = 0.25
+    trills = gc.detect_cqt_pitch_trills(cqt_tr, 36, 150, 162, sr, beat_times, beat_ticks)
+    assert len(trills) >= 3
+    assert all(ev.get("is_trill") is True for ev in trills)
+
+
+def test_macro_crescendo_rejects_short_4bar_bridge_in_long_song() -> None:
+    """Confirm a short 4-bar quiet bridge in a 90-bar track does not trigger full-track MacroCrescendo."""
+    bar_rms = np.full(90, 0.62, dtype=np.float64)
+    bar_rms[50:54] = 0.24   # Only 4 quiet bridge bars (< min_build_len=6 for >=60-bar songs)
+    bar_rms[54:70] = 0.72   # Plateau-like level
+    bar_rms[70:86] = 0.95   # Chorus-like level
+    bar_rms[86:90] = 0.55
+    arc = gc.detect_macro_crescendo_arc(bar_rms)
+    assert arc["has_macro_arc"] is False
+
+
+def test_phrase_pitch_mem_never_inverts_melodic_contour() -> None:
+    """Ensure phrase pitch memory does not invert ascending step contours in Expert guitar lanes."""
+    from pytakt import NoteEvent
+
+    beat_ticks = np.arange(0, 64, dtype=np.int64) * 480
+    pitches_seq = [47, 48, 55, 67, 67, 67, 69, 70, 67, 69, 67, 63, 65, 69, 70]
+    evs = [
+        {
+            "tick": 3840 + i * 240,
+            "pitches": [p],
+            "raw_dur": 120,
+            "attack_rms": 0.9,
+            "local_bpm": 150.0,
+        }
+        for i, p in enumerate(pitches_seq)
+    ]
+    trk, _, _, _ = gc.build_guitar_5lane_track(evs, beat_ticks=beat_ticks, global_bpm=150.0, tk=1, ch=1)
+    by_tick: dict[int, int] = {}
+    for ne in trk:
+        if isinstance(ne, NoteEvent) and 96 <= int(ne.n) <= 100:
+            by_tick[int(ne.t)] = int(ne.n) - 96
+    lanes = [by_tick[3840 + i * 240] for i in range(len(pitches_seq))]
+    # Final 3 ascending notes [65, 69, 70] must step upward monotonically in lanes (never invert downward)
+    assert lanes[-3] < lanes[-2] < lanes[-1], f"Unexpected melodic lane inversion in {lanes}"
+
+
+def test_viterbi_chord_span_and_interior_owner_bump_prevent_false_wraps() -> None:
+    """Verify interior-only owner bumps and aligned chord span prevent O->R and G->B false wraps."""
+    from pytakt import NoteEvent
+
+    beat_ticks = np.arange(0, 64, dtype=np.int64) * 480
+
+    def _compile_lanes(pitch_items: list[list[int]]) -> list[list[int]]:
+        evs = [
+            {
+                "tick": 3840 + i * 240,
+                "pitches": list(p_l),
+                "raw_dur": 120,
+                "attack_rms": 0.9,
+                "local_bpm": 150.0,
+            }
+            for i, p_l in enumerate(pitch_items)
+        ]
+        trk, _, _, _ = gc.build_guitar_5lane_track(
+            evs, beat_ticks=beat_ticks, global_bpm=150.0, tk=1, ch=1
+        )
+        by_t: dict[int, list[int]] = {}
+        for ne in trk:
+            if isinstance(ne, NoteEvent) and 96 <= int(ne.n) <= 100:
+                by_t.setdefault(int(ne.t), []).append(int(ne.n) - 96)
+        return [sorted(by_t[3840 + i * 240]) for i in range(len(pitch_items))]
+
+    # (a) Rising close contour [C4 -> A3 -> D4 -> E4] stays ascending cleanly without O->R wrap on D4->E4
+    lanes_a = _compile_lanes([[60], [57], [62], [64]])
+    assert lanes_a[-3][0] < lanes_a[-2][0] < lanes_a[-1][0], (
+        f"Expected smooth ascending lanes on [57, 62, 64], got {lanes_a}"
+    )
+
+    # (b) ds=9 high chord [57, 66] allows 1-3 upper voicing so descending [53, 50] descends cleanly without G->B wrap
+    lanes_b = _compile_lanes([[57, 66], [53], [50]])
+    assert len(lanes_b[0]) == 2
+    assert lanes_b[0][0] > lanes_b[1][0] > lanes_b[2][0], (
+        f"Expected descending lanes after ds=9 chord [57, 66] -> [53] -> [50], got {lanes_b}"
+    )
+
+

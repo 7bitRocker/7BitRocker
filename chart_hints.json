@@ -1,6 +1,6 @@
 {
-  "_comment": "AutoCharter v6.0.0 Instrument Profiles, Named Presets, Pre-Flight Stem Routing & Lyric Sync Hints",
-  "_version": "v6.0.0",
+  "_comment": "AutoCharter v6.1.0 Instrument Profiles, Named Presets, Pre-Flight Stem Routing & Lyric Sync Hints",
+  "_version": "v6.1.0",
   "presets": {
     "guitar_band_instrumental": {
       "profile": "guitar_band_no_keys",
@@ -161,6 +161,12 @@
     },
     "*05 - Cry*": {
       "preset": "piano_ballad_two_handed"
+    },
+    "*Sleigh Ride (1965)*": {
+      "split_stereo_stems": true,
+      "guitar_voice": "right",
+      "keys": false,
+      "vocals": false
     }
   }
 }
