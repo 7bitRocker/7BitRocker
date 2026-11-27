@@ -3260,6 +3260,132 @@ def enrich_bass_long_sustain_chords(
     }
 
 
+def _rescue_rhythm_split_sustain_strums(
+    onset_frames: np.ndarray,
+    oenv_hi: np.ndarray,
+    rms_poly: np.ndarray,
+    rms_raw_poly: np.ndarray,
+    raw_poly_rest_floor: float,
+    sieved_mat: np.ndarray,
+    rolling_med_bins: np.ndarray,
+    mix_rms: np.ndarray | None = None,
+    mix_floor: float = 0.0,
+    stem_floor: float = 0.0,
+    sr: int = CQT_SR,
+    hop_length: int = HOP_LENGTH,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """
+    Recover sustain-embedded acoustic strums and upper-voice pitch changes inside >= 320 ms gaps
+    during Dual-Guitar Rhythm Split transcription while leaving steady single-pitch holds untouched.
+    """
+    empty_stats = {"rescued_onsets": 0, "rescued_spans": 0}
+    n_cqt = int(sieved_mat.shape[1]) if sieved_mat.ndim >= 2 else 0
+    if len(onset_frames) < 2 or len(oenv_hi) < 16 or n_cqt < 16:
+        return onset_frames, empty_stats
+
+    oenv_pos = oenv_hi[oenv_hi > 1e-6]
+    p95_oenv = float(np.percentile(oenv_pos, 95)) if oenv_pos.size > 0 else 0.0
+    oenv_max = float(np.max(oenv_hi))
+    if p95_oenv <= 1e-6 or oenv_max <= 1e-6:
+        return onset_frames, empty_stats
+    oenv_norm = oenv_hi / oenv_max
+
+    min_gap_frames = max(12, int(round(0.32 * float(sr) / float(hop_length))))
+    wait_frames = max(3, int(round(0.14 * float(sr) / float(hop_length))))
+    sorted_onsets = sorted({int(np.clip(f, 0, n_cqt - 1)) for f in onset_frames})
+    act_rms = rms_poly[rms_poly > max(float(stem_floor), 1e-4)] if len(rms_poly) > 0 else np.array([], dtype=np.float64)
+    med_act_rms = float(np.median(act_rms)) if act_rms.size > 0 else 0.0
+    min_rescue_rms = max(float(stem_floor) * 1.15, 0.32 * med_act_rms)
+
+    def _upper_sv(frame_a: int, frame_b: int, split_bin: int) -> np.ndarray:
+        sv = np.mean(sieved_mat[:, frame_a:frame_b], axis=1).copy()
+        if split_bin > 0:
+            sv[:split_bin] *= 0.12
+        return sv
+
+    added_frames: list[int] = []
+    rescued_spans = 0
+    n_rms = len(rms_poly)
+
+    for idx in range(len(sorted_onsets) - 1):
+        f_a = sorted_onsets[idx]
+        f_b = sorted_onsets[idx + 1]
+        if (f_b - f_a) < min_gap_frames:
+            continue
+
+        split_a = int(rolling_med_bins[min(f_a, len(rolling_med_bins) - 1)])
+        sv_anchor = _upper_sv(f_a, min(f_b, f_a + 4), split_a)
+        b_cur = int(np.argmax(sv_anchor))
+        last_f = f_a
+
+        seg_env = oenv_norm[f_a:f_b]
+        if len(seg_env) < 10:
+            continue
+        pks = librosa.onset.onset_detect(
+            onset_envelope=seg_env,
+            sr=sr,
+            hop_length=hop_length,
+            backtrack=False,
+            delta=0.055,
+            wait=wait_frames,
+            units="frames",
+        )
+        span_added = 0
+        for rel_f in pks:
+            f_cand = f_a + int(rel_f)
+            if f_cand < (last_f + 5) or f_cand > (f_b - 4):
+                continue
+            if f_cand < len(rms_raw_poly) and float(rms_raw_poly[f_cand]) < raw_poly_rest_floor:
+                continue
+            t_cand = float(librosa.frames_to_time(f_cand, sr=sr, hop_length=hop_length))
+            if t_cand < FIRST_GEM_MIN_SEC:
+                continue
+            if not is_onset_audible(t_cand, sr, mix_rms, mix_floor, rms_poly, stem_floor * 0.85):
+                continue
+            if n_rms > 0 and float(rms_poly[min(f_cand, n_rms - 1)]) < min_rescue_rms:
+                continue
+
+            split_c = int(rolling_med_bins[min(f_cand, len(rolling_med_bins) - 1)])
+            sv_cur = _upper_sv(f_cand, min(n_cqt, f_cand + 3), split_c)
+            sv_pre = _upper_sv(max(0, f_cand - 3), max(1, f_cand), split_c)
+            fr = harmonic_sieve(np.maximum(sv_cur - 0.72 * sv_pre, 0.0))
+            if len(fr) == 0:
+                continue
+            b_new = int(np.argmax(fr))
+            max_sv_cur = float(np.max(sv_cur))
+            pitch_diff = abs(b_new - b_cur)
+
+            has_pitch_shift = (
+                pitch_diff >= 2
+                and not (pitch_diff == 12 and float(sv_cur[b_new]) < 1.35 * max(float(sv_cur[b_cur]), 1e-8))
+                and float(sv_cur[b_new]) >= 1.28 * float(sv_pre[b_new])
+                and max_sv_cur > 1e-8
+                and float(fr[b_new]) >= 0.38 * max_sv_cur
+            )
+            has_acoustic_restrum = False
+            if n_rms > 0 and float(oenv_hi[min(f_cand, len(oenv_hi) - 1)]) >= 0.38 * p95_oenv:
+                pre_lo = float(np.min(rms_poly[max(0, f_cand - 2) : min(n_rms, f_cand + 1)]))
+                post_hi = float(np.max(rms_poly[min(f_cand, n_rms - 1) : min(n_rms, f_cand + 3)]))
+                if post_hi >= 1.18 * max(pre_lo, 1e-8):
+                    has_acoustic_restrum = True
+
+            if not (has_pitch_shift or has_acoustic_restrum):
+                continue
+
+            added_frames.append(f_cand)
+            if has_pitch_shift:
+                b_cur = b_new
+            last_f = f_cand
+            span_added += 1
+        if span_added > 0:
+            rescued_spans += 1
+
+    if not added_frames:
+        return onset_frames, empty_stats
+    merged = np.array(sorted(set(sorted_onsets + added_frames)), dtype=np.int64)
+    return merged, {"rescued_onsets": len(added_frames), "rescued_spans": rescued_spans}
+
+
 def extract_dual_guitar_rhythm_split(
     guitar_wav: str | None = None,
     other_wav: str | None = None,
@@ -3490,6 +3616,26 @@ def extract_dual_guitar_rhythm_split(
         dial=g_dial_clamped,
     )
     up_floor = float(up_prof["stem_floor"])
+    upper_frames, split_rescue_stats = _rescue_rhythm_split_sustain_strums(
+        onset_frames=upper_frames,
+        oenv_hi=oenv_hi,
+        rms_poly=rms_poly,
+        rms_raw_poly=rms_raw_poly,
+        raw_poly_rest_floor=raw_poly_rest_floor,
+        sieved_mat=sieved_mat,
+        rolling_med_bins=rolling_med_bins,
+        mix_rms=mix_rms,
+        mix_floor=mix_floor,
+        stem_floor=up_floor,
+        sr=sr,
+        hop_length=HOP_LENGTH,
+    )
+    if split_rescue_stats["rescued_onsets"] > 0:
+        print(
+            f"  [RhythmSplitRescue] PART GUITAR: rescued +{split_rescue_stats['rescued_onsets']} "
+            f"sustain-embedded strum/pitch onsets across {split_rescue_stats['rescued_spans']} span(s)",
+            flush=True,
+        )
     gtr_target_nps = float(len(upper_frames)) / max(1.0, float(up_prof.get("active_duration_sec", 30.0)))
 
     n_lo_env = min(len(oenv_lo), len(oenv_hi))

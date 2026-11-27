@@ -1929,9 +1929,13 @@ def rescue_windowed_other_guitar_and_strums(
         min_l = min(len(yg), len(yo))
         yg_band = bandpass_filter(yg[:min_l], sr, 180.0, 3200.0)
         yo_band = bandpass_filter(yo[:min_l], sr, 180.0, 3200.0)
+        yg_hi = bandpass_filter(yg[:min_l], sr, 900.0, 3200.0)
+        yo_hi = bandpass_filter(yo[:min_l], sr, 900.0, 3200.0)
         rms_g = librosa.feature.rms(y=yg_band, hop_length=hop_length)[0]
         rms_o = librosa.feature.rms(y=yo_band, hop_length=hop_length)[0]
-        n_f = min(len(rms_g), len(rms_o))
+        rms_g_hi = librosa.feature.rms(y=yg_hi, hop_length=hop_length)[0]
+        rms_o_hi = librosa.feature.rms(y=yo_hi, hop_length=hop_length)[0]
+        n_f = min(len(rms_g), len(rms_o), len(rms_g_hi), len(rms_o_hi))
 
         if y_piano is not None and y_piano.size >= 512:
             yp_l = min(min_l, len(y_piano))
@@ -1950,6 +1954,7 @@ def rescue_windowed_other_guitar_and_strums(
         o_floor = max(0.0018, 0.10 * float(np.percentile(o_pos, 85))) if o_pos.size > 0 else 0.0018
 
         frame_weights = np.zeros(n_f, dtype=np.float32)
+        duck_weights = np.zeros(n_f, dtype=np.float32)
         for f0 in range(0, n_f, win_f):
             f1 = min(n_f, f0 + win_f)
             if f1 - f0 < 3:
@@ -1958,13 +1963,25 @@ def rescue_windowed_other_guitar_and_strums(
             gw = float(np.sqrt(np.mean(rms_g[f0:f1] ** 2)))
             ow = float(np.sqrt(np.mean(rms_o[f0:f1] ** 2)))
             pw = float(np.sqrt(np.mean(rms_p[f0:f1] ** 2)))
+            gw_hi = float(np.sqrt(np.mean(rms_g_hi[f0:f1] ** 2)))
+            ow_hi = float(np.sqrt(np.mean(rms_o_hi[f0:f1] ** 2)))
             if ow < o_floor:
                 continue
             piano_allows = force_merge_other or (pw < ow)
             if not piano_allows:
                 continue
 
-            if gw < 0.45 * g_p80 and ow >= 0.45 * max(gw, 1e-6):
+            is_bright_other_lead = (
+                (not force_merge_other)
+                and (pw < 0.35 * ow)
+                and (ow >= max(o_floor, 0.030))
+                and (ow >= 1.25 * max(gw, 1e-6))
+                and (ow_hi >= 1.55 * max(gw_hi, 1e-6))
+            )
+            if is_bright_other_lead:
+                w_val = 1.00
+                duck_weights[f0:f1] = 0.72
+            elif gw < 0.45 * g_p80 and ow >= 0.45 * max(gw, 1e-6):
                 w_val = 0.85
             elif (not force_merge_other) and gw < 0.75 * g_p80 and ow >= 0.75 * max(gw, 1e-6):
                 w_val = 0.60
@@ -1977,13 +1994,16 @@ def rescue_windowed_other_guitar_and_strums(
 
         if rescued_wins > 0:
             ramp_f = max(3, int(round(0.20 * float(sr) / float(hop_length))))
-            smooth_w = np.convolve(
-                frame_weights, np.ones(ramp_f, dtype=np.float32) / float(ramp_f), mode="same"
-            )
+            ramp_kern = np.ones(ramp_f, dtype=np.float32) / float(ramp_f)
+            smooth_w = np.convolve(frame_weights, ramp_kern, mode="same")
+            smooth_duck = np.convolve(duck_weights, ramp_kern, mode="same")
             samp_w = np.repeat(smooth_w, hop_length)[:min_l]
+            samp_duck = np.repeat(smooth_duck, hop_length)[:min_l]
             if len(samp_w) < min_l:
                 samp_w = np.pad(samp_w, (0, min_l - len(samp_w)), mode="edge")
-            yg[:min_l] = yg[:min_l] + samp_w * yo_band[:min_l]
+            if len(samp_duck) < min_l:
+                samp_duck = np.pad(samp_duck, (0, min_l - len(samp_duck)), mode="edge")
+            yg[:min_l] = (1.0 - samp_duck) * yg[:min_l] + samp_w * yo_band[:min_l]
 
     # Detect rhythmic 8th/16th-note periodicity in the pick/strumming envelope (320 - 4500 Hz)
     periodic_strum_mask = np.zeros(n_est, dtype=bool)
@@ -6249,6 +6269,7 @@ def _assemble_and_hygiene_guitar_events(
             sieved = harmonic_sieve(mag_slice)
 
         is_banjo_active = bool(banjo_active_mask[f_on]) or (f_on in banjo_onset_set)
+        is_fresh_arpeggio_pluck = False
         if bass_emphasis:
             # Harmonic Summation Fundamental (f0) Pitch Tracking restricted strictly to E1-D4 (0..n_fund_bins-1)
             salience = np.zeros(n_fund_bins, dtype=np.float64)
@@ -6321,10 +6342,11 @@ def _assemble_and_hygiene_guitar_events(
                         prev_chosen_bin >= 0
                         and abs(primary_bin - prev_chosen_bin) <= 1
                         and (f_on - prev_chosen_frame) <= 14
-                        and float(sieved[primary_bin]) >= 0.90 * float(pre_sieved[primary_bin])
+                        and float(sieved[primary_bin]) >= 1.12 * float(pre_sieved[primary_bin])
                     )
                     req_fresh_ratio = 0.90 if is_same_root_reattack else 0.50
                     req_sieved_ratio = 0.65 if is_same_root_reattack else 0.28
+                    orig_primary = primary_bin
                     if (
                         2 <= abs(b_fr - primary_bin) <= 7
                         and float(sieved[b_fr]) >= 1.15 * float(pre_sieved[b_fr])
@@ -6333,6 +6355,23 @@ def _assemble_and_hygiene_guitar_events(
                     ):
                         primary_bin = b_fr
                         primary_val = float(sieved[primary_bin])
+                        if float(sieved[orig_primary]) < 1.00 * float(pre_sieved[orig_primary]):
+                            is_fresh_arpeggio_pluck = True
+                    elif (
+                        2 <= (b_fr - primary_bin) <= 19
+                        and not is_same_root_reattack
+                        and float(sieved[primary_bin]) < 1.00 * float(pre_sieved[primary_bin])
+                        and float(sieved[b_fr]) >= 1.50 * max(float(pre_sieved[b_fr]), 1e-8)
+                        and (
+                            (b_fr - primary_bin) != 12
+                            or float(pre_sieved[b_fr]) < 0.35 * max(float(sieved[b_fr]), 1e-8)
+                        )
+                        and float(fresh_sieved[b_fr]) >= 1.50 * max(float(fresh_sieved[primary_bin]), 1e-8)
+                        and float(sieved[b_fr]) >= 0.14 * max(primary_val, 1e-8)
+                    ):
+                        primary_bin = b_fr
+                        primary_val = float(sieved[primary_bin])
+                        is_fresh_arpeggio_pluck = True
                     elif (
                         solo_bar_mask is not None
                         and f_on < len(solo_bar_mask)
@@ -6576,6 +6615,7 @@ def _assemble_and_hygiene_guitar_events(
                     and backbeat_skank_mask[f_on]
                 ),
                 "is_trill": False,
+                "is_fresh_arpeggio_pluck": bool(is_fresh_arpeggio_pluck),
                 "is_pitch_bend": bool(is_bend_ev),
                 "bend_semitones": int(bend_st_ev),
                 "hopo_threshold_ticks": hopo_thresh_ev,
@@ -6774,6 +6814,7 @@ def _assemble_and_hygiene_guitar_events(
                     ev_cur.get("is_trill", False)
                     or ev_cur.get("is_banjo_or_trill", False)
                     or ev_cur.get("is_legato_shift", False)
+                    or ev_cur.get("is_fresh_arpeggio_pluck", False)
                 ):
                     continue
                 ev_prev = raw_events[idx_vc - 1]

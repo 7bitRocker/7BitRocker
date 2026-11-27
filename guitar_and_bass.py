@@ -121,6 +121,7 @@ from guitar_charter import (
     apply_macro_crescendo_subdivision,
     compute_piano_cross_bleed_dominance_mask,
     rescue_windowed_other_guitar_and_strums,
+    build_stereo_spotlight_guitar_signal,
     extract_guitar_cqt_notes,
     extract_ai_guitar_pocket_anchors,
     build_guitar_5lane_track,
@@ -1242,7 +1243,18 @@ def detect_ghost_piano_bleed(
 
     # Part 1A: Do NOT flag piano.wav as ghost guitar bleed from correlated rhythm/onsets
     # when piano.wav (>= 0.0050 RMS) exhibits genuine polyphonic chord stacks or independent harmonic sustain.
-    rule1_low_energy = (p_rms < 0.22 * g_rms) and (p_bar_ratio <= 0.50 or g_pluck >= 1.25)
+    is_independent_sectional_keys = bool(
+        p_rms >= 0.012
+        and has_polyphonic_chords
+        and has_independent_sustain
+        and env_corr < 0.15
+        and onset_coincidence < 0.30
+    )
+    rule1_low_energy = (
+        (p_rms < 0.22 * g_rms)
+        and (p_bar_ratio <= 0.50 or g_pluck >= 1.25)
+        and not is_independent_sectional_keys
+    )
     rule2_correlated_bleed = (
         (p_rms < 0.45 * g_rms)
         and ((p_rms < 0.0050) or not (has_polyphonic_chords or has_independent_sustain))
@@ -2451,6 +2463,62 @@ def coordinate_band_overdrive_and_unisons(
     return updated_tracks, stats
 
 
+def detect_asymmetric_stereo_other_lead(
+    stem_info: dict,
+    other_wav: str | None,
+    guitar_voice: str = "auto",
+    sr: int = CQT_SR,
+) -> dict:
+    """
+    Detect when `guitar.wav` is near-silent (< 0.005 RMS) while stereo `other.wav` carries
+    a strongly asymmetric panned lead voice (e.g., Left clavinet vs Right horn/comping),
+    returning `{"use_stereo_other_lead": bool, "lead_side": str, ...}`.
+    """
+    res = {
+        "use_stereo_other_lead": False,
+        "lead_side": "",
+        "lr_corr": 1.0,
+        "left_wins": 0,
+        "right_wins": 0,
+        "total_wins": 0,
+    }
+    if str(guitar_voice or "auto").strip().lower() != "auto":
+        return res
+    g_rms_cur = float(stem_info.get("guitar", {}).get("rms", 0.0))
+    o_rms_cur = float(stem_info.get("other", {}).get("rms", 0.0))
+    if not (
+        other_wav
+        and os.path.exists(other_wav)
+        and g_rms_cur < 0.005
+        and o_rms_cur >= max(0.025, 4.0 * max(g_rms_cur, 1e-6))
+    ):
+        return res
+
+    _, _, o_st_probe = build_stereo_spotlight_guitar_signal(other_wav, sr=sr)
+    o_tot_w = int(o_st_probe.get("total_wins", 0))
+    o_lw = int(o_st_probe.get("left_wins", 0))
+    o_rw = int(o_st_probe.get("right_wins", 0))
+    o_dom = max(o_lw, o_rw)
+    o_sub = min(o_lw, o_rw)
+    lr_corr = float(o_st_probe.get("lr_corr", 1.0))
+    res.update({
+        "lr_corr": lr_corr,
+        "left_wins": o_lw,
+        "right_wins": o_rw,
+        "total_wins": o_tot_w,
+    })
+    if (
+        bool(o_st_probe.get("is_stereo_split", False))
+        and lr_corr < 0.70
+        and o_tot_w >= 20
+        and o_dom >= 2.5 * max(o_sub, 1)
+        and (float(o_dom) / float(max(o_tot_w, 1))) >= 0.45
+    ):
+        res["use_stereo_other_lead"] = True
+        res["lead_side"] = "left" if o_lw > o_rw else "right"
+    return res
+
+
 def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
     """Extract, solve, polish, auto-dial, and compile Stage 3 PART GUITAR."""
     args = ctx["args"]
@@ -2492,26 +2560,51 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
     guitar_events: list[dict] = []
     guitar_stats: dict = {}
     guitar_track = None
+    ctx["stereo_other_lead_transcribed"] = False
     if "guitar" in tk_lookup:
         g_tk, g_ch = tk_lookup["guitar"]
+        gtr_src_wav = guitar_wav
+        gtr_voice_eff = str(routing.get("guitar_voice", "auto"))
+        gtr_other_hook: str | None = other_wav
         if use_rhythm_split:
             mode_desc = "Dual-Guitar Upper Voice (Lead/Melody & Top Voicings)"
             guitar_events = upper_evs
         else:
+            st_other_res = detect_asymmetric_stereo_other_lead(
+                stem_info=stem_info,
+                other_wav=other_wav,
+                guitar_voice=gtr_voice_eff,
+                sr=CQT_SR,
+            )
+            if st_other_res["use_stereo_other_lead"]:
+                gtr_src_wav = other_wav
+                gtr_voice_eff = str(st_other_res["lead_side"])
+                gtr_other_hook = None
+                ctx["stereo_other_lead_transcribed"] = True
+                print(
+                    f"  [StereoOtherLead] PART GUITAR: routing asymmetric stereo other.wav "
+                    f"({gtr_voice_eff} {st_other_res['left_wins']}L/{st_other_res['right_wins']}R, "
+                    f"corr={st_other_res['lr_corr']:.3f}) directly to PART GUITAR",
+                    flush=True,
+                )
             mode_desc = (
-                "Banjo-Lead Priority Mode"
-                if use_banjo_mode
+                "Asymmetric Stereo Other-Lead Recovery"
+                if ctx["stereo_other_lead_transcribed"]
                 else (
-                    "Folded Disabled-Keys + Guitar/Other Composite"
-                    if routing["fold_disabled_keys_into_guitar"]
+                    "Banjo-Lead Priority Mode"
+                    if use_banjo_mode
                     else (
-                        "Reclaimed Ghost-Piano + Guitar Stem"
-                        if is_ghost_piano
-                        else ("Gap-Gated Piano Hook Blend" if use_piano_blend else "Pure Guitar Stem")
+                        "Folded Disabled-Keys + Guitar/Other Composite"
+                        if routing["fold_disabled_keys_into_guitar"]
+                        else (
+                            "Reclaimed Ghost-Piano + Guitar Stem"
+                            if is_ghost_piano
+                            else ("Gap-Gated Piano Hook Blend" if use_piano_blend else "Pure Guitar Stem")
+                        )
                     )
                 )
             )
-            if routing["guitar_merge_other"]:
+            if routing["guitar_merge_other"] and not ctx["stereo_other_lead_transcribed"]:
                 mode_desc += " + Windowed Other Rescue"
             if routing["reclaim_drumless_transients"]:
                 mode_desc += " + Reclaimed Drumless Pick Transients"
@@ -2530,38 +2623,39 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 )
                 else None
             )
-            guitar_events = extract_cqt_notes(
-                wav_path=guitar_wav,
-                midi_min=36,
-                midi_max=88,
-                delta=preset["guitar_delta"],
-                wait=preset["guitar_wait"],
-                polyphonic_chords=True,
-                beat_times=beat_times,
-                beat_ticks=beat_ticks,
-                bass_emphasis=False,
-                blend_piano_path=piano_wav if use_piano_blend else None,
-                lead_blend_piano=use_piano_blend,
-                banjo_other_path=other_wav if use_banjo_mode else None,
-                banjo_mode=use_banjo_mode,
-                max_chord_notes=2,
-                mix_wav=args.mix_wav,
-                intensity=args.intensity,
-                other_hook_path=other_wav,
-                ai_mode=use_ai_mode,
-                reclaim_ghost_piano=is_ghost_piano,
-                reclaim_thumb_bass=is_acoustic_thumb_bass,
-                guitar_merge_other=routing["guitar_merge_other"],
-                fold_disabled_keys=routing["fold_disabled_keys_into_guitar"],
-                reclaim_drumless_transients=routing["reclaim_drumless_transients"],
-                piano_dominance_gate=(piano_guard_p is not None),
-                out_rescued_audio=rescued_gtr_box,
-                guitar_dial=g_dial,
-                bass_dial=b_dial,
-                guitar_voice=str(routing.get("guitar_voice", "auto")),
-                beats_per_bar=int(ctx.get("beats_per_bar", 4)),
-                allow_ghost_autodetect=(not bool(args.force_keys or (routing["keys_enabled"] is True))),
-            )
+            guitar_cqt_kwargs = {
+                "wav_path": gtr_src_wav,
+                "midi_min": 36,
+                "midi_max": 88,
+                "delta": preset["guitar_delta"],
+                "wait": preset["guitar_wait"],
+                "polyphonic_chords": True,
+                "beat_times": beat_times,
+                "beat_ticks": beat_ticks,
+                "bass_emphasis": False,
+                "blend_piano_path": piano_wav if use_piano_blend else None,
+                "lead_blend_piano": use_piano_blend,
+                "banjo_other_path": other_wav if use_banjo_mode else None,
+                "banjo_mode": use_banjo_mode,
+                "max_chord_notes": 2,
+                "mix_wav": args.mix_wav,
+                "intensity": args.intensity,
+                "other_hook_path": gtr_other_hook,
+                "ai_mode": use_ai_mode,
+                "reclaim_ghost_piano": is_ghost_piano,
+                "reclaim_thumb_bass": is_acoustic_thumb_bass,
+                "guitar_merge_other": routing["guitar_merge_other"] and not ctx["stereo_other_lead_transcribed"],
+                "fold_disabled_keys": routing["fold_disabled_keys_into_guitar"],
+                "reclaim_drumless_transients": routing["reclaim_drumless_transients"],
+                "piano_dominance_gate": (piano_guard_p is not None),
+                "out_rescued_audio": rescued_gtr_box,
+                "guitar_dial": g_dial,
+                "bass_dial": b_dial,
+                "guitar_voice": gtr_voice_eff,
+                "beats_per_bar": int(ctx.get("beats_per_bar", 4)),
+                "allow_ghost_autodetect": (not bool(args.force_keys or (routing["keys_enabled"] is True))),
+            }
+            guitar_events = extract_cqt_notes(**guitar_cqt_kwargs)
             if use_ai_mode and os.path.exists(bass_wav):
                 ai_pocket_anchors = extract_ai_guitar_pocket_anchors(
                     bass_wav=bass_wav,
@@ -2632,10 +2726,16 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
             and "GUITAR" not in explicit_dials_set
         ):
             n_4bar_wins_g = max(4, (int(beat_ticks[-1]) // bar_ticks_g) // 4) if len(beat_ticks) > 0 else 20
-            g_win_rms = _fast_stem_window_rms(guitar_wav, n_4bar_wins_g)
+            g_win_rms = _fast_stem_window_rms(gtr_src_wav, n_4bar_wins_g)
             if g_win_rms is None:
-                g_win_rms = stem_info.get("guitar", {}).get("win_rms", [])
-            o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_g)
+                g_win_rms = stem_info.get(
+                    "other" if ctx.get("stereo_other_lead_transcribed") else "guitar", {}
+                ).get("win_rms", [])
+            o_win_rms = (
+                []
+                if ctx.get("stereo_other_lead_transcribed")
+                else _fast_stem_window_rms(other_wav, n_4bar_wins_g)
+            )
             if o_win_rms is None:
                 o_win_rms = stem_info.get("other", {}).get("win_rms", [])
             g_exp_notes = [
@@ -2663,38 +2763,8 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 g_dial = new_g_dial
                 routing["guitar_dial"] = g_dial
                 if not use_rhythm_split:
-                    guitar_events = extract_cqt_notes(
-                        wav_path=guitar_wav,
-                        midi_min=36,
-                        midi_max=88,
-                        delta=preset["guitar_delta"],
-                        wait=preset["guitar_wait"],
-                        polyphonic_chords=True,
-                        beat_times=beat_times,
-                        beat_ticks=beat_ticks,
-                        bass_emphasis=False,
-                        blend_piano_path=piano_wav if use_piano_blend else None,
-                        lead_blend_piano=use_piano_blend,
-                        banjo_other_path=other_wav if use_banjo_mode else None,
-                        banjo_mode=use_banjo_mode,
-                        max_chord_notes=2,
-                        mix_wav=args.mix_wav,
-                        intensity=args.intensity,
-                        other_hook_path=other_wav,
-                        ai_mode=use_ai_mode,
-                        reclaim_ghost_piano=is_ghost_piano,
-                        reclaim_thumb_bass=is_acoustic_thumb_bass,
-                        guitar_merge_other=routing["guitar_merge_other"],
-                        fold_disabled_keys=routing["fold_disabled_keys_into_guitar"],
-                        reclaim_drumless_transients=routing["reclaim_drumless_transients"],
-                        piano_dominance_gate=(piano_guard_p is not None),
-                        out_rescued_audio=rescued_gtr_box,
-                        guitar_dial=g_dial,
-                        bass_dial=b_dial,
-                        guitar_voice=str(routing.get("guitar_voice", "auto")),
-                        beats_per_bar=int(ctx.get("beats_per_bar", 4)),
-                        allow_ghost_autodetect=(not bool(args.force_keys or (routing["keys_enabled"] is True))),
-                    )
+                    guitar_cqt_kwargs["guitar_dial"] = g_dial
+                    guitar_events = extract_cqt_notes(**guitar_cqt_kwargs)
                     if use_ai_mode and os.path.exists(bass_wav):
                         ai_pocket_anchors_re = extract_ai_guitar_pocket_anchors(
                             bass_wav=bass_wav,
@@ -3651,6 +3721,7 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
         o_rms_mirror = float(stem_info.get("other", {}).get("rms", 0.0))
         auto_synth_guitar_mirror = bool(
             (routing["keys_mode"] == "synth_lead" or keys_stats.get("synth_lead", False))
+            and not bool(ctx.get("stereo_other_lead_transcribed", False))
             and g_rms_mirror < 0.005
             and o_rms_mirror >= 4.0 * max(g_rms_mirror, 1e-6)
         )
