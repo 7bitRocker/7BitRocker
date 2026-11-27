@@ -1,3 +1,4 @@
+import bisect
 import json
 import os
 import struct
@@ -837,13 +838,18 @@ def _measure_audio_transient_sync(midi_path: str, score: pt.EventList) -> dict |
         step = max(1, sr // 4000)
         eff_sr = float(sr) / float(step)
         chunks = []
+        carry = np.empty(0, dtype=np.float32)
         for blk in sf.blocks(audio_cand, blocksize=max(4096, sr * 8), dtype="float32", always_2d=True):
             if blk.size == 0:
                 continue
             mono_b = np.mean(blk, axis=1)
+            if carry.size > 0:
+                mono_b = np.concatenate([carry, mono_b])
             n_b = len(mono_b) // step
+            rem = len(mono_b) - (n_b * step)
             if n_b > 0:
                 chunks.append(np.mean(mono_b[: n_b * step].reshape(n_b, step), axis=1))
+            carry = mono_b[n_b * step :] if rem > 0 else np.empty(0, dtype=np.float32)
         if not chunks:
             return None
         y = np.concatenate(chunks)
@@ -1745,11 +1751,22 @@ def compute_csc_5lane_difficulty(
     win_hopo_ent = []
 
     min_active = 2 if n_on >= 2 else 1
-    for w0 in starts:
-        w1 = w0 + win_sec
-        idxs = [int(i) for i in np.where((secs_arr >= w0) & (secs_arr < w1))[0]]
-        if len(idxs) < min_active:
-            continue
+    is_mono_secs = bool(secs_arr.size <= 1 or np.all(secs_arr[1:] >= secs_arr[:-1]))
+    if is_mono_secs:
+        starts_lo = np.searchsorted(secs_arr, starts, side="left")
+        starts_hi = np.searchsorted(secs_arr, starts + win_sec, side="left")
+    for wi_idx, w0 in enumerate(starts):
+        if is_mono_secs:
+            lo_i = int(starts_lo[wi_idx])
+            hi_i = int(starts_hi[wi_idx])
+            if (hi_i - lo_i) < min_active:
+                continue
+            idxs = range(lo_i, hi_i)
+        else:
+            w1 = w0 + win_sec
+            idxs = [int(i) for i in np.where((secs_arr >= w0) & (secs_arr < w1))[0]]
+            if len(idxs) < min_active:
+                continue
         win_nps.append(float(len(idxs)) / win_sec)
 
         anchor_disp = 0.0
@@ -1832,6 +1849,7 @@ def compute_song_ini_difficulty_tiers(
     score_or_path,
     beat_times: np.ndarray | None = None,
     beat_ticks: np.ndarray | None = None,
+    diff_overrides: dict[str, int] | None = None,
 ) -> dict[str, int]:
     """
     Calculate dynamic 0..6 `song.ini` tier ratings (`-1` when track is absent or empty):
@@ -1969,8 +1987,17 @@ def compute_song_ini_difficulty_tiers(
         raw_score = 0.75 * nps_95 + 0.35 * mean_jump
         return _map_difficulty_score_to_tier(raw_score)
 
-    diff_guitar = _rate_5lane_melodic("PART GUITAR")
-    diff_bass = _rate_5lane_melodic("PART BASS")
+    overrides = diff_overrides or {}
+    diff_guitar = (
+        int(overrides["diff_guitar"])
+        if overrides.get("diff_guitar") is not None
+        else _rate_5lane_melodic("PART GUITAR")
+    )
+    diff_bass = (
+        int(overrides["diff_bass"])
+        if overrides.get("diff_bass") is not None
+        else _rate_5lane_melodic("PART BASS")
+    )
     diff_drums, diff_drums_real = _rate_drums()
     diff_keys = _rate_5lane_melodic("PART KEYS")
     diff_keys_real = _rate_pro_keys()
@@ -2033,6 +2060,8 @@ def audit_instrument_chart_and_difficulties(
         instrument_errors.setdefault(inst, []).append(f"{inst}: {msg}")
 
     tpqn = TPQN
+    manifest_drums_dial: int | None = None
+    manifest_pro_keys_dial: int | None = None
     if isinstance(score_or_path, str):
         if drums_dial is None or pro_keys_dial is None:
             manifest_cand = os.path.join(os.path.dirname(os.path.abspath(score_or_path)), ".build_manifest.json")
@@ -2046,10 +2075,10 @@ def audit_instrument_chart_and_difficulties(
                         else (m_obj if isinstance(m_obj, dict) else None)
                     )
                     if isinstance(b_opts, dict):
-                        if drums_dial is None and b_opts.get("drums_dial") is not None:
-                            drums_dial = clamp_instrument_dial(b_opts.get("drums_dial"))
-                        if pro_keys_dial is None and b_opts.get("pro_keys_dial") is not None:
-                            pro_keys_dial = clamp_instrument_dial(b_opts.get("pro_keys_dial"))
+                        if b_opts.get("drums_dial") is not None:
+                            manifest_drums_dial = clamp_instrument_dial(b_opts.get("drums_dial"))
+                        if b_opts.get("pro_keys_dial") is not None:
+                            manifest_pro_keys_dial = clamp_instrument_dial(b_opts.get("pro_keys_dial"))
                 except Exception:
                     pass
         tpqn = _read_midi_tpqn_fast(score_or_path)
@@ -2275,7 +2304,7 @@ def audit_instrument_chart_and_difficulties(
             continue
         evs = by_track[drm_name]
         notes_by_diff: dict[str, list[tuple[int, int, int]]] = {d: [] for d in DIFF_RANGES}
-        tom_ticks: dict[int, set[int]] = {2: set(), 3: set(), 4: set()}
+        tom_spans: dict[int, list[tuple[int, int]]] = {2: [], 3: [], 4: []}
         fills_by_span: dict[tuple[int, int], set[int]] = {}
         od_spans: list[tuple[int, int]] = []
         solo_spans: list[tuple[int, int]] = []
@@ -2291,9 +2320,7 @@ def audit_instrument_chart_and_difficulties(
                 if vel <= 40:
                     _add_inst_err(drm_name, f"Velocity {vel} <= 40 on MIDI pitch {p} at tick {t_ev}")
                 if 110 <= p <= 112:
-                    for off_t in range(t_ev, t_ev + max(dur, 1), 15):
-                        tom_ticks[p - 108].add(off_t)
-                    tom_ticks[p - 108].add(t_ev)
+                    tom_spans[p - 108].append((t_ev, t_ev + max(dur, 1)))
                 elif 120 <= p <= 124:
                     fills_by_span.setdefault((t_ev, t_ev + dur), set()).add(p)
                 elif p == 116:
@@ -2328,7 +2355,9 @@ def audit_instrument_chart_and_difficulties(
             return any(fs <= tick_q < fe for fs, fe in fill_intervals)
 
         def _is_cym(tick_q: int, lane_q: int) -> bool:
-            return lane_q in (2, 3, 4) and (tick_q not in tom_ticks.get(lane_q, set()))
+            if lane_q not in (2, 3, 4):
+                return False
+            return not any(s_t <= tick_q < e_t for s_t, e_t in tom_spans.get(lane_q, ()))
 
         # Expert roll-lane subdivision cap (>= 60t = 32nd note) & single-pad invariant on MIDI 126
         exp_hand_by_t: dict[int, set[int]] = {}
@@ -2396,9 +2425,16 @@ def audit_instrument_chart_and_difficulties(
                     t_c for t_c in s_ticks if (not _in_fill(t_c)) and any(_is_cym(t_c, l) for l in by_t[t_c])
                 ]
                 # Check continuous RH 8ths >= med_rh_8th_max_bpm (140.0 BPM at dial=5)
+                # Prioritize explicit caller arg > MIDI-embedded `drums_dial=<N>` (reflects post-AutoDial!) > manifest > default
                 det_d_dial = _detect_drums_dial_from_tracks(by_track)
                 eff_d_dial = clamp_instrument_dial(
-                    drums_dial if drums_dial is not None else (det_d_dial if det_d_dial is not None else DEFAULT_INSTRUMENT_DIAL)
+                    drums_dial
+                    if drums_dial is not None
+                    else (
+                        det_d_dial
+                        if det_d_dial is not None
+                        else (manifest_drums_dial if manifest_drums_dial is not None else DEFAULT_INSTRUMENT_DIAL)
+                    )
                 )
                 med_rh_8th_max_bpm = float(resolve_instrument_dial_params("DRUMS", eff_d_dial)["med_rh_8th_max_bpm"])
                 consec_8th = 0
@@ -2420,8 +2456,12 @@ def audit_instrument_chart_and_difficulties(
                     t_a = rh_cym_ticks[idx_r]
                     t_b = rh_cym_ticks[idx_r + 1]
                     if 0 < (t_b - t_a) <= TICKS_QUARTER:
-                        for t_mid in s_ticks:
-                            if t_a < t_mid < t_b and not _in_fill(t_mid):
+                        m_idx_start = bisect.bisect_right(s_ticks, t_a)
+                        for m_i in range(m_idx_start, len(s_ticks)):
+                            t_mid = s_ticks[m_i]
+                            if t_mid >= t_b:
+                                break
+                            if not _in_fill(t_mid):
                                 mid_l = set(by_t[t_mid])
                                 if (0 in mid_l or 1 in mid_l) and not any(_is_cym(t_mid, l) for l in mid_l):
                                     _add_inst_err(
@@ -2568,14 +2608,28 @@ def audit_instrument_chart_and_difficulties(
     # ------------------------------------------------------------------
     # 4. PART REAL_KEYS_X/H/M/E (25-Key Pro Keys)
     # ------------------------------------------------------------------
+    # Prioritize explicit caller arg > MIDI-embedded `pro_keys_accuracy_mode` > `.build_manifest.json`
+    _pk_acc_mode = _detect_pro_keys_accuracy_mode(score)
     if rbn_strict_pro_keys is not None:
         eff_rbn_strict_pk = bool(rbn_strict_pro_keys)
     elif pro_keys_dial is not None:
         eff_rbn_strict_pk = bool(clamp_instrument_dial(pro_keys_dial) < 8)
+    elif _pk_acc_mode:
+        eff_rbn_strict_pk = False
+    elif manifest_pro_keys_dial is not None:
+        eff_rbn_strict_pk = bool(clamp_instrument_dial(manifest_pro_keys_dial) < 8)
     else:
-        eff_rbn_strict_pk = not _detect_pro_keys_accuracy_mode(score)
+        eff_rbn_strict_pk = True
 
-    _, pk_errors = audit_pro_keys_tracks(score, rbn_strict_expert=eff_rbn_strict_pk)
+    _carv_pk_strict = not _pk_acc_mode
+    if (
+        _precomputed_carv is not None
+        and "pro_keys_errors" in _precomputed_carv
+        and eff_rbn_strict_pk == _carv_pk_strict
+    ):
+        pk_errors = list(_precomputed_carv["pro_keys_errors"])
+    else:
+        _, pk_errors = audit_pro_keys_tracks(score, rbn_strict_expert=eff_rbn_strict_pk)
     for pk_e in pk_errors:
         prefix = pk_e.split(":", 1)[0].strip() if ":" in pk_e else "PRO_KEYS"
         instrument_errors.setdefault(prefix, []).append(pk_e)
@@ -2687,9 +2741,10 @@ def audit_instrument_chart_and_difficulties(
                 "error": str(exc),
             }
     else:
+        score_iter = score.stream() if hasattr(score, "stream") else score
         has_playable_notes = any(
             isinstance(ev, pt.NoteEvent) and getattr(ev, "tk", 0) > 0 and 36 <= int(ev.n) <= 100
-            for ev in score
+            for ev in score_iter
         )
         if not has_playable_notes:
             feel_rep = {

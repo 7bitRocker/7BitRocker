@@ -17,16 +17,11 @@ import hashlib
 import json
 import os
 import re
+import threading
 from dataclasses import dataclass
 from typing import List, Tuple, Optional, Dict
 
 import numpy as np
-try:
-    import torch
-    import torchaudio
-    HAS_TORCHAUDIO = True
-except Exception:
-    HAS_TORCHAUDIO = False
 import librosa
 from scipy.signal import butter, sosfiltfilt, medfilt
 from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_LYRIC
@@ -201,6 +196,7 @@ def evaluate_vocal_activity_gate(
     stem_dir: str,
     force_instrumental: bool = False,
     is_backing_stem: bool = False,
+    _companion_cache: Optional[dict] = None,
 ) -> dict:
     """
     4-Stage Instrumental / Vocal-Activity Gate ("Fresh Snow" & "Great Fairy" Guard).
@@ -270,15 +266,27 @@ def evaluate_vocal_activity_gate(
         c_path = os.path.join(stem_dir, c_name)
         if os.path.exists(c_path):
             try:
-                y_c, _ = librosa.load(c_path, sr=SR, mono=True)
-                m_len = min(len(y_c), n_wins * win_samples)
-                if m_len >= win_samples:
-                    c_wins = m_len // win_samples
-                    c_env = np.sqrt(
-                        np.mean(y_c[: c_wins * win_samples].reshape(c_wins, win_samples) ** 2, axis=1)
-                    )
-                    companion_env[:c_wins] = np.maximum(companion_env[:c_wins], c_env)
-                    Companion_rms_list.append(float(np.sqrt(np.mean(y_c ** 2))))
+                c_cache_key = (os.path.normcase(os.path.abspath(c_path)), int(win_samples))
+                cached_c = _companion_cache.get(c_cache_key) if _companion_cache is not None else None
+                if cached_c is not None:
+                    c_env_full, c_global_rms = cached_c
+                    c_wins = min(len(c_env_full), n_wins)
+                    if c_wins > 0:
+                        companion_env[:c_wins] = np.maximum(companion_env[:c_wins], c_env_full[:c_wins])
+                        Companion_rms_list.append(c_global_rms)
+                else:
+                    y_c, _ = librosa.load(c_path, sr=SR, mono=True)
+                    total_c_wins = len(y_c) // win_samples
+                    if total_c_wins > 0:
+                        c_env_full = np.sqrt(
+                            np.mean(y_c[: total_c_wins * win_samples].reshape(total_c_wins, win_samples) ** 2, axis=1)
+                        )
+                        c_global_rms = float(np.sqrt(np.mean(y_c ** 2)))
+                        if _companion_cache is not None:
+                            _companion_cache[c_cache_key] = (c_env_full, c_global_rms)
+                        c_wins = min(total_c_wins, n_wins)
+                        companion_env[:c_wins] = np.maximum(companion_env[:c_wins], c_env_full[:c_wins])
+                        Companion_rms_list.append(c_global_rms)
             except Exception:
                 pass
 
@@ -418,7 +426,9 @@ class LyricFormatter:
 
         txt = re.sub(r"\b(?:[A-Za-z]\.){2,}", _stash_abbrev, txt)
         txt = re.sub(r"[\u2014\u2013]", " ", txt)
-        txt = re.sub(r'[,"\u201c\u201d\u201e\u00ab\u00bb\.\;\:]', "", txt)
+        # Strip commas, quotes, periods (outside stashed abbrevs), colons/semicolons,
+        # and raw RBN lyric control symbols (#, ^, %, $, +, =) before intentional RBN formatting.
+        txt = re.sub(r'[,"\u201c\u201d\u201e\u00ab\u00bb\.\;\:\#\^\%\$\+\=]', "", txt)
         for idx_a, val_a in enumerate(abbrev_map):
             txt = txt.replace(f"__RBNABBR{idx_a}__", val_a)
 
@@ -1229,9 +1239,50 @@ def check_explicit_instrumental_lyrics(lyrics_path: Optional[str]) -> Optional[s
 
 
 _MMS_FA_CACHE: Dict[str, object] = {}
+_TORCH_IMPORT_LOCK = threading.Lock()
 CTC_SAMPLE_RATE = 16000
 CTC_HOP_SAMPLES = 320
 CTC_FRAME_SEC = CTC_HOP_SAMPLES / float(CTC_SAMPLE_RATE)  # 0.020s (20 ms per CTC frame)
+
+
+def _import_torch_and_torchaudio(need_torchaudio: bool = True):
+    """
+    Lazily import `torch` (and optionally `torchaudio`) safely even after `librosa.load()`.
+    `librosa` registers uninitialized `importlib.util._LazyModule` entries (e.g. `resampy`,
+    `samplerate`) in `sys.modules`; during `import torch`, PyTorch's `torch.library` calls
+    `inspect.getmodule()`, which probes `__file__` on every `sys.modules` entry and crashes
+    on legacy `resampy` (`pkg_resources` removed in modern `setuptools`). Temporarily shelving
+    uninitialized `_LazyModule` entries around the first `torch` import prevents that crash.
+    """
+    import importlib.util
+    import sys
+
+    if "torch" in sys.modules and (not need_torchaudio or "torchaudio" in sys.modules):
+        import torch
+
+        if need_torchaudio:
+            import torchaudio
+
+            return torch, torchaudio
+        return torch, None
+
+    with _TORCH_IMPORT_LOCK:
+        shelved = {}
+        if "torch" not in sys.modules:
+            for mod_name, mod_obj in list(sys.modules.items()):
+                if isinstance(mod_obj, importlib.util._LazyModule):
+                    shelved[mod_name] = sys.modules.pop(mod_name)
+        try:
+            import torch
+
+            if need_torchaudio:
+                import torchaudio
+
+                return torch, torchaudio
+            return torch, None
+        finally:
+            for mod_name, mod_obj in shelved.items():
+                sys.modules.setdefault(mod_name, mod_obj)
 
 
 def _get_mms_fa_bundle() -> Tuple[Optional[object], Optional[Dict[str, int]]]:
@@ -1239,8 +1290,7 @@ def _get_mms_fa_bundle() -> Tuple[Optional[object], Optional[Dict[str, int]]]:
     if "loaded" in _MMS_FA_CACHE:
         return _MMS_FA_CACHE.get("model"), _MMS_FA_CACHE.get("dict")  # type: ignore
     try:
-        import torch  # noqa: F401
-        import torchaudio
+        _, torchaudio = _import_torch_and_torchaudio(need_torchaudio=True)
 
         bundle = torchaudio.pipelines.MMS_FA
         model = bundle.get_model(with_star=False)
@@ -1250,10 +1300,12 @@ def _get_mms_fa_bundle() -> Tuple[Optional[object], Optional[Dict[str, int]]]:
         _MMS_FA_CACHE["dict"] = char_dict
         _MMS_FA_CACHE["loaded"] = True
         return model, char_dict
-    except Exception:
+    except ImportError:
         _MMS_FA_CACHE["model"] = None
         _MMS_FA_CACHE["dict"] = None
         _MMS_FA_CACHE["loaded"] = True
+        return None, None
+    except Exception:
         return None, None
 
 
@@ -1271,7 +1323,7 @@ def _get_mms_fa_char_dict() -> Optional[Dict[str, int]]:
     if "dict" in _MMS_FA_CACHE and _MMS_FA_CACHE["dict"] is not None:
         return _MMS_FA_CACHE.get("dict")  # type: ignore
     try:
-        import torchaudio
+        _, torchaudio = _import_torch_and_torchaudio(need_torchaudio=True)
 
         char_dict = dict(torchaudio.pipelines.MMS_FA.get_dict(star=None))
         _MMS_FA_CACHE["dict"] = char_dict
@@ -1458,7 +1510,7 @@ def _get_or_compute_ctc_emissions(
             return None, None
         final_meta = _compute_ctc_emissions_meta(y_audio, sr, char_dict, _resolve_active_mms_fa_model_id())
 
-        import torch
+        torch, _ = _import_torch_and_torchaudio(need_torchaudio=False)
 
         y_16k = (
             librosa.resample(y_audio, orig_sr=sr, target_sr=CTC_SAMPLE_RATE)
@@ -1608,8 +1660,7 @@ def _align_line_words_with_ctc(
         return None
 
     try:
-        import torch
-        import torchaudio
+        torch, torchaudio = _import_torch_and_torchaudio(need_torchaudio=True)
 
         em_tensor = torch.from_numpy(np.ascontiguousarray(em_slice, dtype=np.float32)).unsqueeze(0)
         targets_tensor = torch.tensor([flat_ids], dtype=torch.int32)
@@ -1660,7 +1711,7 @@ def _align_line_words_with_ctc(
         else:
             s_limit = min(eff_end_sec, max(s_start + 0.080, s_ctc_end + 4.50))
 
-        s_end = max(min(s_limit, s_ctc_end), s_limit)
+        s_end = max(s_start + 0.050, min(s_limit, s_ctc_end))
         if rms_env is not None and len(rms_env) > 0:
             rf0 = max(0, int(round(s_start / frame_sec)))
             rf1 = min(len(rms_env), max(rf0 + 1, int(round(s_limit / frame_sec))))
@@ -1678,6 +1729,8 @@ def _align_line_words_with_ctc(
                             clamped_e = float(rf0 + rel_i) * frame_sec
                             s_end = max(s_start + 0.050, min(s_limit, max(s_ctc_end, clamped_e)))
                             break
+                    else:
+                        s_end = s_limit
 
         flat_syls[m][3] = max(s_start + 0.045, min(s_limit, s_end))
 
@@ -2058,8 +2111,7 @@ def _align_plain_lines_globally_with_ctc(
         return None
 
     try:
-        import torch
-        import torchaudio
+        torch, torchaudio = _import_torch_and_torchaudio(need_torchaudio=True)
 
         em_tensor = torch.from_numpy(np.ascontiguousarray(em_slice, dtype=np.float32)).unsqueeze(0)
         targets_tensor = torch.tensor([flat_ids], dtype=torch.int32)
@@ -3304,6 +3356,9 @@ def _map_plain_lines_to_phrase_spans(
     return list(zip(plain_lines, working_spans))
 
 
+_WHISPER_MODEL_CACHE: Dict[str, object] = {}
+
+
 def _transcribe_words_with_whisper(
     vocal_wav_path: str,
     phrase_spans: List[Tuple[float, float]],
@@ -3318,7 +3373,10 @@ def _transcribe_words_with_whisper(
     raw_words: List[ Tuple[str, float, float] ] = []
     try:
         from faster_whisper import WhisperModel
-        model = WhisperModel("base.en", device="auto", compute_type="int8")
+        model = _WHISPER_MODEL_CACHE.get("faster_whisper:base.en")
+        if model is None:
+            model = WhisperModel("base.en", device="auto", compute_type="int8")
+            _WHISPER_MODEL_CACHE["faster_whisper:base.en"] = model
         segments, _ = model.transcribe(
             vocal_wav_path,
             word_timestamps=True,
@@ -3337,8 +3395,12 @@ def _transcribe_words_with_whisper(
                         raw_words.append((wt, float(w.start), float(w.end)))
     except ImportError:
         try:
+            _import_torch_and_torchaudio(need_torchaudio=False)
             import whisper
-            model = whisper.load_model("base.en")
+            model = _WHISPER_MODEL_CACHE.get("openai_whisper:base.en")
+            if model is None:
+                model = whisper.load_model("base.en")
+                _WHISPER_MODEL_CACHE["openai_whisper:base.en"] = model
             res = model.transcribe(
                 vocal_wav_path,
                 word_timestamps=True,
@@ -3968,9 +4030,25 @@ def build_phrase_markers_and_overdrive(
             best_gap = -1
             for gi in range(len(c_nt) - 1):
                 # Do not split inside simultaneous harmony overlaps
-                left_end = max(x.end_tick for x in c_nt[: gi + 1])
-                right_start = min(x.start_tick for x in c_nt[gi + 1 :])
-                is_p2t_g = (c_nt[gi].unpitched != c_nt[gi + 1].unpitched)
+                left_slice = c_nt[: gi + 1]
+                right_slice = c_nt[gi + 1 :]
+                left_end = max(x.end_tick for x in left_slice)
+                right_start = min(x.start_tick for x in right_slice)
+                # Never split before a '+' melisma or after a hyphenated '-' / '=' syllable on any vocal track
+                if any(str(x.lyric).strip() == "+" for x in right_slice if x.start_tick == right_start):
+                    continue
+                if any(
+                    str(x.lyric).strip().rstrip("%$#^").endswith(("-", "="))
+                    for x in left_slice
+                    if x.end_tick == left_end
+                ):
+                    continue
+                is_p2t_g = _has_pitched_to_talkie_transition(
+                    cur.start_tick,
+                    left_end + MIN_TUBE_PAD,
+                    right_start - MIN_TUBE_PAD,
+                    cur.end_tick,
+                )
                 need_g = (120 if is_p2t_g else MIN_PHRASE_GAP_TICKS) + 2 * MIN_TUBE_PAD
                 gap_t = right_start - left_end
                 if gap_t >= need_g and gap_t > best_gap:
@@ -4046,14 +4124,28 @@ def build_phrase_markers_and_overdrive(
             prev_req_gap = 120 if prev_is_p2t else MIN_PHRASE_GAP_TICKS
             prev_floor = 0 if idx == 0 else (merged[idx - 1].end_tick + prev_req_gap)
             curr_sp.start_tick = max(prev_floor, min_nt - PHRASE_PAD_TICKS)
-        min_valid_end = max(curr_sp.start_tick + MIN_PHRASE_TICKS, max_nt + MIN_TUBE_PAD)
-        if curr_sp.end_tick < min_valid_end:
-            curr_sp.end_tick = min_valid_end
-
         if idx + 1 < len(merged):
+            next_is_p2t = _has_pitched_to_talkie_transition(
+                curr_sp.start_tick,
+                curr_sp.end_tick,
+                merged[idx + 1].start_tick,
+                merged[idx + 1].end_tick,
+            )
+            next_req_gap = 120 if next_is_p2t else MIN_PHRASE_GAP_TICKS
+            hard_end_cap = merged[idx + 1].start_tick - next_req_gap
             max_allowed_end = merged[idx + 1].start_tick - 120
         else:
-            max_allowed_end = max_end_tick if max_end_tick is not None else (curr_sp.end_tick + TICKS_PER_BEAT)
+            hard_end_cap = max_end_tick if max_end_tick is not None else (curr_sp.end_tick + TICKS_PER_BEAT)
+            max_allowed_end = hard_end_cap
+
+        min_valid_end = max(curr_sp.start_tick + MIN_PHRASE_TICKS, max_nt + MIN_TUBE_PAD)
+        if curr_sp.end_tick < min_valid_end:
+            curr_sp.end_tick = min(min_valid_end, hard_end_cap) if hard_end_cap >= (max_nt + MIN_TUBE_PAD) else min_valid_end
+        if idx + 1 < len(merged) and curr_sp.end_tick > hard_end_cap:
+            curr_sp.end_tick = max(max_nt + MIN_TUBE_PAD, hard_end_cap)
+            if curr_sp.end_tick > merged[idx + 1].start_tick - next_req_gap:
+                # Never allow overlapping MIDI 105 phrase markers
+                curr_sp.end_tick = min(curr_sp.end_tick, merged[idx + 1].start_tick - MIN_PHRASE_GAP_TICKS)
 
         if (curr_sp.end_tick - curr_sp.start_tick) <= MAX_ENSEMBLE_PHRASE_TICKS:
             max_allowed_end = min(max_allowed_end, curr_sp.start_tick + MAX_ENSEMBLE_PHRASE_TICKS)
@@ -5187,8 +5279,13 @@ def build_vocals_and_harmonies_tracks(
         lead_wav = composite_vox_wav
     backing_wav = os.path.join(stem_dir, "vocals_backing.wav")
 
+    companion_gate_cache: dict = {}
     gate_lead = evaluate_vocal_activity_gate(
-        lead_wav, stem_dir, force_instrumental=force_instrumental, is_backing_stem=False
+        lead_wav,
+        stem_dir,
+        force_instrumental=force_instrumental,
+        is_backing_stem=False,
+        _companion_cache=companion_gate_cache,
     )
 
     if not gate_lead["active"]:
@@ -5268,7 +5365,11 @@ def build_vocals_and_harmonies_tracks(
     )
     if os.path.exists(backing_wav):
         gate_back = evaluate_vocal_activity_gate(
-            backing_wav, stem_dir, force_instrumental=force_instrumental, is_backing_stem=True
+            backing_wav,
+            stem_dir,
+            force_instrumental=force_instrumental,
+            is_backing_stem=True,
+            _companion_cache=companion_gate_cache,
         )
         if gate_back["active"]:
             if resolved_lyrics_path is not None:

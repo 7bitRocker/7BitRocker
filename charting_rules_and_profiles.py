@@ -1179,41 +1179,86 @@ class SongChartJob:
         genre = normalize_genre(raw.get("genre", "auto"))
         guitar_voice = normalize_guitar_voice(raw.get("guitar_voice", "auto"))
 
-        drums_val: bool | str = raw.get("drums", "auto")
-        if isinstance(drums_val, str) and drums_val.strip().lower() in ("true", "false"):
-            drums_val = drums_val.strip().lower() == "true"
+        drums_raw = raw.get("drums", "auto")
+        if isinstance(drums_raw, str) and drums_raw.strip().lower() in ("true", "false", "disabled"):
+            drums_val: bool | str = drums_raw.strip().lower() == "true"
+        else:
+            drums_val = drums_raw
 
         guitar_val = _coerce_bool_hint(raw.get("guitar"), True)
 
         bass_raw = raw.get("bass", "auto")
         if bass_raw is True or (isinstance(bass_raw, str) and bass_raw.strip().lower() == "true"):
             bass_val: bool | str = "standard"
-        elif bass_raw in (False, "disabled") or (isinstance(bass_raw, str) and bass_raw.strip().lower() == "false"):
+        elif bass_raw is False or (
+            isinstance(bass_raw, str) and bass_raw.strip().lower() in ("false", "disabled")
+        ):
             bass_val = False
         else:
             bass_val = bass_raw
 
         keys_raw = raw.get("keys", "auto")
-        if keys_raw is False or (isinstance(keys_raw, str) and keys_raw.strip().lower() == "false"):
+        if keys_raw is False or (
+            isinstance(keys_raw, str) and keys_raw.strip().lower() in ("false", "disabled")
+        ):
             keys_val: bool | str = "disabled"
         elif keys_raw is True or (isinstance(keys_raw, str) and keys_raw.strip().lower() == "true"):
             keys_val = "standard"
         else:
             keys_val = keys_raw
 
-        vocals_val: bool | str = raw.get("vocals", "auto")
-        if isinstance(vocals_val, str) and vocals_val.strip().lower() in ("true", "false"):
-            vocals_val = vocals_val.strip().lower() == "true"
+        vocals_raw = raw.get("vocals", "auto")
+        if isinstance(vocals_raw, str) and vocals_raw.strip().lower() in ("true", "false", "disabled"):
+            vocals_val: bool | str = vocals_raw.strip().lower() == "true"
+        else:
+            vocals_val = vocals_raw
 
+        has_base_dial = raw.get("dial") is not None
         base_dial = clamp_instrument_dial(raw.get("dial", DEFAULT_INSTRUMENT_DIAL))
-        raw_dials = raw.get("dials") if isinstance(raw.get("dials"), dict) else {}
-        dials = {
-            "GUITAR": clamp_instrument_dial(raw_dials.get("GUITAR", raw.get("guitar_dial", base_dial))),
-            "BASS": clamp_instrument_dial(raw_dials.get("BASS", raw.get("bass_dial", base_dial))),
-            "DRUMS": clamp_instrument_dial(raw_dials.get("DRUMS", raw.get("drums_dial", base_dial))),
-            "KEYS_5LANE": clamp_instrument_dial(raw_dials.get("KEYS_5LANE", raw.get("keys_dial", base_dial))),
-            "PRO_KEYS_25": clamp_instrument_dial(raw_dials.get("PRO_KEYS_25", raw.get("pro_keys_dial", base_dial))),
+        raw_dials_in = raw.get("dials") if isinstance(raw.get("dials"), dict) else {}
+        dial_alias_map = {
+            "GUITAR": ("GUITAR", "guitar", "guitar_dial"),
+            "BASS": ("BASS", "bass", "bass_dial"),
+            "DRUMS": ("DRUMS", "drums", "drums_dial"),
+            "KEYS_5LANE": ("KEYS_5LANE", "keys_5lane", "keys", "keys_dial"),
+            "PRO_KEYS_25": ("PRO_KEYS_25", "pro_keys_25", "pro_keys", "pro_keys_dial"),
         }
+        flat_dial_keys = {
+            "GUITAR": "guitar_dial",
+            "BASS": "bass_dial",
+            "DRUMS": "drums_dial",
+            "KEYS_5LANE": "keys_dial",
+            "PRO_KEYS_25": "pro_keys_dial",
+        }
+        raw_exp_in = raw.get("explicit_dials") if isinstance(raw.get("explicit_dials"), dict) else {}
+        dials: dict[str, int] = {}
+        explicit_dials: dict[str, int] = {}
+        for canon_k, aliases in dial_alias_map.items():
+            picked_val = None
+            from_explicit = False
+            for ak in aliases:
+                if ak in raw_exp_in and raw_exp_in[ak] is not None:
+                    picked_val = raw_exp_in[ak]
+                    from_explicit = True
+                    break
+            if picked_val is None:
+                for ak in aliases:
+                    if ak in raw_dials_in and raw_dials_in[ak] is not None:
+                        picked_val = raw_dials_in[ak]
+                        if not raw_exp_in and clamp_instrument_dial(picked_val) != DEFAULT_INSTRUMENT_DIAL:
+                            from_explicit = True
+                        break
+            flat_k = flat_dial_keys[canon_k]
+            if picked_val is None and raw.get(flat_k) is not None:
+                picked_val = raw.get(flat_k)
+                from_explicit = True
+            if picked_val is None and has_base_dial:
+                picked_val = base_dial
+                from_explicit = True
+            clamped_v = clamp_instrument_dial(picked_val if picked_val is not None else base_dial)
+            dials[canon_k] = clamped_v
+            if from_explicit:
+                explicit_dials[canon_k] = clamped_v
 
         return cls(
             song_path=resolved_path,
@@ -1232,6 +1277,7 @@ class SongChartJob:
             synth_to_guitar=_coerce_bool_hint(raw.get("synth_to_guitar"), False),
             lyrics_guard=str(raw.get("lyrics_guard", "default") or "default"),
             dials=dials,
+            explicit_dials=explicit_dials,
             auto_polish=_coerce_bool_hint(raw.get("auto_polish"), True),
             auto_dial=_coerce_bool_hint(raw.get("auto_dial"), True),
             keep_versions=int(raw.get("keep_versions", 2)),
@@ -1265,13 +1311,25 @@ class SongChartJob:
         if self.guitar_voice != "auto":
             entry["guitar_voice"] = str(self.guitar_voice)
         if self.drums != "auto":
-            entry["drums"] = bool(self.drums)
+            d_is_false = self.drums in (False, "disabled") or (
+                isinstance(self.drums, str) and self.drums.strip().lower() in ("false", "disabled", "off", "no")
+            )
+            entry["drums"] = False if d_is_false else bool(self.drums)
         if self.bass != "auto":
-            entry["bass"] = False if self.bass in (False, "disabled") else str(self.bass)
+            b_is_false = self.bass in (False, "disabled") or (
+                isinstance(self.bass, str) and self.bass.strip().lower() in ("false", "disabled", "off", "no")
+            )
+            entry["bass"] = False if b_is_false else str(self.bass)
         if self.keys != "auto":
-            entry["keys"] = False if self.keys in (False, "disabled") else str(self.keys)
+            k_is_false = self.keys in (False, "disabled") or (
+                isinstance(self.keys, str) and self.keys.strip().lower() in ("false", "disabled", "off", "no")
+            )
+            entry["keys"] = False if k_is_false else str(self.keys)
         if self.vocals != "auto":
-            entry["vocals"] = bool(self.vocals)
+            v_is_false = self.vocals in (False, "disabled") or (
+                isinstance(self.vocals, str) and self.vocals.strip().lower() in ("false", "disabled", "off", "no")
+            )
+            entry["vocals"] = False if v_is_false else bool(self.vocals)
         if self.split_stereo_stems:
             entry["split_stereo_stems"] = True
         return entry

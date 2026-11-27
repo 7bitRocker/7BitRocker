@@ -25,6 +25,7 @@ Python stdlib, `numpy`, `scipy`, `librosa`, `soundfile`, and `mido`.
 from __future__ import annotations
 
 import argparse
+import bisect
 import copy
 import datetime
 import json
@@ -32,7 +33,10 @@ import math
 import os
 import re
 import sys
+import threading
+from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from typing import Any, Callable
 
 import mido
@@ -129,6 +133,160 @@ def _ticks_to_ms(t1: int, t2: int, bpm_fn: Callable[[int], float], ev_bpm: float
     bpm = float(ev_bpm) if (ev_bpm is not None and float(ev_bpm) > 0) else float(bpm_fn(int(min(t1, t2))))
     bpm = float(np.clip(bpm, 40.0, 300.0))
     return (float(dt_ticks) / float(TPQN)) * (60000.0 / bpm)
+
+
+_AUDIO_CACHE_LOCK = threading.RLock()
+_AUDIO_CACHE_DEPTH = 0
+_AUDIO_CACHE_STORE: OrderedDict[tuple, tuple[np.ndarray, int]] = OrderedDict()
+_AUDIO_CACHE_AUX: OrderedDict[tuple, Any] = OrderedDict()
+_AUDIO_CACHE_BYTES = 0
+_AUDIO_CACHE_MAX_BYTES = 512 * 1024 * 1024
+_AUDIO_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "aux_hits": 0, "aux_misses": 0}
+_AUDIO_CACHE_PREV_LOAD: Callable[..., Any] | None = None
+
+
+def _cached_librosa_load(
+    path,
+    *,
+    sr=22050,
+    mono=True,
+    offset=0.0,
+    duration=None,
+    dtype=np.float32,
+    res_type="soxr_hq",
+):
+    """Stat-validated, mutation-safe per-song cache wrapper around `librosa.load`."""
+    global _AUDIO_CACHE_BYTES
+    orig_load = _AUDIO_CACHE_PREV_LOAD
+    if orig_load is None:
+        return librosa.load(
+            path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
+        )
+    if not isinstance(path, (str, os.PathLike)):
+        return orig_load(
+            path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
+        )
+    fspath = os.fspath(path)
+    try:
+        st = os.stat(fspath)
+        if not os.path.isfile(fspath):
+            return orig_load(
+                path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
+            )
+    except OSError:
+        return orig_load(
+            path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
+        )
+
+    cache_key = (
+        os.path.normcase(os.path.abspath(fspath)),
+        int(st.st_mtime_ns),
+        int(st.st_size),
+        sr,
+        bool(mono),
+        float(offset),
+        None if duration is None else float(duration),
+        np.dtype(dtype).str,
+        str(res_type),
+    )
+    with _AUDIO_CACHE_LOCK:
+        hit = _AUDIO_CACHE_STORE.get(cache_key)
+        if hit is not None:
+            _AUDIO_CACHE_STORE.move_to_end(cache_key)
+            _AUDIO_CACHE_STATS["hits"] += 1
+            return hit[0].copy(), int(hit[1])
+        _AUDIO_CACHE_STATS["misses"] += 1
+
+    y_out, sr_out = orig_load(
+        path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
+    )
+    if isinstance(y_out, np.ndarray):
+        nbytes = int(y_out.nbytes)
+        if nbytes <= (_AUDIO_CACHE_MAX_BYTES // 2):
+            with _AUDIO_CACHE_LOCK:
+                if _AUDIO_CACHE_DEPTH > 0:
+                    if cache_key in _AUDIO_CACHE_STORE:
+                        old_arr, _ = _AUDIO_CACHE_STORE.pop(cache_key)
+                        _AUDIO_CACHE_BYTES -= int(old_arr.nbytes)
+                    _AUDIO_CACHE_STORE[cache_key] = (y_out.copy(), int(sr_out))
+                    _AUDIO_CACHE_BYTES += nbytes
+                    while _AUDIO_CACHE_BYTES > _AUDIO_CACHE_MAX_BYTES and _AUDIO_CACHE_STORE:
+                        _, (ev_arr, _) = _AUDIO_CACHE_STORE.popitem(last=False)
+                        _AUDIO_CACHE_BYTES -= int(ev_arr.nbytes)
+    return y_out, sr_out
+
+
+def get_audio_cache_aux(key: tuple) -> tuple[bool, Any]:
+    """Fetch a per-song cached derived envelope/feature when inside `song_audio_cache_scope()`."""
+    with _AUDIO_CACHE_LOCK:
+        if _AUDIO_CACHE_DEPTH <= 0:
+            return False, None
+        if key in _AUDIO_CACHE_AUX:
+            _AUDIO_CACHE_AUX.move_to_end(key)
+            _AUDIO_CACHE_STATS["aux_hits"] += 1
+            return True, _AUDIO_CACHE_AUX[key]
+        _AUDIO_CACHE_STATS["aux_misses"] += 1
+        return False, None
+
+
+def set_audio_cache_aux(key: tuple, value: Any) -> None:
+    """Store a per-song derived envelope/feature while `song_audio_cache_scope()` is active."""
+    with _AUDIO_CACHE_LOCK:
+        if _AUDIO_CACHE_DEPTH <= 0:
+            return
+        _AUDIO_CACHE_AUX[key] = value
+        _AUDIO_CACHE_AUX.move_to_end(key)
+        while len(_AUDIO_CACHE_AUX) > 64:
+            _AUDIO_CACHE_AUX.popitem(last=False)
+
+
+def get_audio_cache_stats() -> dict[str, int | bool]:
+    """Return current per-song audio cache hit/miss counters and memory footprint."""
+    with _AUDIO_CACHE_LOCK:
+        return {
+            "active": _AUDIO_CACHE_DEPTH > 0,
+            "depth": _AUDIO_CACHE_DEPTH,
+            "entries": len(_AUDIO_CACHE_STORE),
+            "aux_entries": len(_AUDIO_CACHE_AUX),
+            "bytes": _AUDIO_CACHE_BYTES,
+            "hits": _AUDIO_CACHE_STATS["hits"],
+            "misses": _AUDIO_CACHE_STATS["misses"],
+            "aux_hits": _AUDIO_CACHE_STATS["aux_hits"],
+            "aux_misses": _AUDIO_CACHE_STATS["aux_misses"],
+        }
+
+
+@contextmanager
+def song_audio_cache_scope():
+    """
+    Re-entrant, thread-safe per-song cache scope for `librosa.load()` and derived audio
+    envelopes. Guarantees bounded memory and automatic cleanup when the outermost song finishes.
+    """
+    global _AUDIO_CACHE_DEPTH, _AUDIO_CACHE_BYTES, _AUDIO_CACHE_PREV_LOAD
+    with _AUDIO_CACHE_LOCK:
+        if _AUDIO_CACHE_DEPTH == 0:
+            _AUDIO_CACHE_STORE.clear()
+            _AUDIO_CACHE_AUX.clear()
+            _AUDIO_CACHE_BYTES = 0
+            _AUDIO_CACHE_STATS["hits"] = 0
+            _AUDIO_CACHE_STATS["misses"] = 0
+            _AUDIO_CACHE_STATS["aux_hits"] = 0
+            _AUDIO_CACHE_STATS["aux_misses"] = 0
+            _AUDIO_CACHE_PREV_LOAD = librosa.load
+            librosa.load = _cached_librosa_load
+        _AUDIO_CACHE_DEPTH += 1
+    try:
+        yield
+    finally:
+        with _AUDIO_CACHE_LOCK:
+            _AUDIO_CACHE_DEPTH = max(0, _AUDIO_CACHE_DEPTH - 1)
+            if _AUDIO_CACHE_DEPTH == 0:
+                if _AUDIO_CACHE_PREV_LOAD is not None:
+                    librosa.load = _AUDIO_CACHE_PREV_LOAD
+                    _AUDIO_CACHE_PREV_LOAD = None
+                _AUDIO_CACHE_STORE.clear()
+                _AUDIO_CACHE_AUX.clear()
+                _AUDIO_CACHE_BYTES = 0
 
 
 def _cosine_similarity(vec_a: np.ndarray, vec_b: np.ndarray) -> float:
@@ -1233,6 +1391,10 @@ def smooth_biomechanical_micro_stutters(
             snare_occupied = (97 in pa) or (97 in pb)
             if snare_occupied and ((has_ft_a and has_hh_b) or (has_hh_a and has_ft_b)):
                 ft_tick = ta if has_ft_a else tb
+                ft_existing_pitches = {_ev_pitch(e) for e in by_t_evs[ft_tick]}
+                # Never overwrite or collide with an existing Yellow gem (98) or Yellow Pro Tom marker (110) at ft_tick
+                if 98 in ft_existing_pitches or 110 in ft_existing_pitches:
+                    continue
                 for ev in by_t_evs[ft_tick]:
                     p_cur = _ev_pitch(ev)
                     if p_cur == 100:
@@ -1602,7 +1764,7 @@ def _build_conductor_tick_to_sec_fn(
 
         def _piecewise_sec(tick_val: int) -> float:
             tv = max(0, int(tick_val))
-            idx = max(0, int(np.searchsorted(seg_ticks, tv, side="right")) - 1)
+            idx = max(0, bisect.bisect_right(seg_ticks, tv) - 1)
             return seg_secs[idx] + ((float(tv - seg_ticks[idx]) / tpqn_f) * (60.0 / seg_bpms[idx]))
 
         return _piecewise_sec
@@ -1981,19 +2143,21 @@ def evaluate_human_feel_and_triage(
         seg_bpms.append(float(np.clip(60_000_000.0 / float(cur_us), 40.0, 300.0)))
 
     def _tick_to_sec(tick: int) -> float:
-        idx = max(0, int(np.searchsorted(seg_ticks, int(tick), side="right")) - 1)
+        tv = int(tick)
+        idx = max(0, bisect.bisect_right(seg_ticks, tv) - 1)
         t0 = seg_ticks[idx]
         s0 = seg_secs[idx]
         bpm0 = seg_bpms[idx]
-        return s0 + ((int(tick) - t0) / float(tpqn)) * (60.0 / bpm0)
+        return s0 + ((tv - t0) / float(tpqn)) * (60.0 / bpm0)
 
     def _tick_to_bpm(tick: int) -> float:
-        idx = max(0, int(np.searchsorted(seg_ticks, int(tick), side="right")) - 1)
+        idx = max(0, bisect.bisect_right(seg_ticks, int(tick)) - 1)
         return seg_bpms[idx]
 
     # 2. Extract Expert note events per track
     tracks_onsets: dict[str, dict[int, list[int]]] = {}
     drum_toms: dict[int, set[int]] = {}
+    drum_toms_2x: dict[int, set[int]] = {}
     pro_keys_shifts: list[tuple[int, int]] = []
     vocal_onset_ticks: list[int] = []
     active_bars_set: set[int] = set()
@@ -2017,16 +2181,13 @@ def evaluate_human_feel_and_triage(
             if msg.type == "note_on" and int(msg.velocity) > 0:
                 p = int(msg.note)
                 if trk_name in ("PART GUITAR", "PART BASS", "PART KEYS", "PART DRUMS", "PART DRUMS_2X"):
-                    eff_trk = (
-                        "PART DRUMS"
-                        if trk_name == "PART DRUMS_2X" and "PART DRUMS" not in tracks_onsets
-                        else trk_name
-                    )
-                    if 96 <= p <= 100 and eff_trk in ("PART GUITAR", "PART BASS", "PART KEYS", "PART DRUMS"):
-                        tracks_onsets.setdefault(eff_trk, {}).setdefault(abs_t, []).append(p - 96)
+                    if 96 <= p <= 100:
+                        tracks_onsets.setdefault(trk_name, {}).setdefault(abs_t, []).append(p - 96)
                         active_bars_set.add(abs_t // TICKS_BAR_4_4)
-                    elif eff_trk == "PART DRUMS" and 110 <= p <= 112:
+                    elif trk_name == "PART DRUMS" and 110 <= p <= 112:
                         drum_toms.setdefault(abs_t, set()).add(p)
+                    elif trk_name == "PART DRUMS_2X" and 110 <= p <= 112:
+                        drum_toms_2x.setdefault(abs_t, set()).add(p)
                 elif trk_name == "PART REAL_KEYS_X":
                     if 48 <= p <= 72:
                         tracks_onsets.setdefault(trk_name, {}).setdefault(abs_t, []).append(p)
@@ -2037,6 +2198,12 @@ def evaluate_human_feel_and_triage(
                     if 36 <= p <= 84 or p in (96, 97):
                         vocal_onset_ticks.append(abs_t)
                         active_bars_set.add(abs_t // TICKS_BAR_4_4)
+
+    if "PART DRUMS" not in tracks_onsets and "PART DRUMS_2X" in tracks_onsets:
+        tracks_onsets["PART DRUMS"] = tracks_onsets.pop("PART DRUMS_2X")
+        drum_toms = drum_toms_2x
+    else:
+        tracks_onsets.pop("PART DRUMS_2X", None)
 
     analyzed_notes = (
         sum(len(v) for k, v in tracks_onsets.items() if k in ("PART GUITAR", "PART BASS", "PART KEYS", "PART DRUMS"))
@@ -2076,6 +2243,7 @@ def evaluate_human_feel_and_triage(
 
     # Optional fast bar-synchronous stem chroma cache for pitch-verified strided riff evaluation
     stem_bar_chroma_cache: dict[str, np.ndarray | None] = {}
+    _ogg_chroma_by_path: dict[str, np.ndarray | None] = {}
     if resolved_dir and os.path.isdir(resolved_dir) and total_bars >= 4:
         _trk_to_ogg = {
             "PART GUITAR": ("guitar.ogg", "song.ogg"),
@@ -2083,14 +2251,19 @@ def evaluate_human_feel_and_triage(
             "PART KEYS": ("keys.ogg", "song.ogg"),
         }
         for _tn, _oggs in _trk_to_ogg.items():
+            if not tracks_onsets.get(_tn):
+                continue
             for _ofn in _oggs:
                 _op = os.path.join(resolved_dir, _ofn)
                 if os.path.isfile(_op) and os.path.getsize(_op) > 8192:
-                    _bch = compute_bar_synchronous_chroma(
-                        _op,
-                        total_ticks=max_song_tick,
-                        tick_to_sec_fn=_tick_to_sec,
-                    )
+                    _norm_op = os.path.normcase(os.path.abspath(_op))
+                    if _norm_op not in _ogg_chroma_by_path:
+                        _ogg_chroma_by_path[_norm_op] = compute_bar_synchronous_chroma(
+                            _op,
+                            total_ticks=max_song_tick,
+                            tick_to_sec_fn=_tick_to_sec,
+                        )
+                    _bch = _ogg_chroma_by_path[_norm_op]
                     if _bch is not None:
                         stem_bar_chroma_cache[_tn] = _bch
                         break
@@ -2122,13 +2295,40 @@ def evaluate_human_feel_and_triage(
                 if len(w_evs_s) >= min_on_w:
                     strided_wins.append((b_start, w_evs_s))
 
+            chroma_sim_mat: np.ndarray | None = None
+            chroma_valid_norm: np.ndarray | None = None
+            n_sw = len(strided_wins)
+            if trk_bar_chroma is not None and n_sw >= 2:
+                c_cols = int(trk_bar_chroma.shape[1])
+                c_dim = int(trk_bar_chroma.shape[0]) * int(win_bars)
+                unit_vecs = np.zeros((n_sw, c_dim), dtype=np.float64)
+                chroma_valid_norm = np.zeros(n_sw, dtype=bool)
+                for wi_idx, (bw_s, _) in enumerate(strided_wins):
+                    if bw_s + win_bars <= c_cols:
+                        vw = np.asarray(trk_bar_chroma[:, bw_s : bw_s + win_bars], dtype=np.float64).ravel()
+                        nw = float(np.linalg.norm(vw))
+                        if nw >= 1e-9:
+                            unit_vecs[wi_idx] = vw / nw
+                            chroma_valid_norm[wi_idx] = True
+                if np.any(chroma_valid_norm):
+                    chroma_sim_mat = unit_vecs @ unit_vecs.T
+
             used_pair_bars: set[tuple[int, int]] = set()
-            for ia in range(len(strided_wins)):
+            for ia in range(n_sw):
                 ba, wa = strided_wins[ia]
                 sa = ba * TICKS_BAR_4_4
-                for ib in range(ia + 1, len(strided_wins)):
+                for ib in range(ia + 1, n_sw):
                     bb, wb = strided_wins[ib]
                     if bb < ba + win_bars:
+                        continue
+                    # Fast O(1) chroma prefilter (conservative 0.799999 margin; exact check runs below)
+                    if (
+                        chroma_sim_mat is not None
+                        and chroma_valid_norm is not None
+                        and chroma_valid_norm[ia]
+                        and chroma_valid_norm[ib]
+                        and float(chroma_sim_mat[ia, ib]) < 0.799999
+                    ):
                         continue
                     # Avoid double-counting shifted copies of the exact same aligned riff pair
                     if any(abs(ba - pa) < win_bars and abs(bb - pb) < win_bars for pa, pb in used_pair_bars):

@@ -269,6 +269,8 @@ def _enforce_rbn_lane_consistency(
     lanes_key: str = "lanes",
     max_window_span: int | None = None,
     min_shift_rest_ticks: int = GRID_HALF,
+    instrument: str | None = None,
+    difficulty: str | None = None,
 ) -> None:
     """
     RBN / Magma 5-Lane Color Consistency Rule (4-Tier Priority List):
@@ -287,14 +289,57 @@ def _enforce_rbn_lane_consistency(
     if not exp_set:
         return
 
-    # 1. Clamp any non-Expert color to nearest Expert color
+    # Precompute legal 2-note / 3-note chord shapes from `exp_set` when instrument+difficulty are specified
+    legal_chords_by_size: dict[int, list[list[int]]] = {}
+    if instrument is not None and difficulty is not None:
+        pairs = [
+            [exp_set[i], exp_set[j]]
+            for i in range(len(exp_set))
+            for j in range(i + 1, len(exp_set))
+            if is_legal_5lane_chord(instrument, difficulty, [exp_set[i], exp_set[j]])
+        ]
+        if pairs:
+            legal_chords_by_size[2] = pairs
+        triads = [
+            [exp_set[i], exp_set[j], exp_set[k]]
+            for i in range(len(exp_set))
+            for j in range(i + 1, len(exp_set))
+            for k in range(j + 1, len(exp_set))
+            if is_legal_5lane_chord(instrument, difficulty, [exp_set[i], exp_set[j], exp_set[k]])
+        ]
+        if triads:
+            legal_chords_by_size[3] = triads
+
+    # 1. Clamp any non-Expert color to nearest Expert color without creating illegal chords
     for ev in candidates:
         cur = ev[lanes_key]
         if isinstance(cur, int):
             if cur not in exp_set:
                 ev[lanes_key] = min(exp_set, key=lambda x: abs(x - cur))
         else:
-            mapped = sorted(set(x if x in exp_set else min(exp_set, key=lambda y: abs(y - x)) for x in cur))
+            cur_list = sorted(set(int(x) for x in cur))
+            mapped = sorted(set(x if x in exp_set else min(exp_set, key=lambda y: abs(y - x)) for x in cur_list))
+            if (
+                len(mapped) > 1
+                and instrument is not None
+                and difficulty is not None
+                and not is_legal_5lane_chord(instrument, difficulty, mapped)
+            ):
+                orig_lo, orig_hi = cur_list[0], cur_list[-1]
+                legal_pool = legal_chords_by_size.get(len(mapped)) or legal_chords_by_size.get(2)
+                if legal_pool:
+                    mapped = list(
+                        min(
+                            legal_pool,
+                            key=lambda ch_l: (
+                                abs(ch_l[0] - orig_lo) + abs(ch_l[-1] - orig_hi),
+                                abs(ch_l[0] - orig_lo),
+                                ch_l[-1] - ch_l[0],
+                            ),
+                        )
+                    )
+                else:
+                    mapped = [mapped[0]]
             ev[lanes_key] = mapped
 
     # 2. Inject any missing Expert color onto the best-matching single-note candidate
@@ -795,7 +840,13 @@ def reduce_5lane_difficulties(
                         prev_ev["lanes"] = [3]
 
     # 5) Enforce RBN Lane Consistency on Hard
-    _enforce_rbn_lane_consistency(hard_candidates, expert_used_lanes, lanes_key="lanes")
+    _enforce_rbn_lane_consistency(
+        hard_candidates,
+        expert_used_lanes,
+        lanes_key="lanes",
+        instrument=("PART BASS" if is_bass else "PART GUITAR"),
+        difficulty="HARD",
+    )
 
     prev_hard_t = -999999
     prev_hard_lanes: list[int] = []
@@ -1237,6 +1288,8 @@ def reduce_5lane_difficulties(
         lanes_key="lanes",
         max_window_span=med_active_span,
         min_shift_rest_ticks=med_min_rest_shift,
+        instrument=("PART BASS" if is_bass else "PART GUITAR"),
+        difficulty="MEDIUM",
     )
 
     MED_SUSTAIN_GAP = int(_gb_med_prof["min_sustain_gap_ticks"])
@@ -1322,6 +1375,8 @@ def reduce_5lane_difficulties(
         lanes_key="lanes",
         max_window_span=easy_active_span,
         min_shift_rest_ticks=easy_min_rest_shift,
+        instrument=("PART BASS" if is_bass else "PART GUITAR"),
+        difficulty="EASY",
     )
 
     EASY_SUSTAIN_GAP = int(_gb_easy_prof["min_sustain_gap_ticks"])
@@ -1683,7 +1738,9 @@ def _reduce_keys_hard(
         max_step_dt=GRID_8TH,
         max_jump=3,
     )
-    _enforce_rbn_lane_consistency(hard_candidates, expert_used_lanes, lanes_key="lanes")
+    _enforce_rbn_lane_consistency(
+        hard_candidates, expert_used_lanes, lanes_key="lanes", instrument="PART KEYS", difficulty="HARD"
+    )
 
     hard_chord_gap = get_keys_chord_release_gap_ticks(bpm_val, "HARD")
     for i, hev in enumerate(hard_candidates):
@@ -1875,7 +1932,9 @@ def _reduce_keys_medium(
             max_step_dt=TICKS_PER_MEASURE,
             max_jump=3,
         )
-        _enforce_rbn_lane_consistency(med_candidates, expert_used_lanes, lanes_key="lanes")
+        _enforce_rbn_lane_consistency(
+            med_candidates, expert_used_lanes, lanes_key="lanes", instrument="PART KEYS", difficulty="MEDIUM"
+        )
     else:
         # Soft multi-note-bar thinning so Medium stays cleanly differentiated below Hard (~90% cap on ballads)
         if n_exp > 16 and len(hard_candidates) > 4:
@@ -2062,7 +2121,9 @@ def _reduce_keys_medium(
                 elif mev["lanes"] == [4] and fallback_inner < 4:
                     mev["lanes"] = [int(fallback_inner)]
 
-        _enforce_rbn_lane_consistency(med_candidates, expert_used_lanes, lanes_key="lanes")
+        _enforce_rbn_lane_consistency(
+            med_candidates, expert_used_lanes, lanes_key="lanes", instrument="PART KEYS", difficulty="MEDIUM"
+        )
 
     _k5_med_prof = DIFFICULTY_REDUCTION_PROFILES["KEYS_5LANE"]["MEDIUM"]
     MED_SUSTAIN_GAP = int(_k5_med_prof["min_sustain_gap_ticks"])
@@ -2276,7 +2337,9 @@ def _reduce_keys_easy(
             max_step_dt=2 * TICKS_PER_MEASURE,
             max_jump=3,
         )
-        _enforce_rbn_lane_consistency(easy_candidates, expert_used_lanes, lanes_key="lanes")
+        _enforce_rbn_lane_consistency(
+            easy_candidates, expert_used_lanes, lanes_key="lanes", instrument="PART KEYS", difficulty="EASY"
+        )
     else:
         # Wrap >=90% of Easy single notes smoothly across Fingers 1-2-3 (G=0, R=1, Y=2) following melodic contour
         easy_gry_lanes = [l for l in (0, 1, 2) if l in expert_used_lanes]
@@ -2353,7 +2416,9 @@ def _reduce_keys_easy(
                         used_climax_idx.add(idx_ec)
                         picked_ticks.append(t_ec)
 
-        _enforce_rbn_lane_consistency(easy_candidates, expert_used_lanes, lanes_key="lanes")
+        _enforce_rbn_lane_consistency(
+            easy_candidates, expert_used_lanes, lanes_key="lanes", instrument="PART KEYS", difficulty="EASY"
+        )
 
     _k5_easy_prof = DIFFICULTY_REDUCTION_PROFILES["KEYS_5LANE"]["EASY"]
     EASY_SUSTAIN_GAP = int(_k5_easy_prof["min_sustain_gap_ticks"])
@@ -2700,12 +2765,28 @@ def reduce_drum_difficulties(
                 if not (p == 110 and in_disco):
                     tom_ticks_by_measure[m_idx] = tom_ticks_by_measure.get(m_idx, 0) + 1
 
-    # Sub-bar musical fill span detection (v5.7.0):
+    # Detect cached +120t beat-grid phase offset BEFORE classifying off-16th snare fills
+    sorted_ticks = sorted(by_tick.keys())
+    n_mod120 = sum(1 for t in sorted_ticks if (t % GRID_8TH) == GRID_16TH)
+    n_mod0 = sum(1 for t in sorted_ticks if (t % GRID_8TH) == 0)
+    eight_phase = GRID_16TH if (n_mod120 >= 3 * max(n_mod0, 1)) else 0
+    if eight_phase == GRID_16TH:
+        n_p120 = sum(1 for t in sorted_ticks if (t % GRID_4TH) == 120)
+        n_p360 = sum(1 for t in sorted_ticks if (t % GRID_4TH) == 360)
+        quarter_phase = 120 if n_p120 >= n_p360 else 360
+    else:
+        quarter_phase = 0
+
+    # Sub-bar musical fill span detection (v5.7.0, phase-aware):
     # Instead of marking the ENTIRE bar as a fill whenever `>= 2` toms or `>= 3` off-16th snares appear
     # (which wiped Beats 1-2 groove kicks before a Beat 3-4 tom fill!), detect contiguous sub-bar fill
     # bursts `[burst_start, burst_end + GRID_16TH)` inside each fill measure.
     all_tom_ticks = sorted(tom_y_ticks | tom_b_ticks | tom_g_ticks)
-    off16_snare_ticks = sorted(t_s for t_s in snare_vel_by_tick if (t_s % GRID_8TH) != 0)
+    off16_snare_ticks = sorted(t_s for t_s in snare_vel_by_tick if ((t_s - eight_phase) % GRID_8TH) != 0)
+    off16_snare_by_measure = {}
+    for t_s in off16_snare_ticks:
+        m_s = t_s // TICKS_PER_MEASURE
+        off16_snare_by_measure[m_s] = off16_snare_by_measure.get(m_s, 0) + 1
     fill_measures = {
         m
         for m in set(tom_ticks_by_measure.keys()) | set(off16_snare_by_measure.keys())
@@ -2749,7 +2830,6 @@ def reduce_drum_difficulties(
     crash_ticks = sorted(
         t for t, lset in by_tick.items() if (4 in lset) and (t not in tom_g_ticks)
     )
-    sorted_ticks = sorted(by_tick.keys())
     expert_kick_count = sum(1 for t in sorted_ticks if 0 in by_tick[t])
 
     reduced_events: list[NoteEvent] = []
@@ -2761,17 +2841,6 @@ def reduce_drum_difficulties(
 
     if not sorted_ticks:
         return reduced_events, counts
-
-    # Detect cached +120t beat-grid phase offset (e.g. half-time doubled grids where >=75% of drum beats land on mod 240 == 120)
-    n_mod120 = sum(1 for t in sorted_ticks if (t % GRID_8TH) == GRID_16TH)
-    n_mod0 = sum(1 for t in sorted_ticks if (t % GRID_8TH) == 0)
-    eight_phase = GRID_16TH if (n_mod120 >= 3 * max(n_mod0, 1)) else 0
-    if eight_phase == GRID_16TH:
-        n_p120 = sum(1 for t in sorted_ticks if (t % GRID_4TH) == 120)
-        n_p360 = sum(1 for t in sorted_ticks if (t % GRID_4TH) == 360)
-        quarter_phase = 120 if n_p120 >= n_p360 else 360
-    else:
-        quarter_phase = 0
 
     _dr_hard_prof = DIFFICULTY_REDUCTION_PROFILES["DRUMS"]["HARD"]
     _dr_med_prof = DIFFICULTY_REDUCTION_PROFILES["DRUMS"]["MEDIUM"]
@@ -2961,7 +3030,7 @@ def reduce_drum_difficulties(
                 run_cur.append(ht)
             else:
                 if len(run_cur) >= 3:
-                    if run_cur[0] % GRID_8TH != 0:
+                    if (run_cur[0] - eight_phase) % GRID_8TH != 0:
                         run_cur = run_cur[1:]
                     if len(run_cur) > 8:
                         run_cur = run_cur[:8]
@@ -2971,7 +3040,7 @@ def reduce_drum_difficulties(
                         allowed_hard_16th_ticks.update(run_cur)
                 run_cur = [ht]
         if len(run_cur) >= 3:
-            if run_cur[0] % GRID_8TH != 0:
+            if (run_cur[0] - eight_phase) % GRID_8TH != 0:
                 run_cur = run_cur[1:]
             if len(run_cur) > 8:
                 run_cur = run_cur[:8]
@@ -2985,7 +3054,7 @@ def reduce_drum_difficulties(
     last_hard_kick_t = -999999
     for t in sorted_ticks:
         is_roll_16th = t in allowed_hard_16th_ticks
-        if not (is_roll_16th or (t % GRID_8TH == 0 and t > last_hard_t) or (t - last_hard_t >= GRID_8TH)):
+        if not (is_roll_16th or (((t - eight_phase) % GRID_8TH == 0) and t > last_hard_t) or (t - last_hard_t >= GRID_8TH)):
             continue
 
         m_idx = t // TICKS_PER_MEASURE
@@ -3000,7 +3069,7 @@ def reduce_drum_difficulties(
             hand_lanes = [l for l in hand_lanes if l != 1]
 
         # Remove ALL kicks during drum fills (and on 16th roll subdivisions)
-        if in_fill or (is_roll_16th and t % GRID_8TH != 0):
+        if in_fill or (is_roll_16th and (t - eight_phase) % GRID_8TH != 0):
             has_kick = False
 
         # Remove adjacent 8th/16th kicks (< 480 ticks); 3-limb hits (Kick + 2 hands) are legal on RB3 Hard Drums
@@ -3008,7 +3077,7 @@ def reduce_drum_difficulties(
             has_kick = False
 
         # Cap continuous 8th-note right-hand timekeeping at <= hard_rh_8th_max_bpm (170.0 at dial=5)
-        if loc_bpm_t > hard_rh_8th_max_bpm and (t % GRID_4TH != 0) and len(rh_8th_ticks_by_bar.get(m_idx, set())) >= 4:
+        if loc_bpm_t > hard_rh_8th_max_bpm and ((t - quarter_phase) % GRID_4TH != 0) and len(rh_8th_ticks_by_bar.get(m_idx, set())) >= 4:
             hand_lanes = [l for l in hand_lanes if not (_is_cymbal(t, l) and l in (2, 3))]
 
         # Consolidate multi-pad crashes to Green (lane 4), allowing G+Y ([2, 4]) ONLY after >= 1/4 rest
@@ -3056,14 +3125,15 @@ def reduce_drum_difficulties(
         max_safe_drop = max(0, cur_hard_gems - cur_med_gems - 1)
         if len(cur_hard_kick_indices) > target_hard_kicks and max_safe_drop > 0:
             n_drop_k = min(len(cur_hard_kick_indices) - target_hard_kicks, max_safe_drop)
-            off_q = [idx for idx in cur_hard_kick_indices if hard_rows[idx][0] % GRID_4TH != 0]
+            off_q = [idx for idx in cur_hard_kick_indices if (hard_rows[idx][0] - quarter_phase) % GRID_4TH != 0]
             non_db = [
                 idx for idx in cur_hard_kick_indices
-                if (hard_rows[idx][0] % GRID_4TH == 0) and (hard_rows[idx][0] % TICKS_PER_MEASURE != 0)
+                if ((hard_rows[idx][0] - quarter_phase) % GRID_4TH == 0)
+                and ((hard_rows[idx][0] - quarter_phase) % TICKS_PER_MEASURE != 0)
             ]
             solo_db = [
                 idx for idx in cur_hard_kick_indices
-                if hard_rows[idx][0] % TICKS_PER_MEASURE == 0 and len(hard_rows[idx][1]) > 1
+                if ((hard_rows[idx][0] - quarter_phase) % TICKS_PER_MEASURE == 0) and len(hard_rows[idx][1]) > 1
             ]
             drop_k_set: set[int] = set()
             for pool in (off_q, non_db, solo_db):
@@ -3561,10 +3631,16 @@ def reduce_pro_keys_difficulties(
         while len(p_h) > 1 and (p_h[-1] - p_h[0]) > pk_hard_max_span:
             p_h = p_h[1:]
         p_h = _cap_hard_pk_chord(p_h)
+        pe_map_h = getattr(ev, "pro_pitch_ends", None)
+        if isinstance(pe_map_h, dict) and pe_map_h:
+            pe_vals_h = [int(pe_map_h[int(p)]) for p in p_h if int(p) in pe_map_h]
+            clamped_end_h = max(pe_vals_h) if pe_vals_h else max(int(v) for v in pe_map_h.values())
+        else:
+            clamped_end_h = int(ev.tick_end)
         hard_src.append(
             {
                 "tick_start": t_start,
-                "tick_end": int(ev.tick_end),
+                "tick_end": int(min(int(ev.tick_end), max(t_start + 30, clamped_end_h))),
                 "pitches": p_h,
                 "vp": vp_h,
                 "lo": lo_h,
@@ -3577,10 +3653,12 @@ def reduce_pro_keys_difficulties(
         ev0 = work_evs[0]
         vp0 = _vp_at_tick(shifts_x, int(ev0.tick_start))
         lo0, hi0 = vp_bounds[vp0]
+        pe0 = getattr(ev0, "pro_pitch_ends", None)
+        end0 = max(int(v) for v in pe0.values()) if (isinstance(pe0, dict) and pe0) else int(ev0.tick_end)
         hard_src.append(
             {
                 "tick_start": int(ev0.tick_start),
-                "tick_end": int(ev0.tick_end),
+                "tick_end": int(min(int(ev0.tick_end), max(int(ev0.tick_start) + 30, end0))),
                 "pitches": [int(np.clip(ev0.pitches[-1], lo0, hi0))],
                 "vp": vp0,
                 "lo": lo0,
@@ -3626,23 +3704,30 @@ def reduce_pro_keys_difficulties(
                 and (int(hard_src[idx_h]["tick_start"]) - last_sh_h) >= TICKS_PER_MEASURE
             ):
                 t_chg = int(hard_src[idx_h]["tick_start"])
-                sh_t = max(last_sh_h + TICKS_PER_MEASURE, t_chg - TICKS_PER_MEASURE)
+                earliest_h = max(last_sh_h + TICKS_PER_MEASURE, t_chg - TICKS_PER_MEASURE)
+                earliest_floor_h = int((earliest_h // GRID_8TH) * GRID_8TH)
+                incomp_req_h = earliest_h
+                saw_incomp_h = False
                 for b_k in range(idx_h - 1, -1, -1):
-                    if int(hard_src[b_k]["tick_end"]) < sh_t and int(hard_src[b_k]["tick_start"]) < sh_t:
-                        break
+                    bt_s = int(hard_src[b_k]["tick_start"])
+                    bt_e = int(hard_src[b_k]["tick_end"])
                     if not all(lo_n <= p <= hi_n for p in hard_src[b_k]["pitches"]):
-                        after_prev_end = max(int(hard_src[b_k]["tick_start"]) + GRID_8TH, int(hard_src[b_k]["tick_end"]))
-                        sh_t = max(sh_t, min(t_chg, after_prev_end))
-                        break
-                sh_t = int(min(t_chg, (sh_t // GRID_8TH) * GRID_8TH))
-                # Ensure no note starting before sh_t or lacking [lo_n, hi_n] fit is crossed by sh_t
+                        if bt_e > earliest_floor_h or (bt_s + 30) > earliest_floor_h:
+                            saw_incomp_h = True
+                            after_prev_end = max(bt_s + GRID_8TH, bt_e) if bt_e <= t_chg else max(bt_s + 60, earliest_h)
+                            incomp_req_h = max(incomp_req_h, min(t_chg, after_prev_end))
+                if saw_incomp_h and incomp_req_h > earliest_h:
+                    sh_t = int(min(t_chg, ((incomp_req_h + GRID_16TH - 1) // GRID_16TH) * GRID_16TH))
+                    sh_t = max(sh_t, min(t_chg, incomp_req_h))
+                else:
+                    sh_t = int(min(t_chg, earliest_floor_h))
+                # Hard safety guard: never let `sh_t` land on or within 30t of any earlier incompatible note onset
                 for b_k in range(idx_h - 1, -1, -1):
-                    if int(hard_src[b_k]["tick_start"]) < sh_t:
-                        break
+                    bt_s = int(hard_src[b_k]["tick_start"])
                     if not all(lo_n <= p <= hi_n for p in hard_src[b_k]["pitches"]):
-                        sh_t = t_chg
-                        break
-                if sh_t <= last_sh_h:
+                        if bt_s >= sh_t or (bt_s + 30) > sh_t:
+                            sh_t = max(sh_t, min(t_chg, bt_s + 60))
+                if sh_t > t_chg or sh_t <= last_sh_h:
                     sh_t = t_chg
                 evs_h.append(NoteEvent(t=sh_t, n=Pitch(vp_c), L=GRID_16TH, v=NOTE_VELOCITY, tk=1, ch=ch))
                 last_sh_h = sh_t
@@ -3921,10 +4006,16 @@ def reduce_pro_keys_difficulties(
                 last_m_chord_tick = t0
 
         prev_m_pitches = list(chosen_pitches)
+        pe_map_m = getattr(ev, "pro_pitch_ends", None)
+        clamped_end_m = (
+            max(int(v) for v in pe_map_m.values())
+            if (isinstance(pe_map_m, dict) and pe_map_m)
+            else int(ev.tick_end)
+        )
         med_src.append(
             {
                 "tick_start": t0,
-                "tick_end": int(ev.tick_end),
+                "tick_end": int(min(int(ev.tick_end), max(t0 + 30, clamped_end_m))),
                 "pitches": chosen_pitches,
                 "mel_pitch": int(mel_pref),
                 "attack_rms": float(getattr(ev, "attack_rms", 0.5)),

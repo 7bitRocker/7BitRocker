@@ -286,7 +286,7 @@ def cmd_chart(args: argparse.Namespace) -> int:
         explicit_dials=explicit_dials,
         auto_polish=bool(args.auto_polish),
         auto_dial=bool(args.auto_dial),
-        keep_versions=int(getattr(args, "keep_versions", 2) or 2),
+        keep_versions=(2 if getattr(args, "keep_versions", None) is None else int(getattr(args, "keep_versions"))),
         orchestral_drums=bool(getattr(args, "orchestral_drums", False)),
         choral_harmonies=bool(getattr(args, "choral_harmonies", False) or getattr(args, "orchestral_drums", False)),
         split_stereo_stems=bool(getattr(args, "split_stereo_stems", False)),
@@ -421,7 +421,6 @@ def cmd_chart(args: argparse.Namespace) -> int:
                         flush=True,
                     )
 
-        stem_info = ac.inspect_stem_activity(stem_dir)
         cli_genre_arg = normalize_genre(getattr(args, "genre", "auto"))
         job_genre = normalize_genre(getattr(song_job, "genre", "auto"))
         if cli_genre_arg != "auto":
@@ -429,7 +428,8 @@ def cmd_chart(args: argparse.Namespace) -> int:
         elif job_genre != "auto":
             g_key = job_genre
         else:
-            g_key = ac.auto_detect_genre(stem_dir, stem_info, verbose=bool(args.verbose))
+            # Defer auto_detect_genre until after chart_hints.json resolution so manual `"genre"` hints win
+            g_key = "auto"
         run_kwargs = dict(
             job=song_job,
             song_entry=s,
@@ -586,13 +586,14 @@ def cmd_triage(args: argparse.Namespace) -> int:
     from concurrent.futures import ProcessPoolExecutor
 
     output_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
-    top_n = max(1, int(getattr(args, "top", 15) or 15))
+    raw_top = getattr(args, "top", None)
+    top_n = max(1, 15 if raw_top is None else int(raw_top))
     if not os.path.isdir(output_root):
         print(f"[7br triage] Output directory not found: '{output_root}'", file=sys.stderr)
         return 1
 
     def _extract_ver_tuple(dir_name: str) -> tuple[int, int, int]:
-        m_v = re.search(r"\(v(\d+)\.(\d+)\.(\d+)\)", dir_name)
+        m_v = re.search(r"\(v(\d+)\.(\d+)\.(\d+)(?:-[^)]+)?\)", dir_name)
         if m_v:
             return (int(m_v.group(1)), int(m_v.group(2)), int(m_v.group(3)))
         return (0, 0, 0)
@@ -720,7 +721,8 @@ def cmd_lyrics(args: argparse.Namespace) -> int:
 def cmd_clean(args: argparse.Namespace) -> int:
     """Run `prune_old_song_outputs()` and clean temporary root scratch files."""
     out_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
-    keep_n = max(1, int(getattr(args, "keep_versions", 2) or 2))
+    raw_kv = getattr(args, "keep_versions", None)
+    keep_n = max(1, 2 if raw_kv is None else int(raw_kv))
     dry_run = bool(getattr(args, "dry_run", False))
 
     res = prune_old_song_outputs(

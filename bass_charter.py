@@ -325,27 +325,52 @@ def compute_dual_band_bass_envelopes(
     act_180_fast = rms_sub_180_fast[gate_mask & (rms_sub_180_fast > 1e-5)]
     med_180_fast = float(np.median(act_180_fast)) if act_180_fast.size > 0 else median_active_sub_180_raw
 
-    for f_i in range(n_f):
-        if not gate_mask[f_i]:
-            continue
-        w_pre0 = max(0, f_i - 6)
-        w_pre1 = max(w_pre0 + 1, f_i)
-        w_pk0 = max(0, f_i - 1)
-        w_pk1 = min(n_f, f_i + 3)
+    if n_f > 0 and np.any(gate_mask):
+        rp64 = np.asarray(rms_pluck, dtype=np.float64)
+        op64 = np.asarray(onset_pluck, dtype=np.float64)
+        s64 = np.asarray(rms_sub_180_fast, dtype=np.float64)
 
-        r_pk = float(np.max(rms_pluck[w_pk0:w_pk1]))
-        r_val = max(float(np.min(rms_pluck[w_pre0:w_pre1])), 0.25 * plk_med, 1e-6)
-        o_pk = float(np.max(onset_pluck[w_pk0:w_pk1]))
-        o_val = max(float(np.min(onset_pluck[w_pre0:w_pre1])), 0.25 * oenv_med, 1e-6)
-        pluck_valley_ratio[f_i] = max(r_pk / r_val, o_pk / o_val)
+        rp_pk_pad = np.pad(rp64, (1, 2), mode="edge")
+        r_pk_arr = np.maximum(
+            np.maximum(rp_pk_pad[0:n_f], rp_pk_pad[1 : n_f + 1]),
+            np.maximum(rp_pk_pad[2 : n_f + 2], rp_pk_pad[3 : n_f + 3]),
+        )
+        rp_pre_pad = np.pad(rp64, (6, 0), mode="edge")
+        r_min_arr = np.minimum(
+            np.minimum(
+                np.minimum(rp_pre_pad[0:n_f], rp_pre_pad[1 : n_f + 1]),
+                np.minimum(rp_pre_pad[2 : n_f + 2], rp_pre_pad[3 : n_f + 3]),
+            ),
+            np.minimum(rp_pre_pad[4 : n_f + 4], rp_pre_pad[5 : n_f + 5]),
+        )
+        r_val_arr = np.maximum(r_min_arr, max(0.25 * plk_med, 1e-6))
 
-        s_tr0 = max(0, f_i - 4)
-        s_tr1 = max(s_tr0 + 1, f_i)
-        s_at0 = f_i
-        s_at1 = min(n_f, f_i + 3)
-        s_pk = float(np.max(rms_sub_180_fast[s_at0:s_at1]))
-        s_val = max(float(np.min(rms_sub_180_fast[s_tr0:s_tr1])), 0.22 * med_180_fast, 1e-6)
-        sub_pluck_valley_ratio[f_i] = s_pk / s_val
+        op_pk_pad = np.pad(op64, (1, 2), mode="edge")
+        o_pk_arr = np.maximum(
+            np.maximum(op_pk_pad[0:n_f], op_pk_pad[1 : n_f + 1]),
+            np.maximum(op_pk_pad[2 : n_f + 2], op_pk_pad[3 : n_f + 3]),
+        )
+        op_pre_pad = np.pad(op64, (6, 0), mode="edge")
+        o_min_arr = np.minimum(
+            np.minimum(
+                np.minimum(op_pre_pad[0:n_f], op_pre_pad[1 : n_f + 1]),
+                np.minimum(op_pre_pad[2 : n_f + 2], op_pre_pad[3 : n_f + 3]),
+            ),
+            np.minimum(op_pre_pad[4 : n_f + 4], op_pre_pad[5 : n_f + 5]),
+        )
+        o_val_arr = np.maximum(o_min_arr, max(0.25 * oenv_med, 1e-6))
+
+        s_at_pad = np.pad(s64, (0, 2), mode="edge")
+        s_pk_arr = np.maximum(np.maximum(s_at_pad[0:n_f], s_at_pad[1 : n_f + 1]), s_at_pad[2 : n_f + 2])
+        s_tr_pad = np.pad(s64, (4, 0), mode="edge")
+        s_min_arr = np.minimum(
+            np.minimum(s_tr_pad[0:n_f], s_tr_pad[1 : n_f + 1]),
+            np.minimum(s_tr_pad[2 : n_f + 2], s_tr_pad[3 : n_f + 3]),
+        )
+        s_val_arr = np.maximum(s_min_arr, max(0.22 * med_180_fast, 1e-6))
+
+        pluck_valley_ratio = np.where(gate_mask, np.maximum(r_pk_arr / r_val_arr, o_pk_arr / o_val_arr), 1.0)
+        sub_pluck_valley_ratio = np.where(gate_mask, s_pk_arr / s_val_arr, 1.0)
 
     return {
         "y_sub": y_sub,
@@ -2578,12 +2603,17 @@ def extract_bass_f0_notes(
             wait=4,
             units="frames",
         )
+        import bisect
+
         merged_b_frames = sorted(int(f) for f in onset_frames)
         n_env_b = len(onset_env)
         req_sub_groove = max(rest_gate_180, 0.50 * median_active_sub_180_raw)
         for fb in groove_cands:
             fb_i = int(np.clip(fb, 0, n_env_b - 1))
-            if any(abs(fb_i - ex_f) <= 3 for ex_f in merged_b_frames):
+            ins_idx = bisect.bisect_left(merged_b_frames, fb_i)
+            if (ins_idx > 0 and (fb_i - merged_b_frames[ins_idx - 1]) <= 3) or (
+                ins_idx < len(merged_b_frames) and (merged_b_frames[ins_idx] - fb_i) <= 3
+            ):
                 continue
             t_fb = float(librosa.frames_to_time(fb_i, sr=sr, hop_length=HOP_LENGTH))
             if not is_onset_audible(t_fb, sr, mix_rms, mix_floor, rms, stem_floor):
@@ -2604,9 +2634,8 @@ def extract_bass_f0_notes(
                 if len(pluck_valley_ratio) > 0
                 else 1.0
             )
-            prev_f_list = [ex_f for ex_f in merged_b_frames if ex_f < fb_i]
-            if prev_f_list and len(rms_sub_180_fast) > 0:
-                prev_f = prev_f_list[-1]
+            if ins_idx > 0 and len(rms_sub_180_fast) > 0:
+                prev_f = merged_b_frames[ins_idx - 1]
                 if (fb_i - prev_f) <= 26:
                     prev_pk_s180 = float(
                         np.max(rms_sub_180_fast[max(0, prev_f - 1) : min(len(rms_sub_180_fast), prev_f + 3)])
@@ -2620,8 +2649,7 @@ def extract_bass_f0_notes(
                     ) and sp_r < 1.32:
                         continue
             if sp_r >= 1.15 and pl_r >= 1.38:
-                merged_b_frames.append(fb_i)
-                merged_b_frames.sort()
+                merged_b_frames.insert(ins_idx, fb_i)
         if len(merged_b_frames) > len(onset_frames):
             print(
                 f"  [BassGrooveRescue] PART BASS: rescued +{len(merged_b_frames) - len(onset_frames)} "

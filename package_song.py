@@ -261,21 +261,23 @@ def discover_songs(
                                 )
                                 if (
                                     ex_ms_dir
-                                    and os.path.normcase(os.path.abspath(ex_ms_dir))
-                                    != os.path.normcase(os.path.abspath(test_songs_dir))
+                                    and (existing_ms.get("audio_path") or existing_ms.get("raw_stems_dir"))
                                     and os.path.normcase(os.path.abspath(ex_ms_dir))
                                     != os.path.normcase(os.path.abspath(parent_w))
                                 ):
                                     eff_ms_id = f"{ms_album_hint} - {ms_base}"
                                     if eff_ms_id in songs_by_id and ms_artist_hint != ms_album_hint:
                                         eff_ms_id = f"{ms_artist_hint} - {ms_album_hint} - {ms_base}"
+                            ms_rel_dir = os.path.relpath(parent_w, test_songs_dir).replace("\\", "/")
                             if eff_ms_id in songs_by_id:
                                 songs_by_id[eff_ms_id]["raw_stems_dir"] = root_w
                                 songs_by_id[eff_ms_id].setdefault("album_dir", parent_w)
                                 songs_by_id[eff_ms_id].setdefault("artist_hint", ms_artist_hint)
                                 songs_by_id[eff_ms_id].setdefault("album_hint", ms_album_hint)
+                                if ms_rel_dir != ".":
+                                    songs_by_id[eff_ms_id].setdefault("rel_folder", ms_rel_dir)
                             else:
-                                songs_by_id[eff_ms_id] = {
+                                ms_entry: dict = {
                                     "id": eff_ms_id,
                                     "stem_dir": os.path.join(demucs_6s_dir, eff_ms_id),
                                     "audio_path": None,
@@ -285,6 +287,9 @@ def discover_songs(
                                     "album_hint": ms_album_hint,
                                     "track_num": _parse_leading_track_num(ms_base),
                                 }
+                                if ms_rel_dir != ".":
+                                    ms_entry["rel_folder"] = ms_rel_dir
+                                songs_by_id[eff_ms_id] = ms_entry
                             dirs_w[:] = []
                             continue
 
@@ -316,8 +321,7 @@ def discover_songs(
                                 )
                                 if (
                                     ex_e_dir
-                                    and os.path.normcase(os.path.abspath(ex_e_dir))
-                                    != os.path.normcase(os.path.abspath(test_songs_dir))
+                                    and (existing_e.get("audio_path") or existing_e.get("raw_stems_dir"))
                                     and os.path.normcase(os.path.abspath(ex_e_dir))
                                     != os.path.normcase(os.path.abspath(root_w))
                                 ):
@@ -341,8 +345,25 @@ def discover_songs(
             elif fname.lower().endswith((".mp3", ".flac", ".ogg", ".wav")) and not fname.lower().endswith("_fixed.wav"):
                 base = os.path.splitext(fname)[0]
                 if base in songs_by_id:
-                    songs_by_id[base]["audio_path"] = full_p
-                    songs_by_id[base].setdefault("album_dir", test_songs_dir)
+                    ex_root_e = songs_by_id[base]
+                    ex_album_dir = ex_root_e.get("album_dir") or ""
+                    same_dir = (
+                        not ex_album_dir
+                        or os.path.normcase(os.path.abspath(ex_album_dir))
+                        == os.path.normcase(os.path.abspath(test_songs_dir))
+                    )
+                    if same_dir or not ex_root_e.get("audio_path"):
+                        ex_root_e["audio_path"] = full_p
+                        ex_root_e.setdefault("album_dir", test_songs_dir)
+                    else:
+                        root_id = f"{os.path.basename(os.path.normpath(test_songs_dir))} - {base}"
+                        songs_by_id[root_id] = {
+                            "id": root_id,
+                            "stem_dir": os.path.join(demucs_6s_dir, root_id),
+                            "audio_path": full_p,
+                            "album_dir": test_songs_dir,
+                            "track_num": _parse_leading_track_num(base),
+                        }
                 else:
                     songs_by_id[base] = {
                         "id": base,
@@ -622,11 +643,13 @@ def prune_old_song_outputs(
 
     for base_id in sorted(groups.keys()):
         items = groups[base_id]
-        ranked = sorted(
-            items,
-            key=lambda it: _parse_folder_version_key(it[0], it[1]),
-            reverse=True,
-        )
+        # Rank valid builds containing a non-empty `notes.mid` strictly ahead of incomplete/crashed folders
+        def _prune_rank_key(it: tuple[str, str]):
+            mid_cand = os.path.join(it[1], "notes.mid")
+            has_valid_mid = 1 if (os.path.isfile(mid_cand) and os.path.getsize(mid_cand) > 0) else 0
+            return (has_valid_mid, _parse_folder_version_key(it[0], it[1]))
+
+        ranked = sorted(items, key=_prune_rank_key, reverse=True)
         kept = ranked[:keep_n]
         older = ranked[keep_n:]
         total_kept += len(kept)
@@ -677,7 +700,7 @@ def prune_old_song_outputs(
                     if fn_low == "song.ogg":
                         old_has_keys = os.path.isfile(os.path.join(old_dir, "keys.ogg"))
                         kept_wants_keys = "keys.ogg" not in kept_disabled_map.get(kept_name, set())
-                        if old_has_keys != kept_wants_keys and os.path.isfile(os.path.join(kept_dir, "song.ogg")):
+                        if old_has_keys != kept_wants_keys:
                             continue
                     dst_fp = os.path.join(kept_dir, fn)
                     has_valid = (
@@ -1786,9 +1809,10 @@ def build_drum_fills_events_and_beat(
                 if int(ev.L) < 30:
                     continue
                 if t_name in ("PART DRUMS", "PART DRUMS_2X"):
-                    if int(ev.L) > 120:
+                    # Only clamp playable drum gems (60..100) to <= 120t; preserve Drum Solo (103) and spanned Pro Tom markers (110-112)
+                    if 60 <= p <= 100 and int(ev.L) > 120:
                         ev.L = 60
-                elif 120 < int(ev.L) <= 240:
+                elif p != 103 and 120 < int(ev.L) <= 240:
                     ev.L = 60
             elif tk_num in pro_keys_tks and 48 <= p <= 72:
                 if int(ev.L) < 30:
@@ -2383,6 +2407,11 @@ def convert_stems_to_ogg(
             rec_sz = int(ent.get("ogg_size") or 0)
             if rec_sz > 0 and cand_sz != rec_sz:
                 return False
+            # For folded `song.ogg` (containing piano/drums/vocals/etc. in addition to `other.wav`),
+            # lead-in may legitimately precede unfolded `other.wav` — validate Vorbis format & duration.
+            if dst_name == "song.ogg" and folded_extra_stems:
+                is_v_ok, o_dur = _is_valid_ogg_vorbis(cand_ogg)
+                return bool(is_v_ok and abs(o_dur - float(info.duration)) <= 0.10)
             return _ogg_matches_ref_wav(cand_ogg, os.path.join(stem_dir, src_name))
 
         if cand_sz <= 10240:
@@ -2411,12 +2440,18 @@ def convert_stems_to_ogg(
     ogg_manifest_path = os.path.join(out_dir, ".ogg_manifest.json")
     prev_manifest = _load_ogg_manifest_dict(ogg_manifest_path)
 
+    fold_failed_for_song_ogg = False
+
     def _write_ogg_manifest() -> None:
         try:
             outputs_payload: dict[str, dict] = {}
+            eff_folded = [] if fold_failed_for_song_ogg else list(folded_extra_stems)
             for s_n, d_n in stem_mappings:
                 d_p = os.path.join(out_dir, d_n)
                 fps_d, opts_d = _expected_output_spec(d_n, s_n)
+                if d_n == "song.ogg" and fold_failed_for_song_ogg:
+                    fps_d = {s_n: _stem_audio_fingerprint(os.path.join(stem_dir, s_n))}
+                    opts_d = {**opts_d, "folded_stems": [], "components": [s_n]}
                 outputs_payload[d_n] = {
                     "src_fingerprints": fps_d,
                     "options": opts_d,
@@ -2424,8 +2459,8 @@ def convert_stems_to_ogg(
                 }
             manifest_payload = {
                 "version": 2,
-                "song_ogg_includes_piano": want_piano_in_song_ogg,
-                "folded_stems": list(folded_extra_stems),
+                "song_ogg_includes_piano": (want_piano_in_song_ogg and not fold_failed_for_song_ogg),
+                "folded_stems": eff_folded,
                 "outputs": outputs_payload,
             }
             tmp_om = f"{ogg_manifest_path}.{os.getpid()}.tmp"
@@ -2461,14 +2496,22 @@ def convert_stems_to_ogg(
         existing_dir = None
         donor_manifest = None
         for d in find_donor_output_dirs(out_dir, song_id=song_id):
-            d_ref_ogg = os.path.join(d, "song.ogg")
-            if not os.path.isfile(d_ref_ogg):
-                d_ref_ogg = os.path.join(d, "drums.ogg")
-            if not os.path.isfile(d_ref_ogg):
-                d_ref_ogg = os.path.join(d, "guitar.ogg")
-            if not os.path.isfile(d_ref_ogg) or os.path.getsize(d_ref_ogg) <= 10240:
+            d_ref_ogg = None
+            d_ref_src_wav = None
+            for cand_ogg_fn, cand_wav_fn in (("drums.ogg", "drums.wav"), ("guitar.ogg", "guitar.wav"), ("song.ogg", "other.wav")):
+                cand_p = os.path.join(d, cand_ogg_fn)
+                if os.path.isfile(cand_p) and os.path.getsize(cand_p) > 10240:
+                    d_ref_ogg = cand_p
+                    d_ref_src_wav = os.path.join(stem_dir, cand_wav_fn)
+                    break
+            if not d_ref_ogg:
                 continue
-            if _ogg_matches_ref_wav(d_ref_ogg):
+            donor_ok = (
+                (_is_valid_ogg_vorbis(d_ref_ogg)[0] and abs(_is_valid_ogg_vorbis(d_ref_ogg)[1] - float(info.duration)) <= 0.10)
+                if os.path.basename(d_ref_ogg) == "song.ogg"
+                else _ogg_matches_ref_wav(d_ref_ogg, d_ref_src_wav)
+            )
+            if donor_ok:
                 existing_dir = d
                 donor_manifest = _load_ogg_manifest_dict(os.path.join(d, ".ogg_manifest.json"))
                 break
@@ -2572,8 +2615,14 @@ def convert_stems_to_ogg(
                     (folded_wav_name, dst_n) if dst_n == "song.ogg" else (src_n, dst_n)
                     for src_n, dst_n in pending_mappings
                 ]
-        except Exception:
-            pass
+            else:
+                fold_failed_for_song_ogg = True
+        except Exception as exc:
+            fold_failed_for_song_ogg = True
+            print(
+                f"  [AudioFold] Warning: failed folding {folded_extra_stems} into song.ogg ({exc}); encoding base stem without poisoning manifest.",
+                flush=True,
+            )
 
     # Upgrade 7.2 & Pass 2.3: Encode pending .ogg stems to isolated temp path, validate, and atomically replace
     max_ogg_workers = min(max(1, int(ogg_threads or 6)), max(1, len(pending_mappings)))
@@ -2692,8 +2741,20 @@ def write_song_ini(
     dynamic_tiers: dict[str, int] = {}
     if chart_score is not None:
         try:
+            _tier_overrides: dict[str, int] = {}
+            if "PART GUITAR" not in active_tracks:
+                _tier_overrides["diff_guitar"] = -1
+            elif diff_guitar_override is not None:
+                _tier_overrides["diff_guitar"] = int(diff_guitar_override)
+            if "PART BASS" not in active_tracks:
+                _tier_overrides["diff_bass"] = -1
+            elif diff_bass_override is not None:
+                _tier_overrides["diff_bass"] = int(diff_bass_override)
             dynamic_tiers = compute_song_ini_difficulty_tiers(
-                chart_score, beat_times=beat_times, beat_ticks=beat_ticks
+                chart_score,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                diff_overrides=_tier_overrides or None,
             )
         except Exception:
             dynamic_tiers = {}
@@ -2777,9 +2838,10 @@ def write_song_ini(
             counts_str = " | ".join(
                 f"{k}: {v}" for k, v in gem_counts.items() if k in ["Expert", "Hard", "Medium", "Easy"]
             )
-            loading_phrase = f"Build: {timestamp} ({eff_ver}) | BPM: {bpm:.1f}\nGems: {counts_str}"
+            loading_phrase = f"Build: {timestamp} ({eff_ver}) | BPM: {bpm:.1f}<br>Gems: {counts_str}"
         else:
             loading_phrase = f"Build: {timestamp} ({eff_ver}) | BPM: {bpm:.1f}"
+    loading_phrase = loading_phrase.replace("\r", " ").replace("\n", "<br>")
 
     album_track_line = ""
     if album_track is not None and str(album_track).strip() != "":

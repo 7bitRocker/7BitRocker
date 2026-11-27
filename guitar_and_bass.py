@@ -48,6 +48,7 @@ from human_feel_coach import (
     _fast_stem_window_rms,
     calibrate_instrument_dial_closed_loop,
     compute_bar_synchronous_chroma,
+    song_audio_cache_scope,
 )
 from tempo_and_drums import (
     DEFAULT_STEM_DIR,
@@ -372,7 +373,7 @@ def resolve_song_chart_hints(
     )
 
     if isinstance(hints_map, dict) and candidates:
-        matching_items: list[tuple[int, int, int, int, str, dict]] = []
+        matching_items: list[tuple[int, int, int, int, int, int, str, dict]] = []
         for idx_ord, (pat, cfg) in enumerate(hints_map.items()):
             if not isinstance(cfg, dict):
                 continue
@@ -381,11 +382,18 @@ def resolve_song_chart_hints(
             if any(_pattern_matches_candidate(pat, c) for c in candidates):
                 clean_len = len(str(pat).replace("*", "").replace("?", "").strip())
                 is_exact = int(any(str(pat).strip().lower() == str(c).strip().lower() for c in candidates))
+                is_exact_track = int(
+                    any(str(pat).strip().lower() == str(c).strip().lower() for c in song_or_title_cands)
+                )
                 matched_track = int(any(_pattern_matches_candidate(pat, c) for c in song_or_title_cands))
-                matching_items.append((is_exact, matched_track, clean_len, idx_ord, pat, cfg))
+                matched_artist = int(bool(artist and _pattern_matches_candidate(pat, artist)))
+                is_track_only = int(bool(matched_track and not matched_artist))
+                matching_items.append(
+                    (is_exact_track, is_track_only, is_exact, matched_track, clean_len, idx_ord, pat, cfg)
+                )
         # Apply broader artist/album wildcards first and track-specific song hints last
-        matching_items.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
-        for _, _, _, _, pat, cfg in matching_items:
+        matching_items.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4], x[5]))
+        for _, _, _, _, _, _, pat, cfg in matching_items:
             matched_keys.append(pat)
             cfg_clean = {k: v for k, v in cfg.items() if k != "benchmark_exempt"}
             keys_override = cfg_clean.get("keys")
@@ -415,17 +423,28 @@ def resolve_song_chart_hints(
     if cli_profile and str(cli_profile).strip():
         p_clean = str(cli_profile).strip().lower()
         if p_clean in CHART_PROFILES:
+            prof_cfg = CHART_PROFILES[p_clean]
             resolved["profile"] = p_clean
-            resolved.update(CHART_PROFILES[p_clean])
+            if p_clean != "guitar_band_no_keys":
+                if prof_cfg.get("keys") is not False:
+                    resolved.pop("keys_enabled", None)
+                    if resolved.get("keys") in (False, "disabled"):
+                        resolved.pop("keys", None)
+                if prof_cfg.get("fold_disabled_keys_into_guitar") is not True:
+                    resolved["fold_disabled_keys_into_guitar"] = False
+                resolved.pop("active_insts", None)
+            resolved.update(prof_cfg)
 
     if resolved.get("keys_enabled") is False or resolved.get("keys") in (False, "disabled"):
         resolved["keys"] = False
         resolved["keys_enabled"] = False
-        resolved.setdefault("active_insts", ["guitar", "bass", "drums"])
+        default_no_keys_insts = [p_nm for p_nm in ("guitar", "bass", "drums") if resolved.get(p_nm) is not False]
+        resolved.setdefault("active_insts", default_no_keys_insts)
     if resolved.get("profile") == "guitar_band_no_keys" or resolved.get("fold_disabled_keys_into_guitar") is True:
         resolved.setdefault("fold_disabled_keys_into_guitar", True)
         resolved.setdefault("guitar_merge_other", True)
-        resolved.setdefault("active_insts", ["guitar", "bass", "drums"])
+        default_gbnk_insts = [p_nm for p_nm in ("guitar", "bass", "drums") if resolved.get(p_nm) is not False]
+        resolved.setdefault("active_insts", default_gbnk_insts)
     else:
         resolved.setdefault("fold_disabled_keys_into_guitar", False)
 
@@ -440,15 +459,15 @@ def resolve_song_chart_hints(
             for p_nm in part_names:
                 if p_nm in tokens:
                     cur_v = resolved.get(p_nm)
-                    if cur_v is False or cur_v is None:
+                    if cur_v is False or cur_v is None or cur_v == "disabled":
                         resolved[p_nm] = True
                 else:
                     resolved[p_nm] = False
-            resolved["keys_enabled"] = (
-                False
-                if resolved.get("keys") is False
-                else (True if "keys" in tokens else resolved.get("keys_enabled"))
-            )
+            if "keys" in tokens:
+                resolved["keys_enabled"] = True
+                resolved["fold_disabled_keys_into_guitar"] = False
+            else:
+                resolved["keys_enabled"] = False
             resolved["active_insts"] = [p_nm for p_nm in ("guitar", "bass", "drums", "keys") if resolved.get(p_nm) is not False and p_nm in tokens]
         if "vocals" in tokens:
             resolved["vocals"] = True
@@ -456,24 +475,30 @@ def resolve_song_chart_hints(
             resolved["vocals"] = False
 
     hint_global_dial = combined_raw.get("dial")
+    explicit_dials_list: list[str] = []
 
-    def _pick_dial(cli_specific: int | None, hint_key: str) -> int:
+    def _pick_dial(cli_specific: int | None, hint_key: str, canon_key: str) -> int:
         if cli_specific is not None:
+            explicit_dials_list.append(canon_key)
             return clamp_instrument_dial(cli_specific)
         if cli_dial is not None:
+            explicit_dials_list.append(canon_key)
             return clamp_instrument_dial(cli_dial)
         if combined_raw.get(hint_key) is not None:
+            explicit_dials_list.append(canon_key)
             return clamp_instrument_dial(combined_raw.get(hint_key))
         if hint_global_dial is not None:
+            explicit_dials_list.append(canon_key)
             return clamp_instrument_dial(hint_global_dial)
         return DEFAULT_INSTRUMENT_DIAL
 
     resolved["dial"] = clamp_instrument_dial(cli_dial if cli_dial is not None else hint_global_dial)
-    resolved["guitar_dial"] = _pick_dial(cli_guitar_dial, "guitar_dial")
-    resolved["bass_dial"] = _pick_dial(cli_bass_dial, "bass_dial")
-    resolved["drums_dial"] = _pick_dial(cli_drums_dial, "drums_dial")
-    resolved["keys_dial"] = _pick_dial(cli_keys_dial, "keys_dial")
-    resolved["pro_keys_dial"] = _pick_dial(cli_pro_keys_dial, "pro_keys_dial")
+    resolved["guitar_dial"] = _pick_dial(cli_guitar_dial, "guitar_dial", "GUITAR")
+    resolved["bass_dial"] = _pick_dial(cli_bass_dial, "bass_dial", "BASS")
+    resolved["drums_dial"] = _pick_dial(cli_drums_dial, "drums_dial", "DRUMS")
+    resolved["keys_dial"] = _pick_dial(cli_keys_dial, "keys_dial", "KEYS_5LANE")
+    resolved["pro_keys_dial"] = _pick_dial(cli_pro_keys_dial, "pro_keys_dial", "PRO_KEYS_25")
+    resolved["explicit_dials"] = sorted(set(explicit_dials_list))
 
     resolved["guitar_voice"] = normalize_guitar_voice(
         cli_guitar_voice
@@ -682,7 +707,7 @@ def detect_preflight_stem_routing(
         keys_enabled = None  # defer to standard ghost-piano / stem-activity gate unless synth_lead triggers
         keys_mode = "standard"
 
-    if keys_hint not in (False, "disabled") and hints.get("keys_enabled") is not False and keys_mode != "synth_lead":
+    if keys_hint not in (False, "disabled") and hints.get("keys_enabled") is not False and keys_mode not in ("synth_lead", "two_handed_boost"):
         p_wav = os.path.join(stem_dir, "piano.wav") if stem_dir else ""
         o_wav = os.path.join(stem_dir, "other.wav") if stem_dir else ""
         g_wav = os.path.join(stem_dir, "guitar.wav") if stem_dir else ""
@@ -753,6 +778,8 @@ def detect_preflight_stem_routing(
         "synth_to_guitar": synth_to_guitar,
         "guitar_voice": normalize_guitar_voice(hints.get("guitar_voice", "auto")),
         "genre": normalize_genre(hints.get("genre", "auto")),
+        "split_stereo_stems": bool(hints.get("split_stereo_stems", False)),
+        "explicit_dials": list(hints.get("explicit_dials", [])),
         "vocals": hints.get("vocals"),
         "vocals_enabled": (True if hints.get("vocals") is None else bool(hints.get("vocals"))),
         "lyrics_guard": lyrics_guard,
@@ -1730,6 +1757,7 @@ def extract_cqt_notes(
     bass_dial: int = DEFAULT_INSTRUMENT_DIAL,
     guitar_voice: str = "auto",
     beats_per_bar: int = 4,
+    allow_ghost_autodetect: bool = True,
 ) -> list[dict]:
     """
     Backward-compatible CQT dispatcher:
@@ -1779,7 +1807,7 @@ def extract_cqt_notes(
         reclaim_thumb_bass=reclaim_thumb_bass,
         macro_arc=macro_arc,
         kick_ticks=kick_ticks,
-        ghost_detector_fn=detect_ghost_piano_bleed,
+        ghost_detector_fn=(detect_ghost_piano_bleed if allow_ghost_autodetect else None),
         acoustic_bleed_detector_fn=detect_acoustic_guitar_percussion_and_bass_bleed,
         guitar_merge_other=guitar_merge_other,
         fold_disabled_keys=fold_disabled_keys,
@@ -1958,6 +1986,33 @@ def parse_args(argv: list[str] | None = None):
         "--force-keys",
         action="store_true",
         help="Force inclusion of PART KEYS even if piano.wav is quiet or flagged as ghost piano",
+    )
+    parser.add_argument(
+        "--no-keys",
+        action="store_true",
+        help="Explicitly disable PART KEYS without forcing guitar_merge_other",
+    )
+    parser.add_argument(
+        "--keys-mode",
+        default="",
+        choices=["", "standard", "two_handed_boost", "synth_lead", "disabled"],
+        help="Explicit PART KEYS mode override (forwarded from SongChartJob / AI Song Advisor)",
+    )
+    parser.add_argument(
+        "--bass-mode",
+        default="",
+        choices=["", "standard", "rhythm_split", "disabled"],
+        help="Explicit PART BASS mode override (forwarded from SongChartJob / AI Song Advisor)",
+    )
+    parser.add_argument(
+        "--guitar-merge-other",
+        action="store_true",
+        help="Explicitly fold audible other.wav guitar riffs into PART GUITAR",
+    )
+    parser.add_argument(
+        "--synth-to-guitar",
+        action="store_true",
+        help="Explicitly enable SynthMirror onto PART GUITAR",
     )
     parser.add_argument(
         "--lead-blend-piano",
@@ -2486,6 +2541,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 bass_dial=b_dial,
                 guitar_voice=str(routing.get("guitar_voice", "auto")),
                 beats_per_bar=int(ctx.get("beats_per_bar", 4)),
+                allow_ghost_autodetect=(not bool(args.force_keys or (routing["keys_enabled"] is True))),
             )
             if use_ai_mode and os.path.exists(bass_wav):
                 ai_pocket_anchors = extract_ai_guitar_pocket_anchors(
@@ -2545,7 +2601,14 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
             emit_ld_range_shift=emit_yarg_ld,
             audio_chroma=guitar_bar_chroma,
         )
-        if use_auto_dial and guitar_events and getattr(args, "dial", None) is None and getattr(args, "guitar_dial", None) is None:
+        explicit_dials_set = set(routing.get("explicit_dials", []))
+        if (
+            use_auto_dial
+            and guitar_events
+            and getattr(args, "dial", None) is None
+            and getattr(args, "guitar_dial", None) is None
+            and "GUITAR" not in explicit_dials_set
+        ):
             n_4bar_wins_g = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
             g_win_rms = _fast_stem_window_rms(guitar_wav, n_4bar_wins_g)
             if g_win_rms is None:
@@ -2607,7 +2670,36 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                         bass_dial=b_dial,
                         guitar_voice=str(routing.get("guitar_voice", "auto")),
                         beats_per_bar=int(ctx.get("beats_per_bar", 4)),
+                        allow_ghost_autodetect=(not bool(args.force_keys or (routing["keys_enabled"] is True))),
                     )
+                    if use_ai_mode and os.path.exists(bass_wav):
+                        ai_pocket_anchors_re = extract_ai_guitar_pocket_anchors(
+                            bass_wav=bass_wav,
+                            delta=preset["bass_delta"],
+                            wait=preset["bass_wait"],
+                            beat_times=beat_times,
+                            beat_ticks=beat_ticks,
+                            mix_wav=args.mix_wav,
+                            intensity=args.intensity,
+                            kick_ticks=kick_ticks_arr,
+                            reclaim_ghost_piano=is_ghost_piano,
+                        )
+                        guitar_events, pocket_cnt_re, pocket_bars_re = synthesize_ai_rhythm_pocket(
+                            guitar_events,
+                            ai_pocket_anchors_re,
+                            ticks_per_beat=TICKS_PER_BEAT,
+                            beat_times=beat_times,
+                            kick_ticks=kick_ticks_arr,
+                        )
+                        if pocket_cnt_re > 0:
+                            guitar_events = enforce_riff_consistency(
+                                guitar_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role="guitar"
+                            )
+                            print(
+                                f"  [AIMode] PART GUITAR (AutoDial): synthesized {pocket_cnt_re} Rhythm Pocket root-chug notes "
+                                f"across {pocket_bars_re} vocal-ducked measures",
+                                flush=True,
+                            )
                     raw_guitar_events_for_bass = [
                         dict(ev, pitches=list(ev.get("pitches", [60]))) for ev in guitar_events
                     ]
@@ -2968,6 +3060,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                             medium_mode=medium_mode,
                             guitar_dial=g_dial,
                             auto_polish=use_auto_polish,
+                            emit_ld_range_shift=emit_yarg_ld,
                             audio_chroma=guitar_bar_chroma,
                         )
                         built_tracks_by_inst["guitar"] = guitar_track
@@ -3027,7 +3120,14 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                 emit_ld_range_shift=emit_yarg_ld,
                 audio_chroma=bass_bar_chroma,
             )
-            if use_auto_dial and bass_events and getattr(args, "dial", None) is None and getattr(args, "bass_dial", None) is None:
+            explicit_dials_set_b = set(routing.get("explicit_dials", []))
+            if (
+                use_auto_dial
+                and bass_events
+                and getattr(args, "dial", None) is None
+                and getattr(args, "bass_dial", None) is None
+                and "BASS" not in explicit_dials_set_b
+            ):
                 n_4bar_wins_b = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
                 b_ref_wav = guitar_wav if rhythm_split_lower_events is not None else bass_wav
                 b_win_rms = _fast_stem_window_rms(b_ref_wav, n_4bar_wins_b)
@@ -3196,7 +3296,11 @@ def _compile_stage3_drums(ctx: dict) -> None:
                 f"{'Orchestral DED-80' if use_orch_drums else 'Pro Toms, Crash, 4 Difficulties'})...",
                 flush=True,
             )
-            y_drums, sr_drums = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
+            y_drums, sr_drums = (
+                librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
+                if os.path.exists(drums_wav)
+                else (np.zeros(int(max(1.0, float(beat_times[-1])) * DRUMS_SR), dtype=np.float32), DRUMS_SR)
+            )
             drums_track, drum_counts = detect_multiband_drums(
                 y_drums,
                 sr_drums,
@@ -3214,7 +3318,14 @@ def _compile_stage3_drums(ctx: dict) -> None:
                 args.grid_out, beat_times, beat_ticks, global_bpm, drums_track, drum_counts, drums_dial=d_dial, orchestral_drums=use_orch_drums
             )
             drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
-        if use_auto_dial and drums_track and getattr(args, "dial", None) is None and getattr(args, "drums_dial", None) is None:
+        explicit_dials_set_d = set(routing.get("explicit_dials", []))
+        if (
+            use_auto_dial
+            and drums_track
+            and getattr(args, "dial", None) is None
+            and getattr(args, "drums_dial", None) is None
+            and "DRUMS" not in explicit_dials_set_d
+        ):
             d_win_rms = stem_info.get("drums", {}).get("win_rms", [])
             d_exp_notes = [
                 ev for ev in drums_track if hasattr(ev, "n") and hasattr(ev, "t") and 96 <= int(ev.n) <= 100
@@ -3240,7 +3351,11 @@ def _compile_stage3_drums(ctx: dict) -> None:
                 d_dial = new_d_dial
                 routing["drums_dial"] = d_dial
                 use_orch_drums = bool(ctx.get("use_orchestral_drums", False))
-                y_drums_ad, sr_drums_ad = librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
+                y_drums_ad, sr_drums_ad = (
+                    librosa.load(drums_wav, sr=DRUMS_SR, mono=True)
+                    if os.path.exists(drums_wav)
+                    else (np.zeros(int(max(1.0, float(beat_times[-1])) * DRUMS_SR), dtype=np.float32), DRUMS_SR)
+                )
                 drums_track, drum_counts = detect_multiband_drums(
                     y_drums_ad,
                     sr_drums_ad,
@@ -3363,7 +3478,14 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
             pro_keys_dial=pk_dial,
             auto_polish=use_auto_polish,
         )
-        if use_auto_dial and key_events_list and getattr(args, "dial", None) is None and getattr(args, "keys_dial", None) is None:
+        explicit_dials_set_k = set(routing.get("explicit_dials", []))
+        if (
+            use_auto_dial
+            and key_events_list
+            and getattr(args, "dial", None) is None
+            and getattr(args, "keys_dial", None) is None
+            and "KEYS_5LANE" not in explicit_dials_set_k
+        ):
             n_4bar_wins_k = max(4, (int(beat_ticks[-1]) // TICKS_PER_MEASURE) // 4) if len(beat_ticks) > 0 else 20
             p_win_rms = _fast_stem_window_rms(piano_wav, n_4bar_wins_k)
             if p_win_rms is None:
@@ -3371,12 +3493,15 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
             o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_k)
             if o_win_rms is None:
                 o_win_rms = stem_info.get("other", {}).get("win_rms", [])
+            # In `synth_lead` mode, PART KEYS transcribes `other.wav`, not near-silent `piano.wav`
+            k_cal_stem_rms = o_win_rms if routing["keys_mode"] == "synth_lead" else p_win_rms
+            k_cal_other_rms = p_win_rms if routing["keys_mode"] == "synth_lead" else o_win_rms
             k_exp_notes = [
                 ev for ev in keys_track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
             ]
             new_k_dial, k_dial_reason = calibrate_instrument_dial_closed_loop(
-                stem_rms_env=p_win_rms,
-                other_rms_env=o_win_rms,
+                stem_rms_env=k_cal_stem_rms,
+                other_rms_env=k_cal_other_rms,
                 compiled_events=k_exp_notes,
                 current_dial=k_dial,
                 instrument="KEYS_5LANE",
@@ -3575,6 +3700,12 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
 
 def generate_guitar_and_bass_tracks(args) -> EventList:
     """Orchestrate Stage-3 transcription & compilation across Guitar, Bass, Drums, and Keys."""
+    with song_audio_cache_scope():
+        return _generate_guitar_and_bass_tracks_impl(args)
+
+
+def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
+    """Internal implementation of Stage-3 orchestration running inside `song_audio_cache_scope()`."""
     guitar_wav = os.path.join(args.stem_dir, "guitar.wav")
     piano_wav = os.path.join(args.stem_dir, "piano.wav")
     other_wav = os.path.join(args.stem_dir, "other.wav")
@@ -3609,6 +3740,29 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
         cli_guitar_voice=getattr(args, "guitar_voice", None),
         cli_genre=(None if getattr(args, "genre", "auto") == "auto" else getattr(args, "genre", None)),
     )
+    # Apply explicit Stage 3 CLI overrides forwarded from SongChartJob / AI Song Advisor
+    if getattr(args, "no_keys", False):
+        resolved_hints["keys"] = False
+        resolved_hints["keys_enabled"] = False
+        if isinstance(resolved_hints.get("active_insts"), list):
+            resolved_hints["active_insts"] = [x for x in resolved_hints["active_insts"] if x != "keys"]
+    cli_keys_mode = str(getattr(args, "keys_mode", "") or "").strip().lower()
+    if cli_keys_mode:
+        if cli_keys_mode == "disabled":
+            resolved_hints["keys"] = False
+            resolved_hints["keys_enabled"] = False
+        else:
+            resolved_hints["keys"] = cli_keys_mode
+            resolved_hints["keys_enabled"] = True
+            resolved_hints["fold_disabled_keys_into_guitar"] = False
+    cli_bass_mode = str(getattr(args, "bass_mode", "") or "").strip().lower()
+    if cli_bass_mode:
+        resolved_hints["bass"] = False if cli_bass_mode == "disabled" else cli_bass_mode
+    if getattr(args, "guitar_merge_other", False):
+        resolved_hints["guitar_merge_other"] = True
+    if getattr(args, "synth_to_guitar", False):
+        resolved_hints["synth_to_guitar"] = True
+
     out_target = normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET))
     emit_yarg_ld = bool(OUTPUT_TARGET_PROFILES[out_target]["emit_yarg_ld_range_shift"])
     g_dial = int(resolved_hints["guitar_dial"])
@@ -3688,11 +3842,11 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
     medium_mode = preset["medium_mode"]
 
     print(f"Loading beat grid from '{args.grid_out}'...", flush=True)
-    grid_data = np.load(args.grid_out)
-    beat_times = grid_data["beat_times"]
-    beat_ticks = grid_data["beat_ticks"]
-    global_bpm = float(grid_data["global_bpm"])
-    kick_ticks_arr = list(grid_data["kick_ticks"]) if "kick_ticks" in grid_data else None
+    with np.load(args.grid_out) as grid_data:
+        beat_times = np.array(grid_data["beat_times"], copy=True)
+        beat_ticks = np.array(grid_data["beat_ticks"], copy=True)
+        global_bpm = float(grid_data["global_bpm"])
+        kick_ticks_arr = list(grid_data["kick_ticks"]) if "kick_ticks" in grid_data else None
     if not routing["drums_enabled"]:
         kick_ticks_arr = None
 
@@ -4044,7 +4198,8 @@ def generate_guitar_and_bass_tracks(args) -> EventList:
     mirrored_synth_to_guitar = stage_ctx["mirrored_synth_to_guitar"]
 
     # Part 3.5: Master Band Unison & Overdrive Coordinator across active instruments (meter-aware)
-    ts_num, ts_den, beats_per_bar_dyn = load_beat_grid_meter(getattr(args, "grid_in", None))
+    grid_meter_path = getattr(args, "grid_out", None) or getattr(args, "grid_in", None)
+    ts_num, ts_den, beats_per_bar_dyn = load_beat_grid_meter(grid_meter_path)
     bar_ticks_dyn = max(2 * TICKS_PER_BEAT, int(beats_per_bar_dyn) * TICKS_PER_BEAT)
     active_insts = [ik for ik in active_insts if ik in built_tracks_by_inst]
     built_tracks_by_inst, od_coord_stats = coordinate_band_overdrive_and_unisons(

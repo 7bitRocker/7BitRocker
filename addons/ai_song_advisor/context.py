@@ -89,6 +89,7 @@ def gather_song_context(
     album_dir: str = "",
     offline: bool = False,
     extra_meta: dict[str, Any] | None = None,
+    _precomputed_stem_fp: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Collect local ID3/album metadata, separated Demucs stem fingerprints, and optional
@@ -144,7 +145,10 @@ def gather_song_context(
         if os.path.isdir(cand_stem):
             eff_stem_dir = cand_stem
 
-    stem_fp = fi.analyze_stem_instrument_fingerprint(eff_stem_dir) if eff_stem_dir else {"stem_dir_exists": False}
+    if _precomputed_stem_fp is not None:
+        stem_fp = dict(_precomputed_stem_fp)
+    else:
+        stem_fp = fi.analyze_stem_instrument_fingerprint(eff_stem_dir) if eff_stem_dir else {"stem_dir_exists": False}
 
     return {
         "song_id": song_id,

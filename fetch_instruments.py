@@ -275,10 +275,15 @@ def query_musicbrainz_instruments_and_tags(artist: str, title: str, raw_song_id:
     if not clean_t:
         return {"ok": False}
 
+    def _escape_lucene_phrase(term: str) -> str:
+        return str(term).replace("\\", "\\\\").replace('"', '\\"')
+
+    esc_t = _escape_lucene_phrase(clean_t)
     if artist:
-        mb_query = f'recording:"{clean_t}" AND artist:"{artist}"'
+        esc_a = _escape_lucene_phrase(artist)
+        mb_query = f'recording:"{esc_t}" AND artist:"{esc_a}"'
     else:
-        mb_query = f'recording:"{clean_t}"'
+        mb_query = f'recording:"{esc_t}"'
 
     search_url = "https://musicbrainz.org/ws/2/recording/?" + urllib.parse.urlencode(
         {"query": mb_query, "fmt": "json", "limit": 3}
@@ -326,7 +331,7 @@ def query_musicbrainz_instruments_and_tags(artist: str, title: str, raw_song_id:
         instruments: list[str] = []
         if rec_id:
             detail_url = f"https://musicbrainz.org/ws/2/recording/{rec_id}?" + urllib.parse.urlencode(
-                {"inc": "artist-credits+releases+tags+artist-rels+work-rels", "fmt": "json"}
+                {"inc": "artist-credits releases tags artist-rels work-rels", "fmt": "json"}
             )
             try:
                 _throttle_musicbrainz()
@@ -387,7 +392,7 @@ def analyze_stem_instrument_fingerprint(stem_dir: str) -> dict[str, Any]:
         "is_acoustic_thumb_bass": False,
         "is_ghost_piano": False,
         "is_drumless": False,
-        "transkun_piano_notes": 0,
+        "transkun_piano_notes": None,
     }
     if not stem_dir or not os.path.isdir(stem_dir):
         return fp
@@ -489,8 +494,9 @@ def analyze_stem_instrument_fingerprint(stem_dir: str) -> dict[str, Any]:
             import pytakt as pt
 
             sc_tk = pt.readsmf(tk_mid)
+            sc_tk_iter = sc_tk.stream() if hasattr(sc_tk, "stream") else sc_tk
             fp["transkun_piano_notes"] = sum(
-                1 for ev in sc_tk if isinstance(ev, pt.NoteEvent) and getattr(ev, "v", 0) > 0
+                1 for ev in sc_tk_iter if isinstance(ev, pt.NoteEvent) and getattr(ev, "v", 0) > 0
             )
         except Exception:
             pass
@@ -697,12 +703,23 @@ def update_chart_hints_file(
         if not actionable_keys:
             continue
 
-        # Check if song already matches an existing key in chart_hints.json
+        # Check if song already matches an existing exact key OR wildcard pattern in chart_hints.json
+        import fnmatch as _fnm
+
         existing_key = None
+        matched_wildcard = None
+        sid_low = song_id.strip().lower()
         for k_pat in songs_map.keys():
-            if k_pat.strip().lower() == song_id.strip().lower():
+            kp_low = str(k_pat).strip().lower()
+            if kp_low == sid_low:
                 existing_key = k_pat
                 break
+            if ("*" in kp_low or "?" in kp_low) and _fnm.fnmatchcase(sid_low, kp_low):
+                matched_wildcard = k_pat
+
+        if existing_key is None and matched_wildcard is not None and not overwrite_existing:
+            # Never insert an exact-name key that would shadow a hand-authored wildcard rule
+            continue
 
         if existing_key is not None and not overwrite_existing:
             cur_entry = dict(songs_map[existing_key] or {})

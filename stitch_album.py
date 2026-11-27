@@ -10,9 +10,11 @@ cumulative audio/MIDI drift and full RB3/CARV compliance.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from typing import Any
@@ -177,7 +179,7 @@ def stitch_audio_stems(
     """
     Sample-accurately concatenate compiled `.ogg` stems across `package_dirs`, inserting
     sample-exact zero-filled silence where an optional stem is omitted on an individual song.
-    Streams via temporary WAV files to keep peak RAM bounded on 69-minute albums.
+    Streams PCM directly to parallel `ffmpeg` pipes to eliminate multi-GB temp WAV writes.
     """
     os.makedirs(out_dir, exist_ok=True)
     active_stems: list[str] = ["song"]
@@ -237,55 +239,91 @@ def stitch_audio_stems(
     ffmpeg_exe = find_ffmpeg_executable()
     tmp_dir = tempfile.mkdtemp(prefix=f"stitch_audio_{os.getpid()}_", dir=out_dir)
     silence_chunk = np.zeros((min(target_sr * 10, max(track_frames)), 2), dtype=np.float32)
+    silence_bytes_full = silence_chunk.astype("<f4", copy=False).tobytes()
 
-    try:
-        for st in active_stems:
-            tmp_wav = os.path.join(tmp_dir, f"{st}.wav")
-            out_ogg = os.path.join(out_dir, f"{st}.ogg")
-            with sf.SoundFile(tmp_wav, mode="w", samplerate=target_sr, channels=2, subtype="PCM_16") as wf:
+    def _encode_stitched_stem(st: str) -> None:
+        out_ogg = os.path.join(out_dir, f"{st}.ogg")
+        tmp_ogg = os.path.join(tmp_dir, f"{st}.ogg")
+        if ffmpeg_exe:
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "f32le",
+                "-ar",
+                str(target_sr),
+                "-ac",
+                "2",
+                "-i",
+                "pipe:0",
+                "-c:a",
+                "libvorbis",
+                "-q:a",
+                "6",
+                tmp_ogg,
+            ]
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert proc.stdin is not None
+            try:
                 for idx_p, pkg in enumerate(package_dirs):
                     req_f = int(track_frames[idx_p])
                     src_ogg = os.path.join(pkg, f"{st}.ogg")
                     if os.path.isfile(src_ogg):
                         pcm = _decode_ogg_segment(src_ogg, req_f, target_sr=target_sr)
-                        wf.write(pcm)
+                        proc.stdin.write(np.ascontiguousarray(pcm, dtype="<f4").tobytes())
+                    else:
+                        rem = req_f
+                        chunk_f = len(silence_chunk)
+                        while rem > 0:
+                            blk = min(rem, chunk_f)
+                            if blk == chunk_f:
+                                proc.stdin.write(silence_bytes_full)
+                            else:
+                                proc.stdin.write(silence_bytes_full[: blk * 8])
+                            rem -= blk
+                proc.stdin.close()
+            except Exception:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+                proc.kill()
+                proc.wait()
+                raise
+            stderr_bytes = proc.stderr.read() if proc.stderr is not None else b""
+            rc = proc.wait()
+            if rc != 0:
+                err_txt = stderr_bytes.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"ffmpeg failed stitching '{st}.ogg' (rc={rc}): {err_txt}")
+            os.replace(tmp_ogg, out_ogg)
+        else:
+            with sf.SoundFile(
+                tmp_ogg, mode="w", samplerate=target_sr, channels=2, format="OGG", subtype="VORBIS"
+            ) as wf_ogg:
+                for idx_p, pkg in enumerate(package_dirs):
+                    req_f = int(track_frames[idx_p])
+                    src_ogg = os.path.join(pkg, f"{st}.ogg")
+                    if os.path.isfile(src_ogg):
+                        pcm = _decode_ogg_segment(src_ogg, req_f, target_sr=target_sr)
+                        wf_ogg.write(pcm)
                     else:
                         rem = req_f
                         while rem > 0:
                             blk = min(rem, len(silence_chunk))
-                            wf.write(silence_chunk[:blk])
+                            wf_ogg.write(silence_chunk[:blk])
                             rem -= blk
+            os.replace(tmp_ogg, out_ogg)
 
-            if ffmpeg_exe:
-                import subprocess
-
-                cmd = [
-                    ffmpeg_exe,
-                    "-y",
-                    "-loglevel",
-                    "error",
-                    "-i",
-                    tmp_wav,
-                    "-c:a",
-                    "libvorbis",
-                    "-q:a",
-                    "6",
-                    out_ogg,
-                ]
-                subprocess.run(cmd, check=True)
-            else:
-                with sf.SoundFile(tmp_wav, mode="r") as rf, sf.SoundFile(
-                    out_ogg, mode="w", samplerate=target_sr, channels=2, format="OGG", subtype="VORBIS"
-                ) as wf_ogg:
-                    while True:
-                        blk = rf.read(4096, dtype="float32", always_2d=True)
-                        if len(blk) == 0:
-                            break
-                        wf_ogg.write(blk)
-            try:
-                os.remove(tmp_wav)
-            except OSError:
-                pass
+    try:
+        max_workers = max(1, min(len(active_stems), max(1, (os.cpu_count() or 2) // 2), 4))
+        if max_workers > 1:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                list(pool.map(_encode_stitched_stem, active_stems))
+        else:
+            for st in active_stems:
+                _encode_stitched_stem(st)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -694,53 +732,21 @@ def _repair_stitched_pro_keys_medium_easy(
         if items:
             clean_by_tick[t_v] = items
 
-    # Enforce same-pitch non-overlap and Medium <= 2 active overlaps / <= 9st active span
+    # Enforce strict Medium non-overlap (`PRO_KEYS_25["MEDIUM"]["max_overlapping_sustains"] == 0`)
     if not is_easy:
-        last_end_by_pitch: dict[int, int] = {}
-        active: list[tuple[int, int]] = []  # (end_t, pitch)
-        fixed_med: list[tuple[int, int, int]] = []
-        for t_v in sorted(clean_by_tick.keys()):
-            active = [(te, pp) for (te, pp) in active if te > t_v]
-            items = clean_by_tick[t_v]
-            # Clip previous active notes ending past t_v so simultaneous active stays <= 2 & <= 9st
-            cur_p_set = {p for p, _ in items}
-            for p_v, d_v in items:
-                # Truncate any previous note of same pitch ending past t_v
-                pass
-            if len(active) + len(items) > 2 or any(
-                abs(p_v - ap) > 9 for p_v, _ in items for (_, ap) in active
-            ):
-                # Trim overlapping active tails cleanly back to t_v (leaving >= 30t min dur)
-                trimmed_med: list[tuple[int, int, int]] = []
-                for mt, mp, md in fixed_med:
-                    if mt < t_v < mt + md:
-                        nd = t_v - mt
-                        if nd >= TICKS_64TH:
-                            trimmed_med.append((mt, mp, nd))
-                    else:
-                        trimmed_med.append((mt, mp, md))
-                fixed_med = trimmed_med
-                active = []
-            for p_v, d_v in items:
-                if any(mt < t_v + d_v and mt > t_v for mt, mp, _ in fixed_med):
-                    pass
-                fixed_med.append((t_v, p_v, d_v))
-                active.append((t_v + d_v, p_v))
-                last_end_by_pitch[p_v] = t_v + d_v
-        # Final same-pitch forward clip pass + next-tick overlap trim if needed
-        by_p_list: dict[int, list[list[int]]] = {}
-        for t_v, p_v, d_v in fixed_med:
-            by_p_list.setdefault(p_v, []).append([t_v, p_v, d_v])
+        sorted_med_ticks = sorted(clean_by_tick.keys())
         final_triplets: list[tuple[int, int, int]] = []
-        for p_v, lst in by_p_list.items():
-            lst.sort(key=lambda x: x[0])
-            for k in range(len(lst) - 1):
-                avail = lst[k + 1][0] - lst[k][0]
-                if lst[k][2] > avail:
-                    lst[k][2] = avail
-            for t_v, pp, d_v in lst:
-                if d_v >= TICKS_64TH:
-                    final_triplets.append((t_v, pp, d_v))
+        for idx_t, t_v in enumerate(sorted_med_ticks):
+            t_nxt = sorted_med_ticks[idx_t + 1] if (idx_t + 1 < len(sorted_med_ticks)) else None
+            for p_v, d_v in clean_by_tick[t_v]:
+                eff_d = int(d_v)
+                if t_nxt is not None and (t_v + eff_d) > t_nxt:
+                    avail = t_nxt - t_v
+                    eff_d = max(TICKS_64TH, avail - 15) if avail >= (TICKS_64TH + 15) else avail
+                    if 120 < eff_d <= 240:
+                        eff_d = min(60, eff_d)
+                if eff_d >= TICKS_64TH:
+                    final_triplets.append((t_v, p_v, eff_d))
     else:
         final_triplets = [
             (t_v, p_v, d_v)

@@ -113,7 +113,7 @@ def _coerce_optional_bool(val: Any) -> bool | None:
         s = val.strip().lower()
         if s in ("true", "yes", "1"):
             return True
-        if s in ("false", "no", "0", "disabled", "none"):
+        if s in ("false", "no", "0", "disabled"):
             return False
     return None
 
@@ -272,25 +272,43 @@ def sanitize_and_veto_advice(
         is_ghost_piano = bool(fp.get("is_ghost_piano", False))
         tk_notes = fp.get("transkun_piano_notes")
         p_act_ratio = fp.get("piano_active_bar_ratio")
+        # Require positive `tk_notes` (< 75) so missing/unrun Transkun (None, or legacy 0 placeholder on active piano)
+        # never falsely disables the piano audio veto rail.
         is_sparse_cameo_piano = bool(
-            (tk_notes is not None and int(tk_notes) < 75)
+            (tk_notes is not None and 0 < int(tk_notes) < 75)
             or (p_act_ratio is not None and float(p_act_ratio) < 0.18)
         )
 
-        if chart_hints.get("vocals") is False and v_rms >= 0.025:
+        # Resolve implied preset/profile effects so vetoes cannot be bypassed by preset/profile aliases alone
+        preset_implied_vocals_false = chart_hints.get("preset") in ("guitar_band_instrumental", "piano_instrumental")
+        preset_implied_drums_false = (
+            chart_hints.get("preset") == "acoustic_duo_merge"
+            or chart_hints.get("profile") in ("acoustic_duo", "piano_ballad")
+        )
+        preset_implied_keys_boost = (
+            chart_hints.get("preset") in ("piano_instrumental", "folk_piano_guitar_merge", "piano_ballad_two_handed")
+            or chart_hints.get("profile") in ("piano_ballad", "two_handed_keys")
+        )
+        preset_implied_keys_false = (
+            chart_hints.get("preset") == "guitar_band_instrumental"
+            or chart_hints.get("profile") == "guitar_band_no_keys"
+        )
+        preset_implied_guitar_false = chart_hints.get("profile") == "piano_ballad"
+
+        if (chart_hints.get("vocals") is False or preset_implied_vocals_false) and v_rms >= 0.025:
             chart_hints.pop("vocals", None)
-            if chart_hints.get("preset") in ("guitar_band_instrumental", "piano_instrumental"):
+            if preset_implied_vocals_false:
                 chart_hints.pop("preset", None)
             vetoes.append(f"vetoed vocals=False (active vocals_rms={v_rms:.4f} >= 0.025)")
         elif chart_hints.get("vocals") is True and v_rms < 0.0020:
             chart_hints.pop("vocals", None)
             vetoes.append(f"vetoed vocals=True (silent vocals_rms={v_rms:.4f} < 0.002)")
 
-        if chart_hints.get("drums") is False and d_rms >= 0.015 and not is_drumless:
+        if (chart_hints.get("drums") is False or preset_implied_drums_false) and d_rms >= 0.015 and not is_drumless:
             chart_hints.pop("drums", None)
             if chart_hints.get("preset") == "acoustic_duo_merge":
                 chart_hints.pop("preset", None)
-            if chart_hints.get("profile") == "acoustic_duo":
+            if chart_hints.get("profile") in ("acoustic_duo", "piano_ballad"):
                 chart_hints.pop("profile", None)
             vetoes.append(f"vetoed drums=False (active drums_rms={d_rms:.4f} >= 0.015)")
 
@@ -299,6 +317,8 @@ def sanitize_and_veto_advice(
                 chart_hints.pop("bass", None)
                 if chart_hints.get("profile") == "acoustic_duo":
                     chart_hints.pop("profile", None)
+                if chart_hints.get("preset") == "acoustic_duo_merge":
+                    chart_hints.pop("preset", None)
                 vetoes.append(
                     f"vetoed bass='rhythm_split' (drums_rms={d_rms:.4f}, bass_sub180_p95={b_sub:.5f})"
                 )
@@ -309,20 +329,28 @@ def sanitize_and_veto_advice(
                 "to preserve full-band bass fallback"
             )
 
-        if chart_hints.get("keys") == "two_handed_boost" and p_rms < 0.0035 and o_rms < 0.008:
+        if (chart_hints.get("keys") == "two_handed_boost" or preset_implied_keys_boost) and p_rms < 0.0035 and o_rms < 0.008:
             chart_hints.pop("keys", None)
+            if chart_hints.get("preset") in ("piano_instrumental", "folk_piano_guitar_merge", "piano_ballad_two_handed"):
+                chart_hints.pop("preset", None)
+            if chart_hints.get("profile") in ("piano_ballad", "two_handed_keys"):
+                chart_hints.pop("profile", None)
             vetoes.append(f"vetoed keys='two_handed_boost' (quiet piano_rms={p_rms:.4f}, other_rms={o_rms:.4f})")
 
-        if chart_hints.get("keys") is False and p_rms >= 0.022 and not is_ghost_piano and not is_sparse_cameo_piano:
+        if (chart_hints.get("keys") is False or preset_implied_keys_false) and p_rms >= 0.022 and not is_ghost_piano and not is_sparse_cameo_piano:
             chart_hints.pop("keys", None)
+            if chart_hints.get("preset") == "guitar_band_instrumental":
+                chart_hints.pop("preset", None)
             if chart_hints.get("profile") == "guitar_band_no_keys":
                 chart_hints.pop("profile", None)
             vetoes.append(f"vetoed keys=False (strong piano_rms={p_rms:.4f} >= 0.022)")
 
         if (
-            chart_hints.get("profile") == "guitar_band_no_keys"
+            (chart_hints.get("profile") == "guitar_band_no_keys" or chart_hints.get("preset") == "guitar_band_instrumental")
             and ((p_rms >= 0.006 and not is_ghost_piano) or o_rms >= 0.012)
         ):
+            if chart_hints.get("preset") == "guitar_band_instrumental":
+                chart_hints.pop("preset", None)
             chart_hints["profile"] = "full_band"
             chart_hints.pop("guitar_merge_other", None)
             if chart_hints.get("keys") is None and is_sparse_cameo_piano:
@@ -333,17 +361,21 @@ def sanitize_and_veto_advice(
             )
 
         if (
-            chart_hints.get("guitar_merge_other") is True
+            (chart_hints.get("guitar_merge_other") is True or chart_hints.get("preset") == "folk_piano_guitar_merge")
             and chart_hints.get("profile") not in ("guitar_band_no_keys", "acoustic_duo")
             and (o_rms >= 0.012 or (p_rms >= 0.006 and not is_ghost_piano))
         ):
             chart_hints.pop("guitar_merge_other", None)
+            if chart_hints.get("preset") == "folk_piano_guitar_merge":
+                chart_hints.pop("preset", None)
             vetoes.append(
                 f"vetoed guitar_merge_other=True (active non-guitar stem other_rms={o_rms:.4f}, piano_rms={p_rms:.4f})"
             )
 
-        if chart_hints.get("guitar") is False and g_rms >= 0.020:
+        if (chart_hints.get("guitar") is False or preset_implied_guitar_false) and g_rms >= 0.020:
             chart_hints.pop("guitar", None)
+            if chart_hints.get("profile") == "piano_ballad":
+                chart_hints.pop("profile", None)
             vetoes.append(f"vetoed guitar=False (active guitar_rms={g_rms:.4f} >= 0.020)")
 
     if confidence < float(min_confidence) and chart_hints:

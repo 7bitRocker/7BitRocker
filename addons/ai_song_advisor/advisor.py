@@ -133,6 +133,9 @@ def has_manual_chart_hint(
     return bool(manual_patterns), manual_patterns
 
 
+_ORIG_GATHER_SONG_CONTEXT = gather_song_context
+
+
 def advise_song(
     song_id: str,
     *,
@@ -153,24 +156,55 @@ def advise_song(
     (using disk cache unless `refresh=True`), enforce schema bounds and audio veto rails,
     and return a structured recommendation dictionary.
     """
-    song_ctx = gather_song_context(
-        song_id=song_id,
-        stem_dir=stem_dir,
-        input_dirs=input_dirs,
-        album_dir=album_dir,
-        offline=offline,
-        extra_meta=extra_meta,
-    )
-    stem_fp = dict(song_ctx.get("stem_fingerprint") or {})
-    cache_key = _make_cache_key(song_id, backend, model, offline, stem_fp, thinking_level=thinking_level)
     cache = load_advice_cache(cache_path)
+    song_ctx: dict[str, Any] | None = None
+    local_stem_fp: dict[str, Any] | None = None
+    cached: Any = None
 
-    cached = None if refresh else cache.get(cache_key)
+    # Cache-first fast path: fingerprint local stems and check disk cache BEFORE firing web HTTP requests
+    if not refresh and gather_song_context is _ORIG_GATHER_SONG_CONTEXT:
+        import fetch_instruments as fi
+
+        eff_stem_dir = stem_dir
+        if not eff_stem_dir:
+            cand_stem = os.path.join(fi.DEFAULT_STEMS_ROOT, song_id)
+            if os.path.isdir(cand_stem):
+                eff_stem_dir = cand_stem
+        local_stem_fp = (
+            fi.analyze_stem_instrument_fingerprint(eff_stem_dir)
+            if eff_stem_dir
+            else {"stem_dir_exists": False}
+        )
+        fast_key = _make_cache_key(song_id, backend, model, offline, local_stem_fp, thinking_level=thinking_level)
+        cand_cached = cache.get(fast_key)
+        if isinstance(cand_cached, dict) and cand_cached.get("backend") and "raw_response" in cand_cached:
+            cached = cand_cached
+            stem_fp = local_stem_fp
+            cache_key = fast_key
+
+    if cached is None:
+        gather_kwargs: dict[str, Any] = {
+            "song_id": song_id,
+            "stem_dir": stem_dir,
+            "input_dirs": input_dirs,
+            "album_dir": album_dir,
+            "offline": offline,
+            "extra_meta": extra_meta,
+        }
+        if local_stem_fp is not None and gather_song_context is _ORIG_GATHER_SONG_CONTEXT:
+            gather_kwargs["_precomputed_stem_fp"] = local_stem_fp
+        song_ctx = gather_song_context(**gather_kwargs)
+        stem_fp = dict(song_ctx.get("stem_fingerprint") or {})
+        cache_key = _make_cache_key(song_id, backend, model, offline, stem_fp, thinking_level=thinking_level)
+        cached = None if refresh else cache.get(cache_key)
+
+    is_transient_fallback = False
     if isinstance(cached, dict) and cached.get("backend") and "raw_response" in cached:
         used_backend = str(cached["backend"])
         raw_resp = dict(cached["raw_response"])
         from_cache = True
     else:
+        assert song_ctx is not None
         used_backend, raw_resp = run_backend(
             song_ctx,
             backend=backend,
@@ -178,16 +212,25 @@ def advise_song(
             thinking_level=thinking_level,
             offline=offline,
         )
+        is_transient_fallback = bool(raw_resp.get("_transient_fallback"))
         from_cache = False
-        cache[cache_key] = {
-            "song_id": song_id,
-            "backend": used_backend,
-            "model": str(raw_resp.get("_resolved_model") or model or ""),
-            "routing_reasons": list(raw_resp.get("_routing_reasons") or []),
-            "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "raw_response": raw_resp,
-        }
-        save_advice_cache(cache, cache_path)
+        if not is_transient_fallback:
+            cache[cache_key] = {
+                "song_id": song_id,
+                "backend": used_backend,
+                "model": str(raw_resp.get("_resolved_model") or model or ""),
+                "routing_reasons": list(raw_resp.get("_routing_reasons") or []),
+                "context_sources": {
+                    "album_metadata": bool(song_ctx.get("album_meta")),
+                    "itunes": bool((song_ctx.get("itunes") or {}).get("ok")),
+                    "musicbrainz": bool((song_ctx.get("musicbrainz") or {}).get("ok")),
+                    "wikipedia": bool((song_ctx.get("wikipedia") or {}).get("ok")),
+                    "stems": bool(stem_fp.get("stem_dir_exists")),
+                },
+                "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "raw_response": raw_resp,
+            }
+            save_advice_cache(cache, cache_path)
 
     result = sanitize_and_veto_advice(raw_resp, stem_fp=stem_fp, min_confidence=min_confidence)
     result["song_id"] = song_id
@@ -199,14 +242,30 @@ def advise_song(
         or []
     )
     result["cached"] = from_cache
+    if is_transient_fallback:
+        result["transient_fallback"] = True
     result["stem_fingerprint"] = stem_fp
-    result["context_sources"] = {
-        "album_metadata": bool(song_ctx.get("album_meta")),
-        "itunes": bool((song_ctx.get("itunes") or {}).get("ok")),
-        "musicbrainz": bool((song_ctx.get("musicbrainz") or {}).get("ok")),
-        "wikipedia": bool((song_ctx.get("wikipedia") or {}).get("ok")),
-        "stems": bool(stem_fp.get("stem_dir_exists")),
-    }
+    if song_ctx is not None:
+        result["context_sources"] = {
+            "album_metadata": bool(song_ctx.get("album_meta")),
+            "itunes": bool((song_ctx.get("itunes") or {}).get("ok")),
+            "musicbrainz": bool((song_ctx.get("musicbrainz") or {}).get("ok")),
+            "wikipedia": bool((song_ctx.get("wikipedia") or {}).get("ok")),
+            "stems": bool(stem_fp.get("stem_dir_exists")),
+        }
+    else:
+        cached_srcs = cached.get("context_sources") if isinstance(cached, dict) else None
+        result["context_sources"] = (
+            dict(cached_srcs)
+            if isinstance(cached_srcs, dict)
+            else {
+                "album_metadata": False,
+                "itunes": False,
+                "musicbrainz": False,
+                "wikipedia": False,
+                "stems": bool(stem_fp.get("stem_dir_exists")),
+            }
+        )
     return result
 
 
@@ -215,10 +274,11 @@ def _load_or_init_json(path: str, default_payload: dict[str, Any]) -> dict[str, 
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass
+        except Exception as exc:
+            raise ValueError(f"Refusing to overwrite malformed JSON file '{path}': {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"Refusing to overwrite JSON file '{path}' with non-object root ({type(data).__name__}).")
+        return data
     return dict(default_payload)
 
 
@@ -407,6 +467,36 @@ def apply_advice_to_job(
     ch = dict(advice.get("chart_hints") or {})
     if not ch:
         return job_copy, applied
+
+    # Expand named `preset` into underlying routing fields (explicit keys in `ch` win over preset defaults)
+    _PRESET_EXPANSIONS: dict[str, dict[str, Any]] = {
+        "guitar_band_instrumental": {
+            "profile": "guitar_band_no_keys",
+            "keys": False,
+            "vocals": False,
+            "guitar_merge_other": True,
+        },
+        "piano_instrumental": {
+            "keys": "two_handed_boost",
+            "vocals": False,
+        },
+        "folk_piano_guitar_merge": {
+            "keys": "two_handed_boost",
+            "guitar_merge_other": True,
+        },
+        "piano_ballad_two_handed": {
+            "profile": "two_handed_keys",
+            "keys": "two_handed_boost",
+        },
+        "acoustic_duo_merge": {
+            "profile": "acoustic_duo",
+            "drums": False,
+            "guitar_merge_other": True,
+        },
+    }
+    preset_nm = str(ch.get("preset") or "").strip().lower()
+    if preset_nm in _PRESET_EXPANSIONS:
+        ch = {**_PRESET_EXPANSIONS[preset_nm], **ch}
 
     if ch.get("profile") and "profile" not in flags and str(job_copy.profile or "auto").lower() in ("", "auto"):
         job_copy.profile = str(ch["profile"])

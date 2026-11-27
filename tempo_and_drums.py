@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import argparse
 import mido
 import numpy as np
@@ -30,7 +31,11 @@ from charting_rules_and_profiles import (
     resolve_instrument_dial_params,
 )
 from difficulty_reducer import reduce_drum_difficulties
-from human_feel_coach import smooth_biomechanical_micro_stutters
+from human_feel_coach import (
+    get_audio_cache_aux,
+    set_audio_cache_aux,
+    smooth_biomechanical_micro_stutters,
+)
 
 # ==========================================
 # DEFAULT CONSTANTS & PATHS (RB3 CUSTOMS SPEC)
@@ -765,8 +770,9 @@ def extract_beat_grid(
     else:
         y_track = y
 
+    oenv_beat = librosa.onset.onset_strength(y=y_track, sr=sr, hop_length=512, aggregate=np.median)
     tempo_est, beat_times = librosa.beat.beat_track(
-        y=y_track, sr=sr, start_bpm=148.0, tightness=100, units="time", trim=False
+        onset_envelope=oenv_beat, sr=sr, hop_length=512, start_bpm=148.0, tightness=100, units="time", trim=False
     )
     global_bpm = float(np.atleast_1d(tempo_est)[0])
     if not np.isfinite(global_bpm) or global_bpm <= 0.0:
@@ -794,7 +800,7 @@ def extract_beat_grid(
         retracked_ok = False
         try:
             t_2x, bt_2x = librosa.beat.beat_track(
-                y=y_track, sr=sr, start_bpm=target_2x_bpm, tightness=180, units="time", trim=False
+                onset_envelope=oenv_beat, sr=sr, hop_length=512, start_bpm=target_2x_bpm, tightness=180, units="time", trim=False
             )
             bpm_2x = float(np.atleast_1d(t_2x)[0])
             bt_2x_arr = np.asarray(bt_2x, dtype=np.float64)
@@ -1290,10 +1296,21 @@ def load_full_mix_audibility_gate(sr: int = SR, mix_wav: str | None = DEFAULT_MI
     """Load full-mix WAV (if present) and compute RMS envelope and audibility floor."""
     if not mix_wav or not os.path.exists(mix_wav):
         return None, 0.0
+    aux_key = None
+    try:
+        st = os.stat(mix_wav)
+        aux_key = ("full_mix_gate", os.path.normcase(os.path.abspath(mix_wav)), int(st.st_mtime_ns), int(st.st_size), int(sr))
+        hit, cached_val = get_audio_cache_aux(aux_key)
+        if hit and cached_val is not None:
+            return cached_val[0].copy(), float(cached_val[1])
+    except OSError:
+        aux_key = None
     y_mix, _ = librosa.load(mix_wav, sr=sr, mono=True)
     mix_rms = librosa.feature.rms(y=y_mix, hop_length=HOP_LENGTH)[0]
     active = mix_rms[mix_rms > 1e-5]
     floor = float(np.percentile(active, 10)) * 0.25 if active.size > 0 else 0.0
+    if aux_key is not None:
+        set_audio_cache_aux(aux_key, (mix_rms.copy(), float(floor)))
     return mix_rms, floor
 
 
@@ -2576,13 +2593,82 @@ def generate_drum_roll_lanes(
                 )
 
     for t in sorted_ticks[1:]:
-        if (t - run_ticks[-1]) <= GRID_16TH and len(by_tick[t]) == 1:
+        can_extend = (
+            (t - run_ticks[-1]) <= GRID_16TH
+            and len(by_tick[t]) == 1
+            and len(by_tick[run_ticks[0]]) == 1
+            and _pad_key(t, by_tick[t][0]) == _pad_key(run_ticks[0], by_tick[run_ticks[0]][0])
+        )
+        if can_extend:
             run_ticks.append(t)
         else:
             _flush_run(run_ticks)
             run_ticks = [t]
     _flush_run(run_ticks)
     return roll_events
+
+
+def _unflip_disco_expert_drums(
+    expert_note_events: list[NoteEvent],
+    disco_mix_events: list[MetaEvent],
+    tk: int = DRUMS_TRACK,
+    ch: int = DRUMS_CHANNEL,
+) -> list[NoteEvent]:
+    """
+    Restore pre-Disco-Flip Expert drum pitches (`97` = Snare, `98` = Yellow Hi-Hat) inside
+    `[mix 3 drums0d] .. [mix 3 drums0]` spans so micro-stutter smoothing and avatar animation
+    generators never mistake flipped 16th Hi-Hats (`97`) for snares or snares (`98+110`) for toms.
+    """
+    if not disco_mix_events:
+        return list(expert_note_events)
+    spans: list[tuple[int, int]] = []
+    cur_start: int | None = None
+    for m_ev in sorted(disco_mix_events, key=lambda e: int(e.t)):
+        txt_m = str(getattr(m_ev, "value", "")).strip().lower()
+        if "drums0d" in txt_m:
+            if cur_start is None:
+                cur_start = int(m_ev.t)
+        elif "drums0" in txt_m:
+            if cur_start is not None:
+                spans.append((cur_start, int(m_ev.t)))
+                cur_start = None
+    if cur_start is not None:
+        spans.append((cur_start, 10**9))
+    if not spans:
+        return list(expert_note_events)
+
+    def _in_disco_span(t_val: int) -> bool:
+        return any(s0 <= t_val < s1 for s0, s1 in spans)
+
+    unflipped: list[NoteEvent] = []
+    seen_out: set[tuple[int, int]] = set()
+    for ev in expert_note_events:
+        if not isinstance(ev, NoteEvent):
+            continue
+        t_v = int(ev.t)
+        p_v = int(ev.n)
+        L_v = int(ev.L)
+        v_v = int(ev.v)
+        if not _in_disco_span(t_v):
+            key = (t_v, p_v)
+            if key not in seen_out:
+                seen_out.add(key)
+                unflipped.append(NoteEvent(t=t_v, n=Pitch(p_v), L=L_v, v=v_v, tk=tk, ch=ch))
+            continue
+        if p_v == 110:
+            # Strip Disco-Flip synthetic Pro Yellow Tom marker placed on flipped snares
+            continue
+        if p_v == 97:
+            out_p = 98
+        elif p_v == 98:
+            out_p = 97
+        else:
+            out_p = p_v
+        key = (t_v, out_p)
+        if key not in seen_out:
+            seen_out.add(key)
+            unflipped.append(NoteEvent(t=t_v, n=Pitch(out_p), L=L_v, v=v_v, tk=tk, ch=ch))
+    return unflipped
 
 
 def build_drum_mix_text_events(
@@ -3675,6 +3761,9 @@ def _detect_orchestral_drums(
     expert_note_events, disco_mix_events, _ = apply_disco_flip_to_expert_drums(
         expert_note_events, tk=DRUMS_TRACK, ch=DRUMS_CHANNEL
     )
+    if disco_mix_events:
+        roll_126 = generate_drum_roll_lanes(expert_note_events, max_tick=max_tick, tk=DRUMS_TRACK, ch=DRUMS_CHANNEL)
+        roll_events = roll_126 + swell_lane_events
     reduced_drum_events, diff_counts = reduce_drum_difficulties(
         expert_note_events + disco_mix_events,
         tk=DRUMS_TRACK,
@@ -3713,6 +3802,7 @@ def _detect_orchestral_drums(
     gem_counts = {
         "Drum_Engine_Version": DRUM_ENGINE_VERSION,
         "Drum_Dial": d_dial_clamped,
+        "Auto_Polished": bool(auto_polish),
         "Orchestral_Drums": True,
         "Onsets": len(final_exp_onsets),
         "Drums_RMS": drums_rms,
@@ -4185,6 +4275,10 @@ def detect_multiband_drums(
     expert_note_events, disco_mix_events, disco_flipped_bars = apply_disco_flip_to_expert_drums(
         expert_note_events, tk=DRUMS_TRACK, ch=DRUMS_CHANNEL
     )
+    if disco_mix_events:
+        roll_events = generate_drum_roll_lanes(
+            expert_note_events, max_tick=max_tick, tk=DRUMS_TRACK, ch=DRUMS_CHANNEL
+        )
     reduced_drum_events, diff_counts = reduce_drum_difficulties(
         expert_note_events + disco_mix_events,
         tk=DRUMS_TRACK,
@@ -4231,6 +4325,7 @@ def detect_multiband_drums(
     gem_counts = {
         "Drum_Engine_Version": DRUM_ENGINE_VERSION,
         "Drum_Dial": d_dial_clamped,
+        "Auto_Polished": bool(auto_polish),
         "Onsets": len(final_exp_onsets),
         "Drums_RMS": drums_rms,
         "Kick": sum(1 for ev in final_exp_gems if int(ev.n) == 96),
@@ -4418,10 +4513,10 @@ def _align_and_gate_hybrid_midi_hits(
 
     midi_hand_ticks = {ev["tick"] for ev in coalesced if ev["cat"] != "kick"}
     dsp_kick_times = librosa.onset.onset_detect(
-        y=y_kick, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.28, wait=4
+        onset_envelope=oenv_kick, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.28, wait=4
     )
     dsp_snare_times = librosa.onset.onset_detect(
-        y=y_snare, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
+        onset_envelope=oenv_snare, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
     )
     ks_probe_ticks = [
         snap_sec_fn(float(ts_p))
@@ -4514,6 +4609,7 @@ def _reconcile_hybrid_cymbals_and_toms(
     rms_hat_short: np.ndarray,
     rms_ride_short: np.ndarray,
     snap_sec_fn,
+    oenv_tom: np.ndarray | None = None,
 ) -> dict:
     """Reconcile Pro Toms, Snares (with bleed/ghost filters), and Crash/Ride/Hi-Hat cymbals."""
     coalesced = align_state["coalesced"]
@@ -4549,8 +4645,14 @@ def _reconcile_hybrid_cymbals_and_toms(
                     midi_tom_ranks[tk_t] = rk
 
     midi_kick_only_ticks = {ev["tick"] for ev in midi_kicks}
-    dsp_tom_times = librosa.onset.onset_detect(
-        y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
+    dsp_tom_times = (
+        librosa.onset.onset_detect(
+            onset_envelope=oenv_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
+        )
+        if oenv_tom is not None
+        else librosa.onset.onset_detect(
+            y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
+        )
     )
     eff_tom_prom = (
         float(np.percentile(rms_tom[rms_tom > 1e-5], 68))
@@ -5118,6 +5220,10 @@ def _finalize_hybrid_drum_track_and_counts(
     expert_note_events, disco_mix_events, disco_flipped_bars = apply_disco_flip_to_expert_drums(
         expert_note_events, tk=tk, ch=ch
     )
+    if disco_mix_events:
+        roll_events = generate_drum_roll_lanes(
+            expert_note_events, max_tick=max_tick, tk=tk, ch=ch
+        )
     reduced_drum_events, diff_counts = reduce_drum_difficulties(
         expert_note_events + disco_mix_events,
         tk=tk,
@@ -5162,6 +5268,7 @@ def _finalize_hybrid_drum_track_and_counts(
     gem_counts = {
         "Drum_Engine_Version": DRUM_ENGINE_VERSION,
         "Drum_Dial": d_dial_clamped,
+        "Auto_Polished": bool(auto_polish),
         "Hybrid_Mode": True,
         "MIDI_Raw_Notes": total_raw_midi_notes,
         "Lead_In_Offset_Sec": round(offset_sec, 4),
@@ -5536,6 +5643,7 @@ def build_hybrid_drums_from_midi(
         rms_hat_short=rms_hat_short,
         rms_ride_short=rms_ride_short,
         snap_sec_fn=_snap_sec,
+        oenv_tom=oenv_tom,
     )
     return _finalize_hybrid_drum_track_and_counts(
         align_state=align_state,
@@ -5728,7 +5836,11 @@ def load_cached_drums_from_npz(
                     val_m = str(item[1]).strip()
                     if t_m >= 360 and val_m in ("[mix 3 drums0d]", "[mix 3 drums0]"):
                         disco_meta.append(MetaEvent(t_m, M_TEXT, val_m, tk=tk))
-        if (cached_ver != DRUM_ENGINE_VERSION or auto_polish) and evs:
+        cached_auto_polished = counts.get("Auto_Polished")
+        needs_reprocess = (cached_ver != DRUM_ENGINE_VERSION) or (
+            auto_polish and cached_auto_polished is not True
+        )
+        if needs_reprocess and evs:
             exp_98_ticks = {int(ev.t) for ev in evs if isinstance(ev, NoteEvent) and int(ev.n) == 98}
             expert_core = [
                 ev for ev in evs
@@ -5740,8 +5852,10 @@ def load_cached_drums_from_npz(
                 if isinstance(ev, NoteEvent)
                 and not (24 <= int(ev.n) <= 51 or 60 <= int(ev.n) <= 88 or 96 <= int(ev.n) <= 100 or 110 <= int(ev.n) <= 112)
             ]
-            if disco_raw is None and cached_ver != DRUM_ENGINE_VERSION:
-                expert_core, disco_meta, _ = apply_disco_flip_to_expert_drums(expert_core, tk=tk, ch=ch)
+            # Un-flip Disco Flip before micro-stutter smoothing & avatar animation generation
+            had_disco_meta = bool(disco_meta)
+            if had_disco_meta:
+                expert_core = _unflip_disco_expert_drums(expert_core, disco_meta, tk=tk, ch=ch)
             drum_polish_log = {
                 "instrument": "DRUMS",
                 "locked_windows_count": 0,
@@ -5764,7 +5878,15 @@ def load_cached_drums_from_npz(
                 drum_polish_log["stutters_smoothed"] = int(sm_log.get("smoothed_notes_count", 0))
                 drum_polish_log["details"] = list(sm_log.get("details", []))
             avatar_evs = generate_drum_avatar_animations(expert_core, tk=tk, ch=ch)
+            if had_disco_meta or (disco_raw is None and cached_ver != DRUM_ENGINE_VERSION):
+                expert_core, disco_meta, _ = apply_disco_flip_to_expert_drums(expert_core, tk=tk, ch=ch)
+                if disco_meta:
+                    other_evs = [
+                        ev for ev in other_evs
+                        if not (isinstance(ev, NoteEvent) and int(ev.n) == int(PITCH_ROLL_1LANE))
+                    ] + generate_drum_roll_lanes(expert_core, max_tick=max_tick, tk=tk, ch=ch)
             counts["Polish_Summary"] = drum_polish_log
+            counts["Auto_Polished"] = bool(auto_polish)
             final_core_gems = [ev for ev in expert_core if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100]
             counts["Playable_Gems"] = len(final_core_gems)
             counts["Onsets"] = len({int(ev.t) for ev in final_core_gems})

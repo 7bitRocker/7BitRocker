@@ -3,6 +3,7 @@ import re
 import sys
 import io
 import contextlib
+import functools
 import subprocess
 import argparse
 from typing import Any, Callable
@@ -640,17 +641,21 @@ def _ensure_padded_mix_wav(
                 y_m = y_m[:, :n_ch_target]
 
             pad_samples = int(round(pad_sec * sr_target))
-            # Prepend lead-in silence if `mix_wav` matches unpadded length (`target_frames - pad_samples`),
-            # keep directly if already exact length (`target_frames`), or synthesize from padded stems if mismatched.
-            if abs(len(y_m) - target_frames) <= int(round(0.25 * sr_target)):
+            tol_samples = int(round(0.25 * sr_target))
+            err_already_padded = abs(len(y_m) - target_frames)
+            err_needs_prepend = abs((target_frames - len(y_m)) - pad_samples)
+            # Disambiguate short lead-in pads (`0.05 < pad_sec <= 0.25s`): if `y_m` matches
+            # `target_frames - pad_samples` more closely than `target_frames`, prepend silence instead
+            # of appending to the tail.
+            if pad_samples > 0 and err_needs_prepend <= tol_samples and err_needs_prepend < err_already_padded:
+                lead_zeros = np.zeros((pad_samples, y_m.shape[1]), dtype=np.float32)
+                y_m = np.concatenate([lead_zeros, y_m], axis=0)
                 if len(y_m) < target_frames:
                     tail_zeros = np.zeros((target_frames - len(y_m), y_m.shape[1]), dtype=np.float32)
                     y_m = np.concatenate([y_m, tail_zeros], axis=0)
                 elif len(y_m) > target_frames:
                     y_m = y_m[:target_frames]
-            elif pad_samples > 0 and abs((target_frames - len(y_m)) - pad_samples) <= int(round(0.25 * sr_target)):
-                lead_zeros = np.zeros((pad_samples, y_m.shape[1]), dtype=np.float32)
-                y_m = np.concatenate([lead_zeros, y_m], axis=0)
+            elif err_already_padded <= tol_samples:
                 if len(y_m) < target_frames:
                     tail_zeros = np.zeros((target_frames - len(y_m), y_m.shape[1]), dtype=np.float32)
                     y_m = np.concatenate([y_m, tail_zeros], axis=0)
@@ -826,8 +831,9 @@ def ensure_universal_lead_in_pad(
             for w_name in stem_wavs
             if os.path.isfile(os.path.join(stem_dir, w_name))
         ]
-        # Never mutate external source WAVs (e.g. Test Songs/*_fixed.wav); pad only stem WAVs atomically,
-        # then generate `<stem_dir>/mix_padded.wav` cleanly via `_ensure_padded_mix_wav()`.
+        # Never mutate external source WAVs (e.g. Test Songs/*_fixed.wav); stage all padded stem WAVs first
+        # so any write failure aborts cleanly without leaving half-padded stems (preventing desync/double-pad).
+        staged_writes: list[tuple[str, str]] = []
         for wav_p in stem_targets:
             tmp_w = f"{wav_p}.{os.getpid()}.tmp.wav"
             try:
@@ -839,46 +845,77 @@ def ensure_universal_lead_in_pad(
                     padded = np.concatenate([zeros, data], axis=0)
                     out_arr = padded[:, 0] if info.channels == 1 else padded
                     sf.write(tmp_w, out_arr, sr_w, subtype=info.subtype)
-                    os.replace(tmp_w, wav_p)
-            except Exception:
+                    staged_writes.append((tmp_w, wav_p))
+            except Exception as exc:
                 stem_write_ok = False
+                print(
+                    f"  [LeadInPad] Warning: failed staging padded stem '{os.path.basename(wav_p)}' ({exc}); aborting pad to keep stems aligned.",
+                    flush=True,
+                )
+                if os.path.exists(tmp_w):
+                    try:
+                        os.remove(tmp_w)
+                    except Exception:
+                        pass
+                break
+
+        if stem_write_ok:
+            for tmp_w, wav_p in staged_writes:
+                try:
+                    os.replace(tmp_w, wav_p)
+                except Exception as exc:
+                    stem_write_ok = False
+                    print(
+                        f"  [LeadInPad] Warning: failed replacing stem '{os.path.basename(wav_p)}' ({exc}).",
+                        flush=True,
+                    )
+                    if os.path.exists(tmp_w):
+                        try:
+                            os.remove(tmp_w)
+                        except Exception:
+                            pass
+        else:
+            for tmp_w, _ in staged_writes:
                 if os.path.exists(tmp_w):
                     try:
                         os.remove(tmp_w)
                     except Exception:
                         pass
 
-        base_id = os.path.basename(os.path.normpath(stem_dir))
-        stale_paths = [
-            os.path.join(stem_dir, ".stem_analysis_cache.json"),
-            os.path.join(stem_dir, "_mms_fa_emissions.npy"),
-            os.path.join(stem_dir, "_drumscript_drums.mid"),
-            os.path.join(stem_dir, "drums.mid"),
-            os.path.join(stem_dir, "_transkun_piano.mid"),
-            os.path.join(stem_dir, "piano.mid"),
-            grid_npz,
-            KNOWN_METADATA.get(base_id, {}).get("grid_npz", ""),
-            os.path.join(GRID_CACHE_DIR, f"{base_id}_beat_grid.npz"),
-            os.path.join(ROOT_DIR, f"{base_id}_beat_grid.npz"),
-        ]
-        for f_name in os.listdir(stem_dir):
-            if f_name.lower().endswith(".ogg"):
-                stale_paths.append(os.path.join(stem_dir, f_name))
-        for sp in stale_paths:
-            if sp and os.path.isfile(sp):
-                try:
-                    os.remove(sp)
-                except Exception:
-                    pass
+        if stem_write_ok:
+            base_id = os.path.basename(os.path.normpath(stem_dir))
+            stale_paths = [
+                os.path.join(stem_dir, ".stem_analysis_cache.json"),
+                os.path.join(stem_dir, "_mms_fa_emissions.npy"),
+                os.path.join(stem_dir, "_drumscript_drums.mid"),
+                os.path.join(stem_dir, "drums.mid"),
+                os.path.join(stem_dir, "_transkun_piano.mid"),
+                os.path.join(stem_dir, "piano.mid"),
+                grid_npz,
+                KNOWN_METADATA.get(base_id, {}).get("grid_npz", ""),
+                os.path.join(GRID_CACHE_DIR, f"{base_id}_beat_grid.npz"),
+                os.path.join(ROOT_DIR, f"{base_id}_beat_grid.npz"),
+            ]
+            for f_name in os.listdir(stem_dir):
+                if f_name.lower().endswith(".ogg"):
+                    stale_paths.append(os.path.join(stem_dir, f_name))
+            for sp in stale_paths:
+                if sp and os.path.isfile(sp):
+                    try:
+                        os.remove(sp)
+                    except Exception:
+                        pass
 
-        _ensure_padded_mix_wav(
-            stem_dir, mix_wav, total_pad_sec, reseparate=True, grid_npz=grid_npz
-        )
+            _ensure_padded_mix_wav(
+                stem_dir, mix_wav, total_pad_sec, reseparate=True, grid_npz=grid_npz
+            )
 
-        print(
-            f"  [LeadInPad] Prepended +{delta_pad_sec:.2f}s (total {total_pad_sec:.2f}s) of leading silence so audio starts at {target_start_sec:.2f}s (>= 3.50s RB3 Audition / YARG / CH rule)",
-            flush=True,
-        )
+            print(
+                f"  [LeadInPad] Prepended +{delta_pad_sec:.2f}s (total {total_pad_sec:.2f}s) of leading silence so audio starts at {target_start_sec:.2f}s (>= 3.50s RB3 Audition / YARG / CH rule)",
+                flush=True,
+            )
+        else:
+            total_pad_sec = round(float(0.0 if reseparate else pad_existing), 3)
     else:
         if total_pad_sec > 0.05:
             _ensure_padded_mix_wav(
@@ -1011,12 +1048,7 @@ def separate_split_stereo_stems(
         _sf.write(wav_r, right_stereo, int(sr), subtype="PCM_16")
 
         subprocess.run(
-            [demucs_exe, "-n", "htdemucs_ft", "-j", str(n_jobs), "-o", out_dir, wav_l],
-            check=True,
-            timeout=1800,
-        )
-        subprocess.run(
-            [demucs_exe, "-n", "htdemucs_ft", "-j", str(n_jobs), "-o", out_dir, wav_r],
+            [demucs_exe, "-n", "htdemucs_ft", "-j", str(n_jobs), "-o", out_dir, wav_l, wav_r],
             check=True,
             timeout=1800,
         )
@@ -1045,14 +1077,14 @@ def separate_split_stereo_stems(
             dst_p = os.path.join(stem_dir, dst_fn)
             tmp_dst = f"{dst_p}.{os.getpid()}.tmp.wav"
             _sf.write(tmp_dst, stereo_comb, sr_out, subtype="PCM_16")
-            shutil.move(tmp_dst, dst_p)
+            os.replace(tmp_dst, dst_p)
 
         silence = np.zeros((n_frames_ref, 2), dtype=np.float32)
         for silent_fn in ("piano.wav", "other.wav"):
             dst_s = os.path.join(stem_dir, silent_fn)
             tmp_s = f"{dst_s}.{os.getpid()}.tmp.wav"
             _sf.write(tmp_s, silence, sr_out, subtype="PCM_16")
-            shutil.move(tmp_s, dst_s)
+            os.replace(tmp_s, dst_s)
 
     return True
 
@@ -1090,7 +1122,8 @@ def ensure_stems_and_mix(
         album_cand = meta.get("album") or song_entry.get("album_hint", "")
         title_cand = meta.get("name") or f"{song_id} {album_cand}".strip()
         try:
-            h_map = load_chart_hints(root_dir=ROOT_DIR)
+            album_hint_dir = str(song_entry.get("album_dir") or "").strip() or None
+            h_map = load_chart_hints(root_dir=ROOT_DIR, input_dir=album_hint_dir)
             res_h = resolve_song_chart_hints(
                 song_id=song_id,
                 title=title_cand,
@@ -1246,8 +1279,15 @@ def ensure_stems_and_mix(
         if not src_audio or not os.path.exists(src_audio):
             raise FileNotFoundError(f"Cannot find audio source or separated stems for '{song_id}'.")
         demucs_src = src_audio
-        # Feed pre-conditioned 44.1kHz WAV (named `<song_id>.wav` so Demucs outputs to `<song_id>/`) when separating lossy sources
-        if os.path.isfile(mix_wav) and os.path.splitext(src_audio)[1].lower() in (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wma"):
+        # Feed pre-conditioned 44.1kHz WAV (named `<song_id>.wav` so Demucs outputs to `<song_id>/`)
+        # when separating lossy sources OR when lossless basename differs from album-namespaced `song_id`.
+        src_ext = os.path.splitext(src_audio)[1].lower()
+        src_stem_base = os.path.splitext(os.path.basename(src_audio))[0]
+        needs_demucs_staging = (
+            src_ext in (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wma")
+            or (src_stem_base != song_id)
+        )
+        if os.path.isfile(mix_wav) and needs_demucs_staging:
             precond_demucs_wav = os.path.join(GRID_CACHE_DIR, "demucs_input", f"{song_id}.wav")
             try:
                 import shutil as _sh_dm
@@ -1517,12 +1557,24 @@ def batch_preseparate_stems(
                 pass
 
 
+_FILE_SHA256_CACHE: dict[tuple[str, int, int], str] = {}
+
+
 def _file_sha256_short(path: str) -> str:
-    """Return 16-char SHA-256 hex digest of `path` (or empty string if missing)."""
+    """Return 16-char SHA-256 hex digest of `path` (or empty string if missing), stat-cached."""
     import hashlib
 
     if not path or not os.path.isfile(path):
         return ""
+    cache_key: tuple[str, int, int] | None = None
+    try:
+        st = os.stat(path)
+        cache_key = (os.path.normcase(os.path.abspath(path)), int(st.st_mtime_ns), int(st.st_size))
+        cached = _FILE_SHA256_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    except OSError:
+        cache_key = None
     try:
         h = hashlib.sha256()
         with open(path, "rb") as f:
@@ -1531,7 +1583,12 @@ def _file_sha256_short(path: str) -> str:
                 if not chunk:
                     break
                 h.update(chunk)
-        return h.hexdigest()[:16]
+        digest = h.hexdigest()[:16]
+        if cache_key is not None:
+            if len(_FILE_SHA256_CACHE) > 2048:
+                _FILE_SHA256_CACHE.clear()
+            _FILE_SHA256_CACHE[cache_key] = digest
+        return digest
     except Exception:
         return ""
 
@@ -1800,14 +1857,14 @@ def run_pipeline_for_job(
         guitar_voice=eff_guitar_voice,
         mute_keys_audio=bool(mute_keys_audio),
         split_stereo_stems=(
-            bool(getattr(job, "split_stereo_stems", False))
+            (True if bool(getattr(job, "split_stereo_stems", False)) else None)
             if split_stereo_stems is None
             else bool(split_stereo_stems)
         ),
     )
 
 
-def run_pipeline_for_song(
+def _run_pipeline_for_song_impl(
     song_entry: dict,
     genre_key: str,
     instruments: list[str],
@@ -2002,7 +2059,9 @@ def run_pipeline_for_song(
     force_stage2 = bool(reseparate or mode_switched or refresh_grid or no_cache_override)
     force_reencode_ogg = bool(reencode_audio or reseparate)
 
-    hints_map = load_chart_hints(root_dir=ROOT_DIR, input_dir=custom_input_dir or None)
+    eff_hints_input_dir = str(custom_input_dir or song_entry.get("album_dir") or "").strip()
+    hints_map = load_chart_hints(root_dir=ROOT_DIR, input_dir=eff_hints_input_dir or None)
+    cli_genre_explicit = str(genre_key or "auto").strip().lower() != "auto"
     resolved_song_hints = resolve_song_chart_hints(
         song_id=song_id,
         title=str(song_title),
@@ -2018,8 +2077,22 @@ def run_pipeline_for_song(
         cli_pro_keys_dial=pro_keys_dial,
         is_benchmark=bool(bench_idx),
         cli_guitar_voice=(guitar_voice if guitar_voice != "auto" else None),
-        cli_genre=(genre_key if str(genre_key or "auto").strip().lower() != "auto" else None),
+        cli_genre=(genre_key if cli_genre_explicit else None),
     )
+    # Defer `auto_detect_genre()` until after `chart_hints.json` resolution so manual `"genre"` hints win
+    if cli_genre_explicit:
+        eff_genre_key = str(genre_key).strip().lower()
+        stage3_genre_arg = eff_genre_key
+    else:
+        hint_g = normalize_genre(resolved_song_hints.get("genre", "auto"))
+        if hint_g != "auto":
+            eff_genre_key = hint_g
+            stage3_genre_arg = "auto"
+        else:
+            eff_genre_key = auto_detect_genre(stem_dir, inspect_stem_activity(stem_dir), verbose=False)
+            stage3_genre_arg = "auto"
+    genre_key = eff_genre_key
+    final_tag = tag or eff_genre_key
     eff_guitar_voice = normalize_guitar_voice(resolved_song_hints.get("guitar_voice", guitar_voice))
     eff_split_stereo_opt = (
         bool(split_stereo_stems)
@@ -2067,7 +2140,10 @@ def run_pipeline_for_song(
         if os.path.isfile(os.path.join(ROOT_DIR, m_fn))
     }
     _resolved_lyric_hash = _file_sha256_short(lyrics_path) if lyrics_path else ""
+    _discovered_lyr_path: str | None = None
+    _discovered_lyr_checked = False
     if not _resolved_lyric_hash and not effective_no_vocals:
+        _discovered_lyr_checked = True
         try:
             from vocals_and_harmonies import discover_lyrics_file_or_tags as _disc_lyr
 
@@ -2079,6 +2155,7 @@ def run_pipeline_for_song(
                 album_dir=song_entry.get("album_dir"),
             )
             if _ex_l_p and os.path.isfile(_ex_l_p):
+                _discovered_lyr_path = _ex_l_p
                 _resolved_lyric_hash = _file_sha256_short(_ex_l_p)
         except Exception:
             _resolved_lyric_hash = ""
@@ -2090,7 +2167,7 @@ def run_pipeline_for_song(
         "beat_grid_version": BEAT_GRID_VERSION,
         "module_hashes": _module_hashes,
         "hints_hash": _file_sha256_short(os.path.join(ROOT_DIR, "chart_hints.json")),
-        "custom_hints_hash": _file_sha256_short(os.path.join(custom_input_dir, "chart_hints.json")) if custom_input_dir else "",
+        "custom_hints_hash": _file_sha256_short(os.path.join(eff_hints_input_dir, "chart_hints.json")) if eff_hints_input_dir else "",
         "lyrics_hash": _resolved_lyric_hash,
         "genre_key": str(genre_key),
         "instruments": sorted(str(x).strip().lower() for x in instruments if str(x).strip()),
@@ -2115,6 +2192,7 @@ def run_pipeline_for_song(
         "drums_dial": int(resolved_song_hints.get("drums_dial", 5)),
         "keys_dial": int(resolved_song_hints.get("keys_dial", 5)),
         "pro_keys_dial": int(resolved_song_hints.get("pro_keys_dial", 5)),
+        "explicit_dials": sorted(resolved_song_hints.get("explicit_dials", [])),
         "auto_polish": bool(auto_polish),
         "auto_dial": bool(auto_dial),
         "orchestral_drums": bool(orchestral_drums),
@@ -2143,8 +2221,8 @@ def run_pipeline_for_song(
             mid_mtime = os.path.getmtime(cand_mid)
             dep_paths = [os.path.join(ROOT_DIR, m_fn) for m_fn in _manifest_modules]
             dep_paths.append(os.path.join(ROOT_DIR, "chart_hints.json"))
-            if custom_input_dir:
-                dep_paths.append(os.path.join(custom_input_dir, "chart_hints.json"))
+            if eff_hints_input_dir:
+                dep_paths.append(os.path.join(eff_hints_input_dir, "chart_hints.json"))
             for s_fn in (
                 "drums.wav",
                 "bass.wav",
@@ -2164,20 +2242,25 @@ def run_pipeline_for_song(
                 dep_paths.append(grid_npz)
             if lyrics_path and os.path.isfile(lyrics_path):
                 dep_paths.append(lyrics_path)
-            try:
-                from vocals_and_harmonies import discover_lyrics_file_or_tags
+            elif _discovered_lyr_path and os.path.isfile(_discovered_lyr_path):
+                dep_paths.append(_discovered_lyr_path)
+            elif not _discovered_lyr_checked:
+                try:
+                    from vocals_and_harmonies import discover_lyrics_file_or_tags
 
-                ex_lyr, _ = discover_lyrics_file_or_tags(
-                    stem_dir=stem_dir,
-                    song_title=str(song_title),
-                    song_id=song_id,
-                    audio_path=song_entry.get("audio_path"),
-                    album_dir=song_entry.get("album_dir"),
-                )
-                if ex_lyr and os.path.isfile(ex_lyr):
-                    dep_paths.append(ex_lyr)
-            except Exception:
-                pass
+                    ex_lyr, _ = discover_lyrics_file_or_tags(
+                        stem_dir=stem_dir,
+                        song_title=str(song_title),
+                        song_id=song_id,
+                        audio_path=song_entry.get("audio_path"),
+                        album_dir=song_entry.get("album_dir"),
+                    )
+                    _discovered_lyr_checked = True
+                    if ex_lyr and os.path.isfile(ex_lyr):
+                        _discovered_lyr_path = ex_lyr
+                        dep_paths.append(ex_lyr)
+                except Exception:
+                    pass
 
             latest_dep = max((os.path.getmtime(dp) for dp in dep_paths if os.path.isfile(dp)), default=0.0)
             rep_txt = ""
@@ -2186,9 +2269,10 @@ def run_pipeline_for_song(
             active_trks: set[str] = set()
             opts_match = False
             if mid_mtime >= latest_dep:
-                rep_txt = open(
+                with open(
                     os.path.join(cand_pkg_dir, "audit_report.txt"), "r", encoding="utf-8", errors="replace"
-                ).read()
+                ) as _rf_rep:
+                    rep_txt = _rf_rep.read()
                 stage3_part = rep_txt.split("1. Loading beat grid")[0].strip()
                 sc_cached = pt.readsmf(cand_mid)
                 active_trks = {
@@ -2203,7 +2287,8 @@ def run_pipeline_for_song(
                 ) if auto_polish else True
                 if os.path.isfile(manifest_p) and has_polish_files:
                     try:
-                        prev_opts = json.load(open(manifest_p, "r", encoding="utf-8"))
+                        with open(manifest_p, "r", encoding="utf-8") as _mf_prev:
+                            prev_opts = json.load(_mf_prev)
                         opts_match = prev_opts == cur_build_opts
                     except Exception:
                         opts_match = False
@@ -2223,6 +2308,7 @@ def run_pipeline_for_song(
                             ".build_manifest.json",
                             ".ogg_manifest.json",
                             ".polish_summary.json",
+                            "_resolved_chart_hints.json",
                             "CHARTER_NOTES.md",
                             "audit_report.txt",
                         ):
@@ -2236,6 +2322,7 @@ def run_pipeline_for_song(
                                 ".build_manifest.json",
                                 ".ogg_manifest.json",
                                 ".polish_summary.json",
+                                "_resolved_chart_hints.json",
                                 "CHARTER_NOTES.md",
                                 "audit_report.txt",
                             ):
@@ -2273,10 +2360,10 @@ def run_pipeline_for_song(
                     try:
                         import numpy as np
 
-                        g_npz = np.load(grid_npz)
-                        global_bpm = float(g_npz["global_bpm"])
-                        bt_times = g_npz["beat_times"]
-                        bt_ticks = g_npz["beat_ticks"]
+                        with np.load(grid_npz) as g_npz:
+                            global_bpm = float(g_npz["global_bpm"])
+                            bt_times = np.array(g_npz["beat_times"], copy=True)
+                            bt_ticks = np.array(g_npz["beat_ticks"], copy=True)
                     except Exception:
                         pass
 
@@ -2480,7 +2567,7 @@ def run_pipeline_for_song(
             "--artist",
             str(song_artist),
             "--genre",
-            genre_key,
+            stage3_genre_arg,
             "--instruments",
             inst_arg,
             "--intensity",
@@ -2494,14 +2581,28 @@ def run_pipeline_for_song(
             args_stage3.append("--no-auto-skip-empty")
         if force_keys:
             args_stage3.append("--force-keys")
+        if no_keys or (job is not None and job.keys in (False, "disabled")):
+            args_stage3.append("--no-keys")
+        elif job is not None and str(job.keys or "").strip().lower() in ("two_handed_boost", "synth_lead"):
+            args_stage3.extend(["--keys-mode", str(job.keys).strip().lower()])
+        if job is not None:
+            jb_val = job.bass
+            if jb_val is False or str(jb_val or "").strip().lower() == "disabled":
+                args_stage3.extend(["--bass-mode", "disabled"])
+            elif str(jb_val or "").strip().lower() in ("standard", "rhythm_split"):
+                args_stage3.extend(["--bass-mode", str(jb_val).strip().lower()])
+            if bool(getattr(job, "guitar_merge_other", False)):
+                args_stage3.append("--guitar-merge-other")
+            if bool(getattr(job, "synth_to_guitar", False)):
+                args_stage3.append("--synth-to-guitar")
         if profile:
             args_stage3.extend(["--profile", str(profile)])
         if eff_guitar_voice != "auto":
             args_stage3.extend(["--guitar-voice", str(eff_guitar_voice)])
         if parts_override:
             args_stage3.extend(["--parts", str(parts_override)])
-        if custom_input_dir:
-            args_stage3.extend(["--input-dir", str(custom_input_dir)])
+        if eff_hints_input_dir:
+            args_stage3.extend(["--input-dir", str(eff_hints_input_dir)])
         if refresh_drums and not ran_stage2_just_now:
             args_stage3.append("--refresh-drums")
         if no_bass_drought_companion:
@@ -2564,15 +2665,19 @@ def run_pipeline_for_song(
 
     if not effective_no_vocals and not lyrics_path:
         try:
-            from vocals_and_harmonies import discover_lyrics_file_or_tags
+            existing_lyr = _discovered_lyr_path
+            if not _discovered_lyr_checked:
+                from vocals_and_harmonies import discover_lyrics_file_or_tags
 
-            existing_lyr, _ = discover_lyrics_file_or_tags(
-                stem_dir=stem_dir,
-                song_title=str(song_title),
-                song_id=song_id,
-                audio_path=song_entry.get("audio_path"),
-                album_dir=song_entry.get("album_dir"),
-            )
+                existing_lyr, _ = discover_lyrics_file_or_tags(
+                    stem_dir=stem_dir,
+                    song_title=str(song_title),
+                    song_id=song_id,
+                    audio_path=song_entry.get("audio_path"),
+                    album_dir=song_entry.get("album_dir"),
+                )
+                _discovered_lyr_checked = True
+                _discovered_lyr_path = existing_lyr
             lrclib_marker = os.path.join(stem_dir, ".lrclib_checked")
             if not existing_lyr and not os.path.exists(lrclib_marker):
                 from fetch_lyrics import fetch_and_save_for_song
@@ -2638,8 +2743,17 @@ def run_pipeline_for_song(
         args_stage4.append("--whisper")
     if force_reencode_ogg:
         args_stage4.append("--reencode-audio")
-    if resolved_song_hints.get("lyrics_guard"):
-        args_stage4.extend(["--lyrics-guard", str(resolved_song_hints["lyrics_guard"])])
+    eff_lyrics_guard = str(
+        resolved_song_hints.get("lyrics_guard")
+        or (
+            getattr(job, "lyrics_guard", "")
+            if (job is not None and str(getattr(job, "lyrics_guard", "default") or "default").lower() != "default")
+            else ""
+        )
+        or ""
+    ).strip()
+    if eff_lyrics_guard:
+        args_stage4.extend(["--lyrics-guard", eff_lyrics_guard])
     if eff_version != PIPELINE_VERSION:
         args_stage4.extend(["--version-label", eff_version])
     if orchestral_drums:
@@ -2659,10 +2773,12 @@ def run_pipeline_for_song(
     print(stage4_stdout_str)
     if stage4_stderr_str:
         print(stage4_stderr_str, file=sys.stderr, flush=True)
-    try:
-        _atomic_write_json(os.path.join(out_dir, ".build_manifest.json"), cur_build_opts)
-    except Exception:
-        pass
+    # Do not poison `.build_manifest.json` during `--vocals-only` (which skipped Stage 3 compilation)
+    if not vocals_only:
+        try:
+            _atomic_write_json(os.path.join(out_dir, ".build_manifest.json"), cur_build_opts)
+        except Exception:
+            pass
 
     if keep_versions:
         keep_n = 2 if keep_versions is True else max(1, int(keep_versions))
@@ -2712,6 +2828,14 @@ def run_pipeline_for_song(
             _deferred_audit_rows.append(rec_row)
         return bool(aud_rc == 0 and "Audit passed." in aud_out)
     return True
+
+
+@functools.wraps(_run_pipeline_for_song_impl)
+def run_pipeline_for_song(*args, **kwargs):
+    from human_feel_coach import song_audio_cache_scope
+
+    with song_audio_cache_scope():
+        return _run_pipeline_for_song_impl(*args, **kwargs)
 
 
 def interactive_menu():
@@ -3109,12 +3233,8 @@ def _run_song_worker(payload: dict) -> tuple[str, bool, list[dict]]:
         is_benchmark=bool(s.get("bench_idx")),
         split_stereo_stems=(True if payload.get("split_stereo_stems", False) else None),
     )
-    stem_info = inspect_stem_activity(stem_dir)
-    g_key = (
-        auto_detect_genre(stem_dir, stem_info, verbose=False)
-        if payload["genre_arg"] == "auto"
-        else payload["genre_arg"]
-    )
+    # Keep `genre_arg == "auto"` deferred so `run_pipeline_for_song` honors `chart_hints.json` `"genre"` before `auto_detect_genre`
+    g_key = str(payload["genre_arg"] or "auto")
     deferred_rows: list[dict] | None = [] if payload.get("defer_shared_writes", False) else None
     ok_audit = run_pipeline_for_song(
         s,

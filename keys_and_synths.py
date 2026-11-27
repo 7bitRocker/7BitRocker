@@ -862,18 +862,19 @@ def schedule_pro_keys_viewports_viterbi(
 
         # Walk backward across earlier held notes using actual per-pitch sustain release ticks
         earliest_t = max(last_shift_tick + GRID_8TH, t_change - TICKS_PER_MEASURE)
-        incompatible_end = earliest_t
+        earliest_floor = int((earliest_t // GRID_8TH) * GRID_8TH)
+        incompatible_end = earliest_floor
         overlapping_incompatible: List[Tuple[KeyEvent, List[int]]] = []
         for k_back in range(idx_e - 1, -1, -1):
             ev_b = events[k_back]
             ev_b_max_end = max(int(ev_b.tick_end), max(ev_b.pro_pitch_ends.values(), default=0))
-            if ev_b_max_end <= earliest_t and (earliest_t - int(ev_b.tick_start)) > 4 * TICKS_PER_MEASURE:
+            if ev_b_max_end <= earliest_floor and (earliest_floor - int(ev_b.tick_start)) > 4 * TICKS_PER_MEASURE:
                 break
             incomp_ps = [int(p) for p in ev_b.pitches if not (lo_n <= int(p) <= hi_n)]
             if not incomp_ps:
                 continue
             incomp_rel = max(_ev_pitch_end_tick(ev_b, p_i) for p_i in incomp_ps)
-            if incomp_rel <= earliest_t:
+            if incomp_rel <= earliest_floor and (int(ev_b.tick_start) + 30) <= earliest_floor:
                 continue
             if incomp_rel <= t_change:
                 incompatible_end = max(incompatible_end, incomp_rel)
@@ -882,11 +883,22 @@ def schedule_pro_keys_viewports_viterbi(
                 overlapping_incompatible.append((ev_b, incomp_ps))
 
         raw_shift_t = max(earliest_t, incompatible_end)
-        if incompatible_end > earliest_t:
+        if incompatible_end > earliest_floor:
             snapped_t = int(min(t_change, ((raw_shift_t + GRID_16TH - 1) // GRID_16TH) * GRID_16TH))
             snapped_t = max(snapped_t, min(t_change, incompatible_end))
         else:
-            snapped_t = int((raw_shift_t // GRID_8TH) * GRID_8TH)
+            snapped_t = int(earliest_floor)
+        # Hard safety check: never allow `snapped_t` to land on or clip within 30t of any earlier incompatible note onset
+        for k_back in range(idx_e - 1, -1, -1):
+            ev_b = events[k_back]
+            incomp_ps = [int(p) for p in ev_b.pitches if not (lo_n <= int(p) <= hi_n)]
+            if not incomp_ps:
+                continue
+            incomp_rel = max(_ev_pitch_end_tick(ev_b, p_i) for p_i in incomp_ps)
+            if int(ev_b.tick_start) >= snapped_t or (int(ev_b.tick_start) + 30) > snapped_t:
+                snapped_t = max(snapped_t, min(t_change, max(int(ev_b.tick_start) + 60, min(t_change, incomp_rel))))
+            if incomp_rel > snapped_t and not any(ev_ov is ev_b for ev_ov, _ in overlapping_incompatible):
+                overlapping_incompatible.append((ev_b, incomp_ps))
         if snapped_t <= last_shift_tick:
             snapped_t = min(t_change, last_shift_tick + GRID_16TH)
         if snapped_t > t_change:

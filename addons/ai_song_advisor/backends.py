@@ -22,11 +22,23 @@ DEFAULT_DOTENV_PATH = os.path.join(
 )
 
 
+_DOTENV_CACHE: dict[tuple[str, int, int], dict[str, str]] = {}
+
+
 def _load_dotenv_map(dotenv_path: str | None = None) -> dict[str, str]:
-    """Parse key=value pairs from `.env` without mutating `os.environ`."""
+    """Parse key=value pairs from `.env` without mutating `os.environ` (stat-cached)."""
     path = dotenv_path or DEFAULT_DOTENV_PATH
     if not path or not os.path.isfile(path):
         return {}
+    cache_key: tuple[str, int, int] | None = None
+    try:
+        st = os.stat(path)
+        cache_key = (os.path.normcase(os.path.abspath(path)), int(st.st_mtime_ns), int(st.st_size))
+        cached = _DOTENV_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+    except OSError:
+        cache_key = None
     out: dict[str, str] = {}
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -48,6 +60,10 @@ def _load_dotenv_map(dotenv_path: str | None = None) -> dict[str, str]:
                 out[key] = val
     except Exception:
         return {}
+    if cache_key is not None:
+        if len(_DOTENV_CACHE) > 64:
+            _DOTENV_CACHE.clear()
+        _DOTENV_CACHE[cache_key] = dict(out)
     return out
 
 
@@ -740,4 +756,5 @@ def run_backend(
     res = _call_heuristic(song_context)
     if fallback_notes:
         res.setdefault("arrangement_notes", []).extend(fallback_notes)
+        res["_transient_fallback"] = True
     return "heuristic", res
