@@ -39,6 +39,7 @@ from charting_rules_and_profiles import (
     VALID_GUITAR_VOICES,
     VALID_OUTPUT_TARGETS,
     clamp_instrument_dial,
+    has_benchmark_prefix,
     normalize_genre,
     normalize_guitar_voice,
     normalize_output_target,
@@ -361,7 +362,7 @@ def resolve_song_chart_hints(
     candidates = [c for c in (song_id, title, artist) if c and str(c).strip()]
     eff_is_benchmark = bool(
         is_benchmark
-        or any(re.match(r"^b\d{1,2}-\s+", str(c).strip(), flags=re.IGNORECASE) for c in song_or_title_cands)
+        or any(has_benchmark_prefix(c) for c in song_or_title_cands)
     )
 
     if isinstance(hints_map, dict) and candidates:
@@ -3730,7 +3731,7 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
     midi_out_parent = os.path.basename(os.path.dirname(os.path.abspath(getattr(args, "midi_out", "") or "")))
     stage3_is_benchmark = bool(
         getattr(args, "benchmark", False)
-        or re.match(r"^b\d{1,2}-\s+", midi_out_parent, flags=re.IGNORECASE)
+        or has_benchmark_prefix(midi_out_parent)
     )
     resolved_hints = resolve_song_chart_hints(
         song_id=song_id_hint,

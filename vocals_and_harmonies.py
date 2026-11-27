@@ -1106,7 +1106,7 @@ def discover_lyrics_file_or_tags(
             search_dirs.append(extra_d)
 
     audio_base = os.path.splitext(os.path.basename(audio_path))[0] if audio_path else ""
-    clean_song_title = re.sub(r"^B\d{1,2}-\s*", "", song_title or "").strip()
+    clean_song_title = re.sub(r"^(?:B\d+(?:\.\d+)?\s+\d{1,2}\s*-\s*|B\d{1,2}-\s*)", "", song_title or "", flags=re.IGNORECASE).strip()
     name_stems = []
     for n in (song_id, stem_base_id, audio_base, clean_song_title, song_title, "lyrics"):
         if n and n not in name_stems:

@@ -1779,7 +1779,7 @@ def test_master_unification_cache_and_benchmark_discovery(tmp_path):
     """Verify Master Unification invariants:
     1. `.stem_analysis_cache.json` persistence in `inspect_stem_activity`.
     2. `build_5lane_keys_track` delegation to `keys_and_synths.py`.
-    3. `discover_songs(test_songs_dir=BENCHMARK_SONGS_DIR, only_in_test_dir=True)` returns the 13 benchmark songs.
+    3. `discover_songs(test_songs_dir=BENCHMARK_SONGS_DIR, only_in_test_dir=True)` returns the 20 benchmark songs.
     4. `build_phrase_markers_and_overdrive` caps merged ensemble phrases at <= 5760 ticks.
     """
     import soundfile as sf
@@ -1813,14 +1813,21 @@ def test_master_unification_cache_and_benchmark_discovery(tmp_path):
     assert k_stats["triads"] == 1
     assert k_stats["single_notes"] == 1
 
-    # 3. Verify Benchmark Songs strict discovery & B01-..B13- prefix assignment
+    # 3. Verify Benchmark Songs strict discovery & B2.0 01 - .. B2.0 20 - prefix assignment
     if os.path.isdir(BENCHMARK_SONGS_DIR):
         bench_songs = discover_songs(test_songs_dir=BENCHMARK_SONGS_DIR, only_in_test_dir=True)
-        assert len(bench_songs) == 13
-        assert bench_songs[0]["bench_idx"] == 1 and bench_songs[0]["bench_prefix"] == "B01- "
-        assert bench_songs[9]["bench_idx"] == 10 and bench_songs[9]["bench_prefix"] == "B10- "
-        assert bench_songs[9]["id"] == "Get Back 4 Pizza (TMNT)"
-        assert bench_songs[-1]["bench_idx"] == 13 and bench_songs[-1]["bench_prefix"] == "B13- "
+        assert len(bench_songs) == 20
+        assert bench_songs[0]["bench_idx"] == 1 and bench_songs[0]["bench_prefix"] == "B2.0 01 - "
+        assert bench_songs[5]["bench_idx"] == 6 and bench_songs[5]["bench_prefix"] == "B2.0 06 - "
+        assert bench_songs[5]["id"] == "Get Back 4 Pizza (TMNT)"
+        assert bench_songs[-1]["bench_idx"] == 20 and bench_songs[-1]["bench_prefix"] == "B2.0 20 - "
+
+    from charting_rules_and_profiles import format_benchmark_prefix, has_benchmark_prefix, strip_benchmark_prefix
+    assert format_benchmark_prefix(1) == "B2.0 01 - "
+    assert strip_benchmark_prefix("B2.0 01 - Agape") == "Agape"
+    assert strip_benchmark_prefix("B01- Agape") == "Agape"
+    assert has_benchmark_prefix("B2.0 01 - Agape")
+    assert has_benchmark_prefix("B01- Agape")
 
     # 3b. Verify write_song_ini emits playlist and playlist_track
     from package_song import write_song_ini
@@ -2449,7 +2456,7 @@ def test_v5_3_2_history_archive_and_playtest_input_dir(tmp_path, monkeypatch):
         only_in_test_dir=True,
         benchmark_mode=True,
     )
-    assert [s["bench_prefix"] for s in bench_songs] == ["B01- ", "B02- "]
+    assert [s["bench_prefix"] for s in bench_songs] == ["B2.0 01 - ", "B2.0 02 - "]
 
     # 2. Isolated playtest scorecards vs official SCOREBOARD.md + history archiving
     fake_bench_root = tmp_path / "benchmarks"

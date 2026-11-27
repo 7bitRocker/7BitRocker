@@ -35,6 +35,66 @@ from typing import Any
 PIPELINE_VERSION: str = "v6.1.0"
 """Canonical AutoCharter (7-Bit Rocker) pipeline release version tag."""
 
+BENCHMARK_SERIES_PREFIX: str = "B2.0"
+"""Active benchmark series label emitted on benchmark `song.ini` names and `Output/` folders."""
+
+
+def _split_benchmark_prefix(text: str | None) -> tuple[str, str]:
+    """Split a leading active (`B2.0 01 - `) or legacy (`B01- `) benchmark prefix from `text`."""
+    raw = str(text or "")
+    s = raw.lstrip()
+    if len(s) < 3 or s[0] not in ("b", "B") or not s[1].isdigit():
+        return "", raw.strip()
+    i = 2
+    while i < len(s) and s[i].isdigit():
+        i += 1
+    if i < len(s) and s[i] == "-" and 1 <= (i - 1) <= 2:
+        j = i + 1
+        while j < len(s) and s[j].isspace():
+            j += 1
+        return s[:j], s[j:].strip()
+    if i < len(s) and s[i] == ".":
+        i += 1
+        if i >= len(s) or not s[i].isdigit():
+            return "", raw.strip()
+        while i < len(s) and s[i].isdigit():
+            i += 1
+    ws0 = i
+    while i < len(s) and s[i].isspace():
+        i += 1
+    if i == ws0 or i >= len(s) or not s[i].isdigit():
+        return "", raw.strip()
+    d0 = i
+    while i < len(s) and s[i].isdigit():
+        i += 1
+    if not (1 <= (i - d0) <= 2):
+        return "", raw.strip()
+    while i < len(s) and s[i].isspace():
+        i += 1
+    if i >= len(s) or s[i] != "-":
+        return "", raw.strip()
+    i += 1
+    while i < len(s) and s[i].isspace():
+        i += 1
+    return s[:i], s[i:].strip()
+
+
+def format_benchmark_prefix(bench_idx: int | None) -> str:
+    """Format the canonical benchmark prefix (e.g., `'B2.0 01 - '`) for 1-based `bench_idx`."""
+    if not bench_idx or int(bench_idx) <= 0:
+        return ""
+    return f"{BENCHMARK_SERIES_PREFIX} {int(bench_idx):02d} - "
+
+
+def strip_benchmark_prefix(text: str | None) -> str:
+    """Strip any active (`B2.0 01 - `) or legacy (`B01- `) benchmark prefix from `text`."""
+    return _split_benchmark_prefix(text)[1]
+
+
+def has_benchmark_prefix(text: str | None) -> bool:
+    """Return True if `text` begins with an active (`B2.0 01 - `) or legacy (`B01- `) benchmark prefix."""
+    return bool(_split_benchmark_prefix(text)[0])
+
 VALID_OUTPUT_TARGETS: tuple[str, ...] = ("rb3", "yarg", "clonehero")
 """Supported MIDI output target ecosystems (`rb3` default, `yarg`, `clonehero`)."""
 

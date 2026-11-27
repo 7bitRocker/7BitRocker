@@ -36,9 +36,12 @@ from charting_rules_and_profiles import (
     VALID_GENRES,
     VALID_GUITAR_VOICES,
     VALID_OUTPUT_TARGETS,
+    format_benchmark_prefix,
+    has_benchmark_prefix,
     normalize_genre,
     normalize_guitar_voice,
     normalize_output_target,
+    strip_benchmark_prefix,
 )
 from human_feel_coach import (
     _triage_worker,
@@ -473,9 +476,9 @@ def cmd_chart(args: argparse.Namespace) -> int:
 
         known = ac.KNOWN_METADATA.get(s["id"], {})
         base_out = known.get("out_folder", s["id"])
-        bench_idx = s.get("bench_idx")
-        if bench_idx and not str(base_out).startswith(f"B{int(bench_idx):02d}- "):
-            base_out = f"B{int(bench_idx):02d}- {base_out}"
+        bench_prefix = format_benchmark_prefix(s.get("bench_idx"))
+        if bench_prefix and not str(base_out).startswith(bench_prefix):
+            base_out = f"{bench_prefix}{base_out}"
         eff_ver = ac._resolve_effective_version_label(song_job.version_suffix)
         out_dir = os.path.join(ac.OUTPUT_ROOT, format_versioned_name(base_out, eff_ver))
         if not os.path.isdir(out_dir):
@@ -605,9 +608,9 @@ def cmd_triage(args: argparse.Namespace) -> int:
         if not os.path.isdir(full_dir) or not os.path.isfile(mid_p):
             continue
         song_id = strip_version_and_build_tags(entry)
-        canon_key = re.sub(r"^b\d{1,2}-\s*", "", song_id, flags=re.IGNORECASE).strip().lower()
+        canon_key = strip_benchmark_prefix(song_id).lower()
         ver_t = _extract_ver_tuple(entry)
-        is_bench = 1 if re.match(r"^b\d{1,2}-\s*", song_id, flags=re.IGNORECASE) else 0
+        is_bench = 1 if has_benchmark_prefix(song_id) else 0
         try:
             mtime_val = float(os.path.getmtime(mid_p))
         except OSError:

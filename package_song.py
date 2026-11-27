@@ -16,7 +16,9 @@ from charting_rules_and_profiles import (
     OUTPUT_TARGET_PROFILES,
     PIPELINE_VERSION,
     VALID_OUTPUT_TARGETS,
+    format_benchmark_prefix,
     normalize_output_target,
+    strip_benchmark_prefix,
 )
 from auditor import (
     _build_tick_to_sec_converter,
@@ -377,7 +379,7 @@ def discover_songs(
     if use_bench_prefix:
         for idx_b, s_item in enumerate(sorted_songs, start=1):
             s_item["bench_idx"] = idx_b
-            s_item["bench_prefix"] = f"B{idx_b:02d}- "
+            s_item["bench_prefix"] = format_benchmark_prefix(idx_b)
     return sorted_songs
 
 
@@ -617,7 +619,7 @@ def prune_old_song_outputs(
     target_base_low: set[str] = set()
     if song_id and str(song_id).strip():
         clean_target = strip_version_and_build_tags(str(song_id).strip())
-        clean_no_b = re.sub(r"^b\d{1,2}-\s*", "", clean_target, flags=re.IGNORECASE).strip()
+        clean_no_b = strip_benchmark_prefix(clean_target)
         for t in (clean_target, clean_no_b):
             if t:
                 target_base_low.add(t.lower())
@@ -631,7 +633,7 @@ def prune_old_song_outputs(
         if not base_id:
             continue
         if target_base_low:
-            base_no_b = re.sub(r"^b\d{1,2}-\s*", "", base_id, flags=re.IGNORECASE).strip()
+            base_no_b = strip_benchmark_prefix(base_id)
             if base_id.lower() not in target_base_low and base_no_b.lower() not in target_base_low:
                 continue
         groups.setdefault(base_id, []).append((entry, full_p))
@@ -762,10 +764,8 @@ def find_donor_output_dirs(out_dir: str, song_id: str = "") -> list[str]:
 
     raw_folder = os.path.basename(abs_out)
     stripped_folder = strip_version_and_build_tags(raw_folder)
-    stripped_no_b = re.sub(r"^b\d{1,2}-\s*", "", stripped_folder, flags=re.IGNORECASE).strip()
-    stripped_song_id = re.sub(
-        r"^b\d{1,2}-\s*", "", strip_version_and_build_tags(song_id or ""), flags=re.IGNORECASE
-    ).strip()
+    stripped_no_b = strip_benchmark_prefix(stripped_folder)
+    stripped_song_id = strip_benchmark_prefix(strip_version_and_build_tags(song_id or ""))
 
     # Also support generic ` [tag]` suffix stripping as secondary prefix match without colliding distinct titles
     generic_prefix = stripped_no_b.split(" [")[0].strip().lower()
@@ -786,7 +786,7 @@ def find_donor_output_dirs(out_dir: str, song_id: str = "") -> list[str]:
             continue
 
         d_stripped = strip_version_and_build_tags(entry)
-        d_no_b = re.sub(r"^b\d{1,2}-\s*", "", d_stripped, flags=re.IGNORECASE).strip()
+        d_no_b = strip_benchmark_prefix(d_stripped)
         d_gen = d_no_b.split(" [")[0].strip().lower()
         is_match = (d_stripped.lower() in exact_targets_low) or (d_no_b.lower() in exact_targets_low)
         if not is_match and ("[" in entry and not ("[" in stripped_no_b)):

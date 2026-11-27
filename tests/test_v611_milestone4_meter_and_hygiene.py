@@ -320,3 +320,60 @@ def test_architecture_map_17_modules_balanced_backticks_and_dead_cleanup(tmp_pat
         "recover_upper_neck_bass_notes",
     ):
         assert not hasattr(gab, dead_reexport), f"Dead re-export {dead_reexport} should stay purged from guitar_and_bass"
+
+
+def test_untagged_song_auto_genre_does_not_raise_keyerror(tmp_path, monkeypatch):
+    """Untagged songs with genre_key='auto' resolve song_genre from auto-detected eff_genre_key without KeyError."""
+    import autocharter as ac
+
+    stem_dir = tmp_path / "stems" / "Untagged Test"
+    stem_dir.mkdir(parents=True)
+    mix_wav = tmp_path / "Untagged Test_fixed.wav"
+    mix_wav.write_bytes(b"RIFF")
+    grid_dir = tmp_path / "cache" / "beat_grids"
+    grid_dir.mkdir(parents=True)
+    grid_npz = grid_dir / "Untagged Test_beat_grid.npz"
+    np.savez(
+        str(grid_npz),
+        beat_times=np.array([0.0, 0.5, 1.0], dtype=np.float64),
+        bpm=np.array([120.0, 120.0, 120.0], dtype=np.float64),
+        global_bpm=np.array(120.0),
+    )
+
+    monkeypatch.setattr(ac, "OUTPUT_ROOT", str(tmp_path / "Output"))
+    monkeypatch.setattr(ac, "GRID_CACHE_DIR", str(grid_dir))
+    monkeypatch.setattr(ac, "ensure_stems_and_mix", lambda *a, **kw: (str(stem_dir), str(mix_wav)))
+    monkeypatch.setattr(
+        ac,
+        "extract_audio_metadata",
+        lambda *a, **kw: {"name": "Untagged Test", "artist": "Test Artist", "album": "Test Album", "genre": "", "year": "2026"},
+    )
+    monkeypatch.setattr(ac, "load_album_metadata", lambda *a, **kw: {})
+    monkeypatch.setattr(ac, "inspect_stem_activity", lambda *a, **kw: {})
+    monkeypatch.setattr(ac, "auto_detect_genre", lambda *a, **kw: "classic_rock")
+
+    import tempo_and_drums as td_mod
+    monkeypatch.setattr(td_mod, "is_cached_beat_grid_current", lambda *a, **kw: True)
+
+    captured_stage4: list[list[str]] = []
+
+    def _fake_exec_stage(*, stage_label, stage_args, **kw):
+        if stage_label == "Stage 4 Package Song":
+            captured_stage4.append(list(stage_args))
+        return 0, "", ""
+
+    monkeypatch.setattr(ac, "_exec_stage", _fake_exec_stage)
+
+    ok = ac.run_pipeline_for_song(
+        song_entry={"id": "Untagged Test", "stem_dir": str(stem_dir), "audio_path": str(mix_wav)},
+        genre_key="auto",
+        instruments=["guitar", "bass"],
+        no_vocals=True,
+        audit_override=False,
+        keep_versions=False,
+    )
+    assert ok is True
+    assert len(captured_stage4) == 1
+    s4_args = captured_stage4[0]
+    g_val = s4_args[s4_args.index("--genre") + 1]
+    assert g_val == "Classic / Alt Rock"

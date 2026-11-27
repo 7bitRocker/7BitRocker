@@ -20,6 +20,7 @@ import sys
 import urllib.parse
 from typing import Any
 
+from charting_rules_and_profiles import strip_benchmark_prefix
 from package_song import (
     KNOWN_METADATA,
     PIPELINE_VERSION,
@@ -101,14 +102,14 @@ def _find_latest_packaged_output_for_song(
         return None
     candidates = []
     stripped_base = strip_version_and_build_tags(base_out_folder).lower()
-    clean_base = re.sub(r"^b\d{1,2}-\s*", "", stripped_base).strip()
+    clean_base = strip_benchmark_prefix(stripped_base)
     stripped_id = strip_version_and_build_tags(song_id).lower()
     prefixes = {p for p in (stripped_id, stripped_base, clean_base) if p}
     for km_id, km_info in KNOWN_METADATA.items():
         km_low = strip_version_and_build_tags(km_id).lower()
-        km_clean = re.sub(r"^b\d{1,2}-\s*", "", km_low).strip()
+        km_clean = strip_benchmark_prefix(km_low)
         km_out = strip_version_and_build_tags(km_info.get("out_folder", "")).lower()
-        km_out_clean = re.sub(r"^b\d{1,2}-\s*", "", km_out).strip()
+        km_out_clean = strip_benchmark_prefix(km_out)
         alias_set = {a for a in (km_low, km_clean, km_out, km_out_clean) if a}
         if prefixes & alias_set:
             prefixes |= alias_set
@@ -120,7 +121,7 @@ def _find_latest_packaged_output_for_song(
         if not os.path.isfile(notes_p):
             continue
         low_e = strip_version_and_build_tags(entry).lower()
-        clean_e = re.sub(r"^b\d{1,2}-\s*", "", low_e).strip()
+        clean_e = strip_benchmark_prefix(low_e)
         if any(
             low_e == p
             or low_e.startswith(f"{p} [")

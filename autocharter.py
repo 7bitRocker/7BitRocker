@@ -18,6 +18,7 @@ from charting_rules_and_profiles import (
     VALID_GENRES,
     VALID_GUITAR_VOICES,
     VALID_OUTPUT_TARGETS,
+    format_benchmark_prefix,
     normalize_genre,
     normalize_guitar_voice,
     normalize_output_target,
@@ -2017,7 +2018,7 @@ def _run_pipeline_for_song_impl(
         known.get("genre_ini")
         or extracted_meta.get("genre")
         or donor_ini.get("genre")
-        or GENRE_PRESETS[genre_key]["label"].split("(")[0].strip()
+        or ""
     )
     song_year = known.get("year") or extracted_meta.get("year") or donor_ini.get("year") or "2026"
     song_track_num = known.get("album_track") or extracted_meta.get("album_track") or donor_ini.get("album_track")
@@ -2030,7 +2031,7 @@ def _run_pipeline_for_song_impl(
     timestamp_str = now.strftime("%Y-%m-%d %H:%M")
 
     base_out_folder = known.get("out_folder", song_id)
-    bench_prefix = f"B{int(bench_idx):02d}- " if bench_idx else ""
+    bench_prefix = format_benchmark_prefix(bench_idx)
     if bench_prefix:
         if not str(song_title).startswith(bench_prefix):
             song_title = f"{bench_prefix}{song_title}"
@@ -2092,6 +2093,9 @@ def _run_pipeline_for_song_impl(
             eff_genre_key = auto_detect_genre(stem_dir, inspect_stem_activity(stem_dir), verbose=False)
             stage3_genre_arg = "auto"
     genre_key = eff_genre_key
+    if not song_genre:
+        preset_info = GENRE_PRESETS.get(eff_genre_key) or GENRE_PRESETS.get("indie_rock") or {}
+        song_genre = str(preset_info.get("label", "Rock")).split("(")[0].strip() or "Rock"
     final_tag = tag or eff_genre_key
     eff_guitar_voice = normalize_guitar_voice(resolved_song_hints.get("guitar_voice", guitar_voice))
     eff_split_stereo_opt = (
@@ -3376,9 +3380,9 @@ def _execute_song_batch(
             for s in songs_list:
                 known = KNOWN_METADATA.get(s["id"], {})
                 base_out_f = known.get("out_folder", s["id"])
-                b_idx = s.get("bench_idx")
-                if b_idx and not str(base_out_f).startswith(f"B{int(b_idx):02d}- "):
-                    base_out_f = f"B{int(b_idx):02d}- {base_out_f}"
+                b_prefix = format_benchmark_prefix(s.get("bench_idx"))
+                if b_prefix and not str(base_out_f).startswith(b_prefix):
+                    base_out_f = f"{b_prefix}{base_out_f}"
                 try:
                     prune_old_song_outputs(
                         OUTPUT_ROOT,
@@ -3421,7 +3425,7 @@ def _run_chart_playtester_for_songs(songs_list: list[dict]) -> bool:
         known = KNOWN_METADATA.get(s_id, {})
         base_out_folder = known.get("out_folder", s_id)
         bench_idx = s.get("bench_idx")
-        bench_prefix = f"B{int(bench_idx):02d}- " if bench_idx else ""
+        bench_prefix = format_benchmark_prefix(bench_idx)
         if bench_prefix and not str(base_out_folder).startswith(bench_prefix):
             out_base = f"{bench_prefix}{base_out_folder}"
         else:
