@@ -1808,7 +1808,33 @@ def compute_piano_cross_bleed_dominance_mask(
             g_decay, p_decay = g_w, p_w
         lacks_indep_sustain = g_decay < 0.55 * max(p_decay, 1e-7)
 
-        if lacks_indep_sustain and (onset_corr >= 0.38 or g_w < 0.0045 or p_w >= 3.2 * max(g_w, 1e-7)):
+        rg_w = rms_g[f0:f1].astype(np.float64)
+        rp_w = rms_p[f0:f1].astype(np.float64)
+        if rg_w.size >= 3 and float(np.std(rg_w)) > 1e-6 and float(np.std(rp_w)) > 1e-6:
+            env_corr = float(np.corrcoef(rg_w, rp_w)[0, 1])
+            if not np.isfinite(env_corr):
+                env_corr = 0.0
+        else:
+            env_corr = 0.0
+
+        is_indep_audible_gtr = (g_w >= 0.012 and env_corr < 0.45 and onset_corr < 0.65)
+        is_loud_band_gtr = (
+            g_w >= 0.022
+            and not (p_w >= 2.8 * max(g_w, 1e-7) and onset_corr >= 0.65 and env_corr >= 0.55)
+        )
+        if (
+            lacks_indep_sustain
+            and not is_indep_audible_gtr
+            and not is_loud_band_gtr
+            and (
+                onset_corr >= 0.38
+                or g_w < 0.0045
+                or (
+                    p_w >= 3.2 * max(g_w, 1e-7)
+                    and (g_w < 0.010 or onset_corr >= 0.50 or env_corr >= 0.55)
+                )
+            )
+        ):
             muted_mask[f0:f1] = True
             muted_wins += 1
 
@@ -2007,7 +2033,9 @@ def rescue_windowed_other_guitar_and_strums(
 
     # Detect rhythmic 8th/16th-note periodicity in the pick/strumming envelope (320 - 4500 Hz)
     periodic_strum_mask = np.zeros(n_est, dtype=bool)
+    periodic_beat_arpeggio_mask = np.zeros(n_est, dtype=bool)
     strum_wins = 0
+    arp_win_cnt = 0
     if yg.size >= 1024:
         y_strum_band = bandpass_filter(yg, sr, 320.0, 4500.0)
         strum_oenv = librosa.onset.onset_strength(y=y_strum_band, sr=sr, hop_length=hop_length)
@@ -2033,10 +2061,15 @@ def rescue_windowed_other_guitar_and_strums(
                 lag_8 + 1,
             }
         )
+        check_fast_arp = bool(beat_sec <= 0.34)
+        lag_1 = max(4, int(round(1.0 * beat_frames)))
+        lag_1_cands = [lag_1 - 1, lag_1, lag_1 + 1]
+        req_win_len = (max(cand_lags + lag_1_cands) if check_fast_arp else max(cand_lags)) + 4
+        arp_win_records: list[tuple[int, int, float]] = []
 
         for f0 in range(0, nf_s, win_f):
             f1 = min(nf_s, f0 + win_f)
-            if (f1 - f0) <= max(cand_lags) + 4:
+            if (f1 - f0) <= req_win_len:
                 continue
             if float(np.mean(strum_rms[f0:f1])) < sr_floor:
                 continue
@@ -2056,6 +2089,34 @@ def rescue_windowed_other_guitar_and_strums(
             if best_ac >= 0.27:
                 periodic_strum_mask[f0: min(n_est, f1)] = True
                 strum_wins += 1
+            if check_fast_arp:
+                best_ac_1 = 0.0
+                for lg1 in lag_1_cands:
+                    if lg1 < len(seg_zm) - 3:
+                        a1 = seg_zm[:-lg1]
+                        b1 = seg_zm[lg1:]
+                        dn1 = float(np.linalg.norm(a1) * np.linalg.norm(b1))
+                        if dn1 > 1e-9:
+                            best_ac_1 = max(best_ac_1, float(np.dot(a1, b1) / dn1))
+                arp_win_records.append((f0, min(n_est, f1), best_ac_1))
+
+        if check_fast_arp and len(arp_win_records) >= 6:
+            n_arp_act = len(arp_win_records)
+            n_arp_strong = sum(1 for _, _, ac1 in arp_win_records if ac1 >= 0.32)
+            if (float(n_arp_strong) / float(n_arp_act)) >= 0.42:
+                win_flags = [ac1 >= 0.15 for _, _, ac1 in arp_win_records]
+                raw_flags = list(win_flags)
+                for idx_w in range(1, len(win_flags) - 1):
+                    if (
+                        not win_flags[idx_w]
+                        and any(raw_flags[max(0, idx_w - 2) : idx_w])
+                        and any(raw_flags[idx_w + 1 : min(len(raw_flags), idx_w + 3)])
+                    ):
+                        win_flags[idx_w] = True
+                for (w0, w1, _), is_on in zip(arp_win_records, win_flags):
+                    if is_on:
+                        periodic_beat_arpeggio_mask[w0:w1] = True
+                        arp_win_cnt += 1
 
     backbeat_skank_mask, skank_wins = detect_backbeat_skank_mask(
         yg,
@@ -2070,6 +2131,8 @@ def rescue_windowed_other_guitar_and_strums(
         "rescued_windows": rescued_wins,
         "total_windows": total_wins,
         "periodic_strum_windows": strum_wins,
+        "periodic_beat_arpeggio_mask": periodic_beat_arpeggio_mask,
+        "periodic_beat_arpeggio_windows": int(arp_win_cnt),
         "backbeat_skank_mask": backbeat_skank_mask,
         "backbeat_skank_windows": skank_wins,
     }
@@ -2890,6 +2953,7 @@ def detect_cqt_pitch_trills(
     sr: int,
     beat_times: np.ndarray,
     beat_ticks: np.ndarray,
+    tick_rel_raw: float | None = None,
 ) -> list[dict]:
     """
     Scan a sustained note segment [f_start, f_end) for legato CQT pitch oscillations
@@ -2934,29 +2998,54 @@ def detect_cqt_pitch_trills(
                 transitions.append((f_start + idx, b, frame_strengths[idx]))
                 cur_bin = b
 
-    unique_bins = set([frame_bins[0]] + [t[1] for t in transitions])
-    if len(transitions) < 3 or len(unique_bins) != 2:
+    # Group transitions into tight rapid trill runs (<= 0.45s gap between adjacent steps)
+    max_gap_frames = max(6, int(round(0.45 * float(sr) / float(HOP_LENGTH))))
+    trill_runs: list[list[tuple[int, int, float]]] = []
+    cur_run: list[tuple[int, int, float]] = []
+    for tr_item in transitions:
+        if cur_run and (tr_item[0] - cur_run[-1][0]) > max_gap_frames:
+            trill_runs.append(cur_run)
+            cur_run = [tr_item]
+        else:
+            cur_run.append(tr_item)
+    if cur_run:
+        trill_runs.append(cur_run)
+
+    valid_runs: list[tuple[list[tuple[int, int, float]], set[int]]] = []
+    for r_tr in trill_runs:
+        u_bins = {frame_bins[0], *(t[1] for t in r_tr)} if r_tr[0][0] - f_start <= max_gap_frames else {t[1] for t in r_tr}
+        if len(r_tr) >= 3 and len(u_bins) == 2:
+            valid_runs.append((r_tr, u_bins))
+    if not valid_runs:
         return []
 
+    best_run, unique_bins = max(valid_runs, key=lambda pair_r: len(pair_r[0]))
     pair = (midi_min + min(unique_bins), midi_min + max(unique_bins))
     trill_events = []
-    for f_tr, b_tr, strength in transitions:
+    for idx_tr, (f_tr, b_tr, strength) in enumerate(best_run):
         t_sec = float(librosa.frames_to_time(f_tr, sr=sr, hop_length=HOP_LENGTH))
         if t_sec < FIRST_GEM_MIN_SEC:
             continue
         tick_raw = float(np.interp(t_sec, beat_times, beat_ticks))
         q_tick = int(round(tick_raw / GRID_16TH) * GRID_16TH)
+        is_last_tr = idx_tr == (len(best_run) - 1)
+        tail_hold = (
+            int(round(float(tick_rel_raw) - float(q_tick)))
+            if (is_last_tr and tick_rel_raw is not None and (float(tick_rel_raw) - float(q_tick)) >= float(GRID_4TH))
+            else GRID_16TH
+        )
+        keep_trill_flag = not (tail_hold >= GRID_4TH)
         trill_events.append(
             {
                 "tick": q_tick,
                 "tick_raw": tick_raw,
                 "pitches": [midi_min + b_tr],
-                "raw_dur": GRID_16TH,
-                "rel_offset": 3,
+                "raw_dur": tail_hold,
+                "rel_offset": max(3, f_end - f_tr) if tail_hold >= GRID_4TH else 3,
                 "strength": strength * 1.1,
                 "attack_rms": strength * 0.70,  # Legato pull-off/hammer-on transient
-                "is_banjo_or_trill": True,
-                "is_trill": True,
+                "is_banjo_or_trill": keep_trill_flag,
+                "is_trill": keep_trill_flag,
                 "trill_pair": pair,
             }
         )
@@ -3188,16 +3277,35 @@ def apply_macro_crescendo_subdivision(
     first_stage_tick = min(active_stage_bars) * bar_ticks
     working = [dict(e, pitches=list(e.get("pitches", [60]))) for e in sorted(events, key=lambda x: int(x["tick"]))]
 
-    # 1. Break any zombie sustain that starts in or extends into plateau/climax bars
+    bar_orig_counts: dict[int, int] = {}
+    bar_has_zombie: set[int] = set()
+    for ev_o in working:
+        t0_o = int(ev_o["tick"])
+        d_o = int(ev_o.get("raw_dur", TAP_GATE_TICKS))
+        b0_o = t0_o // bar_ticks
+        bar_orig_counts[b0_o] = bar_orig_counts.get(b0_o, 0) + 1
+        if d_o >= 960:
+            b1_o = (t0_o + d_o - 1) // bar_ticks
+            for b_z in range(b0_o, b1_o + 1):
+                bar_has_zombie.add(b_z)
+
+    est_bpm = 120.0
+    if beat_times is not None and len(beat_times) >= 2:
+        med_bt = float(np.median(np.diff(beat_times)))
+        if med_bt > 1e-4:
+            est_bpm = float(np.clip(60.0 / med_bt, 40.0, 300.0))
+
+    # 1. Break any zombie sustain that starts in or extends into plateau/climax bars (when sparse or sustained)
     for ev in working:
         t0 = int(ev["tick"])
         dur = int(ev.get("raw_dur", TAP_GATE_TICKS))
         b_idx = t0 // bar_ticks
         if b_idx in plateau_set or b_idx in climax_set:
-            if dur >= GRID_4TH:
+            if dur >= GRID_4TH and (b_idx in bar_has_zombie or bar_orig_counts.get(b_idx, 0) < 3):
                 ev["raw_dur"] = GRID_8TH if (b_idx in plateau_set) else GRID_16TH
         elif t0 < first_stage_tick and (t0 + dur) > first_stage_tick:
-            ev["raw_dur"] = max(TAP_GATE_TICKS, (first_stage_tick - GRID_16TH) - t0)
+            if first_stage_tick // bar_ticks in bar_has_zombie or bar_orig_counts.get(first_stage_tick // bar_ticks, 0) < 3:
+                ev["raw_dur"] = max(TAP_GATE_TICKS, (first_stage_tick - GRID_16TH) - t0)
 
     by_tick: dict[int, dict] = {int(e["tick"]): e for e in working}
 
@@ -3292,6 +3400,8 @@ def apply_macro_crescendo_subdivision(
     for b_idx in active_stage_bars:
         if b_idx < len(bar_rms) and float(bar_rms[b_idx]) < 0.55 * p90_rms:
             continue
+        if bar_orig_counts.get(b_idx, 0) >= 3 and b_idx not in bar_has_zombie:
+            continue
         m_start = b_idx * bar_ticks
         m_end = (b_idx + 1) * bar_ticks
 
@@ -3345,8 +3455,10 @@ def apply_macro_crescendo_subdivision(
                             power_chords += 1
 
         elif b_idx in climax_set:
-            # Stage C (Final Climax / Apex): Driving 8th-note strums (240 ticks) + Power Chords on Beats 1, 2, 3, 4 (tick % 480 == 0)
-            target_offsets = [step * GRID_8TH for step in range(8)]
+            # Stage C (Final Climax / Apex): Driving 8th-note strums (or quarter strums at >= 155 BPM)
+            fast_climax = est_bpm >= 155.0
+            target_offsets = [0, 480, 960, 1440] if fast_climax else [step * GRID_8TH for step in range(8)]
+            chord_mod = GRID_HALF if fast_climax else GRID_4TH
             for off in target_offsets:
                 t_slot = m_start + off
                 if not _is_tick_active(t_slot, b_idx):
@@ -3354,7 +3466,7 @@ def apply_macro_crescendo_subdivision(
                 near_existing = [
                     t for t in by_tick.keys() if abs(t - t_slot) < GRID_16TH
                 ]
-                is_strong_beat = (off % GRID_4TH) == 0
+                is_strong_beat = (off % chord_mod) == 0
                 if not near_existing:
                     # Only change pitch on strong beats (every 480 ticks) so 8th strums ride cleanly on the beat chord root
                     if is_strong_beat:
@@ -3385,7 +3497,7 @@ def apply_macro_crescendo_subdivision(
                         ev_ex["is_climax_strum"] = True
                         p_root = int(min(ev_ex.get("pitches", [last_pitch])))
                         last_pitch = p_root
-                        if ((t_ex - m_start) % GRID_4TH) == 0:
+                        if ((t_ex - m_start) % chord_mod) == 0:
                             if len(ev_ex["pitches"]) == 1:
                                 ev_ex["pitches"] = [p_root, min(88, p_root + 7)]
                             ev_ex["is_climax_chord"] = True
@@ -4073,6 +4185,7 @@ def build_stereo_spotlight_guitar_signal(
     sr: int = CQT_SR,
     win_sec: float = 1.0,
     guitar_voice: str = "auto",
+    out_stereo_channels: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, dict]:
     """
     Stereo Left/Right Riff Spotlight Selector for Dual-Guitar Mixes:
@@ -4106,6 +4219,9 @@ def build_stereo_spotlight_guitar_signal(
 
     y_L = y_st[0].astype(np.float32)
     y_R = y_st[1].astype(np.float32)
+    if out_stereo_channels is not None:
+        out_stereo_channels["y_L"] = y_L
+        out_stereo_channels["y_R"] = y_R
     y_M = (0.5 * (y_L + y_R)).astype(np.float32)
 
     rms_L = float(np.sqrt(np.mean(y_L * y_L)))
@@ -4419,6 +4535,7 @@ def _prepare_guitar_composite_audio(
     out_rescued_audio: dict | None,
     guitar_voice: str = "auto",
     beats_per_bar: int = 4,
+    suppress_other_rescue: bool = False,
 ) -> dict | None:
     """Prepare composite stem waveforms, dominance masks, CQT magnitude, RMS, and onset strength."""
     if bass_emphasis:
@@ -4448,9 +4565,14 @@ def _prepare_guitar_composite_audio(
     oenv_stereo_max = None
     panned_lead_isolated = False
     lr_corr = 1.0
+    stereo_lr_box: dict = {}
     if role_name == "guitar":
         y_raw, oenv_stereo_max, st_stats = build_stereo_spotlight_guitar_signal(
-            wav_path, sr=CQT_SR, win_sec=1.0, guitar_voice=guitar_voice
+            wav_path,
+            sr=CQT_SR,
+            win_sec=1.0,
+            guitar_voice=guitar_voice,
+            out_stereo_channels=stereo_lr_box,
         )
         sr = CQT_SR
         panned_lead_isolated = bool(st_stats.get("panned_lead_isolated", False))
@@ -4486,12 +4608,17 @@ def _prepare_guitar_composite_audio(
     y_ghost_piano_raw = None
     piano_muted_mask = None
     periodic_strum_mask = None
+    periodic_beat_arpeggio_mask = None
     backbeat_skank_mask = None
     y_piano_probe = None
     y_other_probe = None
     if role_name == "guitar":
         cand_piano_file = blend_piano_path or os.path.join(stem_dir_abs, "piano.wav")
-        cand_other_file = other_hook_path or banjo_other_path or os.path.join(stem_dir_abs, "other.wav")
+        cand_other_file = (
+            None
+            if suppress_other_rescue
+            else (other_hook_path or banjo_other_path or os.path.join(stem_dir_abs, "other.wav"))
+        )
         if cand_piano_file and os.path.exists(cand_piano_file):
             try:
                 if fold_disabled_keys:
@@ -4594,14 +4721,17 @@ def _prepare_guitar_composite_audio(
             beats_per_bar=beats_per_bar,
             guitar_voice=guitar_voice,
         )
+        periodic_beat_arpeggio_mask = rescue_stats.get("periodic_beat_arpeggio_mask")
+        arp_wins = int(rescue_stats.get("periodic_beat_arpeggio_windows", 0))
         backbeat_skank_mask = rescue_stats.get("backbeat_skank_mask")
         skank_wins = int(rescue_stats.get("backbeat_skank_windows", 0))
-        if rescue_stats["rescued_windows"] > 0 or rescue_stats["periodic_strum_windows"] > 0 or skank_wins > 0:
+        if rescue_stats["rescued_windows"] > 0 or rescue_stats["periodic_strum_windows"] > 0 or skank_wins > 0 or arp_wins > 0:
             skank_suffix = f"; backbeat_skank_windows={skank_wins}" if skank_wins > 0 else ""
+            arp_suffix = f"; rolling_arpeggio_windows={arp_wins}" if arp_wins > 0 else ""
             print(
                 f"  [GuitarRescue] PART GUITAR: blended other.wav in "
                 f"{rescue_stats['rescued_windows']}/{rescue_stats['total_windows']} 2.0s windows; "
-                f"periodic_strum_windows={rescue_stats['periodic_strum_windows']}{skank_suffix}",
+                f"periodic_strum_windows={rescue_stats['periodic_strum_windows']}{skank_suffix}{arp_suffix}",
                 flush=True,
             )
 
@@ -4775,6 +4905,7 @@ def _prepare_guitar_composite_audio(
         "y_ghost_piano_raw": y_ghost_piano_raw,
         "y_other_probe": y_other_probe,
         "periodic_strum_mask": periodic_strum_mask,
+        "periodic_beat_arpeggio_mask": periodic_beat_arpeggio_mask,
         "backbeat_skank_mask": backbeat_skank_mask,
         "piano_muted_mask": piano_muted_mask,
         "mix_rms": mix_rms,
@@ -4788,6 +4919,9 @@ def _prepare_guitar_composite_audio(
         "panned_lead_isolated": panned_lead_isolated,
         "lr_corr": lr_corr,
         "guitar_voice": guitar_voice,
+        "y_stereo_L": stereo_lr_box.get("y_L"),
+        "y_stereo_R": stereo_lr_box.get("y_R"),
+        "beats_per_bar": int(beats_per_bar),
     }
 
 
@@ -4954,6 +5088,494 @@ def _rescue_contrast_masked_soft_guitar_onsets(
     return merged, {"rescued_onsets": len(added_frames), "rescued_windows": rescued_windows}
 
 
+def _detect_and_isolate_stereo_solo_bars(
+    y_L: np.ndarray | None,
+    y_R: np.ndarray | None,
+    y_spot: np.ndarray,
+    yv_hygiene: np.ndarray | None,
+    beat_times: np.ndarray | None,
+    crescendo_plateau_climax_mask: np.ndarray | None = None,
+    piano_muted_mask: np.ndarray | None = None,
+    sr: int = CQT_SR,
+    hop_length: int = HOP_LENGTH,
+    beats_per_bar: int = 4,
+    solo_stereo_mode: str = "adaptive",
+) -> dict:
+    """
+    Detect vocal-free stereo guitar solo spans via song-relative L-R upper-mid correlation
+    shifts and per-channel surge, then isolate the lead channel only inside those solo bars:
+      - "panned": corr_hi <= base_corr_hi - 0.14 and side upper-mid surge >= 1.35x -> isolate L or R
+        via phase-invariant STFT Wiener residual masking (`adaptive` shifts per bar with 1.12x
+        stickiness; `span_locked` locks per contiguous span unless opposite side wins by >= 1.50x).
+      - "center": corr_hi >= base_corr_hi + 0.25 and mid upper-mid surge >= 1.50x -> isolate M=(L+R)/2.
+      - "register": hi/lo >= 1.45 * base_hl and side surge >= 1.40x -> isolate surging side or y_spot.
+    """
+    mode = str(solo_stereo_mode or "adaptive").strip().lower()
+    if mode not in ("adaptive", "span_locked"):
+        mode = "adaptive"
+
+    n_spot = len(y_spot) if y_spot is not None else 0
+    n_frames_base = max(1, int(np.ceil(float(n_spot) / float(max(1, hop_length)))))
+    inactive = {
+        "active": False,
+        "mode": mode,
+        "solo_bar_mask": np.zeros(n_frames_base, dtype=bool),
+        "long_solo_mask": np.zeros(n_frames_base, dtype=bool),
+        "solo_bars": [],
+        "spans": [],
+        "bar_details": [],
+        "y_solo_iso": None,
+        "base_corr_hi": 1.0,
+    }
+
+    b_step = max(2, int(beats_per_bar))
+    if (
+        y_L is None
+        or y_R is None
+        or y_spot is None
+        or len(y_L) < 2048
+        or len(y_R) != len(y_L)
+        or len(y_spot) < 2048
+        or beat_times is None
+        or len(beat_times) < b_step + 1
+        or yv_hygiene is None
+        or len(yv_hygiene) < 512
+    ):
+        return inactive
+
+    n_samp = min(len(y_L), len(y_R), len(y_spot))
+    y_L_c = np.asarray(y_L[:n_samp], dtype=np.float32)
+    y_R_c = np.asarray(y_R[:n_samp], dtype=np.float32)
+    y_spot_c = np.asarray(y_spot[:n_samp], dtype=np.float32)
+
+    rms_L_g = float(np.sqrt(np.mean(y_L_c * y_L_c)))
+    rms_R_g = float(np.sqrt(np.mean(y_R_c * y_R_c)))
+    if rms_L_g < 1e-5 or rms_R_g < 1e-5:
+        return inactive
+    lr_corr = float(np.corrcoef(y_L_c, y_R_c)[0, 1])
+    if not np.isfinite(lr_corr) or lr_corr >= 0.90:
+        return inactive
+
+    v_src = yv_hygiene[:n_samp]
+    v_rms = librosa.feature.rms(y=v_src, hop_length=hop_length)[0]
+    v_act = v_rms[v_rms > 0.008]
+    if v_act.size == 0 or (float(len(v_act)) / float(max(len(v_rms), 1))) < 0.15:
+        return inactive
+    med_v_rms = float(np.median(v_act))
+    if med_v_rms < 0.008:
+        return inactive
+
+    y_L_hi = bandpass_filter(y_L_c, sr, 650.0, 3200.0)
+    y_R_hi = bandpass_filter(y_R_c, sr, 650.0, 3200.0)
+    y_L_lo = bandpass_filter(y_L_c, sr, 110.0, 420.0)
+    y_R_lo = bandpass_filter(y_R_c, sr, 110.0, 420.0)
+    y_M_hi = 0.5 * (y_L_hi + y_R_hi)
+
+    n_frames = max(n_frames_base, len(v_rms))
+    solo_bar_mask = np.zeros(n_frames, dtype=bool)
+    long_solo_mask = np.zeros(n_frames, dtype=bool)
+    inactive["solo_bar_mask"] = solo_bar_mask
+    inactive["long_solo_mask"] = long_solo_mask
+
+    bar_feats: list[dict] = []
+    for b_i in range(0, len(beat_times) - b_step, b_step):
+        b_idx = b_i // b_step
+        s0 = float(beat_times[b_i])
+        s1 = float(beat_times[min(b_i + b_step, len(beat_times) - 1)])
+        if (s1 - s0) < 0.6 or s1 < FIRST_GEM_MIN_SEC + 0.5:
+            continue
+        f0 = max(0, int(librosa.time_to_frames(s0, sr=sr, hop_length=hop_length)))
+        f1 = min(n_frames, int(librosa.time_to_frames(s1, sr=sr, hop_length=hop_length)))
+        i0 = max(0, int(round(s0 * sr)))
+        i1 = min(n_samp, int(round(s1 * sr)))
+        if (f1 - f0) < 4 or (i1 - i0) < 512:
+            continue
+        if crescendo_plateau_climax_mask is not None:
+            pc_sl = crescendo_plateau_climax_mask[f0 : min(len(crescendo_plateau_climax_mask), f1)]
+            if pc_sl.size > 0 and float(np.mean(pc_sl)) >= 0.20:
+                continue
+        if piano_muted_mask is not None:
+            pm_sl = piano_muted_mask[f0 : min(len(piano_muted_mask), f1)]
+            if pm_sl.size > 0 and float(np.mean(pm_sl)) >= 0.50:
+                continue
+
+        v_sl = v_rms[f0 : min(len(v_rms), f1)]
+        bar_v_rms = float(np.sqrt(np.mean(v_sl * v_sl))) if v_sl.size > 0 else 0.0
+        is_vocal_bar = bool(bar_v_rms >= 0.35 * med_v_rms)
+        is_vocal_free = bool(bar_v_rms <= 0.25 * med_v_rms and bar_v_rms <= 0.015)
+
+        lh_seg = y_L_hi[i0:i1]
+        rh_seg = y_R_hi[i0:i1]
+        ll_seg = y_L_lo[i0:i1]
+        rl_seg = y_R_lo[i0:i1]
+        mh_seg = y_M_hi[i0:i1]
+        sp_seg = y_spot_c[i0:i1]
+
+        l_hi = float(np.sqrt(np.mean(lh_seg * lh_seg)))
+        r_hi = float(np.sqrt(np.mean(rh_seg * rh_seg)))
+        l_lo = float(np.sqrt(np.mean(ll_seg * ll_seg)))
+        r_lo = float(np.sqrt(np.mean(rl_seg * rl_seg)))
+        m_hi = float(np.sqrt(np.mean(mh_seg * mh_seg)))
+        spot_r = float(np.sqrt(np.mean(sp_seg * sp_seg)))
+
+        if l_hi > 1e-5 and r_hi > 1e-5:
+            corr_hi = float(np.corrcoef(lh_seg, rh_seg)[0, 1])
+            if not np.isfinite(corr_hi):
+                corr_hi = 1.0
+        else:
+            corr_hi = 1.0
+
+        bar_feats.append(
+            {
+                "bar": b_idx,
+                "f0": f0,
+                "f1": f1,
+                "i0": i0,
+                "i1": i1,
+                "is_vocal_bar": is_vocal_bar,
+                "is_vocal_free": is_vocal_free,
+                "l_hi": l_hi,
+                "r_hi": r_hi,
+                "m_hi": m_hi,
+                "spot_r": spot_r,
+                "corr_hi": corr_hi,
+                "l_hl": l_hi / max(l_lo, 1e-6),
+                "r_hl": r_hi / max(r_lo, 1e-6),
+            }
+        )
+
+    vocal_bars = [b for b in bar_feats if b["is_vocal_bar"] and max(b["l_hi"], b["r_hi"]) >= 0.004]
+    if len(vocal_bars) < 3:
+        return inactive
+
+    base_corr_hi = float(np.median([b["corr_hi"] for b in vocal_bars]))
+    base_L_hi = max(float(np.median([b["l_hi"] for b in vocal_bars])), 0.004)
+    base_R_hi = max(float(np.median([b["r_hi"] for b in vocal_bars])), 0.004)
+    base_M_hi = max(float(np.median([b["m_hi"] for b in vocal_bars])), 0.004)
+    base_hl = max(float(np.median([0.5 * (b["l_hl"] + b["r_hl"]) for b in vocal_bars])), 0.25)
+    active_spot = [b["spot_r"] for b in bar_feats if b["spot_r"] >= 0.005]
+    med_spot_rms = float(np.median(active_spot)) if active_spot else 0.01
+
+    inactive["base_corr_hi"] = round(base_corr_hi, 3)
+
+    by_bar = {b["bar"]: b for b in bar_feats}
+    cand_arch: dict[int, str] = {}
+    for b in bar_feats:
+        l_surge = b["l_hi"] / base_L_hi
+        r_surge = b["r_hi"] / base_R_hi
+        m_surge = b["m_hi"] / base_M_hi
+        b["l_surge"] = l_surge
+        b["r_surge"] = r_surge
+        b["m_surge"] = m_surge
+        b["score_L"] = l_surge * (0.75 + 0.25 * min(b["l_hl"] / max(b["r_hl"], 0.25), 2.0))
+        b["score_R"] = r_surge * (0.75 + 0.25 * min(b["r_hl"] / max(b["l_hl"], 0.25), 2.0))
+
+        if (
+            not b["is_vocal_free"]
+            or b["spot_r"] < 0.65 * med_spot_rms
+            or max(b["l_hi"], b["r_hi"]) < 0.012
+        ):
+            continue
+
+        max_side_surge = max(l_surge, r_surge)
+        max_hl = max(b["l_hl"], b["r_hl"])
+        if b["corr_hi"] <= (base_corr_hi - 0.14) and max_side_surge >= 1.35:
+            cand_arch[b["bar"]] = "panned"
+        elif b["corr_hi"] >= (base_corr_hi + 0.25) and m_surge >= 1.50:
+            cand_arch[b["bar"]] = "center"
+        elif max_hl >= (1.45 * base_hl) and max_side_surge >= 1.40:
+            cand_arch[b["bar"]] = "register"
+
+    if not cand_arch:
+        return inactive
+
+    # Bridge single-bar vocal-free gaps inside contiguous solos
+    sorted_cand_bars = sorted(cand_arch.keys())
+    bridged_arch = dict(cand_arch)
+    for k_b in range(len(sorted_cand_bars) - 1):
+        b_prev = sorted_cand_bars[k_b]
+        b_next = sorted_cand_bars[k_b + 1]
+        if (b_next - b_prev) == 2:
+            b_mid = b_prev + 1
+            b_info = by_bar.get(b_mid)
+            if (
+                b_info is not None
+                and b_info["is_vocal_free"]
+                and b_info["spot_r"] >= 0.65 * med_spot_rms
+            ):
+                bridged_arch[b_mid] = cand_arch[b_prev]
+
+    all_bars = sorted(bridged_arch.keys())
+    raw_spans: list[list[int]] = []
+    for b_idx in all_bars:
+        if raw_spans and b_idx <= raw_spans[-1][-1] + 1:
+            raw_spans[-1].append(b_idx)
+        else:
+            raw_spans.append([b_idx])
+
+    kept_spans = [sp for sp in raw_spans if len(sp) >= 2]
+    if not kept_spans:
+        return inactive
+
+    # Phase-invariant STFT Wiener stereo residual masking when at least one solo span is active
+    n_fft = 2048
+    SL = librosa.stft(y_L_c, n_fft=n_fft, hop_length=hop_length)
+    SR = librosa.stft(y_R_c, n_fft=n_fft, hop_length=hop_length)
+    ML, MR = np.abs(SL), np.abs(SR)
+    n_stft_f = ML.shape[1]
+
+    v_frame_chunks = [
+        np.arange(max(0, b["f0"]), min(n_stft_f, b["f1"]))
+        for b in vocal_bars
+        if min(n_stft_f, b["f1"]) > max(0, b["f0"])
+    ]
+    vocal_f_idx = (
+        np.unique(np.concatenate(v_frame_chunks))
+        if v_frame_chunks
+        else np.arange(n_stft_f)
+    )
+    med_L = np.maximum(np.median(ML[:, vocal_f_idx], axis=1, keepdims=True), 1e-6)
+    med_R = np.maximum(np.median(MR[:, vocal_f_idx], axis=1, keepdims=True), 1e-6)
+    cal_RL = np.clip(med_R / med_L, 0.35, 1.50)
+    cal_LR = np.clip(med_L / med_R, 0.35, 1.50)
+
+    beta = 0.95
+    exc_R = np.maximum(MR - beta * cal_RL * ML, 0.0)
+    exc_L = np.maximum(ML - beta * cal_LR * MR, 0.0)
+    mask_R = (exc_R ** 2) / (exc_R ** 2 + (0.55 * cal_RL * ML) ** 2 + 1e-12)
+    mask_L = (exc_L ** 2) / (exc_L ** 2 + (0.55 * cal_LR * MR) ** 2 + 1e-12)
+
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=n_fft)[:, None]
+    lo_taper = np.clip((freqs - 160.0) / 160.0, 0.20, 1.0)
+    y_R_lead = librosa.istft(SR * mask_R * lo_taper, hop_length=hop_length, length=n_samp).astype(np.float32)
+    y_L_lead = librosa.istft(SL * mask_L * lo_taper, hop_length=hop_length, length=n_samp).astype(np.float32)
+
+    has_center_bars = any(
+        bridged_arch.get(b_idx) == "center"
+        for sp_c in kept_spans
+        for b_idx in sp_c
+    )
+    if has_center_bars:
+        S_M = 0.5 * (SL + SR)
+        S_S = 0.5 * (SL - SR)
+        M_m, M_s = np.abs(S_M), np.abs(S_S)
+        mask_M = (M_m ** 2) / (M_m ** 2 + (1.25 * M_s) ** 2 + 1e-12)
+        y_M_lead = librosa.istft(S_M * mask_M * lo_taper, hop_length=hop_length, length=n_samp).astype(np.float32)
+    else:
+        y_M_lead = None
+
+    for b in bar_feats:
+        i0_b, i1_b = b["i0"], b["i1"]
+        b["wL_rms"] = float(np.sqrt(np.mean(y_L_lead[i0_b:i1_b] ** 2)))
+        b["wR_rms"] = float(np.sqrt(np.mean(y_R_lead[i0_b:i1_b] ** 2)))
+        if y_M_lead is not None:
+            b["wM_rms"] = float(np.sqrt(np.mean(y_M_lead[i0_b:i1_b] ** 2)))
+
+    base_wL = max(float(np.median([b["wL_rms"] for b in vocal_bars])), 0.004)
+    base_wR = max(float(np.median([b["wR_rms"] for b in vocal_bars])), 0.004)
+    base_wM = (
+        max(float(np.median([b["wM_rms"] for b in vocal_bars])), 0.004)
+        if y_M_lead is not None
+        else 0.004
+    )
+
+    # Extend >=4-bar solos into returning-vocal outro tail (up to 4 bars) while Wiener lead stays >= 1.80x verse
+    used_span_bars: set[int] = {b_idx for sp_u in kept_spans for b_idx in sp_u}
+    extended_spans: list[tuple[list[int], str, bool]] = []
+    for idx_sp, sp in enumerate(kept_spans):
+        arch_counts: dict[str, int] = {}
+        for b_idx in sp:
+            if b_idx in cand_arch:
+                a_nm = cand_arch[b_idx]
+                arch_counts[a_nm] = arch_counts.get(a_nm, 0) + 1
+        span_arch = max(arch_counts.items(), key=lambda kv: kv[1])[0] if arch_counts else bridged_arch[sp[0]]
+        is_long = len(sp) >= 4
+        sp_ext = list(sp)
+        if is_long:
+            next_sp_start = kept_spans[idx_sp + 1][0] if (idx_sp + 1) < len(kept_spans) else 10**9
+            for step_tail in range(1, 5):
+                b_nxt = sp[-1] + step_tail
+                if b_nxt >= next_sp_start or b_nxt in used_span_bars:
+                    break
+                b_info = by_bar.get(b_nxt)
+                if b_info is None or b_info["spot_r"] < 0.65 * med_spot_rms:
+                    break
+                if span_arch == "center" and y_M_lead is not None:
+                    w_surge = b_info.get("wM_rms", 0.0) / base_wM
+                else:
+                    w_surge = max(b_info["wR_rms"] / base_wR, b_info["wL_rms"] / base_wL)
+                if w_surge >= 1.80:
+                    sp_ext.append(b_nxt)
+                    used_span_bars.add(b_nxt)
+                else:
+                    break
+        extended_spans.append((sp_ext, span_arch, is_long))
+
+    y_solo_iso = np.asarray(y_spot, dtype=np.float32).copy()
+    fade_samp = min(2048, max(64, int(round(0.035 * float(sr)))))
+    internal_fade = min(1024, max(32, int(round(0.015 * float(sr)))))
+
+    spans_meta: list[dict] = []
+    bar_details: list[dict] = []
+    solo_bars_out: list[int] = []
+
+    for sp, span_arch, is_long in extended_spans:
+        span_mean_wL = float(np.mean([by_bar[b_idx]["wL_rms"] for b_idx in sp]))
+        span_mean_wR = float(np.mean([by_bar[b_idx]["wR_rms"] for b_idx in sp]))
+        span_side = "R" if span_mean_wR >= span_mean_wL else "L"
+        prev_side = span_side
+
+        sp_sides = {"L": 0, "R": 0, "M": 0}
+        bar_raw_waveforms: list[tuple[dict, str, str, np.ndarray]] = []
+
+        for b_idx in sp:
+            b = by_bar[b_idx]
+            solo_bars_out.append(b_idx)
+            solo_bar_mask[b["f0"] : b["f1"]] = True
+            if is_long:
+                long_solo_mask[b["f0"] : b["f1"]] = True
+
+            b_arch = bridged_arch.get(b_idx, span_arch)
+            use_panned_side = (
+                b_arch == "panned"
+                or (
+                    b_arch == "register"
+                    and max(b["wL_rms"], b["wR_rms"]) >= 1.20 * max(min(b["wL_rms"], b["wR_rms"]), 1e-6)
+                )
+            )
+
+            if b_arch == "center":
+                chosen_side = "M"
+            elif use_panned_side:
+                wL, wR = float(b["wL_rms"]), float(b["wR_rms"])
+                if mode == "span_locked":
+                    opp_w = wL if span_side == "R" else wR
+                    dom_w = wR if span_side == "R" else wL
+                    chosen_side = ("L" if span_side == "R" else "R") if opp_w >= 1.50 * max(dom_w, 1e-6) else span_side
+                else:
+                    raw_side = "R" if wR >= wL else "L"
+                    if raw_side != prev_side:
+                        cur_w = wR if prev_side == "R" else wL
+                        new_w = wL if prev_side == "R" else wR
+                        chosen_side = raw_side if new_w >= 1.12 * max(cur_w, 1e-6) else prev_side
+                    else:
+                        chosen_side = raw_side
+                    prev_side = chosen_side
+            else:
+                chosen_side = "M"
+
+            sp_sides[chosen_side] += 1
+            i0, i1 = b["i0"], b["i1"]
+            spot_seg = y_spot_c[i0:i1]
+
+            if chosen_side == "L":
+                y_bar_raw = y_L_lead[i0:i1].copy()
+            elif chosen_side == "R":
+                y_bar_raw = y_R_lead[i0:i1].copy()
+            elif b_arch == "center" and y_M_lead is not None:
+                y_bar_raw = y_M_lead[i0:i1].copy()
+            else:
+                y_bar_raw = spot_seg.copy()
+
+            bar_raw_waveforms.append((b, b_arch, chosen_side, y_bar_raw))
+
+        # Span-consistent gain preserves within-solo dynamic contrast (loud licks vs. quiet rests)
+        span_spot_rms = float(
+            np.sqrt(np.mean([float(np.mean(y_spot_c[b["i0"] : b["i1"]] ** 2)) for b, _, _, _ in bar_raw_waveforms]))
+        )
+        span_bar_rms = float(
+            np.sqrt(np.mean([float(np.mean(yb ** 2)) for _, _, _, yb in bar_raw_waveforms]))
+        )
+        span_gain = (
+            float(np.clip(span_spot_rms / span_bar_rms, 0.85, 1.35))
+            if (span_bar_rms > 1e-6 and span_spot_rms > 1e-6)
+            else 1.0
+        )
+
+        bar_waveforms: list[tuple[dict, str, np.ndarray]] = []
+        for b, b_arch, chosen_side, y_bar_raw in bar_raw_waveforms:
+            b_idx = b["bar"]
+            y_bar = (y_bar_raw * span_gain).astype(np.float32)
+            bar_waveforms.append((b, chosen_side, y_bar))
+            w_surge_val = (
+                b.get("wM_rms", 0.0) / base_wM
+                if (b_arch == "center" and y_M_lead is not None)
+                else max(b["wR_rms"] / base_wR, b["wL_rms"] / base_wL)
+            )
+            bar_details.append(
+                {
+                    "bar": b_idx,
+                    "archetype": b_arch,
+                    "side": chosen_side,
+                    "corr_hi": round(b["corr_hi"], 3),
+                    "l_surge": round(b["l_surge"], 2),
+                    "r_surge": round(b["r_surge"], 2),
+                    "m_surge": round(b["m_surge"], 2),
+                    "w_surge": round(w_surge_val, 2),
+                    "bridged": b_idx not in cand_arch,
+                    "is_tail": bool(not b["is_vocal_free"]),
+                }
+            )
+
+        # Write span seamlessly into y_solo_iso with raised-cosine outer crossfades
+        span_i0 = bar_waveforms[0][0]["i0"]
+        span_i1 = bar_waveforms[-1][0]["i1"]
+        span_len = span_i1 - span_i0
+        if span_len > 0:
+            span_buf = y_spot_c[span_i0:span_i1].copy()
+            for idx_w, (b, c_side, y_bar) in enumerate(bar_waveforms):
+                rel0 = b["i0"] - span_i0
+                rel1 = b["i1"] - span_i0
+                span_buf[rel0:rel1] = y_bar
+                if idx_w > 0 and bar_waveforms[idx_w - 1][1] != c_side:
+                    prev_side_w = bar_waveforms[idx_w - 1][1]
+                    cf = min(internal_fade, (rel1 - rel0) // 4)
+                    if cf > 1:
+                        bi0 = b["i0"]
+                        if prev_side_w == "L":
+                            prev_cont = (y_L_lead[bi0 : bi0 + cf] * span_gain).astype(np.float32)
+                        elif prev_side_w == "R":
+                            prev_cont = (y_R_lead[bi0 : bi0 + cf] * span_gain).astype(np.float32)
+                        elif prev_side_w == "M" and y_M_lead is not None:
+                            prev_cont = (y_M_lead[bi0 : bi0 + cf] * span_gain).astype(np.float32)
+                        else:
+                            prev_cont = (y_spot_c[bi0 : bi0 + cf] * span_gain).astype(np.float32)
+                        ramp = (0.5 * (1.0 - np.cos(np.pi * np.arange(cf, dtype=np.float32) / float(cf)))).astype(np.float32)
+                        span_buf[rel0 : rel0 + cf] = (1.0 - ramp) * prev_cont + ramp * y_bar[:cf]
+
+            f_in = min(fade_samp, span_len // 4)
+            f_out = min(fade_samp, span_len // 4)
+            if f_in > 1:
+                w_in = (0.5 * (1.0 - np.cos(np.pi * np.arange(f_in, dtype=np.float32) / float(f_in)))).astype(np.float32)
+                span_buf[:f_in] = (1.0 - w_in) * y_spot_c[span_i0 : span_i0 + f_in] + w_in * span_buf[:f_in]
+            if f_out > 1:
+                w_out = (0.5 * (1.0 - np.cos(np.pi * np.arange(f_out, dtype=np.float32) / float(f_out)))).astype(np.float32)
+                span_buf[-f_out:] = (1.0 - w_out) * span_buf[-f_out:] + w_out * y_spot_c[span_i1 - f_out : span_i1]
+            y_solo_iso[span_i0:span_i1] = span_buf
+
+        spans_meta.append(
+            {
+                "start_bar": sp[0],
+                "end_bar": sp[-1],
+                "archetype": span_arch,
+                "bar_sides": sp_sides,
+                "is_long": is_long,
+            }
+        )
+
+    return {
+        "active": True,
+        "mode": mode,
+        "solo_bar_mask": solo_bar_mask,
+        "long_solo_mask": long_solo_mask,
+        "solo_bars": solo_bars_out,
+        "spans": spans_meta,
+        "bar_details": bar_details,
+        "y_solo_iso": y_solo_iso,
+        "base_corr_hi": round(base_corr_hi, 3),
+    }
+
+
 def _rescue_spotlight_lead_guitar_solo_onsets(
     onset_frames: np.ndarray,
     onset_env: np.ndarray,
@@ -4971,6 +5593,9 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
     hop_length: int = HOP_LENGTH,
     lr_corr: float = 1.0,
     guitar_voice: str = "auto",
+    external_solo_bar_mask: np.ndarray | None = None,
+    solo_lead_oenv: np.ndarray | None = None,
+    beats_per_bar: int = 4,
 ) -> tuple[np.ndarray, dict]:
     """
     Recover compressed or overdriven pick attacks in vocal-free spotlight lead guitar solo bars:
@@ -4988,12 +5613,13 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
         "mono_solo_bars": [],
         "solo_bar_mask": solo_bar_mask,
     }
+    b_step = max(2, int(beats_per_bar))
     if (
         len(onset_env) <= 16
         or cqt_mag.shape[1] <= 4
         or len(rms) == 0
         or beat_times is None
-        or len(beat_times) < 5
+        or len(beat_times) < b_step + 1
         or yv_hygiene is None
         or len(yv_hygiene) < 512
     ):
@@ -5022,6 +5648,12 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
     if global_oenv_p95 <= 1e-6:
         return onset_frames, empty_stats
 
+    solo_oenv_p95 = global_oenv_p95
+    if solo_lead_oenv is not None and len(solo_lead_oenv) > 0:
+        pos_so = solo_lead_oenv[solo_lead_oenv > 1e-6]
+        if pos_so.size > 0:
+            solo_oenv_p95 = float(np.percentile(pos_so, 95))
+
     gv_norm = str(guitar_voice or "auto").strip().lower()
     allow_reg_path = bool(float(lr_corr) >= 0.90 or gv_norm == "lead_priority")
     rms_lo_reg = None
@@ -5034,9 +5666,9 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
         rms_hi_reg = librosa.feature.rms(y=y_hi_reg, hop_length=hop_length)[0]
         verse_ratios: list[float] = []
         n_tot_r = min(len(rms), len(v_rms), len(rms_lo_reg), len(rms_hi_reg))
-        for b_v in range(0, len(beat_times) - 4, 4):
+        for b_v in range(0, len(beat_times) - b_step, b_step):
             s0_v = float(beat_times[b_v])
-            s1_v = float(beat_times[min(b_v + 4, len(beat_times) - 1)])
+            s1_v = float(beat_times[min(b_v + b_step, len(beat_times) - 1)])
             if s1_v - s0_v < 0.6 or s1_v < FIRST_GEM_MIN_SEC + 0.5:
                 continue
             fv0 = max(0, int(librosa.time_to_frames(s0_v, sr=sr, hop_length=hop_length)))
@@ -5059,10 +5691,10 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
     mono_solo_bars: list[int] = []
     audible_stem_floor = max(float(stem_floor), 0.50 * med_g_rms)
 
-    for b_i in range(0, len(beat_times) - 4, 4):
-        b_idx = b_i // 4
+    for b_i in range(0, len(beat_times) - b_step, b_step):
+        b_idx = b_i // b_step
         s0 = float(beat_times[b_i])
-        s1 = float(beat_times[min(b_i + 4, len(beat_times) - 1)])
+        s1 = float(beat_times[min(b_i + b_step, len(beat_times) - 1)])
         dur = s1 - s0
         if dur < 0.6 or s1 < FIRST_GEM_MIN_SEC + 0.5:
             continue
@@ -5094,9 +5726,15 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
             if i1 > i0 and float(np.sqrt(np.mean(y_raw[i0:i1] ** 2))) < 0.012:
                 continue
 
+        is_ext_solo = bool(
+            external_solo_bar_mask is not None
+            and f1 <= len(external_solo_bar_mask)
+            and float(np.mean(external_solo_bar_mask[f0:f1])) >= 0.50
+        )
+
         v_sl = v_rms[f0 : min(len(v_rms), f1)]
         bar_v_rms = float(np.sqrt(np.mean(v_sl ** 2))) if v_sl.size > 0 else 0.0
-        if bar_v_rms > 0.25 * med_v_rms or bar_v_rms > 0.015:
+        if (not is_ext_solo) and (bar_v_rms > 0.25 * med_v_rms or bar_v_rms > 0.015):
             continue
 
         r_g = rms[f0:f1][unm]
@@ -5116,20 +5754,24 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
             and bar_g_med >= 0.55 * med_g_rms
             and is_reg_jump
         )
-        if not (is_rms_solo or is_reg_solo):
+        if not (is_rms_solo or is_reg_solo or is_ext_solo):
             continue
 
-        if is_reg_solo or (allow_reg_path and is_rms_solo and is_reg_jump):
-            mono_solo_bars.append(b_idx)
+        if is_reg_solo or is_ext_solo or (allow_reg_path and is_rms_solo and is_reg_jump):
+            if is_reg_solo or (allow_reg_path and is_rms_solo and is_reg_jump):
+                mono_solo_bars.append(b_idx)
             solo_bar_mask[f0:f1] = True
 
         cur_in_bar = [f for f in existing_frames if f0 <= f < f1]
-        if len(cur_in_bar) >= 7:
+        if len(cur_in_bar) >= (8 if is_ext_solo else 7):
             continue
 
-        seg_o = onset_env[f0:f1].astype(np.float64, copy=True)
+        use_lead_env = bool(is_ext_solo and solo_lead_oenv is not None and f1 <= len(solo_lead_oenv))
+        env_src = solo_lead_oenv if use_lead_env else onset_env
+        p95_ref = solo_oenv_p95 if use_lead_env else global_oenv_p95
+        seg_o = env_src[f0:f1].astype(np.float64, copy=True)
         seg_o[~unm] = 0.0
-        o_ref = max(float(np.max(seg_o)), 0.20 * global_oenv_p95)
+        o_ref = max(float(np.max(seg_o)), (0.55 if is_ext_solo else 0.20) * p95_ref)
         if o_ref <= 1e-8:
             continue
         seg_o_norm = seg_o / o_ref
@@ -5139,10 +5781,11 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
             sr=sr,
             hop_length=hop_length,
             backtrack=False,
-            delta=0.10,
+            delta=(0.13 if is_ext_solo else 0.10),
             wait=3,
             units="frames",
         )
+        min_sep = 4
         bar_kept: list[int] = []
         for cf in cands:
             gf = f0 + int(cf)
@@ -5157,9 +5800,9 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
             if piano_muted_mask is not None and gf < len(piano_muted_mask) and bool(piano_muted_mask[gf]):
                 continue
             if (
-                any(abs(gf - ex_f) <= 4 for ex_f in existing_frames)
-                or any(abs(gf - kf) <= 4 for kf in added_frames)
-                or any(abs(gf - kf) <= 4 for kf in bar_kept)
+                any(abs(gf - ex_f) <= min_sep for ex_f in existing_frames)
+                or any(abs(gf - kf) <= min_sep for kf in added_frames)
+                or any(abs(gf - kf) <= min_sep for kf in bar_kept)
             ):
                 continue
             t_gf = float(librosa.frames_to_time(gf, sr=sr, hop_length=hop_length))
@@ -5176,17 +5819,31 @@ def _rescue_spotlight_lead_guitar_solo_onsets(
             max_sv_cur = float(np.max(sv_cur))
             if max_sv_cur > 1e-6:
                 fr_rat = float(np.max(fr_cur)) / max_sv_cur
-                pre_min = float(np.min(onset_env[max(0, gf - 3) : gf])) if gf > 0 else 0.0
-                val_r = float(onset_env[gf]) / max(pre_min, 1e-6)
-                if fr_rat >= 0.28 or (
+                pre_min = float(np.min(env_src[max(0, gf - 3) : gf])) if gf > 0 else 0.0
+                val_r = float(env_src[gf]) / max(pre_min, 1e-6)
+                if is_ext_solo:
+                    b_cur = int(np.argmax(sv_cur))
+                    b_pre = int(np.argmax(sv_pre))
+                    pitch_changed = abs(b_cur - b_pre) >= 2
+                    if (pitch_changed and fr_rat >= 0.32) or (
+                        (not pitch_changed)
+                        and val_r >= 3.5
+                        and fr_rat >= 0.28
+                        and float(seg_o_norm[int(cf)]) >= 0.28
+                    ):
+                        bar_kept.append(gf)
+                elif fr_rat >= 0.28 or (
                     val_r >= 4.0 and fr_rat >= 0.18 and float(seg_o_norm[int(cf)]) >= 0.18
                 ):
                     bar_kept.append(gf)
 
-        max_add = max(0, min(8, int(round(5.5 * dur))) - len(cur_in_bar))
+        max_add = max(
+            0,
+            min(9 if is_ext_solo else 8, int(round((5.0 if is_ext_solo else 5.5) * dur))) - len(cur_in_bar),
+        )
         if len(bar_kept) > max_add:
             bar_kept = sorted(
-                sorted(bar_kept, key=lambda x: (float(onset_env[x]), -x), reverse=True)[:max_add]
+                sorted(bar_kept, key=lambda x: (float(env_src[x]), -x), reverse=True)[:max_add]
             )
         if bar_kept:
             added_frames.extend(bar_kept)
@@ -5349,6 +6006,7 @@ def _extract_guitar_cqt_and_onsets(
     kick_ticks: list[int] | np.ndarray | None,
     _legacy_ai_bass_ref: bool,
     guitar_dial: int,
+    solo_stereo_mode: str | None = None,
 ) -> dict:
     """Apply kick-bleed suppression, calibrated onset extraction, build/vocal gating, and banjo priority."""
     n_bins = audio_ctx["n_bins"]
@@ -5360,6 +6018,7 @@ def _extract_guitar_cqt_and_onsets(
     yv_hygiene = audio_ctx["yv_hygiene"]
     y_ghost_piano_raw = audio_ctx["y_ghost_piano_raw"]
     periodic_strum_mask = audio_ctx["periodic_strum_mask"]
+    periodic_beat_arpeggio_mask = audio_ctx.get("periodic_beat_arpeggio_mask")
     piano_muted_mask = audio_ctx["piano_muted_mask"]
     mix_rms = audio_ctx["mix_rms"]
     mix_floor = audio_ctx["mix_floor"]
@@ -5520,6 +6179,104 @@ def _extract_guitar_cqt_and_onsets(
                     rms[f0:f1] *= boost
                     ai_boosted_mask[f0:f1] = True
 
+    st_solo_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
+    long_solo_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
+    solo_lead_oenv: np.ndarray | None = None
+    eff_solo_mode = (
+        str(solo_stereo_mode).strip().lower()
+        if solo_stereo_mode is not None
+        else os.environ.get("AUTOCHARTER_SOLO_STEREO_MODE", "adaptive").strip().lower()
+    )
+    if (
+        role_name == "guitar"
+        and not banjo_mode
+        and not is_panned_lead_iso
+        and str(audio_ctx.get("guitar_voice", "auto")).strip().lower() != "rhythm_pocket"
+    ):
+        stereo_solo_info = _detect_and_isolate_stereo_solo_bars(
+            y_L=audio_ctx.get("y_stereo_L"),
+            y_R=audio_ctx.get("y_stereo_R"),
+            y_spot=y_raw,
+            yv_hygiene=yv_hygiene,
+            beat_times=beat_times,
+            crescendo_plateau_climax_mask=crescendo_plateau_climax_mask,
+            piano_muted_mask=piano_muted_mask,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+            beats_per_bar=int(audio_ctx.get("beats_per_bar", 4)),
+            solo_stereo_mode=eff_solo_mode,
+        )
+        if stereo_solo_info.get("active", False):
+            y_solo_iso = stereo_solo_info["y_solo_iso"]
+            raw_st_mask = stereo_solo_info["solo_bar_mask"]
+            raw_lg_mask = stereo_solo_info["long_solo_mask"]
+            n_m_st = min(len(st_solo_mask), len(raw_st_mask))
+            st_solo_mask[:n_m_st] = raw_st_mask[:n_m_st]
+            n_m_lg = min(len(long_solo_mask), len(raw_lg_mask))
+            long_solo_mask[:n_m_lg] = raw_lg_mask[:n_m_lg]
+
+            audio_ctx["y_raw"] = y_solo_iso
+            y_raw = y_solo_iso
+
+            y_lead_bp = bandpass_filter(y_solo_iso, sr, 420.0, 3800.0)
+            if float(np.max(np.abs(y_lead_bp))) > 1e-6:
+                oenv_sl_raw = librosa.onset.onset_strength(
+                    y=librosa.util.normalize(y_lead_bp), sr=sr, hop_length=HOP_LENGTH
+                )
+                o_p90_cur = float(np.percentile(onset_env[onset_env > 0], 90)) if np.any(onset_env > 0) else 1.0
+                sl_p90 = float(np.percentile(oenv_sl_raw[oenv_sl_raw > 0], 90)) if np.any(oenv_sl_raw > 0) else 1.0
+                oenv_sl_scaled = (o_p90_cur / max(sl_p90, 1e-6)) * oenv_sl_raw
+                n_oe_sl = min(len(onset_env), len(oenv_sl_scaled), len(st_solo_mask))
+                sl_idx = np.where(st_solo_mask[:n_oe_sl])[0]
+                if sl_idx.size > 0:
+                    onset_env[sl_idx] = (
+                        0.85 * oenv_sl_scaled[sl_idx] + 0.15 * onset_env[sl_idx]
+                    ).astype(onset_env.dtype)
+                    if len(onset_env_raw) >= n_oe_sl:
+                        onset_env_raw[sl_idx] = onset_env[sl_idx]
+                solo_lead_oenv = oenv_sl_scaled
+
+            y_solo_hp = librosa.util.normalize(highpass_filter(y_solo_iso, sr, 78.0))
+            cqt_solo = np.abs(
+                librosa.cqt(
+                    y=y_solo_hp,
+                    sr=sr,
+                    hop_length=HOP_LENGTH,
+                    fmin=fmin,
+                    n_bins=n_bins,
+                    bins_per_octave=BINS_PER_OCTAVE,
+                )
+            )
+            rms_solo = librosa.feature.rms(y=y_solo_hp, hop_length=HOP_LENGTH)[0]
+            midi_min_c = int(audio_ctx["midi_min"])
+            shelf = np.ones(n_bins, dtype=cqt_mag.dtype)
+            for b_sh in range(n_bins):
+                mp_sh = midi_min_c + b_sh
+                if mp_sh <= 51:
+                    shelf[b_sh] = 0.35
+                elif mp_sh <= 57:
+                    shelf[b_sh] = 0.35 + 0.65 * (float(mp_sh - 51) / 7.0)
+            n_cqt_sl = min(cqt_mag.shape[1], cqt_solo.shape[1], len(st_solo_mask))
+            sl_cqt_idx = np.where(st_solo_mask[:n_cqt_sl])[0]
+            if sl_cqt_idx.size > 0:
+                cqt_mag[:, sl_cqt_idx] = cqt_solo[:, sl_cqt_idx] * shelf[:, None]
+            n_rms_sl = min(len(rms), len(rms_solo), len(st_solo_mask))
+            sl_rms_idx = np.where(st_solo_mask[:n_rms_sl])[0]
+            if sl_rms_idx.size > 0:
+                rms[sl_rms_idx] = rms_solo[sl_rms_idx]
+
+            tot_sides = {"L": 0, "R": 0, "M": 0}
+            for sp_m in stereo_solo_info.get("spans", []):
+                for k_s in ("L", "R", "M"):
+                    tot_sides[k_s] += int(sp_m.get("bar_sides", {}).get(k_s, 0))
+            print(
+                f"  [StereoSoloIso] PART GUITAR (mode={stereo_solo_info['mode']}): isolated "
+                f"{len(stereo_solo_info['solo_bars'])} solo bar(s) across {len(stereo_solo_info['spans'])} span(s) "
+                f"(base_corr_hi={stereo_solo_info['base_corr_hi']:.3f}, "
+                f"L={tot_sides['L']}, R={tot_sides['R']}, M={tot_sides['M']})",
+                flush=True,
+            )
+
     g_dial_clamped = clamp_instrument_dial(guitar_dial)
     g_dial_params = resolve_instrument_dial_params("GUITAR", g_dial_clamped)
     onset_frames, calibrated_delta, profile_info = auto_calibrate_onsets(
@@ -5610,6 +6367,53 @@ def _extract_guitar_cqt_and_onsets(
                 if is_onset_audible(t_fs, sr, mix_rms, mix_floor, rms, stem_floor * 0.85):
                     merged_strum_onsets.append(fs_i)
         onset_frames = np.array(sorted(set(merged_strum_onsets)), dtype=np.int64)
+
+    # Rolling 6/8 Arpeggio Onset Rescue (fast-grid beat-rate plucked arpeggios where p99 spikes starve quieter plucks)
+    if (
+        role_name == "guitar"
+        and not is_panned_lead_iso
+        and periodic_beat_arpeggio_mask is not None
+        and np.any(periodic_beat_arpeggio_mask)
+        and y_raw is not None
+        and y_raw.size >= 1024
+    ):
+        y_arp = bandpass_filter(y_raw, sr, 280.0, 4200.0)
+        if float(np.max(np.abs(y_arp))) > 1e-6:
+            o_arp = librosa.onset.onset_strength(y=librosa.util.normalize(y_arp), sr=sr, hop_length=HOP_LENGTH)
+            pos_o = o_arp[o_arp > 0]
+            p99_arp = float(np.percentile(pos_o, 99)) if pos_o.size > 0 else 1.0
+            o_arp_clip = np.clip(o_arp, 0.0, p99_arp) / max(p99_arp, 1e-6)
+            arp_cand_frames = librosa.onset.onset_detect(
+                onset_envelope=o_arp_clip,
+                sr=sr,
+                hop_length=HOP_LENGTH,
+                backtrack=False,
+                delta=0.14,
+                wait=4,
+                units="frames",
+            )
+            merged_arp_onsets = [int(f) for f in onset_frames]
+            added_arp = 0
+            for fa in arp_cand_frames:
+                fa_i = int(np.clip(fa, 0, len(o_arp_clip) - 1))
+                if not (fa_i < len(periodic_beat_arpeggio_mask) and bool(periodic_beat_arpeggio_mask[fa_i])):
+                    continue
+                if piano_muted_mask is not None and fa_i < len(piano_muted_mask) and bool(piano_muted_mask[fa_i]):
+                    continue
+                if any(abs(fa_i - ex_f) <= 3 for ex_f in merged_arp_onsets):
+                    continue
+                t_fa = float(librosa.frames_to_time(fa_i, sr=sr, hop_length=HOP_LENGTH))
+                if t_fa < FIRST_GEM_MIN_SEC:
+                    continue
+                if is_onset_audible(t_fa, sr, mix_rms, mix_floor, rms, stem_floor * 0.85):
+                    merged_arp_onsets.append(fa_i)
+                    added_arp += 1
+            if added_arp > 0:
+                onset_frames = np.array(sorted(set(merged_arp_onsets)), dtype=np.int64)
+                print(
+                    f"  [RollingArpeggioRescue] PART GUITAR: rescued +{added_arp} beat-rate rolling arpeggio onsets",
+                    flush=True,
+                )
 
     # Upgrade 5.6.1: Local Intro & Dynamic Melodic Pluck Rescue on PART GUITAR
     # Prevents descending/arpeggiated 8th-note plucks in opening/melodic bars from being starved
@@ -5720,11 +6524,17 @@ def _extract_guitar_cqt_and_onsets(
             hop_length=HOP_LENGTH,
             lr_corr=lr_corr_val,
             guitar_voice=gv_val,
+            external_solo_bar_mask=st_solo_mask,
+            solo_lead_oenv=solo_lead_oenv,
+            beats_per_bar=int(audio_ctx.get("beats_per_bar", 4)),
         )
         raw_sb_mask = solo_stats.get("solo_bar_mask")
         if raw_sb_mask is not None and len(raw_sb_mask) > 0:
             n_sb = min(len(solo_bar_mask), len(raw_sb_mask))
             solo_bar_mask[:n_sb] = raw_sb_mask[:n_sb]
+        if np.any(st_solo_mask):
+            n_sm = min(len(solo_bar_mask), len(st_solo_mask))
+            solo_bar_mask[:n_sm] |= st_solo_mask[:n_sm]
         mono_solo_bars = list(solo_stats.get("mono_solo_bars") or [])
         y_other_probe = audio_ctx.get("y_other_probe")
         if (
@@ -5961,6 +6771,7 @@ def _extract_guitar_cqt_and_onsets(
         "arc_info": arc_info,
         "crescendo_plateau_climax_mask": crescendo_plateau_climax_mask,
         "solo_bar_mask": solo_bar_mask,
+        "long_solo_mask": long_solo_mask,
         "cqt_ghost_piano": cqt_ghost_piano,
         "cqt_banjo_mag": cqt_banjo_mag,
         "banjo_active_mask": banjo_active_mask,
@@ -6034,19 +6845,17 @@ def _decode_melodic_guitar_pitch_voice(
         for val, b in pks:
             midi_p = midi_min + b
             emit = -math.log(max(val / mx, 1e-3))
-            if midi_p >= 76:
+            if midi_p >= 76 and not is_solo_pos:
                 has_fund = (b >= 12 and float(sv[b - 12]) >= 0.30 * mx) or (
                     b >= 19 and float(sv[b - 19]) >= 0.30 * mx
                 )
                 if has_fund:
                     emit += 0.90
-            if has_lo_comp and 55 <= midi_p <= 82:
+            if has_lo_comp and 55 <= midi_p <= (86 if is_solo_pos else 82):
                 if is_solo_pos:
                     emit -= 0.55 if mono_lead_priority else 0.35
                 elif mono_lead_priority:
                     emit -= 0.25
-            elif is_solo_pos and has_lo_comp and 55 <= midi_p <= 84:
-                emit -= 0.55 if mono_lead_priority else 0.35
             row.append((b, emit))
         cands.append(row)
 
@@ -6113,6 +6922,7 @@ def _assemble_and_hygiene_guitar_events(
     ghost_detector_fn: Callable[[str], dict] | None,
     _legacy_ai_bass_ref: bool,
     fold_disabled_keys: bool,
+    suppress_other_rescue: bool = False,
 ) -> list[dict]:
     """Assemble CQT pitch/chord events, enforce hygiene/palm-mute/trill/voice-lock, and return deduped events."""
     midi_min = audio_ctx["midi_min"]
@@ -6125,6 +6935,7 @@ def _assemble_and_hygiene_guitar_events(
     sr = audio_ctx["sr"]
     yv_hygiene = audio_ctx["yv_hygiene"]
     periodic_strum_mask = audio_ctx["periodic_strum_mask"]
+    periodic_beat_arpeggio_mask = audio_ctx.get("periodic_beat_arpeggio_mask")
     backbeat_skank_mask = audio_ctx.get("backbeat_skank_mask")
     piano_muted_mask = audio_ctx["piano_muted_mask"]
     mix_rms = audio_ctx["mix_rms"]
@@ -6139,6 +6950,7 @@ def _assemble_and_hygiene_guitar_events(
     arc_info = onset_ctx["arc_info"]
     crescendo_plateau_climax_mask = onset_ctx["crescendo_plateau_climax_mask"]
     solo_bar_mask = onset_ctx.get("solo_bar_mask")
+    long_solo_mask = onset_ctx.get("long_solo_mask")
     cqt_ghost_piano = onset_ctx["cqt_ghost_piano"]
     cqt_banjo_mag = onset_ctx["cqt_banjo_mag"]
     banjo_active_mask = onset_ctx["banjo_active_mask"]
@@ -6384,6 +7196,39 @@ def _assemble_and_hygiene_guitar_events(
                     ):
                         primary_bin = b_fr
                         primary_val = float(sieved[primary_bin])
+                    elif (
+                        periodic_beat_arpeggio_mask is not None
+                        and f_on < len(periodic_beat_arpeggio_mask)
+                        and bool(periodic_beat_arpeggio_mask[f_on])
+                        and float(sieved[primary_bin]) <= 1.20 * float(pre_sieved[primary_bin])
+                    ):
+                        lo_arp = max(primary_bin + 2, 52 - int(midi_min))
+                        hi_arp = min(n_bins, primary_bin + 20, 77 - int(midi_min))
+                        if hi_arp > lo_arp:
+                            raw_fr = np.maximum(mag_slice - 0.88 * pre_slice, 0.0)
+                            arp_fr_seg = raw_fr[lo_arp:hi_arp]
+                            hi_peak = float(np.max(mag_slice[lo_arp:hi_arp]))
+                            b_arp = lo_arp + int(np.argmax(arp_fr_seg))
+                            if (
+                                prev_chosen_bin >= 0
+                                and abs(b_arp - prev_chosen_bin) <= 1
+                                and (f_on - prev_chosen_frame) <= 16
+                            ):
+                                alt_scores = arp_fr_seg.copy()
+                                for k_rel in range(len(alt_scores)):
+                                    if abs((lo_arp + k_rel) - prev_chosen_bin) < 2:
+                                        alt_scores[k_rel] = -1.0
+                                alt_rel = int(np.argmax(alt_scores))
+                                if alt_scores[alt_rel] >= 0.45 * max(float(raw_fr[b_arp]), 1e-8):
+                                    b_arp = lo_arp + alt_rel
+                            if (
+                                float(raw_fr[b_arp]) > 0.0
+                                and float(mag_slice[b_arp]) >= 1.04 * max(float(pre_slice[b_arp]), 1e-8)
+                                and float(raw_fr[b_arp]) >= 0.08 * max(hi_peak, 1e-8)
+                            ):
+                                primary_bin = b_arp
+                                primary_val = float(max(sieved[primary_bin], mag_slice[primary_bin]))
+                                is_fresh_arpeggio_pluck = True
             prev_chosen_bin = primary_bin
             prev_chosen_frame = f_on
             # Guide lead contour during plateau/climax with upper-register ghost piano CQT peaks when active
@@ -6428,7 +7273,7 @@ def _assemble_and_hygiene_guitar_events(
             elif g_dial_clamped >= 6 and polyphonic_chords:
                 eff_max_chord_notes = max(eff_max_chord_notes, 3)
 
-        if polyphonic_chords and not is_banjo_active:
+        if polyphonic_chords and not is_banjo_active and not is_fresh_arpeggio_pluck:
             # Subtract decaying sustain from previous frame so ringing strings don't trigger false chord walls
             ringing_ref = (
                 np.maximum(0.55 * prev_sieved_slice, 0.78 * pre_sieved)
@@ -6453,7 +7298,10 @@ def _assemble_and_hygiene_guitar_events(
                     chord_thresh = float(g_dial_params["cqt_chord_thresh"])
                 else:
                     chord_thresh = 0.68 if max_chord_notes >= 3 else 0.74
-                if role_name == "guitar" and bool(audio_ctx.get("panned_lead_isolated", False)):
+                if role_name == "guitar" and (
+                    bool(audio_ctx.get("panned_lead_isolated", False))
+                    or (solo_bar_mask is not None and f_on < len(solo_bar_mask) and bool(solo_bar_mask[f_on]))
+                ):
                     chord_thresh = float(np.clip(chord_thresh * (0.85 / 0.74), 0.72, 0.92))
                 if sec_val >= chord_thresh * float(max(fresh_attack[primary_bin], primary_val * 0.70)):
                     sec_midi = midi_min + sec_bin
@@ -6615,6 +7463,12 @@ def _assemble_and_hygiene_guitar_events(
                     and backbeat_skank_mask[f_on]
                 ),
                 "is_trill": False,
+                "is_solo": bool(
+                    long_solo_mask is not None and f_on < len(long_solo_mask) and bool(long_solo_mask[f_on])
+                ),
+                "_in_solo_bar": bool(
+                    solo_bar_mask is not None and f_on < len(solo_bar_mask) and bool(solo_bar_mask[f_on])
+                ),
                 "is_fresh_arpeggio_pluck": bool(is_fresh_arpeggio_pluck),
                 "is_pitch_bend": bool(is_bend_ev),
                 "bend_semitones": int(bend_st_ev),
@@ -6639,9 +7493,16 @@ def _assemble_and_hygiene_guitar_events(
 
         # Scan longer sustained Guitar windows for legato CQT hammer-on/pull-off trills
         trill_notes = []
-        if polyphonic_chords and max_chord_notes == 2 and (f_next - f_on) >= 8:
+        if polyphonic_chords and max_chord_notes == 2 and (min(f_rel, f_next) - f_on) >= 8:
             trill_notes = detect_cqt_pitch_trills(
-                cqt_mag, midi_min, f_on, f_next, sr, beat_times, beat_ticks
+                cqt_mag,
+                midi_min,
+                f_on,
+                min(f_rel, f_next),
+                sr,
+                beat_times,
+                beat_ticks,
+                tick_rel_raw=tick_rel_raw,
             )
             if trill_notes:
                 raw_events[-1]["pitches"] = [raw_events[-1]["pitches"][-1]]
@@ -6891,9 +7752,12 @@ def _assemble_and_hygiene_guitar_events(
 
     # Symbolic Lead Dominance Routing for PART GUITAR: splice melodic hook notes from piano.wav / other.wav
     if polyphonic_chords and fmin_note is None and not bass_emphasis:
-        cand_other = other_hook_path or banjo_other_path
-        if cand_other is None:
-            cand_other = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "other.wav")
+        if suppress_other_rescue:
+            cand_other = None
+        else:
+            cand_other = other_hook_path or banjo_other_path
+            if cand_other is None:
+                cand_other = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "other.wav")
         cand_piano = blend_piano_path
         if cand_piano is None:
             cand_piano = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "piano.wav")
@@ -6976,6 +7840,30 @@ def _assemble_and_hygiene_guitar_events(
                 bass_emphasis
                 and not is_protected_trill
                 and _ai_ref_merge_sustain(prev_ev, ev, med_sec_per_tick=med_sec_per_tick)
+            ):
+                merged_end = max(
+                    int(prev_ev["tick"]) + int(prev_ev["raw_dur"]),
+                    int(ev["tick"]) + int(ev["raw_dur"]),
+                )
+                prev_ev["raw_dur"] = max(TAP_GATE_TICKS, merged_end - int(prev_ev["tick"]))
+                continue
+
+            # Solo Sustain-Continuation Merger: coalesce vibrato / sustain-ripple re-triggers inside solo bars
+            if (
+                role_name == "guitar"
+                and not bass_emphasis
+                and not is_protected_trill
+                and bool(ev.get("_in_solo_bar", False))
+                and bool(prev_ev.get("_in_solo_bar", False))
+                and len(ev.get("pitches", [])) == 1
+                and len(prev_ev.get("pitches", [])) == 1
+                and 0 < dt <= GRID_8TH
+                and abs(int(ev["pitches"][0]) - int(prev_ev["pitches"][0])) <= 1
+                and float(ev.get("env_trough_ratio", 0.0)) >= 0.58
+                and (
+                    not bool(ev.get("has_sharp_flux", False))
+                    or float(ev.get("attack_rms", 1.0)) < 0.82 * float(prev_ev.get("attack_rms", 1.0))
+                )
             ):
                 merged_end = max(
                     int(prev_ev["tick"]) + int(prev_ev["raw_dur"]),
@@ -7169,6 +8057,8 @@ def extract_guitar_cqt_notes(
     guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
     guitar_voice: str = "auto",
     beats_per_bar: int = 4,
+    solo_stereo_mode: str | None = None,
+    suppress_other_rescue: bool = False,
 ) -> list[dict]:
     """
     Extract CQT note events with:
@@ -7206,6 +8096,7 @@ def extract_guitar_cqt_notes(
         out_rescued_audio=out_rescued_audio,
         guitar_voice=guitar_voice,
         beats_per_bar=beats_per_bar,
+        suppress_other_rescue=suppress_other_rescue,
     )
     if audio_ctx is None:
         return []
@@ -7225,6 +8116,7 @@ def extract_guitar_cqt_notes(
         kick_ticks=kick_ticks,
         _legacy_ai_bass_ref=_legacy_ai_bass_ref,
         guitar_dial=guitar_dial,
+        solo_stereo_mode=solo_stereo_mode,
     )
     return _assemble_and_hygiene_guitar_events(
         audio_ctx=audio_ctx,
@@ -7246,6 +8138,7 @@ def extract_guitar_cqt_notes(
         ghost_detector_fn=ghost_detector_fn,
         _legacy_ai_bass_ref=_legacy_ai_bass_ref,
         fold_disabled_keys=fold_disabled_keys,
+        suppress_other_rescue=suppress_other_rescue,
     )
 
 
@@ -8339,6 +9232,21 @@ def build_guitar_5lane_track(
     }
     if auto_polish and resolved_events:
         prot_r = [(int(fe.t), int(fe.t + fe.L)) for fe in freeform_evs]
+        solo_s0: int | None = None
+        solo_s1: int | None = None
+        for rev_p in resolved_events:
+            if bool(rev_p.get("is_solo", False)):
+                t_p0 = int(rev_p["tick"])
+                t_p1 = t_p0 + max(TAP_GATE_TICKS, int(rev_p.get("L", TAP_GATE_TICKS)))
+                if solo_s0 is None:
+                    solo_s0, solo_s1 = t_p0, t_p1
+                elif t_p0 <= int(solo_s1) + 2 * int(ticks_per_measure):
+                    solo_s1 = max(int(solo_s1), t_p1)
+                else:
+                    prot_r.append((solo_s0, int(solo_s1)))
+                    solo_s0, solo_s1 = t_p0, t_p1
+        if solo_s0 is not None and solo_s1 is not None:
+            prot_r.append((solo_s0, solo_s1))
         resolved_events, guitar_polish_log = apply_auto_polish_pass(
             resolved_events,
             tempo_bpm=global_bpm,

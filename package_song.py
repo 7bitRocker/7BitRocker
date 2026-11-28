@@ -2002,6 +2002,63 @@ def build_drum_fills_events_and_beat(
         float(np.interp(last_note_end_tick, beat_ticks, beat_times)) if len(beat_times) >= 2 else 0.0
     )
     target_end_sec = max(last_playable_note_sec + 1.0, full_stem_duration_sec)
+    trimmed_outro_end_ms = 0
+    if (
+        full_stem_duration_sec > 0.0
+        and last_playable_note_sec > 0.0
+        and (full_stem_duration_sec - last_playable_note_sec) > 20.0
+        and len(beat_times) >= 2
+    ):
+        solo_od_bars: list[int] = []
+        od_by_bar_tr: dict[int, set[str]] = {}
+        rk_solo_end_bar = -1
+        for ev_od in out_score.stream():
+            if not isinstance(ev_od, NoteEvent):
+                continue
+            p_od = int(ev_od.n)
+            tk_od = int(getattr(ev_od, "tk", -1))
+            tname_od = track_name_by_tk.get(tk_od, f"tk_{tk_od}")
+            if p_od == 116:
+                b_od = int(ev_od.t) // bar_ticks
+                solo_od_bars.append(b_od)
+                od_by_bar_tr.setdefault(b_od, set()).add(tname_od)
+            elif p_od == 115 and tname_od == "PART REAL_KEYS_X":
+                b_rk_end = (int(ev_od.t) + int(ev_od.L) + bar_ticks - 1) // bar_ticks
+                rk_solo_end_bar = max(rk_solo_end_bar, b_rk_end)
+
+        unison_od_bars = [b_u for b_u, s_u in od_by_bar_tr.items() if len(s_u) >= 2]
+        min_od_safe_bar = max(
+            [0]
+            + [b + 9 for b in solo_od_bars]
+            + [b + 13 for b in unison_od_bars]
+            + ([rk_solo_end_bar + 2] if rk_solo_end_bar >= 0 else [])
+        )
+        max_ev_end_tick = max(
+            [last_note_end_tick]
+            + [
+                int(getattr(e_x, "t", 0)) + int(getattr(e_x, "L", 0))
+                for e_x in out_score.stream()
+                if isinstance(e_x, NoteEvent) or getattr(e_x, "mtype", None) == M_TEXT
+            ],
+        )
+        min_safe_end_tick = max(max_ev_end_tick + bar_ticks, min_od_safe_bar * bar_ticks)
+        min_safe_end_tick = ((min_safe_end_tick + bar_ticks - 1) // bar_ticks) * bar_ticks
+        min_safe_end_sec = float(np.interp(min_safe_end_tick, beat_ticks, beat_times))
+        trimmed_target_sec = max(last_playable_note_sec + 6.0, min_safe_end_sec)
+        if trimmed_target_sec < full_stem_duration_sec - 8.0:
+            target_end_sec = trimmed_target_sec
+            raw_trim_tk = int(round(float(np.interp(target_end_sec, beat_times, beat_ticks))))
+            trim_end_tick = max(min_safe_end_tick, ((raw_trim_tk + bar_ticks - 1) // bar_ticks) * bar_ticks)
+            if trim_end_tick < end_tick:
+                end_tick = trim_end_tick
+                trim_end_sec = float(np.interp(end_tick, beat_ticks, beat_times))
+                trimmed_outro_end_ms = int(round(trim_end_sec * 1000.0))
+                print(
+                    f"   [OutroTrim] Trimmed dead ambient outro: last_playable={last_playable_note_sec:.1f}s -> "
+                    f"[end]={trim_end_sec:.1f}s (full_audio={full_stem_duration_sec:.1f}s)",
+                    flush=True,
+                )
+
     if len(beat_times) >= 2 and float(beat_times[-1]) < target_end_sec:
         rem_sec = target_end_sec - float(beat_times[-1])
         n_ext_beats = max(beats_per_bar, int(np.ceil(rem_sec / ext_period / float(beats_per_bar))) * beats_per_bar)
@@ -2139,6 +2196,7 @@ def build_drum_fills_events_and_beat(
         "beat_markers": beat_note_count,
         "end_tick": end_tick,
         "min_song_length_ms": int(round(target_end_sec * 1000.0)),
+        "trimmed_outro_end_ms": trimmed_outro_end_ms,
         "events_tk": events_tk,
         "beat_tk": beat_tk,
         "total_tracks": beat_tk + 1,
@@ -3090,6 +3148,8 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
     song_length_ms = max(int(song_length_ms), int(midi_summary.get("min_song_length_ms", 0)))
+    if int(midi_summary.get("trimmed_outro_end_ms", 0)) > 0:
+        song_length_ms = min(int(song_length_ms), int(midi_summary["trimmed_outro_end_ms"]) + 2000)
     csc_g_tier, csc_g_info = compute_csc_5lane_difficulty(
         final_score, "PART GUITAR", beat_times=beat_times, beat_ticks=beat_ticks
     )

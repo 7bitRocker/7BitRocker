@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-7-Bit Rocker (`v6.1.0`) -- Unified CLI Entry Point (`7br.py`).
+7-Bit Rocker (`v6.2.0`) -- Unified CLI Entry Point (`7br.py`).
 
 Subcommands:
   - `python 7br.py chart "<song>" [--dial N] [--no-keys] [--instrumental] [--no-auto-dial] [--no-auto-polish] [--verbose]`

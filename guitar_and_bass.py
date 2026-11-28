@@ -1789,6 +1789,7 @@ def extract_cqt_notes(
     guitar_voice: str = "auto",
     beats_per_bar: int = 4,
     allow_ghost_autodetect: bool = True,
+    suppress_other_rescue: bool = False,
 ) -> list[dict]:
     """
     Backward-compatible CQT dispatcher:
@@ -1848,6 +1849,7 @@ def extract_cqt_notes(
         guitar_dial=guitar_dial,
         guitar_voice=guitar_voice,
         beats_per_bar=beats_per_bar,
+        suppress_other_rescue=suppress_other_rescue,
     )
 
 
@@ -2565,7 +2567,13 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
         g_tk, g_ch = tk_lookup["guitar"]
         gtr_src_wav = guitar_wav
         gtr_voice_eff = str(routing.get("guitar_voice", "auto"))
-        gtr_other_hook: str | None = other_wav
+        suppress_other_for_synth_keys = bool(
+            routing["keys_mode"] == "synth_lead"
+            and not routing["guitar_merge_other"]
+            and not routing["fold_disabled_keys_into_guitar"]
+            and not use_banjo_mode
+        )
+        gtr_other_hook: str | None = None if suppress_other_for_synth_keys else other_wav
         if use_rhythm_split:
             mode_desc = "Dual-Guitar Upper Voice (Lead/Melody & Top Voicings)"
             guitar_events = upper_evs
@@ -2654,6 +2662,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 "guitar_voice": gtr_voice_eff,
                 "beats_per_bar": int(ctx.get("beats_per_bar", 4)),
                 "allow_ghost_autodetect": (not bool(args.force_keys or (routing["keys_enabled"] is True))),
+                "suppress_other_rescue": suppress_other_for_synth_keys,
             }
             guitar_events = extract_cqt_notes(**guitar_cqt_kwargs)
             if use_ai_mode and os.path.exists(bass_wav):
@@ -3595,9 +3604,16 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
             o_win_rms = _fast_stem_window_rms(other_wav, n_4bar_wins_k)
             if o_win_rms is None:
                 o_win_rms = stem_info.get("other", {}).get("win_rms", [])
-            # In `synth_lead` mode, PART KEYS transcribes `other.wav`, not near-silent `piano.wav`
-            k_cal_stem_rms = o_win_rms if routing["keys_mode"] == "synth_lead" else p_win_rms
-            k_cal_other_rms = p_win_rms if routing["keys_mode"] == "synth_lead" else o_win_rms
+            # In `synth_lead` mode, PART KEYS transcribes `other.wav`; in hybrid synth-fill mode, combine `max(piano, other)`
+            if keys_stats.get("hybrid_synth_fill", False) and len(p_win_rms) > 0 and len(o_win_rms) > 0:
+                k_cal_stem_rms = [max(float(a), float(b)) for a, b in zip(p_win_rms, o_win_rms)]
+                k_cal_other_rms = o_win_rms
+            elif routing["keys_mode"] == "synth_lead":
+                k_cal_stem_rms = o_win_rms
+                k_cal_other_rms = p_win_rms
+            else:
+                k_cal_stem_rms = p_win_rms
+                k_cal_other_rms = o_win_rms
             k_exp_notes = [
                 ev for ev in keys_track if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100
             ]

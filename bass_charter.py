@@ -713,6 +713,11 @@ def suppress_bass_kick_and_guitar_bleed(
         attack_sub = _window_rms(yb_180, t_sec - 0.010, t_sec + 0.035)
         post_50ms_sub = _window_rms(yb_180, t_sec + 0.050, t_sec + 0.115)
         decay_50ms_ratio = post_50ms_sub / max(attack_sub, 1e-8)
+        eff_sub = max(attack_sub, post_50ms_sub)
+        is_strong_sustained_bass = bool(
+            post_50ms_sub >= 0.55 * max(median_active_sub_180_raw, 0.03)
+            and decay_50ms_ratio >= 0.85
+        )
 
         gtr_low_rms = _window_rms(yg_low, t_sec - 0.010, t_sec + 0.045) if yg_low is not None else 0.0
 
@@ -722,17 +727,18 @@ def suppress_bass_kick_and_guitar_bleed(
         if near_kick and decay_50ms_ratio < 0.35:
             kick_dropped += 1
             continue
-        if (near_gtr or near_kick) and gtr_low_rms > 1.8 * max(attack_sub, 1e-8):
+        if (not is_strong_sustained_bass) and (near_gtr or near_kick) and gtr_low_rms > 1.8 * max(eff_sub, 1e-8):
             gtr_dropped += 1
             continue
-        if near_gtr and decay_50ms_ratio < 0.35:
+        if (not is_strong_sustained_bass) and near_gtr and decay_50ms_ratio < 0.35:
             gtr_dropped += 1
             continue
         if (
-            yg_low is not None
-            and gtr_low_rms > 1.8 * max(attack_sub, 1e-8)
+            (not is_strong_sustained_bass)
+            and yg_low is not None
+            and gtr_low_rms > 1.8 * max(eff_sub, 1e-8)
             and median_active_sub_180_raw > 0.0
-            and attack_sub < 0.32 * median_active_sub_180_raw
+            and eff_sub < 0.32 * median_active_sub_180_raw
         ):
             gtr_dropped += 1
             continue
@@ -2607,7 +2613,16 @@ def extract_bass_f0_notes(
 
         merged_b_frames = sorted(int(f) for f in onset_frames)
         n_env_b = len(onset_env)
-        req_sub_groove = max(rest_gate_180, 0.50 * median_active_sub_180_raw)
+        active_sub_frac = (
+            float(np.mean(rms_sub_180_raw >= rest_gate_180))
+            if (len(rms_sub_180_raw) > 0 and rest_gate_180 > 0.0)
+            else 1.0
+        )
+        sparse_bass_song = active_sub_frac < 0.35
+        req_sub_groove = max(
+            rest_gate_180,
+            (0.32 if sparse_bass_song else 0.50) * median_active_sub_180_raw,
+        )
         for fb in groove_cands:
             fb_i = int(np.clip(fb, 0, n_env_b - 1))
             ins_idx = bisect.bisect_left(merged_b_frames, fb_i)
@@ -2616,7 +2631,7 @@ def extract_bass_f0_notes(
             ):
                 continue
             t_fb = float(librosa.frames_to_time(fb_i, sr=sr, hop_length=HOP_LENGTH))
-            if not is_onset_audible(t_fb, sr, mix_rms, mix_floor, rms, stem_floor):
+            if not is_onset_audible(t_fb, sr, mix_rms, mix_floor, rms, stem_floor * (0.80 if sparse_bass_song else 1.0)):
                 continue
             s_w0 = max(0, fb_i - 1)
             s_w1 = min(len(rms_sub_180_raw), fb_i + 3)
@@ -2634,9 +2649,10 @@ def extract_bass_f0_notes(
                 if len(pluck_valley_ratio) > 0
                 else 1.0
             )
+            dt_prev_f = (fb_i - merged_b_frames[ins_idx - 1]) if ins_idx > 0 else 999
             if ins_idx > 0 and len(rms_sub_180_fast) > 0:
                 prev_f = merged_b_frames[ins_idx - 1]
-                if (fb_i - prev_f) <= 26:
+                if dt_prev_f <= 26:
                     prev_pk_s180 = float(
                         np.max(rms_sub_180_fast[max(0, prev_f - 1) : min(len(rms_sub_180_fast), prev_f + 3)])
                     )
@@ -2648,7 +2664,8 @@ def extract_bass_f0_notes(
                         or val_s180 >= 0.84 * max(med_s180, 1e-6)
                     ) and sp_r < 1.32:
                         continue
-            if sp_r >= 1.15 and pl_r >= 1.38:
+            allow_swell_rescue = sparse_bass_song and dt_prev_f >= 13 and sp_r >= 1.08 and pl_r >= 1.20
+            if (sp_r >= 1.15 and pl_r >= 1.38) or allow_swell_rescue:
                 merged_b_frames.insert(ins_idx, fb_i)
         if len(merged_b_frames) > len(onset_frames):
             print(
@@ -3656,6 +3673,86 @@ def extract_dual_guitar_rhythm_split(
     )
     lo_floor = float(lo_prof["stem_floor"])
 
+    # Lower-Voice Bass-Walk Rescue: catch smooth/unplucked walking bass steps inside >= 0.35s sustain gaps
+    if len(lower_frames) >= 2 and sieved_mat.shape[1] >= 16:
+        walk_span_edges = sorted({int(np.clip(f, 0, num_frames - 1)) for f in lower_frames} | {num_frames - 1})
+        rescued_walks: list[int] = []
+        max_walk_add = max(8, int(0.65 * len(lower_frames)))
+        for s_w in range(len(walk_span_edges) - 1):
+            if len(rescued_walks) >= max_walk_add:
+                break
+            f_a = walk_span_edges[s_w]
+            f_b = walk_span_edges[s_w + 1]
+            if (f_b - f_a) < 15:
+                continue
+            win_rms_lo = rms_low[f_a : min(len(rms_low), f_b)]
+            span_rms = float(np.median(win_rms_lo)) if win_rms_lo.size > 0 else 0.0
+            req_w_rms = max(lo_floor * 0.65, 0.35 * span_rms)
+            # Determine starting dominant lower-voice bin at span start
+            sa_hi = min(n_bins, int(rolling_med_bins[min(f_a, len(rolling_med_bins) - 1)]) + 3)
+            sv_a = np.mean(sieved_mat[:sa_hi, f_a : min(f_b, f_a + 3)], axis=1)
+            mag_a = np.mean(cqt_mag[:, f_a : min(f_b, f_a + 3)], axis=1)
+            for b_x in range(sa_hi):
+                if b_x + 12 < len(mag_a) and sv_a[b_x] > 1e-7:
+                    sv_a[b_x] += 0.45 * float(mag_a[b_x + 12])
+            cur_b = int(np.argmax(sv_a)) if sv_a.size > 0 else -1
+            if cur_b < 0 or float(sv_a[cur_b]) <= 1e-7:
+                continue
+            f_scan = f_a + 5
+            while f_scan <= f_b - 5:
+                if len(rescued_walks) >= max_walk_add:
+                    break
+                if f_scan < len(rms_raw_poly) and float(rms_raw_poly[f_scan]) < raw_poly_rest_floor:
+                    f_scan += 1
+                    continue
+                if f_scan >= len(rms_low) or float(rms_low[f_scan]) < req_w_rms:
+                    f_scan += 1
+                    continue
+                if any(abs(f_scan - ex) < 5 for ex in walk_span_edges) or any(abs(f_scan - rx) < 5 for rx in rescued_walks):
+                    f_scan += 1
+                    continue
+                sb_hi = min(n_bins, int(rolling_med_bins[min(f_scan, len(rolling_med_bins) - 1)]) + 3)
+                cand_hold_bins: list[int] = []
+                cand_strong = True
+                for kh in range(3):
+                    fk = f_scan + kh
+                    sv_k = sieved_mat[:sb_hi, fk].copy()
+                    mag_k = cqt_mag[:, fk]
+                    for b_x in range(sb_hi):
+                        if b_x + 12 < len(mag_k) and sv_k[b_x] > 1e-7:
+                            sv_k[b_x] += 0.45 * float(mag_k[b_x + 12])
+                    bk = int(np.argmax(sv_k)) if sv_k.size > 0 else -1
+                    if bk < 0 or float(sv_k[bk]) <= 1e-7:
+                        cand_strong = False
+                        break
+                    if abs(bk - cur_b) < 1 or abs(bk - cur_b) > 5:
+                        cand_strong = False
+                        break
+                    if 0 <= bk < len(sv_k) and 0 <= cur_b < len(sv_k):
+                        if float(sv_k[bk]) < 1.25 * max(float(sv_k[cur_b]), 1e-8):
+                            cand_strong = False
+                            break
+                    else:
+                        prev_e = float(sieved_mat[cur_b, fk]) if (0 <= cur_b < sieved_mat.shape[0]) else 0.0
+                        if float(sv_k[bk]) < 1.25 * max(prev_e, 1e-8):
+                            cand_strong = False
+                            break
+                    cand_hold_bins.append(bk)
+                if cand_strong and len(cand_hold_bins) == 3 and len(set(cand_hold_bins)) == 1:
+                    t_sc = float(librosa.frames_to_time(f_scan, sr=sr, hop_length=HOP_LENGTH))
+                    if is_onset_audible(t_sc, sr, mix_rms, mix_floor, rms_low, lo_floor * 0.70):
+                        rescued_walks.append(f_scan)
+                        cur_b = cand_hold_bins[0]
+                        f_scan += 6
+                        continue
+                f_scan += 1
+        if rescued_walks:
+            print(
+                f"  [RhythmSplitBassWalkRescue] PART BASS: rescued +{len(rescued_walks)} acoustic bass-walk notes",
+                flush=True,
+            )
+            lower_frames = np.array(sorted({int(f) for f in lower_frames} | set(rescued_walks)), dtype=np.int64)
+
     spec_cent = librosa.feature.spectral_centroid(y=y_poly, sr=sr, hop_length=HOP_LENGTH)[0]
     med_cent = float(np.median(spec_cent)) if spec_cent.size > 0 else 1600.0
 
@@ -3761,7 +3858,9 @@ def extract_dual_guitar_rhythm_split(
         sv_slice = np.mean(sieved_mat[:, f_i:f_win], axis=1)
         mag_slice = np.mean(cqt_mag[:, f_i:f_win], axis=1)
         split_b = int(rolling_med_bins[f_i])
-        hi_bound = min(n_bins, split_b + 1)
+        prev_lo_midi = int(lower_raw[-1]["pitches"][0]) if lower_raw else None
+        near_split_walk = bool(prev_lo_midi is not None and abs((prev_lo_midi - midi_min) - split_b) <= 3)
+        hi_bound = min(n_bins, split_b + (3 if near_split_walk else 1))
         lo_sub = sv_slice[:hi_bound]
         if lo_sub.size == 0:
             continue

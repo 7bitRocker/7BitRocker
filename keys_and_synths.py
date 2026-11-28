@@ -1285,7 +1285,8 @@ def extract_playable_keys_cqt(
 
     # Non-destructive Cross-Stem Coincidence Arbiter: only attenuate other.wav-contributed bins
     # when piano.wav is locally silent at that bin AND guitar.wav has a stronger coincident onset.
-    if (not has_fold_gtr) and y_guitar is not None and y_guitar.size > 0 and y_other_clean is not None:
+    # Skip in `synth_lead` mode where `other.wav` IS PART KEYS and piano.wav is intentionally silent.
+    if (not has_fold_gtr) and (not is_synth_lead) and y_guitar is not None and y_guitar.size > 0 and y_other_clean is not None:
         yg_pad = _pad_to_len(y_guitar, len(y_composite))
         if float(np.sqrt(np.mean(yg_pad ** 2))) >= 1e-4:
             C_gtr = np.abs(
@@ -1351,6 +1352,148 @@ def extract_playable_keys_cqt(
         median_bpm=est_bpm,
         keys_dial=k_dial,
     )
+    if is_synth_lead and y_composite.size >= 512:
+        y_synth_band = _bandpass_keys(y_composite, sr, 120.0, 4200.0)
+        synth_oenv = librosa.onset.onset_strength(y=y_synth_band, sr=sr, hop_length=hop_length)
+        synth_rms = librosa.feature.rms(y=y_synth_band, hop_length=hop_length)[0]
+        ns_o = min(len(onset_env), len(synth_oenv), len(synth_rms), len(active_frame_mask))
+        if ns_o > 0:
+            s_act_mask = active_frame_mask[:ns_o] & (synth_oenv[:ns_o] > 1e-5)
+            r_act_mask = active_frame_mask[:ns_o] & (synth_rms[:ns_o] > 1e-4)
+            if int(np.sum(s_act_mask)) >= 8 and int(np.sum(r_act_mask)) >= 8:
+                s_p90 = float(np.percentile(synth_oenv[:ns_o][s_act_mask], 90))
+                r_med = float(np.median(synth_rms[:ns_o][r_act_mask]))
+                if s_p90 > 1e-5 and r_med > 1e-5:
+                    s_norm = np.clip(synth_oenv[:ns_o] / s_p90, 0.0, 2.5)
+                    atk5_rms = maximum_filter1d(synth_rms[:ns_o], size=5, origin=-2, mode="nearest")
+                    stab_pks = librosa.onset.onset_detect(
+                        onset_envelope=s_norm,
+                        sr=sr,
+                        hop_length=hop_length,
+                        backtrack=False,
+                        delta=0.18,
+                        wait=5,
+                        units="frames",
+                    )
+                    min_sf = int(round(FIRST_GEM_MIN_SEC * float(sr) / float(hop_length)))
+                    merged_of = [int(f) for f in onset_frames]
+                    added_stabs = 0
+                    for f_s in stab_pks:
+                        fi = int(np.clip(f_s, 0, ns_o - 1))
+                        if fi < min_sf or not bool(active_frame_mask[fi]):
+                            continue
+                        r_atk = float(atk5_rms[fi])
+                        sn_val = float(s_norm[fi])
+                        is_loud_stab = (r_atk >= 0.85 * r_med) and (sn_val >= 1.22)
+                        is_dynamic_stab = (r_atk >= 0.40 * r_med) and (sn_val >= 1.42)
+                        if not (is_loud_stab or is_dynamic_stab):
+                            continue
+                        early_idx = next(
+                            (
+                                idx_e
+                                for idx_e, ex_f in enumerate(merged_of)
+                                if 0 < (fi - ex_f) <= 3 and float(s_norm[ex_f]) < 0.85
+                            ),
+                            None,
+                        )
+                        if (
+                            early_idx is not None
+                            and sn_val >= 1.50
+                            and not any(idx_e != early_idx and abs(fi - ex_f) <= 4 for idx_e, ex_f in enumerate(merged_of))
+                        ):
+                            merged_of[early_idx] = fi
+                            onset_env[fi] = max(float(onset_env[fi]), sn_val)
+                            added_stabs += 1
+                            continue
+                        if any(abs(fi - ex_f) <= 4 for ex_f in merged_of):
+                            continue
+                        merged_of.append(fi)
+                        onset_env[fi] = max(float(onset_env[fi]), sn_val)
+                        added_stabs += 1
+
+                    # A. Legato Chroma Chord-Change Rescue (organ finger shifts keeping shared tones ringing)
+                    chroma_k = librosa.feature.chroma_cqt(
+                        C=C_keys[: min(60, C_keys.shape[0]), :ns_o],
+                        sr=sr,
+                        hop_length=hop_length,
+                    )
+                    cdist = np.zeros(ns_o, dtype=np.float64)
+                    for fc in range(4, ns_o - 3):
+                        c_pre = np.mean(chroma_k[:, fc - 4 : fc], axis=1)
+                        c_cur = np.mean(chroma_k[:, fc : fc + 4], axis=1)
+                        dn = float(np.linalg.norm(c_pre) * np.linalg.norm(c_cur))
+                        if dn > 1e-8:
+                            cdist[fc] = max(0.0, 1.0 - float(np.dot(c_pre, c_cur) / dn))
+
+                    chg_pks, _ = find_peaks(
+                        cdist,
+                        height=0.095,
+                        prominence=0.045,
+                        distance=max(8, int(round(0.35 * float(sr) / float(hop_length)))),
+                    )
+                    for fc_p in chg_pks:
+                        fi = int(np.clip(fc_p, 0, ns_o - 1))
+                        if fi < min_sf or not bool(active_frame_mask[fi]):
+                            continue
+                        r_atk = float(atk5_rms[fi])
+                        cd_val = float(cdist[fi])
+                        is_loud_chg = (r_atk >= 0.80 * r_med) and (cd_val >= 0.095)
+                        is_dynamic_chg = (r_atk >= 0.45 * r_med) and (cd_val >= 0.16)
+                        if not (is_loud_chg or is_dynamic_chg):
+                            continue
+                        if any(abs(fi - ex_f) <= 6 for ex_f in merged_of):
+                            continue
+                        merged_of.append(fi)
+                        onset_env[fi] = max(float(onset_env[fi]), 1.50)
+                        added_stabs += 1
+
+                    # B. Loud & Dynamic Sustained-Organ Drought-Bridge Rescue (multi-second vamps & final swells)
+                    sorted_m = sorted(set(merged_of))
+                    loud_idx = np.where((np.arange(ns_o) >= min_sf) & (atk5_rms >= 0.75 * r_med))[0]
+                    tail_end_f = int(loud_idx[-1]) if loud_idx.size > 0 else -1
+                    gap_pairs: List[Tuple[int, int, bool]] = []
+                    for g_i in range(len(sorted_m) - 1):
+                        gap_pairs.append((sorted_m[g_i], sorted_m[g_i + 1], False))
+                    if sorted_m and tail_end_f > sorted_m[-1]:
+                        gap_pairs.append((sorted_m[-1], tail_end_f, True))
+
+                    pad_a = max(7, int(round(0.30 * float(sr) / float(hop_length))))
+                    pad_b = max(6, int(round(0.25 * float(sr) / float(hop_length))))
+                    tail_cap_f = int(round(2.5 * float(sr) / float(hop_length)))
+                    for fa, fb, is_tail in gap_pairs:
+                        gap_sec = float(fb - fa) * float(hop_length) / float(sr)
+                        if gap_sec < 1.30:
+                            continue
+                        inner_lo = fa + pad_a
+                        inner_hi = min(fb, fa + tail_cap_f) if is_tail else (fb - pad_b)
+                        if inner_hi <= inner_lo:
+                            continue
+                        mean_inner_rms = float(np.mean(synth_rms[inner_lo:inner_hi]))
+                        scores = s_norm[inner_lo:inner_hi] + 4.0 * cdist[inner_lo:inner_hi]
+                        f_best = inner_lo + int(np.argmax(scores))
+                        r_best = float(atk5_rms[f_best])
+                        is_loud_drought = (
+                            mean_inner_rms >= 0.80 * r_med
+                            and r_best >= 0.80 * r_med
+                            and (float(s_norm[f_best]) >= 0.98 or float(cdist[f_best]) >= 0.065)
+                        )
+                        is_dynamic_drought = (
+                            gap_sec >= 1.75
+                            and mean_inner_rms >= 0.45 * r_med
+                            and r_best >= 0.45 * r_med
+                            and (float(s_norm[f_best]) >= 1.15 or float(cdist[f_best]) >= 0.12)
+                        )
+                        if (
+                            (is_loud_drought or is_dynamic_drought)
+                            and bool(active_frame_mask[f_best])
+                            and not any(abs(f_best - ex_f) <= 6 for ex_f in merged_of)
+                        ):
+                            merged_of.append(f_best)
+                            onset_env[f_best] = max(float(onset_env[f_best]), 1.45)
+                            added_stabs += 1
+
+                    if added_stabs > 0:
+                        onset_frames = np.array(sorted(set(merged_of)), dtype=np.int64)
     if len(onset_frames) == 0:
         return []
 
@@ -1627,7 +1770,8 @@ def extract_playable_keys_cqt(
         mb = int(kc["mel_bin"])
         atk_b = float(kc["attack_spec"][mb])
         sus_f = f_lo + 1
-        max_sus_f = min(C_keys.shape[1], f_lo + int(round(4.0 * sr / hop_length)))
+        max_sus_sec = 8.0 if is_synth_lead else 4.0
+        max_sus_f = min(C_keys.shape[1], f_lo + int(round(max_sus_sec * sr / hop_length)))
         while sus_f < max_sus_f and float(C_keys[mb, sus_f]) > 0.25 * atk_b:
             sus_f += 1
         raw_t_end = float(times[min(C_keys.shape[1] - 1, sus_f)])
@@ -4174,6 +4318,107 @@ def load_or_run_transkun_piano_midi(
     return events, meta
 
 
+def _detect_piano_silent_tonal_synth_windows(
+    y_piano: np.ndarray,
+    y_other: np.ndarray,
+    y_guitar: Optional[np.ndarray],
+    tk_events: List[KeyEvent],
+    beat_times: np.ndarray,
+    beat_ticks: np.ndarray,
+    sr: int = SR,
+    win_sec: float = 2.0,
+) -> Tuple[Optional[np.ndarray], dict]:
+    """
+    Detect piano-silent 2.0s windows that carry strong tonal synth/organ energy in `other.wav`
+    so hybrid acoustic-piano + synth songs keep PART KEYS active before/after the piano solo.
+    """
+    n = min(len(y_piano), len(y_other))
+    ws = max(1024, int(round(float(win_sec) * float(sr))))
+    if n < ws * 4:
+        return None, {"active": False, "tot_wins": 0, "piano_silent_wins": 0, "synth_fill_wins": 0, "tonal_synth_sec": 0.0}
+
+    has_grid = beat_times is not None and beat_ticks is not None and len(beat_times) >= 2 and len(beat_times) == len(beat_ticks)
+    tk_secs: List[Tuple[float, float]] = []
+    if has_grid and tk_events:
+        bt_f = np.asarray(beat_times, dtype=np.float64)
+        bk_f = np.asarray(beat_ticks, dtype=np.float64)
+        for ev in tk_events:
+            s0 = float(np.interp(float(ev.tick_start), bk_f, bt_f)) - 0.50
+            s1 = float(np.interp(float(ev.tick_end), bk_f, bt_f)) + 0.50
+            tk_secs.append((s0, s1))
+
+    win_spans: List[Tuple[int, int, float, float]] = []
+    p_rms_list: List[float] = []
+    o_rms_list: List[float] = []
+    g_rms_list: List[float] = []
+    for i in range(0, n - ws + 1, ws):
+        t0_s = float(i) / float(sr)
+        t1_s = float(i + ws) / float(sr)
+        pr = float(np.sqrt(np.mean(np.asarray(y_piano[i : i + ws], dtype=np.float64) ** 2)))
+        orr = float(np.sqrt(np.mean(np.asarray(y_other[i : i + ws], dtype=np.float64) ** 2)))
+        if y_guitar is not None and len(y_guitar) >= (i + ws):
+            gr = float(np.sqrt(np.mean(np.asarray(y_guitar[i : i + ws], dtype=np.float64) ** 2)))
+        else:
+            gr = 0.0
+        win_spans.append((i, i + ws, t0_s, t1_s))
+        p_rms_list.append(pr)
+        o_rms_list.append(orr)
+        g_rms_list.append(gr)
+
+    tot_wins = len(win_spans)
+    if tot_wins == 0:
+        return None, {"active": False, "tot_wins": 0, "piano_silent_wins": 0, "synth_fill_wins": 0, "tonal_synth_sec": 0.0}
+
+    pos_p = [v for v in p_rms_list if v > 1e-4]
+    p90 = float(np.percentile(pos_p, 90)) if pos_p else 0.0
+    p_sil_thresh = max(0.0035, 0.12 * p90)
+
+    piano_silent_wins = 0
+    synth_fill_wins = 0
+    fill_flags: List[bool] = []
+    for (i0, i1, t0_s, t1_s), pr, orr, gr in zip(win_spans, p_rms_list, o_rms_list, g_rms_list):
+        has_tk = any(lo < t1_s and hi > t0_s for lo, hi in tk_secs)
+        is_p_silent = (pr < p_sil_thresh) and (not has_tk)
+        if is_p_silent:
+            piano_silent_wins += 1
+        is_tonal_synth = False
+        if (
+            is_p_silent
+            and orr >= 0.015
+            and (y_guitar is None or gr <= 1e-4 or orr >= 0.25 * gr)
+        ):
+            fl = float(np.median(librosa.feature.spectral_flatness(y=y_other[i0:i1], hop_length=HOP_LENGTH)))
+            if fl <= 0.06:
+                is_tonal_synth = True
+                synth_fill_wins += 1
+        fill_flags.append(is_tonal_synth)
+
+    piano_silent_ratio = float(piano_silent_wins) / float(tot_wins)
+    tonal_synth_ratio = float(synth_fill_wins) / float(tot_wins)
+    tonal_synth_sec = float(synth_fill_wins) * float(win_sec)
+    is_active = bool(piano_silent_ratio >= 0.35 and tonal_synth_ratio >= 0.18 and tonal_synth_sec >= 16.0)
+    stats = {
+        "active": is_active,
+        "tot_wins": int(tot_wins),
+        "piano_silent_wins": int(piano_silent_wins),
+        "synth_fill_wins": int(synth_fill_wins),
+        "piano_silent_ratio": round(piano_silent_ratio, 3),
+        "tonal_synth_ratio": round(tonal_synth_ratio, 3),
+        "tonal_synth_sec": round(tonal_synth_sec, 1),
+    }
+    if not is_active:
+        return None, stats
+
+    raw_mask = np.zeros(len(y_other), dtype=np.float32)
+    for (i0, i1, _, _), is_on in zip(win_spans, fill_flags):
+        if is_on:
+            raw_mask[i0:i1] = 1.0
+    ramp = max(16, int(round(0.10 * float(sr))))
+    kern = np.ones(ramp, dtype=np.float32) / float(ramp)
+    smooth_mask = np.clip(np.convolve(raw_mask, kern, mode="same"), 0.0, 1.0).astype(np.float32)
+    return smooth_mask, stats
+
+
 def transcribe_and_build_keys_track(
     piano_wav: str,
     beat_times: np.ndarray,
@@ -4318,6 +4563,8 @@ def transcribe_and_build_keys_track(
 
     transkun_meta: Optional[dict] = None
     key_events: List[KeyEvent] = []
+    hybrid_synth_mask: Optional[np.ndarray] = None
+    hybrid_synth_events_added = 0
     if has_piano_file and effective_mode != "synth_lead":
         env_tk = os.environ.get("AUTOCHARTER_RUN_TRANSKUN", "").strip()
         should_run_tk = False if env_tk == "0" else bool(auto_run_transkun or req_mode == "transkun" or env_tk == "1")
@@ -4344,6 +4591,63 @@ def transcribe_and_build_keys_track(
                 flush=True,
             )
 
+    if (
+        transkun_meta is not None
+        and len(key_events) > 0
+        and effective_mode == "standard"
+        and y_other_raw is not None
+        and y_other_raw.size >= 4096
+    ):
+        hybrid_synth_mask, h_stats = _detect_piano_silent_tonal_synth_windows(
+            y_piano=y_piano,
+            y_other=y_other_raw,
+            y_guitar=y_gtr_raw,
+            tk_events=key_events,
+            beat_times=beat_times,
+            beat_ticks=beat_ticks,
+            sr=sr,
+        )
+        if hybrid_synth_mask is not None:
+            y_other_masked = (y_other_raw[: len(hybrid_synth_mask)] * hybrid_synth_mask).astype(np.float32)
+            synth_evs = extract_playable_keys_cqt(
+                y_keys=np.zeros_like(y_other_masked),
+                sr=sr,
+                time_to_tick_fn=time_to_tick_fn,
+                tick_to_bpm_fn=tick_to_bpm_fn,
+                y_guitar=None,
+                y_other=y_other_masked,
+                mix_rms=mix_rms,
+                mix_floor=mix_floor,
+                delta=delta_val,
+                wait=3,
+                active_bass_pitches_by_bar=active_bass_pitches_by_bar,
+                keys_mode="synth_lead",
+                flatness_relax=0.40,
+                keys_dial=k_dial,
+                pro_keys_dial=pk_dial,
+            )
+            tk_spans = [(int(e.tick_start) - 480, int(e.tick_end) + 480) for e in key_events]
+            tk_starts = sorted(int(e.tick_start) for e in key_events)
+            kept_synth_evs: List[KeyEvent] = []
+            for se in synth_evs:
+                ts_s = int(se.tick_start)
+                if any(lo <= ts_s <= hi for lo, hi in tk_spans):
+                    continue
+                nxt_tk = next((t for t in tk_starts if t > ts_s), None)
+                if nxt_tk is not None and int(se.tick_end) > nxt_tk - 240:
+                    se.tick_end = max(ts_s + TAP_GATE_TICKS, nxt_tk - 240)
+                kept_synth_evs.append(se)
+            if kept_synth_evs:
+                tk_cnt = len(key_events)
+                key_events = sorted(list(key_events) + kept_synth_evs, key=lambda e: int(e.tick_start))
+                hybrid_synth_events_added = len(kept_synth_evs)
+                print(
+                    f"  [HybridKeysSynthFill] PART KEYS: filled +{hybrid_synth_events_added} tonal synth events "
+                    f"across {h_stats['synth_fill_wins']}/{h_stats['tot_wins']} piano-silent 2.0s windows "
+                    f"({int(round(h_stats['tonal_synth_sec']))}s) while preserving {tk_cnt} Transkun piano events",
+                    flush=True,
+                )
+
     if transkun_meta is None:
         key_events = extract_playable_keys_cqt(
             y_keys=y_piano,
@@ -4367,7 +4671,16 @@ def transcribe_and_build_keys_track(
 
     keys_bar_chroma: Optional[np.ndarray] = None
     if auto_polish:
-        chroma_src = y_other_raw if (effective_mode == "synth_lead" and y_other_raw is not None and y_other_raw.size >= 4096) else y_piano
+        if (
+            hybrid_synth_mask is not None
+            and hybrid_synth_events_added > 0
+            and y_other_raw is not None
+            and y_piano is not None
+        ):
+            n_c = min(len(y_piano), len(y_other_raw), len(hybrid_synth_mask))
+            chroma_src = np.where(hybrid_synth_mask[:n_c] >= 0.5, y_other_raw[:n_c], y_piano[:n_c]).astype(np.float32)
+        else:
+            chroma_src = y_other_raw if (effective_mode == "synth_lead" and y_other_raw is not None and y_other_raw.size >= 4096) else y_piano
         if chroma_src is not None and chroma_src.size >= 4096:
             keys_bar_chroma = compute_bar_synchronous_chroma(
                 (chroma_src, sr),
@@ -4392,6 +4705,8 @@ def transcribe_and_build_keys_track(
     )
     stats["keys_mode"] = effective_mode
     stats["synth_lead"] = bool(effective_mode == "synth_lead")
+    stats["hybrid_synth_fill"] = bool(hybrid_synth_events_added > 0)
+    stats["hybrid_synth_events"] = int(hybrid_synth_events_added)
     stats["synth_probe"] = synth_probe
     stats["transkun"] = transkun_meta
     return trk, h_cnt, fs_cnt, stats, key_events
