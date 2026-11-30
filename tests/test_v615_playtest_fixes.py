@@ -513,3 +513,104 @@ def test_synth_lead_dynamic_verse_and_loud_vamp_organ_rescue():
     assert any(abs(s0 - 10.5) <= 0.30 for s0, _ in ev_secs), f"Missed loud finale legato change at 10.5s: {ev_secs}"
     final_durs = [s1 - s0 for s0, s1 in ev_secs if 10.2 <= s0 <= 10.9]
     assert final_durs and max(final_durs) > 3.5, f"Final held Am chord split or truncated <=3.5s: {ev_secs}"
+
+
+def test_auto_import_bridge_bs_roformer_sw_stems_clears_sidecars_and_beats_split_stereo_hint(tmp_path, monkeypatch):
+    """Auto-importing 6 complete BS-Roformer-SW WAVs clears stale Demucs caches, keeps lyrics, and bypasses split_stereo_stems."""
+    import soundfile as sf
+    import autocharter as ac
+
+    bridge_root = tmp_path / "bridge"
+    ro_dir = bridge_root / "Stems_Output" / "Sleigh Ride (1965)_BS-Roformer-SW"
+    ro_dir.mkdir(parents=True)
+
+    sr = 44100
+    t = np.arange(int(sr * 1.5), dtype=np.float32) / float(sr)
+    sig = np.column_stack([0.25 * np.sin(2.0 * np.pi * 220.0 * t), 0.25 * np.sin(2.0 * np.pi * 330.0 * t)]).astype(np.float32)
+
+    monkeypatch.setenv("AUTOCHARTER_BRIDGE_ROOT", str(bridge_root))
+
+    # 1) Incomplete folder (3/6 stems) must NOT be imported
+    for fn in ("vocals.wav", "drums.wav", "bass.wav"):
+        sf.write(str(ro_dir / fn), sig, sr, subtype="PCM_16")
+    assert ac._find_bridge_roformer_sw_dir(str(bridge_root), "Sleigh Ride (1965)") is None
+
+    # 2) Complete all 6 stems (>100 KB each)
+    for fn in ("guitar.wav", "piano.wav", "other.wav"):
+        sf.write(str(ro_dir / fn), sig, sr, subtype="PCM_16")
+    assert ac._find_bridge_roformer_sw_dir(str(bridge_root), "Sleigh Ride (1965)") == str(ro_dir)
+
+    stem_dir = tmp_path / "stems" / "Sleigh Ride (1965)"
+    stem_dir.mkdir(parents=True)
+    (stem_dir / ".stem_mode").write_text("split_stereo_ft", encoding="utf-8")
+    (stem_dir / ".stem_analysis_cache.json").write_text("{}", encoding="utf-8")
+    (stem_dir / "_drumscript_drums.mid").write_bytes(b"MThd")
+    (stem_dir / "song.lrc").write_text("[00:05.00] sleigh bells", encoding="utf-8")
+
+    grid_cache = tmp_path / "grid_cache"
+    grid_cache.mkdir(parents=True)
+    mix_wav = grid_cache / "Sleigh Ride (1965)_fixed.wav"
+    sf.write(str(mix_wav), sig, sr, subtype="PCM_16")
+    grid_npz = grid_cache / "Sleigh Ride (1965)_beat_grid.npz"
+    grid_npz.write_bytes(b"stale-npz")
+
+    monkeypatch.setattr(ac, "GRID_CACHE_DIR", str(grid_cache))
+    monkeypatch.setattr(
+        ac,
+        "separate_split_stereo_stems",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("split_stereo_ft must NOT override BS-Roformer-SW")),
+    )
+
+    out_stem_dir, _ = ac.ensure_stems_and_mix(
+        {
+            "id": "Sleigh Ride (1965)",
+            "stem_dir": str(stem_dir),
+            "audio_path": str(mix_wav),
+        },
+        stem_mode="6s",
+        is_benchmark=True,
+    )
+    assert out_stem_dir == str(stem_dir)
+    assert (stem_dir / ".stem_mode").read_text(encoding="utf-8").strip() == "bs_roformer_sw"
+    assert not (stem_dir / ".stem_analysis_cache.json").exists()
+    assert not (stem_dir / "_drumscript_drums.mid").exists()
+    assert not grid_npz.exists()
+    assert (stem_dir / "song.lrc").is_file()
+    assert (stem_dir / ".lead_in_pad_sec").is_file()
+
+
+def test_synth_mirror_propagates_local_bpm_for_medium_170_bpm_single_note_cap():
+    """SynthMirror must pass local_bpm into reduce_5lane_difficulties so Medium chords collapse when local BPM >= 170."""
+    import keys_and_synths as ks
+
+    ticks = [1920, 2880, 3840, 4800, 5760, 6720, 7680, 8640]
+    chord_pitches = ([60, 67], [62, 69], [64, 71], [65, 72])
+    key_evs = [
+        ks.KeyEvent(
+            tick_start=t,
+            tick_end=t + 240,
+            pitches=list(chord_pitches[i % len(chord_pitches)]),
+            raw_pitches=list(chord_pitches[i % len(chord_pitches)]),
+            melody_pitch=chord_pitches[i % len(chord_pitches)][-1],
+        )
+        for i, t in enumerate(ticks)
+    ]
+    beat_ticks = np.arange(0, 12000, 480, dtype=np.int64)
+    trk, _, _, _ = ks.compile_key_events_to_guitar_mirror_track(
+        key_events=key_evs,
+        beat_ticks=beat_ticks,
+        global_bpm=167.0,
+        tick_to_bpm_fn=lambda t: 185.0 if t >= 4800 else 160.0,
+        auto_polish=False,
+    )
+
+    med_by_tick: dict[int, list[int]] = {}
+    for ev in trk:
+        if isinstance(ev, pt.NoteEvent) and 72 <= int(ev.n) <= 76:
+            med_by_tick.setdefault(int(ev.t), []).append(int(ev.n) - 72)
+
+    fast_ticks = [t for t in med_by_tick if t >= 4800]
+    assert fast_ticks, "Expected Medium notes in the >= 170 BPM region"
+    assert all(len(med_by_tick[t]) == 1 for t in fast_ticks), (
+        f"Medium retained >= 170 BPM chords via SynthMirror: {{t: med_by_tick[t] for t in fast_ticks if len(med_by_tick[t]) > 1}}"
+    )

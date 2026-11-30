@@ -1090,6 +1090,60 @@ def separate_split_stereo_stems(
     return True
 
 
+def _find_bridge_roformer_sw_dir(
+    bridge_root: str,
+    song_id: str,
+    audio_path: str = "",
+    stem_dir: str = "",
+) -> str | None:
+    """
+    Locate a complete `BS-Roformer-SW` 6-stem directory under `<bridge_root>/Stems_Output/`.
+    Returns `None` if fewer than all 6 canonical WAVs (> 100 KB each) exist, or when called
+    for an isolated non-`DEMUCS_OUT_ROOT` `stem_dir` without `AUTOCHARTER_BRIDGE_ROOT` set.
+    """
+    if not bridge_root:
+        return None
+    if not os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() and stem_dir:
+        try:
+            abs_stem = os.path.normcase(os.path.abspath(stem_dir))
+            abs_demucs = os.path.normcase(os.path.abspath(DEMUCS_OUT_ROOT))
+            if os.path.commonpath([abs_stem, abs_demucs]) != abs_demucs:
+                return None
+        except Exception:
+            return None
+
+    stems_out_root = os.path.join(bridge_root, "Stems_Output")
+    if not os.path.isdir(stems_out_root):
+        return None
+
+    cands = [f"{song_id}_bs-roformer-sw".lower()]
+    if audio_path:
+        base_name = os.path.splitext(os.path.basename(audio_path))[0]
+        cand_a = f"{base_name}_bs-roformer-sw".lower()
+        if cand_a not in cands:
+            cands.append(cand_a)
+
+    canon_stems = ("vocals.wav", "drums.wav", "bass.wav", "guitar.wav", "piano.wav", "other.wav")
+    try:
+        entries = {d.lower(): d for d in os.listdir(stems_out_root)}
+    except Exception:
+        return None
+
+    for key in cands:
+        folder_name = entries.get(key)
+        if not folder_name:
+            continue
+        full_dir = os.path.join(stems_out_root, folder_name)
+        if not os.path.isdir(full_dir):
+            continue
+        if all(
+            os.path.isfile(os.path.join(full_dir, fn)) and os.path.getsize(os.path.join(full_dir, fn)) > 100_000
+            for fn in canon_stems
+        ):
+            return full_dir
+    return None
+
+
 def ensure_stems_and_mix(
     song_entry: dict,
     stem_mode: str = "6s",
@@ -1148,9 +1202,6 @@ def ensure_stems_and_mix(
         if split_stereo_stems is not None
         else bool(res_h.get("split_stereo_stems", False))
     )
-    if eff_split_stereo and not (raw_stems_dir and os.path.isdir(raw_stems_dir)):
-        stem_mode = "split_stereo_ft"
-        stem_mode_explicit = True
 
     if not os.path.exists(mix_wav) and song_entry.get("audio_path"):
         precondition_audio_to_mix_wav(song_entry["audio_path"], mix_wav)
@@ -1177,6 +1228,63 @@ def ensure_stems_and_mix(
         "other_with_folded_stems.wav",
         "other_with_folded_stems.wav.meta.json",
     )
+
+    bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
+    src_audio_hint = song_entry.get("audio_path") or mix_wav or ""
+
+    if (
+        not (raw_stems_dir and os.path.isdir(raw_stems_dir))
+        and split_stereo_stems is not True
+        and not (stem_mode_explicit and stem_mode in ("hybrid", "split_stereo_ft"))
+    ):
+        roformer_dir = _find_bridge_roformer_sw_dir(
+            bridge_root, song_id, src_audio_hint, stem_dir=stem_dir
+        )
+        if roformer_dir is not None:
+            if (
+                prev_mode != "bs_roformer_sw"
+                or reseparate
+                or not os.path.isfile(os.path.join(stem_dir, "drums.wav"))
+            ):
+                import shutil as _sh_ro
+
+                os.makedirs(stem_dir, exist_ok=True)
+                for r_fn in ("vocals.wav", "drums.wav", "bass.wav", "guitar.wav", "piano.wav", "other.wav"):
+                    r_src = os.path.join(roformer_dir, r_fn)
+                    r_dst = os.path.join(stem_dir, r_fn)
+                    tmp_r = f"{r_dst}.{os.getpid()}.tmp.wav"
+                    _sh_ro.copy2(r_src, tmp_r)
+                    os.replace(tmp_r, r_dst)
+                for stale_fn in _stale_stem_sidecars:
+                    stale_p = os.path.join(stem_dir, stale_fn)
+                    if os.path.isfile(stale_p):
+                        try:
+                            os.remove(stale_p)
+                        except Exception:
+                            pass
+                if grid_npz and os.path.isfile(grid_npz):
+                    try:
+                        os.remove(grid_npz)
+                    except Exception:
+                        pass
+                with open(mode_file, "w", encoding="utf-8") as f:
+                    f.write("bs_roformer_sw")
+                prev_mode = "bs_roformer_sw"
+                reseparate = False
+                print(
+                    f"  [BS-Roformer-SW] Imported 6-stem WAVs from '{roformer_dir}' -> '{stem_dir}' (cleared stale sidecars & beat grid)",
+                    flush=True,
+                )
+            stem_mode = "bs_roformer_sw"
+            stem_mode_explicit = False
+
+    if (
+        eff_split_stereo
+        and not (raw_stems_dir and os.path.isdir(raw_stems_dir))
+        and (split_stereo_stems is True or prev_mode != "bs_roformer_sw")
+    ):
+        stem_mode = "split_stereo_ft"
+        stem_mode_explicit = True
 
     if raw_stems_dir and os.path.isdir(raw_stems_dir):
         import json as _ms_chk_json
@@ -1251,10 +1359,8 @@ def ensure_stems_and_mix(
         return stem_dir, mix_wav
 
     mode_changed = (prev_mode is not None) and (prev_mode != stem_mode) and bool(stem_mode_explicit)
-    bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
     bridge_stems_root = os.path.join(bridge_root, "stems_demucs", "htdemucs_6s")
     bridge_song_dir = os.path.join(bridge_stems_root, song_id)
-    src_audio_hint = song_entry.get("audio_path") or mix_wav or ""
 
     if (
         not reseparate
@@ -1424,11 +1530,19 @@ def batch_preseparate_stems(
     if stem_mode != "6s" or split_stereo_stems or len(songs) < 2 or not os.path.isfile(DEMUCS_EXE):
         return
 
+    bridge_root_pre = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
     hints_map_pre = load_chart_hints(root_dir=ROOT_DIR)
     pending_entries: list[dict] = []
     pending_srcs: list[str] = []
     for s in songs:
         if s.get("raw_stems_dir") and os.path.isdir(s["raw_stems_dir"]):
+            continue
+        if _find_bridge_roformer_sw_dir(
+            bridge_root_pre,
+            str(s.get("id", "")),
+            str(s.get("audio_path") or ""),
+            stem_dir=str(s.get("stem_dir") or ""),
+        ):
             continue
         meta_s = KNOWN_METADATA.get(s.get("id", ""), {})
         try:

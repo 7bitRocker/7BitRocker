@@ -3519,6 +3519,7 @@ def compile_key_events_to_guitar_mirror_track(
                 "is_hook": False,
                 "pitches": list(p_list_ev),
                 "riff_cluster_id": ev.riff_cluster_id,
+                "local_bpm": float(bpm),
             }
         )
         prev_tick = t_cur
