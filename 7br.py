@@ -1132,6 +1132,350 @@ def cmd_advise(args: argparse.Namespace) -> int:
     return int(addon_cli.run_cli(args))
 
 
+def _resolve_packaged_song_dir(query: str, output_root: str = DEFAULT_OUTPUT_ROOT) -> str | None:
+    """Resolve a packaged song folder or `notes.mid` path from a directory, file path, or song query."""
+    q = str(query or "").strip()
+    if not q:
+        return None
+    if os.path.isfile(q):
+        return os.path.dirname(os.path.abspath(q))
+    if os.path.isdir(q) and os.path.isfile(os.path.join(q, "notes.mid")):
+        return os.path.abspath(q)
+    if not os.path.isdir(output_root):
+        return None
+    q_low = q.lower()
+    matches: list[tuple[int, float, str]] = []
+    for entry in os.listdir(output_root):
+        full_d = os.path.join(output_root, entry)
+        mid_p = os.path.join(full_d, "notes.mid")
+        if not os.path.isdir(full_d) or not os.path.isfile(mid_p):
+            continue
+        if q_low in entry.lower():
+            ver_prio = 1 if f"({PIPELINE_VERSION})" in entry else 0
+            matches.append((ver_prio, os.path.getmtime(mid_p), full_d))
+    if not matches:
+        return None
+    matches.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return matches[0][2]
+
+
+def _parse_bar_range(spec: str | None) -> tuple[int, int] | None:
+    """Parse a `'A-B'` or `'A'` bar range string into `(bar_start, bar_end)`."""
+    s = str(spec or "").strip()
+    if not s:
+        return None
+    if "-" in s:
+        parts = [p.strip() for p in s.split("-", 1)]
+        a, b = int(parts[0]), int(parts[1])
+        return max(1, a), max(max(1, a), b)
+    a = int(s)
+    return max(1, a), max(1, a) + 3
+
+
+def cmd_drum_audit(args: argparse.Namespace) -> int:
+    """Run the Virtual Drummer, Groove Coherence & Audio-Fidelity Drum Playability Audit."""
+    import json as _json
+    from drum_qa import (
+        compare_drums_to_reference,
+        evaluate_drum_playability,
+        render_drum_highway_strip,
+        run_drum_benchmark_suite,
+    )
+
+    out_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
+    if bool(getattr(args, "benchmark", False)) or bool(getattr(args, "all", False)):
+        report_out = str(getattr(args, "report_out", "") or "").strip() or None
+        bench_only = bool(getattr(args, "benchmark", False)) and not bool(getattr(args, "all", False))
+        res = run_drum_benchmark_suite(
+            output_root=out_root,
+            version_tag=PIPELINE_VERSION,
+            benchmark_only=bench_only,
+            out_md_path=report_out,
+        )
+        if bool(getattr(args, "as_json", False)):
+            print(_json.dumps(res, indent=2, default=str))
+            return 0
+        print(
+            f"=== 7-BIT ROCKER ({PIPELINE_VERSION}) -- DRUM PLAYABILITY BENCHMARK ===\n"
+            f"Audited {res['songs_audited']} song(s) | Mean Drum Flow: {res['mean_drum_flow_pct']:.1f}% | "
+            f"Sticking: {res['mean_sticking_pct']:.1f}% | Groove: {res['mean_groove_pct']:.1f}% | "
+            f"Audio: {res['mean_audio_pct'] if res['mean_audio_pct'] is not None else 'N/A'}%"
+        )
+        print(f"{'Rank':<4} | {'Song':<36} | {'Flow %':>7} | {'Stick':>5} | {'Groove':>6} | {'Audio':>5} | {'Crash(/m)':>10} | {'Top Friction'}")
+        print("-" * 115)
+        for idx, r in enumerate(res["rows"], start=1):
+            aud_s = f"{r['audio_score']:.0f}%" if r["audio_score"] is not None else "N/A"
+            cr_s = f"{r['crashes']}({r['crashes_per_min']:.1f})"
+            print(
+                f"{idx:<4} | {r['song'][:36]:<36} | {r['drum_flow_score']:>6.1f}% | {r['stick_score']:>4.0f}% | "
+                f"{r['groove_score']:>5.0f}% | {aud_s:>5} | {cr_s:>10} | {r['top_friction'][:45]}"
+            )
+        print(f"\nWrote Drum Playability Report -> '{res['report_path']}'")
+        return 0
+
+    song_q = str(getattr(args, "song", "") or "").strip()
+    if not song_q:
+        print("[7br drum-audit] Provide `<song>` or pass `--benchmark` / `--all`.", file=sys.stderr)
+        return 1
+
+    if os.path.isfile(song_q):
+        mid_p = os.path.abspath(song_q)
+        pkg_dir = os.path.dirname(mid_p)
+    else:
+        pkg_dir = _resolve_packaged_song_dir(song_q, output_root=out_root)
+        if not pkg_dir:
+            print(f"[7br drum-audit] No packaged song matching '{song_q}' found in '{out_root}'.", file=sys.stderr)
+            return 1
+        mid_p = os.path.join(pkg_dir, "notes.mid")
+
+    rep = evaluate_drum_playability(mid_p, out_dir=pkg_dir)
+    ref_p = str(getattr(args, "reference", "") or "").strip()
+    ref_valid = bool(ref_p and (os.path.isfile(ref_p) or (os.path.isdir(ref_p) and os.path.isfile(os.path.join(ref_p, "notes.mid")))))
+    ref_cmp = compare_drums_to_reference(mid_p, ref_p) if ref_valid else None
+
+    if bool(getattr(args, "as_json", False)):
+        out_obj = {k: v for k, v in rep.items() if k != "per_onset_sticking"}
+        if ref_cmp is not None:
+            out_obj["reference_comparison"] = ref_cmp
+        print(_json.dumps(out_obj, indent=2, default=str))
+        return 0
+
+    print("==================================================================================================")
+    print(f"  7-BIT ROCKER ({PIPELINE_VERSION}) -- DRUM PLAYABILITY AUDIT: {os.path.basename(pkg_dir)}")
+    print("==================================================================================================")
+    print(f"Status        : {rep.get('status')} | Track: {rep.get('track_name', 'N/A')} | Meter: {rep.get('time_signature', '4/4')}")
+    print(f"Drum Flow %   : {rep.get('drum_flow_cell', 'unavailable')}")
+    if rep.get("status") == "ok":
+        stk = rep["sticking"]
+        grv = rep["groove"]
+        aud = rep["audio_fidelity"]
+        print(
+            f"Sticking      : Score={stk['sticking_flow_score']:.1f}% | Foot={stk['foot_fatigue_score']:.1f}% | "
+            f"Xovr={stk['crossover_count']}, Whip={stk['cym_tom_whip_count']}, Tele={stk['teleport_count']}, "
+            f"Stut={stk['micro_stutter_count']}, KickBursts={stk['kick_burst_count']}, UnflippedDisco={len(stk['unflipped_disco_bars'])}"
+        )
+        print(
+            f"Groove        : Score={grv['groove_coherence_score']:.1f}% | Crashes={grv['crash_count']} ({grv['crashes_per_min']:.1f}/min, "
+            f"{grv['crash_share_of_hands']*100:.1f}% of hands) | JitterBars={len(grv['cymbal_jitter_bars'])} | BackbeatDrops={len(grv['backbeat_drop_bars'])}"
+        )
+        if aud.get("status") == "ok":
+            print(
+                f"Audio Match   : Score={aud['audio_fidelity_score']:.1f}% | Kick F1={aud['kick_f1']*100:.1f}% "
+                f"(P={aud['kick_precision']*100:.0f}%, R={aud['kick_recall']*100:.0f}%) | Snare F1={aud['snare_f1']*100:.1f}% "
+                f"(P={aud['snare_precision']*100:.0f}%, R={aud['snare_recall']*100:.0f}%) | Crash Prec={aud['crash_acoustic_precision']*100:.0f}%"
+            )
+        for fp in rep.get("friction_points", []):
+            print(f"  - Friction  : {fp}")
+        for rc in rep.get("recommendations", []):
+            print(f"  - Advice    : {rc}")
+
+        strip_range = _parse_bar_range(getattr(args, "strip_bars", ""))
+        if strip_range is not None:
+            print("\n--- Drum Highway & Sticking Strip ---")
+            print(
+                render_drum_highway_strip(
+                    rep["per_onset_sticking"],
+                    ticks_per_measure=rep["ticks_per_measure"],
+                    bar_start=strip_range[0],
+                    bar_end=strip_range[1],
+                )
+            )
+        elif rep.get("highway_strips"):
+            hs0 = rep["highway_strips"][0]
+            print(f"\n--- Top Flagged Drum Highway Strip (Bars {hs0['bar_start']}–{hs0['bar_end']}) ---")
+            print(hs0["strip"])
+
+    if ref_cmp and ref_cmp.get("status") == "ok":
+        scale_v = float(ref_cmp.get("estimated_time_scale", 1.0) or 1.0)
+        scale_tag = f", speed={scale_v:.4f}x" if abs(scale_v - 1.0) >= 0.0005 else ""
+        print(f"\n--- Reference Comparison ({os.path.basename(ref_p)}, offset={ref_cmp['estimated_offset_sec']:+.3f}s{scale_tag}) ---")
+        for vn, vm in ref_cmp["metrics"].items():
+            print(f"  {vn:<8}: gen={vm['gen']:>4}, ref={vm['ref']:>4}, matched={vm['matched']:>4}, P={vm['precision']*100:5.1f}%, R={vm['recall']*100:5.1f}%, F1={vm['f1']*100:5.1f}%")
+
+    return 0
+
+
+def cmd_drum_preview(args: argparse.Namespace) -> int:
+    """Render an offline headphones drum playtest WAV (`replace`, `ab`, or `solo`)."""
+    from drum_qa import synthesize_drum_preview
+
+    out_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
+    song_q = str(getattr(args, "song", "") or "").strip()
+    if os.path.isfile(song_q):
+        target_path = os.path.abspath(song_q)
+    elif os.path.isdir(song_q):
+        target_path = os.path.abspath(song_q)
+    else:
+        pkg_dir = _resolve_packaged_song_dir(song_q, output_root=out_root)
+        if not pkg_dir:
+            print(f"[7br drum-preview] No packaged song matching '{song_q}' found in '{out_root}'.", file=sys.stderr)
+            return 1
+        target_path = pkg_dir
+
+    bars = _parse_bar_range(getattr(args, "bars", ""))
+    track_arg = str(getattr(args, "track", "drums") or "drums").strip().lower()
+    trk_name = "PART DRUMS_2X" if "2x" in track_arg else "PART DRUMS"
+    out_wav = str(getattr(args, "out", "") or "").strip() or None
+
+    res = synthesize_drum_preview(
+        midi_or_dir=target_path,
+        out_wav=out_wav,
+        mode=str(getattr(args, "mode", "replace") or "replace"),
+        difficulty=str(getattr(args, "difficulty", "expert") or "expert"),
+        track_name=trk_name,
+        bars=bars,
+        start_sec=getattr(args, "start_sec", None),
+        duration_sec=getattr(args, "duration", None),
+        add_click=bool(getattr(args, "click", False)),
+    )
+    print(
+        f"[7br drum-preview] Wrote '{res['out_wav']}'\n"
+        f"  Mode={res['mode']} | Diff={res['difficulty']} | Track={res['track_name']} | "
+        f"Duration={res['duration_sec']:.2f}s | Hits={res['hits_rendered']} | Peak={res['peak_dbfs']:.2f} dBFS | "
+        f"Stems={res['stems_used'] or ['synth_only']}"
+    )
+    return 0
+
+
+def cmd_fret_audit(args: argparse.Namespace) -> int:
+    """Run the Virtual Guitarist & Keyboardist Playability Audit."""
+    import json as _json
+    from fret_keys_qa import (
+        evaluate_fret_and_keys_playability,
+        render_5lane_highway_strip,
+        render_pro_keys_strip,
+        run_fret_keys_benchmark_suite,
+    )
+
+    out_root = str(getattr(args, "output_root", DEFAULT_OUTPUT_ROOT) or DEFAULT_OUTPUT_ROOT)
+    difficulty = str(getattr(args, "difficulty", "Expert") or "Expert")
+    two_hand_pk = bool(getattr(args, "two_hand_pro_keys", False))
+
+    if bool(getattr(args, "benchmark", False)) or bool(getattr(args, "all", False)):
+        report_out = str(getattr(args, "report_out", "") or "").strip() or None
+        bench_only = bool(getattr(args, "benchmark", False)) and not bool(getattr(args, "all", False))
+        res = run_fret_keys_benchmark_suite(
+            output_root=out_root,
+            version_tag=PIPELINE_VERSION,
+            benchmark_only=bench_only,
+            out_md_path=report_out,
+            difficulty=difficulty,
+            two_hand_pro_keys=two_hand_pk,
+        )
+        if bool(getattr(args, "as_json", False)):
+            print(_json.dumps(res, indent=2, default=str))
+            return 0
+
+        def _fmt_p(val: float | None) -> str:
+            return f"{val:.1f}%" if val is not None else "N/A"
+
+        print(
+            f"=== 7-BIT ROCKER ({PIPELINE_VERSION}) -- FRET & KEYS PLAYABILITY BENCHMARK ({difficulty}) ===\n"
+            f"Audited {res['songs_audited']} song(s) | Mean Guitar: {_fmt_p(res['mean_guitar_flow_pct'])} | "
+            f"Bass: {_fmt_p(res['mean_bass_flow_pct'])} | 5L Keys: {_fmt_p(res['mean_keys_5lane_flow_pct'])} | "
+            f"Pro Keys: {_fmt_p(res['mean_pro_keys_flow_pct'])} | Triads: {res['total_guitar_triads']}"
+        )
+        print(
+            f"{'Rank':<4} | {'Song':<36} | {'Guitar':>7} | {'Bass':>7} | {'5LKey':>7} | "
+            f"{'ProKey':>7} | {'Triads':>6} | {'Top Friction'}"
+        )
+        print("-" * 118)
+        for idx, r in enumerate(res["rows"], start=1):
+            print(
+                f"{idx:<4} | {r['song'][:36]:<36} | {_fmt_p(r['guitar_flow_score']):>7} | "
+                f"{_fmt_p(r['bass_flow_score']):>7} | {_fmt_p(r['keys_5lane_flow_score']):>7} | "
+                f"{_fmt_p(r['pro_keys_flow_score']):>7} | {r['guitar_triads']:>6} | {r['top_friction'][:40]}"
+            )
+        print(f"\nWrote Fret & Keys Playability Report -> '{res['report_path']}'")
+        return 0
+
+    song_q = str(getattr(args, "song", "") or "").strip()
+    if not song_q:
+        print("[7br fret-audit] Provide `<song>` or pass `--benchmark` / `--all`.", file=sys.stderr)
+        return 1
+
+    if os.path.isfile(song_q):
+        mid_p = os.path.abspath(song_q)
+    elif os.path.isdir(song_q) and os.path.isfile(os.path.join(song_q, "notes.mid")):
+        mid_p = os.path.join(os.path.abspath(song_q), "notes.mid")
+    else:
+        pkg_dir = _resolve_packaged_song_dir(song_q, output_root=out_root)
+        if not pkg_dir:
+            print(f"[7br fret-audit] No packaged song matching '{song_q}' found in '{out_root}'.", file=sys.stderr)
+            return 1
+        mid_p = os.path.join(pkg_dir, "notes.mid")
+
+    strip_bars = _parse_bar_range(getattr(args, "strip_bars", ""))
+    keep_ons = strip_bars is not None
+    rep = evaluate_fret_and_keys_playability(
+        mid_p,
+        difficulty=difficulty,
+        two_hand_pro_keys=two_hand_pk,
+        keep_per_onset=keep_ons,
+    )
+    if bool(getattr(args, "as_json", False)):
+        print(_json.dumps(rep, indent=2, default=str))
+        return 0
+
+    cells = rep.get("flow_cells", {})
+    print(f"=== Fret & Keys Playability Audit ({difficulty}) : {mid_p} ===")
+    print(f"  PART GUITAR    : {cells.get('guitar', 'unavailable')}")
+    print(f"  PART BASS      : {cells.get('bass', 'unavailable')}")
+    print(f"  PART KEYS (5L) : {cells.get('keys_5lane', 'unavailable')}")
+    print(f"  PART REAL_KEYS : {cells.get('pro_keys', 'unavailable')}")
+    if rep.get("friction_points"):
+        print("  Friction Checkpoints:")
+        for fp in rep["friction_points"]:
+            print(f"    - {fp}")
+    else:
+        print("  Friction Checkpoints: None (Clean)")
+    if rep.get("recommendations"):
+        print("  Recommendations:")
+        for rc in rep["recommendations"]:
+            print(f"    - {rc}")
+
+    if strip_bars is not None:
+        b0, b1 = strip_bars
+        trk_arg = str(getattr(args, "track", "guitar") or "guitar").strip().lower()
+        key_map = {
+            "guitar": ("guitar", "PART GUITAR", False),
+            "bass": ("bass", "PART BASS", False),
+            "keys": ("keys_5lane", "PART KEYS", False),
+            "pro-keys": ("pro_keys", "PART REAL_KEYS_X", True),
+        }
+        r_key, trk_nm, is_pk = key_map.get(trk_arg, ("guitar", "PART GUITAR", False))
+        sub_r = rep.get(r_key) or {}
+        if sub_r.get("status") == "ok":
+            print()
+            if is_pk:
+                print(
+                    render_pro_keys_strip(
+                        sub_r.get("per_onset_fingering", []),
+                        ticks_per_measure=int(sub_r.get("ticks_per_measure", 1920)),
+                        bar_start=b0,
+                        bar_end=b1,
+                        title=f"{trk_nm} Bars {b0}-{b1}",
+                    )
+                )
+            else:
+                print(
+                    render_5lane_highway_strip(
+                        sub_r.get("per_onset_fingering", []),
+                        track_name=trk_nm,
+                        ticks_per_measure=int(sub_r.get("ticks_per_measure", 1920)),
+                        bar_start=b0,
+                        bar_end=b1,
+                        title=f"{trk_nm} Bars {b0}-{b1}",
+                    )
+                )
+    elif rep.get("highway_strips"):
+        print("\nFlagged ASCII Highway Strips:")
+        for hs in rep["highway_strips"]:
+            print()
+            print(hs["strip"])
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="7br.py",
@@ -1373,6 +1717,55 @@ def build_parser() -> argparse.ArgumentParser:
     p_advise.add_argument("--clear-ai", action="store_true", help="Remove only AI-tagged entries from target directory and exit")
     p_advise.add_argument("--json", dest="as_json", action="store_true", help="Emit full machine-readable JSON output")
     p_advise.set_defaults(func=cmd_advise)
+
+    # 13. drum-audit
+    p_daud = sub.add_parser(
+        "drum-audit",
+        help="Run Virtual Drummer sticking, groove coherence & audio-fidelity audit on a song or benchmark suite",
+    )
+    p_daud.add_argument("song", nargs="?", default="", help="Song ID, Output/ folder, or notes.mid path")
+    p_daud.add_argument("--benchmark", action="store_true", help="Audit all B2.0 benchmark songs and write DRUM_PLAYABILITY_REPORT.md")
+    p_daud.add_argument("--all", action="store_true", help="Audit all packaged songs in Output/ matching active version")
+    p_daud.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT, help="Output root directory")
+    p_daud.add_argument("--reference", default="", help="Optional golden reference notes.mid path for F1 comparison")
+    p_daud.add_argument("--report-out", default="", help="Custom output Markdown path for --benchmark / --all")
+    p_daud.add_argument("--strip-bars", default="", help="Optional bar range (e.g. '41-44') to print ASCII highway strip")
+    p_daud.add_argument("--json", dest="as_json", action="store_true", help="Emit machine-readable JSON output")
+    p_daud.set_defaults(func=cmd_drum_audit)
+
+    # 14. drum-preview
+    p_dprev = sub.add_parser(
+        "drum-preview",
+        help="Synthesize an offline headphones drum playtest WAV (replace, ab, or solo mode)",
+    )
+    p_dprev.add_argument("song", help="Song ID, Output/ folder, or notes.mid path")
+    p_dprev.add_argument("--mode", default="replace", choices=["replace", "ab", "solo"], help="Preview mix mode (default: replace)")
+    p_dprev.add_argument("--difficulty", default="expert", choices=["expert", "hard", "medium", "easy"], help="Drum difficulty to synthesize (default: expert)")
+    p_dprev.add_argument("--track", default="drums", choices=["drums", "drums_2x"], help="Drum track to synthesize (default: drums)")
+    p_dprev.add_argument("--bars", default="", help="Optional bar range slice (e.g. '41-48')")
+    p_dprev.add_argument("--start-sec", type=float, default=None, help="Optional start timestamp in seconds")
+    p_dprev.add_argument("--duration", type=float, default=None, help="Optional slice duration in seconds")
+    p_dprev.add_argument("--click", action="store_true", help="Add Track-0 quarter-note metronome click")
+    p_dprev.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT, help="Output root directory")
+    p_dprev.add_argument("--out", default="", help="Custom output .wav path (defaults to benchmarks/drum_previews/)")
+    p_dprev.set_defaults(func=cmd_drum_preview)
+
+    # 15. fret-audit
+    p_faud = sub.add_parser(
+        "fret-audit",
+        help="Run Virtual Guitarist & Keyboardist biomechanics audit on a song or benchmark suite",
+    )
+    p_faud.add_argument("song", nargs="?", default="", help="Song ID, Output/ folder, or notes.mid path")
+    p_faud.add_argument("--benchmark", action="store_true", help="Audit all B2.0 benchmark songs and write FRET_KEYS_PLAYABILITY_REPORT.md")
+    p_faud.add_argument("--all", action="store_true", help="Audit all packaged songs in Output/ matching active version")
+    p_faud.add_argument("--output-root", default=DEFAULT_OUTPUT_ROOT, help="Output root directory")
+    p_faud.add_argument("--report-out", default="", help="Custom output Markdown path for --benchmark / --all")
+    p_faud.add_argument("--difficulty", default="Expert", choices=["Expert", "Hard", "Medium", "Easy"], help="Difficulty to audit (default: Expert)")
+    p_faud.add_argument("--track", default="guitar", choices=["guitar", "bass", "keys", "pro-keys"], help="Track to render when --strip-bars is given")
+    p_faud.add_argument("--strip-bars", default="", help="Optional bar range (e.g. '33-36') to print ASCII highway strip")
+    p_faud.add_argument("--two-hand-pro-keys", action="store_true", help="Allow 2-hand splits on 25-Key Pro Keys")
+    p_faud.add_argument("--json", dest="as_json", action="store_true", help="Emit machine-readable JSON output")
+    p_faud.set_defaults(func=cmd_fret_audit)
 
     return parser
 

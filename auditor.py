@@ -35,6 +35,8 @@ from charting_rules_and_profiles import (
     normalize_output_target,
     resolve_instrument_dial_params,
 )
+from drum_qa import evaluate_drum_playability
+from fret_keys_qa import evaluate_fret_and_keys_playability
 from human_feel_coach import evaluate_human_feel_and_triage, write_charter_notes_md
 
 TICKS_PER_BEAT = TPQN
@@ -1520,6 +1522,63 @@ def audit_chart(midi_path: str, target: str | None = None) -> bool:
     for rec_str in feel_rep.get("recommended_adjustments", [])[:3]:
         print(f"   - Coach Advice : {rec_str}")
 
+    drum_rep = inst_rep.get("drum_playability") or {}
+    df_cell = str(drum_rep.get("drum_flow_cell") or inst_rep.get("drum_flow_cell") or "unavailable")
+    if drum_rep.get("status") == "ok":
+        stk_d = drum_rep.get("sticking", {})
+        grv_d = drum_rep.get("groove", {})
+        aud_d = drum_rep.get("audio_fidelity", {})
+        print(f"\n5b. Virtual Drummer & Audio-Fidelity Playability Audit:")
+        print(f"   - Drum Flow %  : {df_cell}")
+        print(
+            f"   - Sticking     : Xovr={stk_d.get('crossover_count', 0)}, Whip={stk_d.get('cym_tom_whip_count', 0)}, "
+            f"Tele={stk_d.get('teleport_count', 0)}, Stut={stk_d.get('micro_stutter_count', 0)}, "
+            f"KickBursts={stk_d.get('kick_burst_count', 0)}, UnflippedDisco={len(stk_d.get('unflipped_disco_bars', []))}"
+        )
+        print(
+            f"   - Groove       : Crashes={grv_d.get('crash_count', 0)} ({grv_d.get('crashes_per_min', 0.0):.1f}/min), "
+            f"JitterBars={len(grv_d.get('cymbal_jitter_bars', []))}, BackbeatDrops={len(grv_d.get('backbeat_drop_bars', []))}"
+        )
+        if aud_d.get("status") == "ok":
+            print(
+                f"   - Audio Match  : Kick F1={aud_d.get('kick_f1', 0.0)*100:.1f}%, "
+                f"Snare F1={aud_d.get('snare_f1', 0.0)*100:.1f}%, "
+                f"Crash Prec={aud_d.get('crash_acoustic_precision', 0.0)*100:.1f}%"
+            )
+        for dfp in drum_rep.get("friction_points", [])[:3]:
+            print(f"   - Drum Friction: {dfp}")
+
+    fk_rep = inst_rep.get("fret_keys_playability") or {}
+    fk_cells = fk_rep.get("flow_cells") or inst_rep.get("fret_keys_flow_cells") or {}
+    if fk_rep.get("status") == "ok":
+        g_fk = fk_rep.get("guitar") or {}
+        b_fk = fk_rep.get("bass") or {}
+        k5_fk = fk_rep.get("keys_5lane") or {}
+        pk_fk = fk_rep.get("pro_keys") or {}
+        print(f"\n5c. Virtual Guitarist & Keyboardist Playability Audit:")
+        if g_fk.get("status") == "ok":
+            print(
+                f"   - Guitar Flow %: {fk_cells.get('guitar', 'unavailable')} "
+                f"(Triads={g_fk.get('triad_count', 0)}, Tele={g_fk.get('teleport_count', 0)}, IllC={g_fk.get('illegal_chord_count', 0)})"
+            )
+        if b_fk.get("status") == "ok":
+            print(
+                f"   - Bass Flow %  : {fk_cells.get('bass', 'unavailable')} "
+                f"(Tele={b_fk.get('teleport_count', 0)}, IllC={b_fk.get('illegal_chord_count', 0)})"
+            )
+        if k5_fk.get("status") == "ok":
+            print(
+                f"   - 5L Keys %    : {fk_cells.get('keys_5lane', 'unavailable')} "
+                f"(RPTrill={k5_fk.get('ring_pinky_trill_count', 0)}, PinkyJack={k5_fk.get('pinky_jackhammer_count', 0)})"
+            )
+        if pk_fk.get("status") == "ok":
+            print(
+                f"   - Pro Keys %   : {fk_cells.get('pro_keys', 'unavailable')} "
+                f"(Imps={pk_fk.get('impossible_chord_count', 0)}, Leaps={pk_fk.get('leap_count', 0)})"
+            )
+        for fkp in fk_rep.get("friction_points", [])[:3]:
+            print(f"   - F/K Friction : {fkp}")
+
     out_dir_abs = os.path.dirname(os.path.abspath(midi_path))
     if os.path.basename(midi_path).lower() == "notes.mid" and os.path.isdir(out_dir_abs):
         try:
@@ -1579,6 +1638,18 @@ def audit_chart(midi_path: str, target: str | None = None) -> bool:
     print(f"transition_familiarity: {cge['transition_familiarity']:.4f}")
     print(f"human_flow_cell: {hf_cell}")
     print(f"riff_lock_cell: {rl_cell}")
+    if drum_rep.get("status") == "ok":
+        print(f"drum_flow_cell: {df_cell}")
+    if fk_rep.get("status") == "ok":
+        for ck_k, ck_lbl in (
+            ("guitar", "guitar_flow_cell"),
+            ("bass", "bass_flow_cell"),
+            ("keys_5lane", "keys_5lane_flow_cell"),
+            ("pro_keys", "pro_keys_flow_cell"),
+        ):
+            sub_r = fk_rep.get(ck_k) or {}
+            if sub_r.get("status") == "ok":
+                print(f"{ck_lbl}: {fk_cells.get(ck_k, 'unavailable')}")
     return all_passed
 
 
@@ -2293,6 +2364,8 @@ def audit_instrument_chart_and_difficulties(
         evs = by_track[drm_name]
         notes_by_diff: dict[str, list[tuple[int, int, int]]] = {d: [] for d in DIFF_RANGES}
         tom_spans: dict[int, list[tuple[int, int]]] = {2: [], 3: [], 4: []}
+        tom_exact: dict[tuple[int, int], int] = {}
+        mix_texts: list[tuple[int, str]] = []
         fills_by_span: dict[tuple[int, int], set[int]] = {}
         od_spans: list[tuple[int, int]] = []
         solo_spans: list[tuple[int, int]] = []
@@ -2300,7 +2373,12 @@ def audit_instrument_chart_and_difficulties(
         roll_127_spans: list[tuple[int, int]] = []
 
         for ev in evs:
-            if isinstance(ev, pt.NoteEvent):
+            if getattr(ev, "mtype", None) == pt.M_TEXT or getattr(ev, "htype", None) == pt.M_TEXT:
+                raw_tx = getattr(ev, "value", "")
+                tx_str = raw_tx.decode("utf-8", "ignore").strip() if isinstance(raw_tx, bytes) else str(raw_tx).strip()
+                if tx_str.startswith("[mix "):
+                    mix_texts.append((int(getattr(ev, "t", 0)), tx_str))
+            elif isinstance(ev, pt.NoteEvent):
                 t_ev = int(ev.t)
                 p = int(ev.n)
                 dur = int(ev.L)
@@ -2309,6 +2387,7 @@ def audit_instrument_chart_and_difficulties(
                     _add_inst_err(drm_name, f"Velocity {vel} <= 40 on MIDI pitch {p} at tick {t_ev}")
                 if 110 <= p <= 112:
                     tom_spans[p - 108].append((t_ev, t_ev + max(dur, 1)))
+                    tom_exact[(t_ev, p - 108)] = dur
                 elif 120 <= p <= 124:
                     fills_by_span.setdefault((t_ev, t_ev + dur), set()).add(p)
                 elif p == 116:
@@ -2328,7 +2407,65 @@ def audit_instrument_chart_and_difficulties(
                             )
                         notes_by_diff[d_name].append((t_ev, p - p_lo, dur))
 
+        # Pro Tom marker hygiene: zero orphan markers & exact duration match against Expert gems
+        diff_gem_durs: dict[str, dict[tuple[int, int], int]] = {}
+        for d_name, d_list in notes_by_diff.items():
+            diff_gem_durs[d_name] = {(t_g, l_g): dur_g for t_g, l_g, dur_g in d_list}
+        for (t_tm, ln_tm), d_tm in sorted(tom_exact.items()):
+            has_any_gem = any((t_tm, ln_tm) in diff_gem_durs[df] for df in DIFF_RANGES)
+            if not has_any_gem:
+                _add_inst_err(
+                    drm_name,
+                    f"Orphan Pro Tom marker ({108 + ln_tm}) at tick {t_tm} without matching gem",
+                )
+            elif (t_tm, ln_tm) in diff_gem_durs["Expert"]:
+                d_exp = diff_gem_durs["Expert"][(t_tm, ln_tm)]
+                if d_exp != d_tm:
+                    _add_inst_err(
+                        drm_name,
+                        f"Pro Tom marker ({108 + ln_tm}) duration {d_tm}t != Expert gem duration {d_exp}t at tick {t_tm}",
+                    )
+
+        # Disco Flip [mix 3 drums0d] / [mix 3 drums0] pairing check
+        mix_texts.sort(key=lambda x: x[0])
+        open_disco_t: int | None = None
+        for t_mx, tx_mx in mix_texts:
+            low_mx = tx_mx.lower()
+            if "drums0d" in low_mx:
+                if not low_mx.startswith("[mix 3 "):
+                    _add_inst_err(drm_name, f"Non-Expert Disco Flip marker '{tx_mx}' at tick {t_mx}")
+                elif open_disco_t is not None:
+                    _add_inst_err(drm_name, f"Nested/unclosed [mix 3 drums0d] at tick {t_mx} (previous opened at {open_disco_t})")
+                else:
+                    open_disco_t = t_mx
+            elif low_mx == "[mix 3 drums0]":
+                if open_disco_t is not None:
+                    open_disco_t = None
+        if open_disco_t is not None:
+            _add_inst_err(drm_name, f"Unclosed [mix 3 drums0d] opened at tick {open_disco_t} without matching [mix 3 drums0]")
+
+        # EMHX onset monotonicity check (compare adjacent populated difficulties)
+        diff_onset_counts = {
+            df: len({t_g for t_g, _, _ in notes_by_diff[df]})
+            for df in ("Expert", "Hard", "Medium", "Easy")
+        }
+        for hi_df, lo_df in (("Expert", "Hard"), ("Hard", "Medium"), ("Medium", "Easy")):
+            if diff_onset_counts[hi_df] > 0 and diff_onset_counts[lo_df] > 0:
+                if diff_onset_counts[hi_df] < diff_onset_counts[lo_df]:
+                    _add_inst_err(
+                        drm_name,
+                        f"EMHX onset count inversion ({hi_df}={diff_onset_counts[hi_df]} < {lo_df}={diff_onset_counts[lo_df]})",
+                    )
+                    break
+
         fill_intervals = sorted(fills_by_span.keys())
+        bar_ticks_fill = int(
+            (_precomputed_carv or {}).get("tempo_stats", {}).get("ticks_per_measure")
+            or TICKS_PER_MEASURE
+        )
+        if bar_ticks_fill <= 0:
+            bar_ticks_fill = TICKS_PER_MEASURE
+        exp_gem_ticks_sorted = sorted({t_g for t_g, _, _ in notes_by_diff["Expert"]})
         for f_start, f_end in fill_intervals:
             if len(fills_by_span[(f_start, f_end)]) != 5:
                 _add_inst_err(drm_name, f"Incomplete Drum Fill at [{f_start}, {f_end}): pitches {sorted(fills_by_span[(f_start, f_end)])}")
@@ -2338,6 +2475,14 @@ def audit_instrument_chart_and_difficulties(
             for so_s, so_e in solo_spans:
                 if not (f_end <= so_s or f_start >= so_e):
                     _add_inst_err(drm_name, f"Drum Fill [{f_start}, {f_end}) overlaps Drum Solo [{so_s}, {so_e})")
+            if exp_gem_ticks_sorted and f_end < exp_gem_ticks_sorted[-1]:
+                nxt_idx = bisect.bisect_left(exp_gem_ticks_sorted, f_end)
+                if nxt_idx < len(exp_gem_ticks_sorted):
+                    rest_after = exp_gem_ticks_sorted[nxt_idx] - f_end
+                    if rest_after >= 2 * bar_ticks_fill:
+                        warnings.append(
+                            f"{drm_name}: Drum Fill [{f_start}, {f_end}) precedes a >=2-bar full drum rest ({rest_after}t)"
+                        )
 
         def _in_fill(tick_q: int) -> bool:
             return any(fs <= tick_q < fe for fs, fe in fill_intervals)
@@ -2395,6 +2540,32 @@ def audit_instrument_chart_and_difficulties(
         else:
             quarter_phase = 0
 
+        # Build musical tom-fill spans (>= 3 consecutive Pro Tom hits with dt <= 240t) for Hard kick warnings
+        all_tom_ticks = sorted({t_tm for t_tm, _ln_tm in tom_exact.keys()})
+        musical_tom_fill_spans: list[tuple[int, int]] = []
+        if len(all_tom_ticks) >= 3:
+            run_tf = [all_tom_ticks[0]]
+            for tt_i in all_tom_ticks[1:]:
+                if (tt_i - run_tf[-1]) <= TICKS_8TH:
+                    run_tf.append(tt_i)
+                else:
+                    if len(run_tf) >= 3:
+                        musical_tom_fill_spans.append((run_tf[0], run_tf[-1]))
+                    run_tf = [tt_i]
+            if len(run_tf) >= 3:
+                musical_tom_fill_spans.append((run_tf[0], run_tf[-1]))
+
+        det_d_dial_h = _detect_drums_dial_from_tracks(by_track)
+        eff_d_dial_h = clamp_instrument_dial(
+            drums_dial
+            if drums_dial is not None
+            else (
+                det_d_dial_h
+                if det_d_dial_h is not None
+                else (manifest_drums_dial if manifest_drums_dial is not None else DEFAULT_INSTRUMENT_DIAL)
+            )
+        )
+
         for d_name, d_notes in notes_by_diff.items():
             if not d_notes:
                 continue
@@ -2406,6 +2577,53 @@ def audit_instrument_chart_and_difficulties(
                 lanes = sorted(set(by_t[t_cur]))
                 if _is_illegal_chord(drm_name, d_name, lanes):
                     _add_inst_err(drm_name, f"{d_name} illegal simultaneous limb hit {lanes} at tick {t_cur}")
+
+            if d_name == "Hard":
+                hard_prof = DIFFICULTY_REDUCTION_PROFILES["DRUMS"]["HARD"]
+                hard_rh_8th_max_bpm = float(resolve_instrument_dial_params("DRUMS", eff_d_dial_h).get("hard_rh_8th_max_bpm", hard_prof["continuous_rh_8th_max_bpm"]))
+                hard_roll_max_bpm = float(hard_prof["max_16th_roll_bpm"])
+                rh_cym_h = [
+                    t_c for t_c in s_ticks if (not _in_fill(t_c)) and any(_is_cym(t_c, l) for l in by_t[t_c])
+                ]
+                consec_h8 = 0
+                for idx_h in range(1, len(rh_cym_h)):
+                    dt_h = rh_cym_h[idx_h] - rh_cym_h[idx_h - 1]
+                    if dt_h <= TICKS_8TH and _bpm_at_tick(rh_cym_h[idx_h]) >= hard_rh_8th_max_bpm:
+                        consec_h8 += 1
+                        if consec_h8 >= 8:
+                            warnings.append(
+                                f"{drm_name}: Hard continuous RH 8ths >= {hard_rh_8th_max_bpm:.0f} BPM around tick {rh_cym_h[idx_h]}"
+                            )
+                            break
+                    else:
+                        consec_h8 = 0
+
+                # Hard 16th-note hand rolls (dt <= 120t, >= 4 hits): check BPM < 140, <= 2 beats, even count
+                hand_h = [t_c for t_c in s_ticks if any(l > 0 for l in by_t[t_c])]
+                if len(hand_h) >= 4:
+                    roll_run = [hand_h[0]]
+                    for t_hr in hand_h[1:]:
+                        if (t_hr - roll_run[-1]) <= TICKS_16TH:
+                            roll_run.append(t_hr)
+                        else:
+                            if len(roll_run) >= 4:
+                                r_bpm = _bpm_at_tick(roll_run[0])
+                                r_span = roll_run[-1] - roll_run[0]
+                                if r_bpm >= hard_roll_max_bpm or r_span > (2 * TICKS_QUARTER) or (len(roll_run) % 2) != 0:
+                                    warnings.append(
+                                        f"{drm_name}: Hard 16th roll [{roll_run[0]}..{roll_run[-1]}] ({len(roll_run)} hits at {r_bpm:.0f} BPM) exceeds Hard roll cap"
+                                    )
+                                    break
+                            roll_run = [t_hr]
+
+                # Hard kicks strictly inside fast musical tom fills (not 120-124 OD lanes)
+                if musical_tom_fill_spans:
+                    for t_cur in s_ticks:
+                        if 0 in by_t[t_cur] and any(tf0 < t_cur < tf1 for tf0, tf1 in musical_tom_fill_spans):
+                            warnings.append(
+                                f"{drm_name}: Hard kick (84) inside musical tom fill at tick {t_cur}"
+                            )
+                            break
 
             if d_name == "Medium":
                 kicks_by_bar: dict[int, int] = {}
@@ -2769,8 +2987,66 @@ def audit_instrument_chart_and_difficulties(
                 "riff_lock_cell": "insufficient_data",
             }
 
+    drum_rep: dict = {
+        "status": "no_drums" if ("PART DRUMS" not in by_track and "PART DRUMS_2X" not in by_track) else "unavailable",
+        "drum_flow_score": None,
+        "drum_flow_cell": "N/A (no drums)" if ("PART DRUMS" not in by_track and "PART DRUMS_2X" not in by_track) else "unavailable",
+        "friction_points": [],
+        "recommendations": [],
+        "highway_strips": [],
+    }
+    if isinstance(score_or_path, str) and ("PART DRUMS" in by_track or "PART DRUMS_2X" in by_track):
+        try:
+            out_dir_d = (
+                os.path.dirname(os.path.abspath(score_or_path))
+                if os.path.isfile(score_or_path)
+                else None
+            )
+            drum_rep = evaluate_drum_playability(score_or_path, out_dir=out_dir_d)
+        except Exception as exc_d:
+            drum_rep = {
+                **drum_rep,
+                "status": "evaluation_failed",
+                "drum_flow_cell": "evaluation_failed",
+                "error": str(exc_d),
+            }
+
+    has_fk_tracks = any(
+        k in by_track
+        for k in (
+            "PART GUITAR",
+            "PART BASS",
+            "PART KEYS",
+            "PART REAL_KEYS_X",
+            "PART REAL_KEYS_H",
+            "PART REAL_KEYS_M",
+            "PART REAL_KEYS_E",
+        )
+    )
+    fk_rep: dict = {
+        "status": "no_tracks" if not has_fk_tracks else "unavailable",
+        "guitar_flow_score": None,
+        "bass_flow_score": None,
+        "keys_5lane_flow_score": None,
+        "pro_keys_flow_score": None,
+        "flow_cells": {},
+        "friction_points": [],
+        "recommendations": [],
+        "highway_strips": [],
+    }
+    if isinstance(score_or_path, str) and has_fk_tracks:
+        try:
+            fk_rep = evaluate_fret_and_keys_playability(score_or_path)
+        except Exception as exc_fk:
+            fk_rep = {
+                **fk_rep,
+                "status": "evaluation_failed",
+                "error": str(exc_fk),
+            }
+
     hf_val = feel_rep.get("human_flow_score")
     rc_val = feel_rep.get("riff_consistency_score")
+    df_val = drum_rep.get("drum_flow_score")
     return {
         "all_ok": len(all_errors) == 0,
         "tpqn": tpqn,
@@ -2787,6 +3063,15 @@ def audit_instrument_chart_and_difficulties(
         "riff_consistency_score": float(rc_val) if rc_val is not None else None,
         "human_flow_cell": str(feel_rep.get("human_flow_cell", "unavailable")),
         "riff_lock_cell": str(feel_rep.get("riff_lock_cell", "unavailable")),
+        "drum_playability": drum_rep,
+        "drum_flow_score": float(df_val) if df_val is not None else None,
+        "drum_flow_cell": str(drum_rep.get("drum_flow_cell", "unavailable")),
+        "fret_keys_playability": fk_rep,
+        "guitar_flow_score": fk_rep.get("guitar_flow_score"),
+        "bass_flow_score": fk_rep.get("bass_flow_score"),
+        "keys_5lane_flow_score": fk_rep.get("keys_5lane_flow_score"),
+        "pro_keys_flow_score": fk_rep.get("pro_keys_flow_score"),
+        "fret_keys_flow_cells": fk_rep.get("flow_cells", {}),
     }
 
 

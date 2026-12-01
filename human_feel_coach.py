@@ -64,6 +64,8 @@ from charting_rules_and_profiles import (
     clamp_instrument_dial,
     is_legal_5lane_chord,
 )
+from drum_qa import evaluate_drum_playability
+from fret_keys_qa import evaluate_fret_and_keys_playability
 
 WINDOW_4BAR_TICKS: int = 4 * TICKS_BAR_4_4  # 7680 ticks at 480 TPQN
 MIN_RIFF_ONSETS: int = 8
@@ -2486,6 +2488,35 @@ def evaluate_human_feel_and_triage(
                 if not any("--drums-dial" in r for r in recommendations):
                     recommendations.append("--drums-dial 4 (reduce sustained 1X kick density)")
 
+    drum_playability_rep: dict[str, Any] = {
+        "status": "no_drums" if not drum_onsets else "unavailable",
+        "drum_flow_score": None,
+        "drum_flow_cell": "N/A (no drums)" if not drum_onsets else "unavailable",
+        "friction_points": [],
+        "recommendations": [],
+        "highway_strips": [],
+    }
+    if drum_onsets:
+        try:
+            drum_playability_rep = evaluate_drum_playability(midi_path, out_dir=resolved_dir)
+            has_existing_kfat = any("Sustained kick fatigue" in desc for _, desc in friction_candidates)
+            for sev_d, desc_d in drum_playability_rep.get("friction_candidates", [])[:3]:
+                if has_existing_kfat and "KFAT=" in desc_d and "XOVR=" not in desc_d and "WHIP=" not in desc_d and "TELE=" not in desc_d:
+                    continue
+                friction_candidates.append((float(sev_d), str(desc_d)))
+            for rec_d in drum_playability_rep.get("recommendations", []):
+                if rec_d.startswith("--drums-dial") and any(r.startswith("--drums-dial") for r in recommendations):
+                    continue
+                if rec_d not in recommendations:
+                    recommendations.append(rec_d)
+        except Exception as exc_dp:
+            drum_playability_rep = {
+                **drum_playability_rep,
+                "status": "evaluation_failed",
+                "drum_flow_cell": "evaluation_failed",
+                "error": str(exc_dp),
+            }
+
     # Check PART REAL_KEYS_X tight range shifts (< 250 ms)
     if len(pro_keys_shifts) >= 2:
         pro_keys_shifts.sort(key=lambda x: x[0])
@@ -2503,6 +2534,48 @@ def evaluate_human_feel_and_triage(
                         f"[Bar {b_num}–{b_num + 1} | {_fmt_mmss(_tick_to_sec(t_cur))} | PART REAL_KEYS_X] Tight Pro Keys range shift ({dt_ms:.0f} ms < 250 ms)",
                     )
                 )
+
+    has_fk_tracks = any(k in tracks_onsets for k in ("PART GUITAR", "PART BASS", "PART KEYS")) or bool(pro_keys_shifts)
+    fret_keys_rep: dict[str, Any] = {
+        "status": "no_tracks" if not has_fk_tracks else "unavailable",
+        "guitar_flow_score": None,
+        "bass_flow_score": None,
+        "keys_5lane_flow_score": None,
+        "pro_keys_flow_score": None,
+        "flow_cells": {},
+        "friction_points": [],
+        "recommendations": [],
+        "highway_strips": [],
+    }
+    if has_fk_tracks:
+        try:
+            fret_keys_rep = evaluate_fret_and_keys_playability(midi_path)
+            existing_shift_trks = {
+                trk_nm
+                for trk_nm in ("PART GUITAR", "PART BASS", "PART KEYS", "PART REAL_KEYS_X")
+                if any(
+                    trk_nm in desc
+                    and ("High hand-shift density" in desc or "Tight Pro Keys range shift" in desc)
+                    for _, desc in friction_candidates
+                )
+            }
+            fk_added = 0
+            for sev_fk, desc_fk in fret_keys_rep.get("friction_candidates", []):
+                if float(sev_fk) < 6.0 or fk_added >= 2:
+                    continue
+                if any(t_nm in desc_fk for t_nm in existing_shift_trks) and ("TSHF=" in desc_fk or "TELE=" in desc_fk or "WHIP=" in desc_fk):
+                    continue
+                friction_candidates.append((float(sev_fk), str(desc_fk)))
+                fk_added += 1
+            for rec_fk in fret_keys_rep.get("recommendations", []):
+                if rec_fk not in recommendations:
+                    recommendations.append(rec_fk)
+        except Exception as exc_fk:
+            fret_keys_rep = {
+                **fret_keys_rep,
+                "status": "evaluation_failed",
+                "error": str(exc_fk),
+            }
 
     # 4. Optional Stem RMS inspection for Missing Hooks & Phantom Grind (aligned to exact Track-0 MIDI window seconds)
     if resolved_dir and os.path.isdir(resolved_dir):
@@ -2666,6 +2739,15 @@ def evaluate_human_feel_and_triage(
         "musical_coverage": musical_coverage,
         "human_flow_cell": human_flow_cell,
         "riff_lock_cell": riff_lock_cell,
+        "drum_flow_score": drum_playability_rep.get("drum_flow_score"),
+        "drum_flow_cell": str(drum_playability_rep.get("drum_flow_cell", "unavailable")),
+        "drum_playability": drum_playability_rep,
+        "guitar_flow_score": fret_keys_rep.get("guitar_flow_score"),
+        "bass_flow_score": fret_keys_rep.get("bass_flow_score"),
+        "keys_5lane_flow_score": fret_keys_rep.get("keys_5lane_flow_score"),
+        "pro_keys_flow_score": fret_keys_rep.get("pro_keys_flow_score"),
+        "fret_keys_flow_cells": fret_keys_rep.get("flow_cells", {}),
+        "fret_keys_playability": fret_keys_rep,
         "friction_points": top_friction,
         "recommended_adjustments": recommendations,
         "total_repeating_riffs": total_riffs_found,
@@ -2815,6 +2897,102 @@ def write_charter_notes_md(
             lines.append(f"- `{rc}`")
     else:
         lines.append("- `No dial changes needed (all tracks balanced at current dials).`")
+
+    drum_rep = feel_report.get("drum_playability") if isinstance(feel_report, dict) else None
+    if isinstance(drum_rep, dict) and drum_rep.get("status") == "ok":
+        stk = drum_rep.get("sticking", {})
+        grv = drum_rep.get("groove", {})
+        aud = drum_rep.get("audio_fidelity", {})
+        lines.extend(
+            [
+                "",
+                "## 5. Virtual Drummer Playability Audit & Flagged Highway Strips",
+                f"- **Drum Flow %:** `{drum_rep.get('drum_flow_cell', 'unavailable')}`",
+                (
+                    f"- **Sticking & Foot Physics:** `Sticking={stk.get('sticking_flow_score', 100.0):.1f}%` | "
+                    f"`Foot={stk.get('foot_fatigue_score', 100.0):.1f}%` | "
+                    f"`Crossovers={stk.get('crossover_count', 0)}`, `Whips={stk.get('cym_tom_whip_count', 0)}`, "
+                    f"`Teleports={stk.get('teleport_count', 0)}`, `Stutters={stk.get('micro_stutter_count', 0)}`, "
+                    f"`KickBursts={stk.get('kick_burst_count', 0)}`"
+                ),
+                (
+                    f"- **Groove Coherence:** `Groove={grv.get('groove_coherence_score', 100.0):.1f}%` | "
+                    f"`Crashes={grv.get('crash_count', 0)} ({grv.get('crashes_per_min', 0.0):.1f}/min)` | "
+                    f"`JitterBars={len(grv.get('cymbal_jitter_bars', []))}` | "
+                    f"`BackbeatDrops={len(grv.get('backbeat_drop_bars', []))}`"
+                ),
+            ]
+        )
+        if aud.get("status") == "ok":
+            lines.append(
+                f"- **Audio Fidelity (`{os.path.basename(str(aud.get('audio_path') or 'drums.ogg'))}`):** "
+                f"`Audio={aud.get('audio_fidelity_score', 0.0):.1f}%` | "
+                f"`Kick P/R={aud.get('kick_precision', 0.0)*100:.0f}%/{aud.get('kick_recall', 0.0)*100:.0f}%` | "
+                f"`Snare P/R={aud.get('snare_precision', 0.0)*100:.0f}%/{aud.get('snare_recall', 0.0)*100:.0f}%` | "
+                f"`Crash Prec={aud.get('crash_acoustic_precision', 0.0)*100:.0f}%`"
+            )
+        for dfp in drum_rep.get("friction_points", [])[:3]:
+            lines.append(f"- **Drum Checkpoint:** {dfp}")
+        for hs in drum_rep.get("highway_strips", [])[:2]:
+            lines.extend(
+                [
+                    "",
+                    f"### Flagged Drum Highway — Bars {hs['bar_start']}–{hs['bar_end']}",
+                    "```text",
+                    hs["strip"],
+                    "```",
+                ]
+            )
+
+    fk_rep = feel_report.get("fret_keys_playability") if isinstance(feel_report, dict) else None
+    if isinstance(fk_rep, dict) and fk_rep.get("status") == "ok":
+        fk_cells = fk_rep.get("flow_cells", {})
+        g_rep = fk_rep.get("guitar") or {}
+        b_rep = fk_rep.get("bass") or {}
+        k5_rep = fk_rep.get("keys_5lane") or {}
+        pk_rep = fk_rep.get("pro_keys") or {}
+        fk_lines: list[str] = []
+        if g_rep.get("status") == "ok":
+            fk_lines.append(
+                f"- **PART GUITAR Flow %:** `{fk_cells.get('guitar', 'unavailable')}` | "
+                f"`Triads={g_rep.get('triad_count', 0)}`, `IllC={g_rep.get('illegal_chord_count', 0)}`, "
+                f"`Tele={g_rep.get('teleport_count', 0)}`, `Whip={g_rep.get('whiplash_count', 0)}`, "
+                f"`Regrip={g_rep.get('regrip_count', 0)}`, `StrumFatigueBars={len(g_rep.get('strum_fatigue_bars', []))}`"
+            )
+        if b_rep.get("status") == "ok":
+            fk_lines.append(
+                f"- **PART BASS Flow %:** `{fk_cells.get('bass', 'unavailable')}` | "
+                f"`IllC={b_rep.get('illegal_chord_count', 0)}`, `Tele={b_rep.get('teleport_count', 0)}`, "
+                f"`StrumFatigueBars={len(b_rep.get('strum_fatigue_bars', []))}`"
+            )
+        if k5_rep.get("status") == "ok":
+            fk_lines.append(
+                f"- **PART KEYS (5-Lane) Flow %:** `{fk_cells.get('keys_5lane', 'unavailable')}` | "
+                f"`RPTrill={k5_rep.get('ring_pinky_trill_count', 0)}`, "
+                f"`PinkyJack={k5_rep.get('pinky_jackhammer_count', 0)}`, "
+                f"`ChordWalls={k5_rep.get('chord_wall_count', 0)}`, `IllC={k5_rep.get('illegal_chord_count', 0)}`"
+            )
+        if pk_rep.get("status") == "ok":
+            fk_lines.append(
+                f"- **PART REAL_KEYS_X Flow %:** `{fk_cells.get('pro_keys', 'unavailable')}` | "
+                f"`Imps={pk_rep.get('impossible_chord_count', 0)}`, `Leaps={pk_rep.get('leap_count', 0)}`, "
+                f"`OOVP={pk_rep.get('out_of_viewport_count', 0)}`, `SVPB={pk_rep.get('sustain_vp_cross_count', 0)}`"
+            )
+        if fk_lines:
+            lines.extend(["", "## 6. Virtual Guitarist & Keyboardist Playability Audit & Flagged Highway Strips"])
+            lines.extend(fk_lines)
+            for fkp in fk_rep.get("friction_points", [])[:3]:
+                lines.append(f"- **Fret/Keys Checkpoint:** {fkp}")
+            for hs in fk_rep.get("highway_strips", [])[:2]:
+                lines.extend(
+                    [
+                        "",
+                        f"### Flagged {hs.get('track_name', 'Fret/Keys')} Highway — Bars {hs['bar_start']}–{hs['bar_end']}",
+                        "```text",
+                        hs["strip"],
+                        "```",
+                    ]
+                )
 
     lines.append("")
     md_path = os.path.join(out_dir, "CHARTER_NOTES.md")

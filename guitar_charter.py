@@ -38,6 +38,7 @@ from charting_rules_and_profiles import (
     get_guitar_sustain_min_ticks,
     resolve_instrument_dial_params,
 )
+from fret_keys_qa import evaluate_triad_candidate
 from tempo_and_drums import (
     DEFAULT_MIX_WAV,
     load_full_mix_audibility_gate,
@@ -7266,12 +7267,13 @@ def _assemble_and_hygiene_guitar_events(
         pitches = [primary_midi]
 
         # Only allow chords when NOT in an active monophonic banjo picking phrase
-        eff_max_chord_notes = int(max_chord_notes)
-        if role_name == "guitar" and g_dial_clamped != DEFAULT_INSTRUMENT_DIAL:
-            if not bool(g_dial_params["allow_triads"]):
-                eff_max_chord_notes = min(eff_max_chord_notes, 2)
-            elif g_dial_clamped >= 6 and polyphonic_chords:
-                eff_max_chord_notes = max(eff_max_chord_notes, 3)
+        allow_guitar_triads_ext = bool(
+            role_name == "guitar" and polyphonic_chords and bool(g_dial_params["allow_triads"])
+        )
+        if role_name == "guitar":
+            eff_max_chord_notes = max(int(max_chord_notes), 3) if allow_guitar_triads_ext else min(int(max_chord_notes), 2)
+        else:
+            eff_max_chord_notes = int(max_chord_notes)
 
         if polyphonic_chords and not is_banjo_active and not is_fresh_arpeggio_pluck:
             # Subtract decaying sustain from previous frame so ringing strings don't trigger false chord walls
@@ -7307,18 +7309,30 @@ def _assemble_and_hygiene_guitar_events(
                     sec_midi = midi_min + sec_bin
                     pitches = sorted([primary_midi, sec_midi])
 
-                    if eff_max_chord_notes >= 3:
+                    is_solo_frame = bool(
+                        role_name == "guitar"
+                        and (
+                            bool(audio_ctx.get("panned_lead_isolated", False))
+                            or (solo_bar_mask is not None and f_on < len(solo_bar_mask) and bool(solo_bar_mask[f_on]))
+                        )
+                    )
+                    if eff_max_chord_notes >= 3 and not is_solo_frame:
                         triad_mask = (
                             (np.abs(bin_indices - primary_bin) >= 3)
                             & (np.abs(bin_indices - sec_bin) >= 3)
+                            & (np.abs(bin_indices - primary_bin) <= 16)
+                            & (~np.isin(bin_indices - primary_bin, [12, 19, 24]))
                         )
                         if np.any(triad_mask):
                             triad_vals = np.where(triad_mask, fresh_attack, -1.0)
                             third_bin = int(np.argmax(triad_vals))
                             third_val = float(triad_vals[third_bin])
-                            if third_val >= 0.62 * primary_val:
+                            third_ref = float(max(fresh_attack[primary_bin], primary_val * 0.70))
+                            third_thresh = 0.56 if g_dial_clamped <= 5 else 0.48
+                            if third_val >= third_thresh * third_ref:
                                 third_midi = midi_min + third_bin
-                                pitches = sorted([primary_midi, sec_midi, third_midi])
+                                if len({primary_midi % 12, sec_midi % 12, third_midi % 12}) == 3:
+                                    pitches = sorted([primary_midi, sec_midi, third_midi])
 
         prev_sieved_slice = sieved
         peak_rms, f_rel = measure_rms_attack_and_release(rms, f_on, f_next)
@@ -7623,11 +7637,16 @@ def _assemble_and_hygiene_guitar_events(
             for kc in kept_cands:
                 surviving_by_ev.setdefault(int(kc["ev_idx"]), []).append(int(kc["pitch"]))
             hygiene_events: list[dict] = []
+            max_keep_p = (
+                3
+                if (role_name == "guitar" and polyphonic_chords and bool(g_dial_params["allow_triads"]))
+                else int(max_chord_notes)
+            )
             for idx_ev, ev in enumerate(raw_events):
                 if ev.get("is_trill", False) or ev.get("is_banjo_or_trill", False) or "_cqt_start_sec" not in ev:
                     hygiene_events.append(ev)
                     continue
-                kept_p = sorted(set(surviving_by_ev.get(idx_ev, [])))[: int(max_chord_notes)]
+                kept_p = sorted(set(surviving_by_ev.get(idx_ev, [])))[: max_keep_p]
                 if kept_p:
                     ev["pitches"] = kept_p
                     ev["f0_hz"] = float(librosa.midi_to_hz(int(min(kept_p))))
@@ -8303,6 +8322,119 @@ def _clamp_fast_single_note_lane_jumps(
                 break
 
 
+def _apply_ergonomic_expert_triads(
+    events: list[dict],
+    pre_resolved_lanes: list[list[int]],
+    guitar_phrase_ids: list[int],
+    *,
+    allow_guitar_triads: bool,
+    triad_cooldown_ticks: int,
+    triad_beat_mod: int,
+    ticks_per_measure: int,
+    global_bpm: float,
+    med_attack_rms: float,
+) -> int:
+    """
+    Phase-2 biomechanically-gated Expert triad promoter:
+      - Only promotes genuine 2-lane chords whose acoustic `pitches` hold >= 3 distinct
+        pitch classes (excluding R-5-R power-chord octaves, solos, banjo/trills, and
+        collapsed pickups/palm-mutes).
+      - Evaluates all 7 legal RB3 triads (`LEGAL_GUITAR_BASS_3NOTE_CHORDS`) via
+        `fret_keys_qa.evaluate_triad_candidate` against `[prev -> triad -> next]`
+        and rejects/keeps the 2-note dyad whenever ergonomics or cost (`<= 3.5`) fail.
+    """
+    if (not allow_guitar_triads) or (not events) or len(pre_resolved_lanes) != len(events):
+        return 0
+
+    eff_bar_ticks = max(GRID_4TH, int(ticks_per_measure or TICKS_PER_MEASURE))
+    eff_mod = max(GRID_4TH, int(triad_beat_mod or eff_bar_ticks))
+    phrase_triad_mem: dict[tuple[int, tuple[int, ...]], tuple[int, int, int]] = {}
+    last_triad_tick = -999999
+    promoted = 0
+
+    for i, ev in enumerate(events):
+        cur_lanes = pre_resolved_lanes[i]
+        if len(cur_lanes) != 2:
+            continue
+        if ev.get("_collapse_mode") is not None:
+            continue
+        if ev.get("is_solo", False) or ev.get("_in_solo_bar", False) or ev.get("is_banjo_or_trill", False) or ev.get("is_trill", False):
+            continue
+
+        p_sig = tuple(sorted(set(int(p) for p in ev.get("pitches", []))))
+        if len(p_sig) < 3 or len({p % 12 for p in p_sig}) < 3:
+            continue
+
+        t_cur = int(ev["tick"])
+        if (t_cur - last_triad_tick) < int(triad_cooldown_ticks):
+            continue
+
+        raw_dur = int(ev.get("raw_dur", TAP_GATE_TICKS))
+        on_accent_beat = ((t_cur % eff_mod) == 0) or (raw_dur >= TICKS_HALF and (t_cur % GRID_4TH) == 0)
+        if not on_accent_beat:
+            continue
+
+        if med_attack_rms > 0.0 and float(ev.get("attack_rms", med_attack_rms)) < 0.90 * med_attack_rms:
+            continue
+
+        dt_prev_t = (t_cur - int(events[i - 1]["tick"])) if i > 0 else 999999
+        dt_next_t = (int(events[i + 1]["tick"]) - t_cur) if (i + 1 < len(events)) else 999999
+        if dt_prev_t <= GRID_16TH or dt_next_t <= GRID_16TH:
+            continue
+
+        loc_bpm = max(40.0, float(ev.get("local_bpm", global_bpm) or global_bpm))
+        ms_per_tick = 60000.0 / (float(TPQN) * loc_bpm)
+        dt_prev_ms = float(dt_prev_t) * ms_per_tick if i > 0 else 500.0
+        dt_next_ms = float(dt_next_t) * ms_per_tick if (i + 1 < len(events)) else 500.0
+
+        prev_l = pre_resolved_lanes[i - 1] if i > 0 else None
+        next_l = pre_resolved_lanes[i + 1] if (i + 1 < len(events)) else None
+        prev_is_sust = False
+        prev_rel_gap_ms = 120.0
+        if i > 0:
+            prev_dur = int(events[i - 1].get("raw_dur", TAP_GATE_TICKS))
+            prev_is_sust = prev_dur > GRID_8TH
+            prev_end_t = int(events[i - 1]["tick"]) + prev_dur
+            prev_rel_gap_ms = max(0.0, float(t_cur - prev_end_t) * ms_per_tick)
+
+        pid = guitar_phrase_ids[i] if i < len(guitar_phrase_ids) else 0
+        mem_k = (int(pid), p_sig)
+        cached_shape = phrase_triad_mem.get(mem_k)
+
+        res = evaluate_triad_candidate(
+            prev_lanes=prev_l,
+            next_lanes=next_l,
+            dt_prev_ms=dt_prev_ms,
+            dt_next_ms=dt_next_ms,
+            candidate_triad=cached_shape,
+            preferred_root_lane=int(cur_lanes[0]),
+            prev_is_sustain=prev_is_sust,
+            prev_release_gap_ms=prev_rel_gap_ms,
+        )
+        if (not res["ergonomic"] or float(res["cost"]) > 3.5) and cached_shape is not None:
+            res = evaluate_triad_candidate(
+                prev_lanes=prev_l,
+                next_lanes=next_l,
+                dt_prev_ms=dt_prev_ms,
+                dt_next_ms=dt_next_ms,
+                candidate_triad=None,
+                preferred_root_lane=int(cur_lanes[0]),
+                prev_is_sustain=prev_is_sust,
+                prev_release_gap_ms=prev_rel_gap_ms,
+            )
+
+        best_sh = tuple(res.get("best_shape") or ())
+        if res.get("ergonomic") and float(res.get("cost", 999.0)) <= 3.5 and len(best_sh) == 3:
+            clean_tri = sanitize_guitar_chord_lanes(list(best_sh), is_bass=False)
+            if len(clean_tri) == 3:
+                pre_resolved_lanes[i] = clean_tri
+                phrase_triad_mem.setdefault(mem_k, (clean_tri[0], clean_tri[1], clean_tri[2]))
+                last_triad_tick = t_cur
+                promoted += 1
+
+    return promoted
+
+
 def build_guitar_5lane_track(
     events: list[dict],
     beat_ticks: np.ndarray,
@@ -8787,15 +8919,14 @@ def build_guitar_5lane_track(
     else:
         viterbi_lanes = []
 
-    # Pre-resolve 5-fret lanes for all events (RB3-Safe Chord Voicing Matrix + Palm-Mute/Pickup target-chord root alignment)
+    # Pre-resolve base 1-note / 2-note 5-fret lanes first for clean neighbor lookahead
     pre_resolved_lanes: list[list[int]] = []
-    phrase_chord_mem: dict[tuple[int, tuple[int, ...], bool], list[int]] = {}
+    phrase_chord_mem: dict[tuple[int, tuple[int, ...]], list[int]] = {}
     med_attack_rms = (
         float(np.median([float(e.get("attack_rms", 0.5)) for e in events]))
         if events
         else 0.5
     )
-    last_triad_tick = -999999
     for i, note in enumerate(events):
         t_cur = int(note["tick"])
         dt_prev_ev = (t_cur - int(events[i - 1]["tick"])) if i > 0 else 999999
@@ -8806,17 +8937,7 @@ def build_guitar_5lane_track(
         else:
             p_sig = tuple(sorted(set(int(p) for p in pitches)))
             pid = guitar_phrase_ids[i]
-            allow_downbeat_triad = bool(
-                allow_guitar_triads
-                and len(p_sig) >= 3
-                and (t_cur % triad_beat_mod == 0)
-                and ((t_cur - last_triad_tick) >= triad_cooldown_ticks)
-                and (
-                    med_attack_rms <= 0.0
-                    or float(note.get("attack_rms", med_attack_rms)) >= 0.85 * med_attack_rms
-                )
-            )
-            mem_key = (pid, p_sig, allow_downbeat_triad)
+            mem_key = (pid, p_sig)
             if mem_key in phrase_chord_mem and dt_prev_ev > GRID_16TH:
                 c_lanes = sanitize_guitar_chord_lanes(phrase_chord_mem[mem_key], is_bass=False)
             else:
@@ -8825,15 +8946,30 @@ def build_guitar_5lane_track(
                         pitches,
                         root_prior_lane=s_lane,
                         dt_from_prev=dt_prev_ev,
-                        allow_triads=allow_downbeat_triad,
+                        allow_triads=False,
                     ),
                     is_bass=False,
                 )
                 if dt_prev_ev > GRID_16TH:
                     phrase_chord_mem[mem_key] = list(c_lanes)
-            if len(c_lanes) == 3:
-                last_triad_tick = t_cur
             pre_resolved_lanes.append(c_lanes)
+
+    eff_triad_mod = (
+        max(GRID_4TH, int(ticks_per_measure or TICKS_PER_MEASURE))
+        if g_dial_clamped <= 7
+        else max(GRID_4TH, int(ticks_per_measure or TICKS_PER_MEASURE) // 2)
+    )
+    _apply_ergonomic_expert_triads(
+        events,
+        pre_resolved_lanes,
+        guitar_phrase_ids,
+        allow_guitar_triads=allow_guitar_triads,
+        triad_cooldown_ticks=triad_cooldown_ticks,
+        triad_beat_mod=eff_triad_mod,
+        ticks_per_measure=int(ticks_per_measure or TICKS_PER_MEASURE),
+        global_bpm=global_bpm,
+        med_attack_rms=med_attack_rms,
+    )
 
     # Snap collapsed palm-mute and pick-up single notes onto the lowest fret (`lanes[0]`) of their active or upcoming target chord
     for i, note in enumerate(events):
