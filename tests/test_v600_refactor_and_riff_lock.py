@@ -45,8 +45,8 @@ EXPECTED_16_MODULES = {
 
 
 def test_v600_versions_and_acyclic_16_module_ast_dag() -> None:
-    """Confirm v6.2.0 pipeline version, preserved beat/drum cache versions, and 0-cycle 16-module DAG."""
-    assert crp.PIPELINE_VERSION == "v6.2.0"
+    """Confirm v7.0.0 pipeline version, preserved beat/drum cache versions, and 0-cycle 16-module DAG."""
+    assert crp.PIPELINE_VERSION == "v7.0.0"
     assert td.DRUM_ENGINE_VERSION == "v6.0.0"
     assert td.BEAT_GRID_VERSION == "v5.7.0"
 
@@ -91,7 +91,7 @@ def test_chart_hints_presets_expansion_and_unknown_warning(tmp_path: Path, capsy
     """Verify named preset inheritance, multi-preset layering, unknown-preset warning, and song-hint parity."""
     hints_path = REPO_ROOT / "chart_hints.json"
     raw = json.loads(hints_path.read_text(encoding="utf-8"))
-    assert raw["_version"] == "v6.2.0"
+    assert raw["_version"] == "v7.0.0"
     assert {
         "guitar_band_instrumental",
         "piano_instrumental",

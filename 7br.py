@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """
-7-Bit Rocker (`v6.2.0`) -- Unified CLI Entry Point (`7br.py`).
+7-Bit Rocker (`v7.0.0`) -- Unified CLI Entry Point (`7br.py`).
 
 Subcommands:
   - `python 7br.py chart "<song>" [--dial N] [--no-keys] [--instrumental] [--no-auto-dial] [--no-auto-polish] [--verbose]`
   - `python 7br.py benchmark [--workers 4]`
   - `python 7br.py queue [--workers 4] [--wave 1..4]`
   - `python 7br.py triage [--top 15]`
+  - `python 7br.py drum-audit [--song PATTERN] [--benchmark] [--no-audio]`
+  - `python 7br.py drum-preview "<song>" [--start SEC --dur SEC]`
+  - `python 7br.py fret-audit [--song PATTERN] [--benchmark] [--difficulty Expert]`
   - `python 7br.py instruments "<song>" [--update-hints]`
   - `python 7br.py lyrics "<song>"`
   - `python 7br.py clean [--keep-versions 2] [--dry-run]`
   - `python 7br.py map [--out PATH]`
   - `python 7br.py doctor`
   - `python 7br.py diff "<song>" [--a DIR1 --b DIR2]`
+  - `python 7br.py stitch-album "<album_dir>"`
+  - `python 7br.py advise "<song>"`
 """
 
 from __future__ import annotations
@@ -20,7 +25,6 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import io
-import math
 import os
 import re
 import shutil

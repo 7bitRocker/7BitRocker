@@ -409,7 +409,7 @@ def run_fret_keys_benchmark_suite(
                 ]
             )
 
-    with open(eff_md, "w", encoding="utf-8") as fh:
+    with open(eff_md, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines).rstrip() + "\n")
 
     return {

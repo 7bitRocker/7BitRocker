@@ -1,6 +1,6 @@
 {
-  "_comment": "AutoCharter v6.2.0 Instrument Profiles, Named Presets, Pre-Flight Stem Routing & Lyric Sync Hints",
-  "_version": "v6.2.0",
+  "_comment": "AutoCharter v7.0.0 Instrument Profiles, Named Presets, Pre-Flight Stem Routing & Lyric Sync Hints",
+  "_version": "v7.0.0",
   "presets": {
     "guitar_band_instrumental": {
       "profile": "guitar_band_no_keys",

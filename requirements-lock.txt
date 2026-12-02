@@ -1,5 +1,6 @@
-# 7-Bit Rocker (AutoCharter v6.1.0) — Frozen UTF-8 Dependency Lockfile (Conda env `autocharter`)
+# 7-Bit Rocker (AutoCharter v7.0.0) — Frozen UTF-8 Dependency Lockfile (Conda env `autocharter`)
 absl-py==2.5.1
+adtof-pytorch==0.1.0
 annotated-types==0.8.0
 anyio==4.15.1
 Arpeggio==2.0.3

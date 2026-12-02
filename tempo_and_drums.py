@@ -2957,11 +2957,6 @@ def _check_adtof_available() -> tuple[bool, str]:
         return False, f"{type(exc).__name__}: {exc}"
 
 
-def _is_adtof_available() -> bool:
-    """Return True when `adtof_pytorch` and its bundled model weights are importable."""
-    return _check_adtof_available()[0]
-
-
 def load_or_run_adtof_midi(
     drums_wav: str | None = None,
     stem_dir: str | None = None,

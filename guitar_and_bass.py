@@ -14,7 +14,6 @@ with strictly acyclic imports.
 """
 
 import os
-import re
 import sys
 import time
 import json
@@ -25,7 +24,7 @@ import soundfile as _sf
 if not hasattr(_sf, "SoundFileRuntimeError"):
     _sf.SoundFileRuntimeError = getattr(_sf, "LibsndfileError", RuntimeError)  # type: ignore[attr-defined]
 import librosa
-from pytakt import Pitch, NoteEvent, EventList
+from pytakt import NoteEvent, EventList
 
 from charting_rules_and_profiles import (
     DEFAULT_INSTRUMENT_DIAL,

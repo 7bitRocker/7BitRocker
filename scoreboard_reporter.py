@@ -78,7 +78,7 @@ def _atomic_write_text(path: str, content: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp_p = f"{path}.{os.getpid()}.tmp"
     try:
-        with open(tmp_p, "w", encoding="utf-8") as f:
+        with open(tmp_p, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
         os.replace(tmp_p, path)
     except Exception:

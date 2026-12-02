@@ -544,6 +544,7 @@ def test_auto_import_bridge_bs_roformer_sw_stems_clears_sidecars_and_beats_split
     stem_dir.mkdir(parents=True)
     (stem_dir / ".stem_mode").write_text("split_stereo_ft", encoding="utf-8")
     (stem_dir / ".stem_analysis_cache.json").write_text("{}", encoding="utf-8")
+    (stem_dir / "_adtof_drums.mid").write_bytes(b"MThd")
     (stem_dir / "_drumscript_drums.mid").write_bytes(b"MThd")
     (stem_dir / "song.lrc").write_text("[00:05.00] sleigh bells", encoding="utf-8")
 
@@ -573,6 +574,7 @@ def test_auto_import_bridge_bs_roformer_sw_stems_clears_sidecars_and_beats_split
     assert out_stem_dir == str(stem_dir)
     assert (stem_dir / ".stem_mode").read_text(encoding="utf-8").strip() == "bs_roformer_sw"
     assert not (stem_dir / ".stem_analysis_cache.json").exists()
+    assert not (stem_dir / "_adtof_drums.mid").exists()
     assert not (stem_dir / "_drumscript_drums.mid").exists()
     assert not grid_npz.exists()
     assert (stem_dir / "song.lrc").is_file()

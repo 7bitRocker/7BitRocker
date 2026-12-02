@@ -696,7 +696,7 @@ def run_drum_benchmark_suite(
             lines.append("")
 
     content = "\n".join(lines).rstrip() + "\n"
-    with open(eff_md, "w", encoding="utf-8") as f_out:
+    with open(eff_md, "w", encoding="utf-8", newline="\n") as f_out:
         f_out.write(content)
 
     return {

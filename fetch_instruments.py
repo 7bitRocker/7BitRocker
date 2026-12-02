@@ -39,7 +39,7 @@ import numpy as np
 import requests
 import soundfile as sf
 
-from charting_rules_and_profiles import PIPELINE_VERSION, SongChartJob
+from charting_rules_and_profiles import PIPELINE_VERSION
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_STEMS_ROOT = os.path.join(ROOT_DIR, "stems_demucs", "htdemucs_6s")

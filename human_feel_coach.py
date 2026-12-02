@@ -29,10 +29,8 @@ import bisect
 import copy
 import datetime
 import json
-import math
 import os
 import re
-import sys
 import threading
 from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor
@@ -3140,7 +3138,7 @@ def write_playtest_triage_md(results: list[dict[str, Any]], out_md_path: str) ->
             f"| {idx} | **{r['song_title']}** | `{r['human_flow_cell']}` | `{r['riff_lock_cell']}` | {top_fp} | `{top_rec}` |"
         )
     lines.append("")
-    with open(out_md_path, "w", encoding="utf-8") as f:
+    with open(out_md_path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines))
     return out_md_path
 
