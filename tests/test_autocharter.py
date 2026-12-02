@@ -1109,7 +1109,7 @@ def test_v50_3way_cymbal_routing_and_measure_cohesion(tmp_path):
         DRUM_ENGINE_VERSION,
     )
 
-    assert DRUM_ENGINE_VERSION == "v5.9.0"
+    assert DRUM_ENGINE_VERSION == "v6.0.0"
 
     cym_candidates = {}
     snare_by_tick = {
@@ -1217,7 +1217,7 @@ def test_v50_3way_cymbal_routing_and_measure_cohesion(tmp_path):
 
     loaded_trk, loaded_cnts = load_cached_drums_from_npz(npz_path)
     assert loaded_trk is not None and loaded_cnts is not None
-    assert loaded_cnts["Drum_Engine_Version"] == "v5.9.0"
+    assert loaded_cnts["Drum_Engine_Version"] == "v6.0.0"
 
     # Simulate an older cache version -> load_cached_drums_from_npz must return (None, None)
     stale_trk, stale_cnts = load_cached_drums_from_npz(npz_path, required_version="v99.9")
@@ -3000,9 +3000,9 @@ def test_v5_4_1_ergonomic_5fret_dyad_cap_chord_collapse_and_articulation():
     assert len(exp_by_t[4800]) == 1 and len(exp_by_t[4920]) == 1
     # 8th-note pickup at 5520 collapsed to single gem matching lowest fret of sustained chord at 5760
     assert len(exp_by_t[5760]) == 2 and exp_by_t[5520] == [min(exp_by_t[5760])]
-    # Strict 2-note dyad cap on Expert Guitar (0 3-note triads!)
-    assert len(exp_by_t[6720]) == 2
-    assert all(len(v) <= 2 for v in exp_by_t.values())
+    # Ergonomic Expert triad promotion on resonant >=3-pitch-class chords (0 G+O triads!)
+    assert 2 <= len(exp_by_t[6720]) <= 3
+    assert all(len(v) <= 3 and not (len(v) == 3 and 0 in v and 4 in v) for v in exp_by_t.values())
     assert all(len(v) <= 2 and set(v) != {0, 4} for v in hard_by_t.values())
     assert all(len(v) <= 2 and (max(v) - min(v) <= 2 if len(v) == 2 else True) for v in med_by_t.values())
     assert all(len(v) == 1 for v in easy_by_t.values())
@@ -4663,7 +4663,7 @@ def test_v550_complete_rbn_c3_overhaul(tmp_path):
     import vocals_and_harmonies as vh
 
     assert ac.PIPELINE_VERSION == "v6.2.0"
-    assert td.DRUM_ENGINE_VERSION == "v5.9.0"
+    assert td.DRUM_ENGINE_VERSION == "v6.0.0"
 
     # ==================================================================
     # PART 1: Harmonix Pro-Keys-First Piano & Skyline 5-Lane Compiler

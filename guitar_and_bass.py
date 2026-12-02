@@ -3389,8 +3389,7 @@ def _compile_stage3_drums(ctx: dict) -> None:
 
     if "drums" in tk_lookup:
         d_tk, d_ch = tk_lookup["drums"]
-        cand_drums_mid = os.path.join(args.stem_dir, "_drumscript_drums.mid")
-        drums_midi_arg = cand_drums_mid if os.path.isfile(cand_drums_mid) else None
+        drums_midi_arg = None
         if pre_drums_track is not None and pre_drum_counts is not None:
             drums_track, drum_counts = pre_drums_track, pre_drum_counts
             drums_track = _reassign_track_events(drums_track, d_tk, d_ch)
@@ -4020,7 +4019,6 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
             if os.path.exists(drums_wav)
             else (np.zeros(int(max(1.0, float(beat_times[-1])) * DRUMS_SR), dtype=np.float32), DRUMS_SR)
         )
-        cand_drums_mid_pre = os.path.join(args.stem_dir, "_drumscript_drums.mid")
         pre_drums_track, pre_drum_counts = detect_multiband_drums(
             y_dr_pre,
             sr_dr_pre,
@@ -4029,7 +4027,7 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
             mix_wav=args.mix_wav,
             ai_mode=use_ai_mode,
             stem_dir=args.stem_dir,
-            drums_midi=(cand_drums_mid_pre if os.path.isfile(cand_drums_mid_pre) else None),
+            drums_midi=None,
             drums_dial=d_dial,
             auto_polish=use_auto_polish,
             orchestral_drums=use_orch_drums,

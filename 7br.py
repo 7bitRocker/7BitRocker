@@ -841,6 +841,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         except Exception:
             print(f"[INFO] {opt_label:<20} : Not installed ({opt_note})")
 
+    try:
+        import adtof_pytorch as _adtof_chk
+
+        _adtof_w = _adtof_chk.get_default_weights_path()
+        _adtof_ok = bool(_adtof_w and os.path.isfile(_adtof_w))
+    except Exception:
+        _adtof_ok = False
+    print(
+        f"[{'PASS' if _adtof_ok else 'INFO'}] Optional ADTOF-PyTorch : "
+        f"{'Available (CPU neural drum transcriber active)' if _adtof_ok else 'Not installed (DrumScript / pure-DSP fallback active)'}"
+    )
+
     drumscript_cands = [
         os.environ.get("DRUMSCRIPT_PYTHON", "").strip(),
         r"C:\Projects\Drum\.venv\Scripts\python.exe",

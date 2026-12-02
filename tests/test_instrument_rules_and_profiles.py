@@ -1005,11 +1005,12 @@ def test_v555_full_codebase_audit_7_findings_resolution(tmp_path, capsys):
         trill_cqt[b0_test + st_off, 2 + f_i] = 1.0
     assert gc._detect_discrete_cqt_string_bend(trill_cqt, b0_test, 2, 9) == (False, 0)
 
-    # 7c. Accented downbeat 3-note triad (`tick % 1920 == 0` with `>= 1920`t cooldown, `0` G+O triads)
+    # 7c. Ergonomic 3-note triads at dial 5 (960t half-bar cooldown, 8th-grid chords, 0 G+O triads)
     triad_g_evs = [
         {"tick": 3840, "pitches": [52, 56, 59], "raw_dur": 720, "attack_rms": 1.0},  # Bar 2 Beat 1 -> 3-note triad!
-        {"tick": 4800, "pitches": [52, 56, 59], "raw_dur": 480, "attack_rms": 1.0},  # Bar 2 Beat 3 (off-downbeat) -> 2-note dyad!
-        {"tick": 5760, "pitches": [55, 59, 62], "raw_dur": 720, "attack_rms": 1.0},  # Bar 3 Beat 1 (>=1920t later) -> 3-note triad!
+        {"tick": 4320, "pitches": [52, 56, 59], "raw_dur": 480, "attack_rms": 1.0},  # Bar 2 Beat 2 (480t < 960t cooldown) -> 2-note dyad!
+        {"tick": 4800, "pitches": [52, 56, 59], "raw_dur": 480, "attack_rms": 1.0},  # Bar 2 Beat 3 (960t cooldown met) -> 3-note triad!
+        {"tick": 5760, "pitches": [55, 59, 62], "raw_dur": 720, "attack_rms": 1.0},  # Bar 3 Beat 1 (960t cooldown met) -> 3-note triad!
     ]
     tri_trk, _, _, _ = gc.build_guitar_5lane_track(triad_g_evs, beat_ticks=beat_ticks, global_bpm=bpm, tk=1, ch=1)
     tri_exp_by_t: dict[int, list[int]] = {}
@@ -1017,7 +1018,8 @@ def test_v555_full_codebase_audit_7_findings_resolution(tmp_path, capsys):
         if isinstance(ev, NoteEvent) and 96 <= int(ev.n) <= 100:
             tri_exp_by_t.setdefault(int(ev.t), []).append(int(ev.n) - 96)
     assert len(tri_exp_by_t[3840]) == 3 and not (0 in tri_exp_by_t[3840] and 4 in tri_exp_by_t[3840])
-    assert len(tri_exp_by_t[4800]) == 2, "Non-downbeat guitar chord must remain 2-note dyad"
+    assert len(tri_exp_by_t[4320]) == 2, "Chord inside 960t dial-5 cooldown must remain 2-note dyad"
+    assert len(tri_exp_by_t[4800]) == 3 and not (0 in tri_exp_by_t[4800] and 4 in tri_exp_by_t[4800])
     assert len(tri_exp_by_t[5760]) == 3 and not (0 in tri_exp_by_t[5760] and 4 in tri_exp_by_t[5760])
 
     # 7d. 4-bar Drum Fill candidate measure (`m >= 8 and m % 4 == 0`, e.g., bar 12) avoided by Drum Overdrive
@@ -1189,7 +1191,7 @@ def test_instrument_dial_resolution_precedence_and_bit_for_bit_baseline(tmp_path
         duration=int(bt_ticks[-1]),
     )
     assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v6.2.0"
-    assert td.DRUM_ENGINE_VERSION == "v5.9.0"
+    assert td.DRUM_ENGINE_VERSION == "v6.0.0"
 
     td.save_drums_to_grid_npz(
         grid_out=npz_p,

@@ -3,6 +3,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import argparse
 import mido
 import numpy as np
@@ -68,7 +69,7 @@ DRUMS_TRACK = 3
 DRUMS_CHANNEL = 10
 
 # Expert Drum Gems & Pro Drum / Overdrive Markers
-DRUM_ENGINE_VERSION = "v5.9.0"
+DRUM_ENGINE_VERSION = "v6.0.0"
 BEAT_GRID_VERSION = "v5.7.0"
 
 PITCH_KICK = Pitch(96)
@@ -2874,8 +2875,13 @@ def _find_drumscript_python() -> str | None:
     return None
 
 
-def _mirror_drumscript_midi_to_bridge(src_mid: str, song_folder: str, song_clean: str) -> None:
-    """Mirror `_drumscript_drums.mid` back to the Google Drive `stems_demucs/htdemucs_6s/<song>` folder only when `AUTOCHARTER_SYNC_BRIDGE=1`."""
+def _mirror_drum_midi_to_bridge(
+    src_mid: str,
+    song_folder: str,
+    song_clean: str,
+    dst_filename: str = "_drumscript_drums.mid",
+) -> None:
+    """Mirror cached drum MIDI back to Google Drive `stems_demucs/htdemucs_6s/<song>` when `AUTOCHARTER_SYNC_BRIDGE=1`."""
     if os.environ.get("AUTOCHARTER_SYNC_BRIDGE", "0").strip() != "1":
         return
     if not src_mid or not os.path.isfile(src_mid):
@@ -2889,7 +2895,7 @@ def _mirror_drumscript_midi_to_bridge(src_mid: str, song_folder: str, song_clean
             continue
         b_dir = os.path.join(bridge_stems_root, sub)
         if os.path.isdir(b_dir):
-            b_dst = os.path.join(b_dir, "_drumscript_drums.mid")
+            b_dst = os.path.join(b_dir, dst_filename)
             if os.path.abspath(b_dst) != os.path.abspath(src_mid):
                 try:
                     if not os.path.isfile(b_dst) or os.path.getsize(b_dst) != os.path.getsize(src_mid):
@@ -2897,6 +2903,160 @@ def _mirror_drumscript_midi_to_bridge(src_mid: str, song_folder: str, song_clean
                 except Exception:
                     pass
             break
+
+
+def _mirror_drumscript_midi_to_bridge(src_mid: str, song_folder: str, song_clean: str) -> None:
+    """Mirror `_drumscript_drums.mid` back to Google Drive `stems_demucs/htdemucs_6s/<song>` when `AUTOCHARTER_SYNC_BRIDGE=1`."""
+    _mirror_drum_midi_to_bridge(src_mid, song_folder, song_clean, dst_filename="_drumscript_drums.mid")
+
+
+_ADTOF_IMPORT_LOCK = threading.Lock()
+
+
+def _import_adtof_pytorch():
+    """
+    Lazily import `adtof_pytorch` safely even after `librosa.load()`.
+    `librosa` registers uninitialized `importlib.util._LazyModule` entries (e.g. `resampy`,
+    `samplerate`) in `sys.modules`; during first `import torch`, PyTorch's `torch.library`
+    calls `inspect.getmodule()`, probing `__file__` on `sys.modules` and crashing on legacy
+    `resampy` (`pkg_resources` removed in `setuptools>=82`). Shelving uninitialized `_LazyModule`
+    entries around the first `torch` / `adtof_pytorch` import prevents that crash.
+    """
+    if "adtof_pytorch" in sys.modules:
+        import adtof_pytorch
+
+        return adtof_pytorch
+
+    import importlib.util
+
+    with _ADTOF_IMPORT_LOCK:
+        shelved = {}
+        if "torch" not in sys.modules:
+            for mod_name, mod_obj in list(sys.modules.items()):
+                if isinstance(mod_obj, importlib.util._LazyModule):
+                    shelved[mod_name] = sys.modules.pop(mod_name)
+        try:
+            import adtof_pytorch
+
+            return adtof_pytorch
+        finally:
+            for mod_name, mod_obj in shelved.items():
+                sys.modules.setdefault(mod_name, mod_obj)
+
+
+def _check_adtof_available() -> tuple[bool, str]:
+    """Return `(True, weights_path)` when `adtof_pytorch` and bundled weights are importable, else `(False, reason)`."""
+    try:
+        adtof_pytorch = _import_adtof_pytorch()
+
+        w_p = adtof_pytorch.get_default_weights_path()
+        if w_p and os.path.isfile(w_p):
+            return True, str(w_p)
+        return False, f"weights missing: {w_p}"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+
+def _is_adtof_available() -> bool:
+    """Return True when `adtof_pytorch` and its bundled model weights are importable."""
+    return _check_adtof_available()[0]
+
+
+def load_or_run_adtof_midi(
+    drums_wav: str | None = None,
+    stem_dir: str | None = None,
+    run_if_missing: bool = True,
+    bridge_stems_root: str | None = None,
+) -> str | None:
+    """
+    Auto-discover or execute `ADTOF-pytorch` (CPU neural drum transcriber) on `<stem_dir>/drums.wav`,
+    caching `<stem_dir>/_adtof_drums.mid`:
+      1. Return `<stem_dir>/_adtof_drums.mid` if already cached (`> 64` bytes).
+      2. Check Google Drive bridge mirror `<bridge_stems_root>/<song>/_adtof_drums.mid` and cache locally.
+      3. Run `adtof_pytorch.transcribe_to_midi(drums_wav, cache_mid, device="cpu")` if available.
+    """
+    if os.environ.get("AUTOCHARTER_USE_ADTOF", "1").strip().lower() in ("0", "false", "no"):
+        return None
+
+    eff_stem_dir = os.path.abspath(stem_dir) if stem_dir else (
+        os.path.dirname(os.path.abspath(drums_wav)) if drums_wav else None
+    )
+    if drums_wav is None and eff_stem_dir:
+        cand_dw = os.path.join(eff_stem_dir, "drums.wav")
+        if os.path.isfile(cand_dw):
+            drums_wav = cand_dw
+
+    if not eff_stem_dir or not os.path.isdir(eff_stem_dir):
+        return None
+
+    song_folder = os.path.basename(os.path.normpath(eff_stem_dir))
+    song_clean = song_folder[:-6] if song_folder.endswith("_fixed") else song_folder
+    cache_mid = os.path.join(eff_stem_dir, "_adtof_drums.mid")
+
+    if os.path.isfile(cache_mid) and os.path.getsize(cache_mid) > 64:
+        print(f"  [ADTOF] Using cached '{cache_mid}'", flush=True)
+        _mirror_drum_midi_to_bridge(cache_mid, song_folder, song_clean, dst_filename="_adtof_drums.mid")
+        return os.path.abspath(cache_mid)
+
+    default_bridge_stems = os.path.join(
+        os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge",
+        "stems_demucs",
+        "htdemucs_6s",
+    )
+    eff_bridge_root = bridge_stems_root or default_bridge_stems
+    if os.path.isdir(eff_bridge_root):
+        for sub in dict.fromkeys((song_folder, song_clean)):
+            if not sub:
+                continue
+            ext_p = os.path.join(eff_bridge_root, sub, "_adtof_drums.mid")
+            if os.path.isfile(ext_p) and os.path.getsize(ext_p) > 64:
+                try:
+                    shutil.copy2(ext_p, cache_mid)
+                    print(f"  [ADTOF] Using cached '{cache_mid}'", flush=True)
+                    return os.path.abspath(cache_mid)
+                except Exception:
+                    print(f"  [ADTOF] Using cached '{ext_p}'", flush=True)
+                    return os.path.abspath(ext_p)
+
+    if not (run_if_missing and drums_wav and os.path.isfile(drums_wav)):
+        return None
+
+    adtof_ok, adtof_info = _check_adtof_available()
+    if not adtof_ok:
+        print(
+            f"  [ADTOF] Warning: adtof_pytorch unavailable ({adtof_info}); falling back to DrumScript/DSP.",
+            flush=True,
+        )
+        return None
+
+    tmp_mid = f"{cache_mid}.{os.getpid()}.tmp.mid"
+    try:
+        adtof_pytorch = _import_adtof_pytorch()
+        try:
+            import torch
+
+            torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4) // 2)))
+        except Exception:
+            pass
+
+        print(f"  [ADTOF] Transcribing '{drums_wav}' -> '{cache_mid}'...", flush=True)
+        adtof_pytorch.transcribe_to_midi(os.path.abspath(drums_wav), tmp_mid, device="cpu")
+        if os.path.isfile(tmp_mid) and os.path.getsize(tmp_mid) > 64:
+            os.replace(tmp_mid, cache_mid)
+            _mirror_drum_midi_to_bridge(cache_mid, song_folder, song_clean, dst_filename="_adtof_drums.mid")
+            return os.path.abspath(cache_mid)
+    except Exception as exc:
+        print(
+            f"  [ADTOF] Warning: ADTOF transcription failed ({exc}); falling back to DrumScript/DSP.",
+            flush=True,
+        )
+    finally:
+        if os.path.isfile(tmp_mid):
+            try:
+                os.remove(tmp_mid)
+            except OSError:
+                pass
+    return None
 
 
 def load_or_run_drumscript_midi(
@@ -3826,6 +3986,7 @@ def _detect_orchestral_drums(
     final_exp_onsets = sorted({int(ev.t) for ev in final_exp_gems})
     gem_counts = {
         "Drum_Engine_Version": DRUM_ENGINE_VERSION,
+        "Drum_Transcriber": "orchestral_dsp",
         "Drum_Dial": d_dial_clamped,
         "Auto_Polished": bool(auto_polish),
         "Orchestral_Drums": True,
@@ -3942,24 +4103,70 @@ def detect_multiband_drums(
         if os.path.isfile(os.path.join(cand_sdir, "drums.wav")):
             eff_stem_dir = cand_sdir
 
-    if drums_midi or (eff_stem_dir and os.path.isdir(eff_stem_dir)):
-        ds_dwav = os.path.join(eff_stem_dir, "drums.wav") if eff_stem_dir else None
+    if drums_midi and os.path.isfile(drums_midi):
+        is_adtof = "_adtof_" in os.path.basename(drums_midi).lower()
+        pad_sec_val = 0.0 if is_adtof else None
+        if not is_adtof and eff_stem_dir:
+            pad_p = os.path.join(eff_stem_dir, ".lead_in_pad_sec")
+            if os.path.isfile(pad_p):
+                try:
+                    with open(pad_p, "r", encoding="utf-8") as pf:
+                        pad_sec_val = float(pf.read().strip())
+                except Exception:
+                    pad_sec_val = 0.0
+        return build_hybrid_drums_from_midi(
+            midi_path=drums_midi,
+            y=y,
+            sr=sr,
+            beat_times=beat_times,
+            beat_ticks=beat_ticks,
+            mix_wav=mix_wav,
+            lead_in_pad_sec=pad_sec_val,
+            ai_mode=ai_mode,
+            drums_dial=d_dial_clamped,
+            auto_polish=auto_polish,
+            ticks_per_measure=ticks_per_measure,
+            is_neural_tom_midi=is_adtof,
+        )
+
+    if eff_stem_dir and os.path.isdir(eff_stem_dir):
+        ds_dwav = os.path.join(eff_stem_dir, "drums.wav")
+        adtof_mid = load_or_run_adtof_midi(
+            drums_wav=ds_dwav,
+            stem_dir=eff_stem_dir,
+            run_if_missing=auto_run_drumscript,
+        )
+        if adtof_mid and os.path.isfile(adtof_mid):
+            return build_hybrid_drums_from_midi(
+                midi_path=adtof_mid,
+                y=y,
+                sr=sr,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                mix_wav=mix_wav,
+                lead_in_pad_sec=0.0,
+                ai_mode=ai_mode,
+                drums_dial=d_dial_clamped,
+                auto_polish=auto_polish,
+                ticks_per_measure=ticks_per_measure,
+                is_neural_tom_midi=True,
+            )
+
         ds_midi_path = load_or_run_drumscript_midi(
             drums_wav=ds_dwav,
             stem_dir=eff_stem_dir,
-            explicit_midi_path=drums_midi,
+            explicit_midi_path=None,
             run_if_missing=auto_run_drumscript,
         )
         if ds_midi_path and os.path.isfile(ds_midi_path):
             pad_sec_val = None
-            if eff_stem_dir:
-                pad_p = os.path.join(eff_stem_dir, ".lead_in_pad_sec")
-                if os.path.isfile(pad_p):
-                    try:
-                        with open(pad_p, "r", encoding="utf-8") as pf:
-                            pad_sec_val = float(pf.read().strip())
-                    except Exception:
-                        pad_sec_val = 0.0
+            pad_p = os.path.join(eff_stem_dir, ".lead_in_pad_sec")
+            if os.path.isfile(pad_p):
+                try:
+                    with open(pad_p, "r", encoding="utf-8") as pf:
+                        pad_sec_val = float(pf.read().strip())
+                except Exception:
+                    pad_sec_val = 0.0
             return build_hybrid_drums_from_midi(
                 midi_path=ds_midi_path,
                 y=y,
@@ -3972,6 +4179,7 @@ def detect_multiband_drums(
                 drums_dial=d_dial_clamped,
                 auto_polish=auto_polish,
                 ticks_per_measure=ticks_per_measure,
+                is_neural_tom_midi=False,
             )
 
     global_bpm_est = (
@@ -4353,6 +4561,7 @@ def detect_multiband_drums(
     final_exp_onsets = sorted({int(ev.t) for ev in final_exp_gems})
     gem_counts = {
         "Drum_Engine_Version": DRUM_ENGINE_VERSION,
+        "Drum_Transcriber": "dsp",
         "Drum_Dial": d_dial_clamped,
         "Auto_Polished": bool(auto_polish),
         "Onsets": len(final_exp_onsets),
@@ -4645,6 +4854,9 @@ def _reconcile_hybrid_cymbals_and_toms(
     floor_cym: float = 0.0,
     beat_times: np.ndarray | None = None,
     beat_ticks: np.ndarray | None = None,
+    rms_kick: np.ndarray | None = None,
+    floor_kick: float = 0.0,
+    is_neural_tom_midi: bool = False,
 ) -> dict:
     """Reconcile Pro Toms, Snares (with bleed/ghost filters), and Crash/Ride/Hi-Hat cymbals."""
     coalesced = align_state["coalesced"]
@@ -4660,88 +4872,109 @@ def _reconcile_hybrid_cymbals_and_toms(
     med_cym_pos = float(np.median(rms_cym[rms_cym > 1e-5])) if np.any(rms_cym > 1e-5) else 0.01
     tom_prom_thresh = float(np.percentile(rms_tom[rms_tom > 1e-5], 75)) if np.any(rms_tom > 1e-5) else 0.0
 
+    midi_snare_tick_set = {ev["tick"] for ev in coalesced if ev["cat"] == "snare"}
     midi_tom_ranks: dict[int, int] = {}
     tom_by_tick: dict[int, tuple[float, float]] = {}
     cat_to_rank = {"tom_high": 0, "tom_mid": 1, "tom_low": 2}
     for ev in coalesced:
         if ev["cat"] in cat_to_rank:
             tk_t = ev["tick"]
+            if is_neural_tom_midi and tk_t in midi_snare_tick_set:
+                continue
             f0 = ev["f0"]
             f1 = min(len(rms_tom), f0 + 4)
             e_tom = float(np.max(rms_tom[f0:f1])) if f1 > f0 else 0.0
             e_hat = float(np.max(rms_hat_short[f0 : min(len(rms_hat_short), f1)])) if len(rms_hat_short) > 0 else 0.0
+            c_hz = float(np.mean(centroid_tom[f0:f1])) if f1 > f0 else 250.0
             rk = cat_to_rank[ev["cat"]]
+            if is_neural_tom_midi and rms_kick is not None and f1 > f0:
+                f1_k = min(len(rms_kick), f1)
+                e_kick = float(np.max(rms_kick[f0:f1_k])) if f1_k > f0 else 0.0
+                med_k = float(np.median(list(kick_by_tick.values()))) if kick_by_tick else 0.05
+                stomp_ratio = 0.90 if c_hz < 210.0 else 1.15
+                if e_kick >= stomp_ratio * max(e_tom, 1e-6) and e_kick >= max(1.5 * floor_kick, 0.35 * med_k):
+                    kick_by_tick[tk_t] = max(kick_by_tick.get(tk_t, 0.0), e_kick)
+                    raw_kick_tick_set.add(tk_t)
+                    if tk_t not in align_state["raw_kick_ticks"]:
+                        align_state["raw_kick_ticks"] = sorted(align_state["raw_kick_ticks"] + [tk_t])
+                    if all(abs(tk_t - pk) >= 240 for pk in align_state["raw_kick_ticks_1x"]):
+                        align_state["raw_kick_ticks_1x"] = sorted(align_state["raw_kick_ticks_1x"] + [tk_t])
+                    continue
             if tk_t in raw_kick_tick_set and rk == 2:
                 continue
             if e_tom >= max(1.5 * floor_tom, 0.35 * med_tom_pos) and e_tom >= 0.85 * e_hat:
-                c_hz = float(np.mean(centroid_tom[f0:f1])) if f1 > f0 else 250.0
                 if tk_t not in tom_by_tick or e_tom > tom_by_tick[tk_t][1]:
                     tom_by_tick[tk_t] = (c_hz, e_tom)
                     midi_tom_ranks[tk_t] = rk
 
+    raw_kick_ticks = align_state["raw_kick_ticks"]
     midi_kick_only_ticks = {ev["tick"] for ev in midi_kicks}
-    midi_snare_tick_set = {ev["tick"] for ev in coalesced if ev["cat"] == "snare"}
     midi_cym_tick_set = {
         ev["tick"] for ev in coalesced if ev["cat"] in ("hat_closed", "hat_open", "ride", "crash")
     }
-    dsp_tom_times = (
-        librosa.onset.onset_detect(
-            onset_envelope=oenv_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
+    if not is_neural_tom_midi:
+        dsp_tom_times = (
+            librosa.onset.onset_detect(
+                onset_envelope=oenv_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
+            )
+            if oenv_tom is not None
+            else librosa.onset.onset_detect(
+                y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
+            )
         )
-        if oenv_tom is not None
-        else librosa.onset.onset_detect(
-            y=y_tom, sr=sr, hop_length=HOP_LENGTH, units="time", backtrack=True, delta=0.25, wait=4
+        eff_tom_prom = (
+            float(np.percentile(rms_tom[rms_tom > 1e-5], 82))
+            if (len(tom_by_tick) == 0 and np.any(rms_tom > 1e-5))
+            else tom_prom_thresh
         )
-    )
-    eff_tom_prom = (
-        float(np.percentile(rms_tom[rms_tom > 1e-5], 82))
-        if (len(tom_by_tick) == 0 and np.any(rms_tom > 1e-5))
-        else tom_prom_thresh
-    )
-    dsp_tom_cands: dict[int, tuple[float, float, float]] = {}
-    for tt_s in dsp_tom_times:
-        tt_s = float(tt_s)
-        if not is_onset_audible(tt_s, sr, mix_rms, mix_floor, rms_tom, floor_tom):
-            continue
-        q_tk = snap_sec_fn(tt_s)
-        if (
-            q_tk in tom_by_tick
-            or q_tk in midi_snare_tick_set
-            or q_tk in midi_cym_tick_set
-            or q_tk in raw_kick_tick_set
-            or q_tk in midi_kick_only_ticks
-        ):
-            continue
-        fr = int(librosa.time_to_frames(tt_s, sr=sr, hop_length=HOP_LENGTH))
-        f0 = max(0, min(fr, len(rms_tom) - 1))
-        f1 = min(len(rms_tom), f0 + 4)
-        c_hz = float(np.mean(centroid_tom[f0:f1]))
-        e_tom = float(np.max(rms_tom[f0:f1]))
-        e_cym = float(np.max(rms_cym[f0 : min(len(rms_cym), f1)])) if len(rms_cym) > 0 else 0.0
-        e_hat = float(np.max(rms_hat_short[f0 : min(len(rms_hat_short), f1)])) if len(rms_hat_short) > 0 else 0.0
-        e_sn_crack = float(np.max(rms_snare_crack[f0 : min(len(rms_snare_crack), f1)])) if len(rms_snare_crack) > 0 else 0.0
-        flat_v = float(np.mean(flatness_snare[f0 : min(len(flatness_snare), f1)])) if len(flatness_snare) > 0 else 0.0
-        norm_tom = e_tom / max(med_tom_pos, 1e-8)
-        norm_cym = e_cym / max(med_cym_pos, 1e-8)
-        if (
-            e_tom >= eff_tom_prom
-            and norm_tom > 1.38 * norm_cym
-            and e_tom >= 1.40 * max(e_sn_crack, 1e-6)
-            and e_hat < 0.36 * e_tom
-            and flat_v < 0.12
-        ):
-            if q_tk not in dsp_tom_cands or e_tom > dsp_tom_cands[q_tk][1]:
-                dsp_tom_cands[q_tk] = (c_hz, e_tom, flat_v)
+        dsp_tom_cands: dict[int, tuple[float, float, float]] = {}
+        for tt_s in dsp_tom_times:
+            tt_s = float(tt_s)
+            if not is_onset_audible(tt_s, sr, mix_rms, mix_floor, rms_tom, floor_tom):
+                continue
+            q_tk = snap_sec_fn(tt_s)
+            if (
+                q_tk in tom_by_tick
+                or q_tk in midi_snare_tick_set
+                or q_tk in midi_cym_tick_set
+                or q_tk in raw_kick_tick_set
+                or q_tk in midi_kick_only_ticks
+            ):
+                continue
+            fr = int(librosa.time_to_frames(tt_s, sr=sr, hop_length=HOP_LENGTH))
+            f0 = max(0, min(fr, len(rms_tom) - 1))
+            f1 = min(len(rms_tom), f0 + 4)
+            c_hz = float(np.mean(centroid_tom[f0:f1]))
+            e_tom = float(np.max(rms_tom[f0:f1]))
+            e_cym = float(np.max(rms_cym[f0 : min(len(rms_cym), f1)])) if len(rms_cym) > 0 else 0.0
+            e_hat = float(np.max(rms_hat_short[f0 : min(len(rms_hat_short), f1)])) if len(rms_hat_short) > 0 else 0.0
+            e_sn_crack = (
+                float(np.max(rms_snare_crack[f0 : min(len(rms_snare_crack), f1)]))
+                if len(rms_snare_crack) > 0
+                else 0.0
+            )
+            flat_v = float(np.mean(flatness_snare[f0 : min(len(flatness_snare), f1)])) if len(flatness_snare) > 0 else 0.0
+            norm_tom = e_tom / max(med_tom_pos, 1e-8)
+            norm_cym = e_cym / max(med_cym_pos, 1e-8)
+            if (
+                e_tom >= eff_tom_prom
+                and norm_tom > 1.38 * norm_cym
+                and e_tom >= 1.40 * max(e_sn_crack, 1e-6)
+                and e_hat < 0.36 * e_tom
+                and flat_v < 0.12
+            ):
+                if q_tk not in dsp_tom_cands or e_tom > dsp_tom_cands[q_tk][1]:
+                    dsp_tom_cands[q_tk] = (c_hz, e_tom, flat_v)
 
-    all_tom_cand_ticks = set(tom_by_tick.keys()) | set(dsp_tom_cands.keys())
-    for q_tk, (c_hz, e_tom, flat_v) in dsp_tom_cands.items():
-        is_fill_cluster = any((ot != q_tk) and abs(ot - q_tk) <= TICKS_PER_BEAT for ot in all_tom_cand_ticks)
-        flanked_by_cym = any(0 < (q_tk - ct) <= 240 for ct in midi_cym_tick_set) and any(
-            0 < (ct - q_tk) <= 240 for ct in midi_cym_tick_set
-        )
-        if is_fill_cluster or ((not flanked_by_cym) and e_tom >= 1.20 * eff_tom_prom and flat_v < 0.09):
-            if q_tk not in tom_by_tick or e_tom > tom_by_tick[q_tk][1]:
-                tom_by_tick[q_tk] = (c_hz, e_tom)
+        all_tom_cand_ticks = set(tom_by_tick.keys()) | set(dsp_tom_cands.keys())
+        for q_tk, (c_hz, e_tom, flat_v) in dsp_tom_cands.items():
+            is_fill_cluster = any((ot != q_tk) and abs(ot - q_tk) <= TICKS_PER_BEAT for ot in all_tom_cand_ticks)
+            flanked_by_cym = any(0 < (q_tk - ct) <= 240 for ct in midi_cym_tick_set) and any(
+                0 < (ct - q_tk) <= 240 for ct in midi_cym_tick_set
+            )
+            if is_fill_cluster or ((not flanked_by_cym) and e_tom >= 1.20 * eff_tom_prom and flat_v < 0.09):
+                if q_tk not in tom_by_tick or e_tom > tom_by_tick[q_tk][1]:
+                    tom_by_tick[q_tk] = (c_hz, e_tom)
 
     tom_assignments = assign_pro_toms_locally(tom_by_tick, raw_kick_tick_set)
     rank_to_spec = {
@@ -4749,9 +4982,10 @@ def _reconcile_hybrid_cymbals_and_toms(
         1: (PITCH_TOM_B_GEM, PITCH_TOM_B, "Tom_B"),
         2: (PITCH_TOM_G_GEM, PITCH_TOM_G, "Tom_G"),
     }
-    for tk_t, rk in midi_tom_ranks.items():
-        if tk_t in tom_assignments and not (tk_t in raw_kick_tick_set and rk == 2):
-            tom_assignments[tk_t] = rank_to_spec[rk]
+    if len(set(midi_tom_ranks.values())) >= 2:
+        for tk_t, rk in midi_tom_ranks.items():
+            if tk_t in tom_assignments and not (tk_t in raw_kick_tick_set and rk == 2):
+                tom_assignments[tk_t] = rank_to_spec[rk]
     tom_tick_set = set(tom_assignments.keys())
 
     # 3. SNARE (180-2500 Hz): MIDI Snares + Kick-Bleed Veto + Masked Kick+Snare Rescue + Intro-Safe Ghost Filter
@@ -5216,6 +5450,7 @@ def _finalize_hybrid_drum_track_and_counts(
     tk: int,
     ch: int,
     ticks_per_measure: int = TICKS_PER_MEASURE,
+    is_neural_tom_midi: bool = False,
 ) -> tuple[EventList, dict]:
     """Apply Expert vetoes, dynamic velocities, animations, reductions, Overdrive, and compile counts."""
     raw_kick_ticks = align_state["raw_kick_ticks"]
@@ -5436,6 +5671,7 @@ def _finalize_hybrid_drum_track_and_counts(
     final_hyb_onsets = sorted({int(ev.t) for ev in final_hyb_gems})
     gem_counts = {
         "Drum_Engine_Version": DRUM_ENGINE_VERSION,
+        "Drum_Transcriber": "adtof_pytorch" if is_neural_tom_midi else "drumscript",
         "Drum_Dial": d_dial_clamped,
         "Auto_Polished": bool(auto_polish),
         "Hybrid_Mode": True,
@@ -5498,6 +5734,7 @@ def build_hybrid_drums_from_midi(
     drums_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
     ticks_per_measure: int = TICKS_PER_MEASURE,
+    is_neural_tom_midi: bool = False,
 ) -> tuple[EventList, dict]:
     """
     Hybrid (`MIDI Framework + DSP Audio Gate + RBN/C3 Rules`) `PART DRUMS` Compiler:
@@ -5822,6 +6059,9 @@ def build_hybrid_drums_from_midi(
         floor_cym=floor_cym,
         beat_times=bt_times,
         beat_ticks=bt_ticks,
+        rms_kick=rms_kick,
+        floor_kick=floor_kick,
+        is_neural_tom_midi=is_neural_tom_midi,
     )
     return _finalize_hybrid_drum_track_and_counts(
         align_state=align_state,
@@ -5840,6 +6080,7 @@ def build_hybrid_drums_from_midi(
         tk=tk,
         ch=ch,
         ticks_per_measure=ticks_per_measure,
+        is_neural_tom_midi=is_neural_tom_midi,
     )
 
 

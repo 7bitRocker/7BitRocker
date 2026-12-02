@@ -498,8 +498,11 @@ def test_tom_sawyer_harmonix_gold_standard_and_stfs_reader():
         assert res["status"] == "ok"
         assert -2.05 <= res["estimated_offset_sec"] <= -1.65
         assert 1.001 <= res["estimated_time_scale"] <= 1.005
-        assert res["metrics"]["overall"]["f1"] >= 0.65
-        assert res["metrics"]["kick"]["f1"] >= 0.60
+        assert res["metrics"]["overall"]["f1"] >= 0.88
+        assert res["metrics"]["kick"]["f1"] >= 0.85
+        assert res["metrics"]["snare"]["f1"] >= 0.85
+        assert res["metrics"]["cymbals"]["f1"] >= 0.85
+        assert res["metrics"]["toms"]["f1"] >= 0.60
         assert math.isfinite(res["gen_drum_flow_score"])
 
 
@@ -789,3 +792,169 @@ def test_v590_local_hat_retention_gap_rescue_whip_and_halftime_b3(tmp_path: Path
     ht_drop_mid = _write_synthetic_drum_midi(tmp_path / "ht_drop.mid", ht_evs_drop, bpm=174.0)
     grv_ht_drop = audit_drum_groove_coherence(parse_drum_midi(str(ht_drop_mid)))
     assert 7 in grv_ht_drop["backbeat_drop_bars"]
+
+
+def test_v600_adtof_single_class_toms_kick_stomp_and_no_dsp_tom_theft(tmp_path: Path):
+    """
+    Verify v6.0.0 ADTOF neural-tom integration guards:
+      1. Single-class GM 47 toms sort across Tom_Y / Tom_B / Tom_G by local fill spectral centroid.
+      2. Sub-120 Hz loud kick-stomps tagged as GM 47 in MIDI get reclassified to Kick (0 false Toms).
+      3. Blind DSP tom rescue stays disabled when `is_neural_tom_midi=True`.
+    """
+    import tempo_and_drums as td
+
+    sr = 44100
+    rng = np.random.default_rng(2026)
+    bpm = 150.0
+    beat_s = 60.0 / bpm
+    n_bars = 8
+    n_beats = n_bars * 4
+    bt_times = np.arange(n_beats + 1, dtype=np.float64) * beat_s
+    bt_ticks = np.arange(n_beats + 1, dtype=np.int64) * 480
+
+    def _make_gm_midi(path: Path, raw_evs: list[tuple[int, int, int]]) -> str:
+        mf = mido.MidiFile(ticks_per_beat=480)
+        t0 = mido.MidiTrack()
+        t0.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
+        mf.tracks.append(t0)
+        t1 = mido.MidiTrack()
+        msgs: list[tuple[int, str, int, int]] = []
+        for tk, pitch, vel in raw_evs:
+            msgs.append((tk, "note_on", pitch, vel))
+            msgs.append((tk + 60, "note_off", pitch, 0))
+        msgs.sort(key=lambda x: (x[0], 0 if x[1] == "note_off" else 1, x[2]))
+        prev = 0
+        for tk, tp, gp, gv in msgs:
+            t1.append(mido.Message(tp, channel=9, note=gp, velocity=gv, time=tk - prev))
+            prev = tk
+        mf.tracks.append(t1)
+        mf.save(str(path))
+        return str(path)
+
+    def _add_tone(buf: np.ndarray, t0: float, freq: float, amp: float = 0.70, noise: float = 0.0) -> None:
+        i0 = int(round(t0 * sr))
+        ln = int(0.12 * sr)
+        if i0 < 0 or i0 + ln >= len(buf):
+            return
+        tt = np.arange(ln, dtype=np.float32) / float(sr)
+        sig = amp * np.sin(2.0 * np.pi * freq * tt) * np.exp(-tt / 0.045)
+        if noise > 0.0:
+            sig += noise * rng.standard_normal(ln).astype(np.float32) * np.exp(-tt / 0.025)
+        buf[i0 : i0 + ln] += sig
+
+    # 1. Single-class GM 47 sorting across Tom_Y (360 Hz), Tom_B (240 Hz), Tom_G (155 Hz)
+    y1 = np.zeros(int((bt_times[-1] + 0.5) * sr), dtype=np.float32)
+    evs1: list[tuple[int, int, int]] = []
+    for bar_i in range(2, 6):
+        b0 = bar_i * 4
+        evs1.append((b0 * 480, 35, 100))
+        _add_tone(y1, b0 * beat_s, 68.0, 0.75)
+        evs1.append(((b0 + 1) * 480, 38, 100))
+        _add_tone(y1, (b0 + 1) * beat_s, 200.0, 0.45, noise=0.35)
+        evs1.append(((b0 + 2) * 480, 35, 100))
+        _add_tone(y1, (b0 + 2) * beat_s, 68.0, 0.75)
+        evs1.append(((b0 + 3) * 480, 38, 100))
+        _add_tone(y1, (b0 + 3) * beat_s, 200.0, 0.45, noise=0.35)
+    # 3-hit descending tom fill in bar 6 (single GM 47 pitch in MIDI, descending audio frequencies)
+    fill_t0 = 6 * 4 * 480
+    for step_t, f_hz in ((0, 360.0), (240, 240.0), (480, 155.0)):
+        evs1.append((fill_t0 + step_t, 47, 105))
+        _add_tone(y1, (fill_t0 + step_t) * beat_s / 480.0, f_hz, 0.75)
+
+    mid1 = _make_gm_midi(tmp_path / "adtof_single_tom_class.mid", evs1)
+    _t1, cnt1 = td.build_hybrid_drums_from_midi(
+        midi_path=mid1,
+        y=y1,
+        sr=sr,
+        beat_times=bt_times,
+        beat_ticks=bt_ticks,
+        mix_wav=None,
+        lead_in_pad_sec=0.0,
+        is_neural_tom_midi=True,
+    )
+    assert cnt1["Drum_Transcriber"] == "adtof_pytorch"
+    assert cnt1["Tom_Y"] >= 1 and cnt1["Tom_B"] >= 1 and cnt1["Tom_G"] >= 1
+
+    # 2. Kick-stomp reclassification guard (68 Hz stomp tagged as GM 47 -> reclassified to Kick)
+    y2 = np.zeros(int((bt_times[-1] + 0.5) * sr), dtype=np.float32)
+    evs2: list[tuple[int, int, int]] = []
+    for bar_i in range(2, 6):
+        b0 = bar_i * 4
+        evs2.append((b0 * 480, 35, 100))
+        _add_tone(y2, b0 * beat_s, 68.0, 0.80)
+        evs2.append(((b0 + 1) * 480, 38, 100))
+        _add_tone(y2, (b0 + 1) * beat_s, 200.0, 0.40, noise=0.30)
+        # False GM 47 over a true 68 Hz stomp kick
+        evs2.append(((b0 + 2) * 480, 47, 100))
+        _add_tone(y2, (b0 + 2) * beat_s, 68.0, 0.80)
+        evs2.append(((b0 + 3) * 480, 38, 100))
+        _add_tone(y2, (b0 + 3) * beat_s, 200.0, 0.40, noise=0.30)
+
+    mid2 = _make_gm_midi(tmp_path / "adtof_kick_stomp.mid", evs2)
+    _t2, cnt2 = td.build_hybrid_drums_from_midi(
+        midi_path=mid2,
+        y=y2,
+        sr=sr,
+        beat_times=bt_times,
+        beat_ticks=bt_ticks,
+        mix_wav=None,
+        lead_in_pad_sec=0.0,
+        is_neural_tom_midi=True,
+    )
+    assert cnt2["Kick"] >= 6
+    assert cnt2["Toms_Total"] == 0
+
+    # 3. No blind DSP tom hallucination when is_neural_tom_midi=True and MIDI has 0 toms
+    y3 = np.zeros(int((bt_times[-1] + 0.5) * sr), dtype=np.float32)
+    evs3: list[tuple[int, int, int]] = []
+    for bar_i in range(2, 6):
+        b0 = bar_i * 4
+        evs3.append((b0 * 480, 35, 100))
+        _add_tone(y3, b0 * beat_s, 68.0, 0.70)
+        # Unmapped resonant 220 Hz pulse in between without GM 47 in MIDI -> DSP must NOT invent toms
+        _add_tone(y3, (b0 + 0.5) * beat_s, 220.0, 0.75)
+        evs3.append(((b0 + 1) * 480, 38, 100))
+        _add_tone(y3, (b0 + 1) * beat_s, 220.0, 0.50, noise=0.30)
+
+    mid3 = _make_gm_midi(tmp_path / "adtof_no_dsp_tom.mid", evs3)
+    _t3, cnt3 = td.build_hybrid_drums_from_midi(
+        midi_path=mid3,
+        y=y3,
+        sr=sr,
+        beat_times=bt_times,
+        beat_ticks=bt_ticks,
+        mix_wav=None,
+        lead_in_pad_sec=0.0,
+        is_neural_tom_midi=True,
+    )
+    assert cnt3["Toms_Total"] == 0
+
+    # 4. Neural Snare-over-Tom co-fire priority (simultaneous GM 38 + GM 47 on backbeats keeps Snare 97)
+    y4 = np.zeros(int((bt_times[-1] + 0.5) * sr), dtype=np.float32)
+    evs4: list[tuple[int, int, int]] = []
+    for bar_i in range(2, 6):
+        b0 = bar_i * 4
+        evs4.append((b0 * 480, 35, 100))
+        _add_tone(y4, b0 * beat_s, 68.0, 0.75)
+        evs4.append(((b0 + 1) * 480, 38, 100))
+        evs4.append(((b0 + 1) * 480, 47, 100))
+        _add_tone(y4, (b0 + 1) * beat_s, 205.0, 0.50, noise=0.35)
+        evs4.append(((b0 + 2) * 480, 35, 100))
+        _add_tone(y4, (b0 + 2) * beat_s, 68.0, 0.75)
+        evs4.append(((b0 + 3) * 480, 38, 100))
+        evs4.append(((b0 + 3) * 480, 47, 100))
+        _add_tone(y4, (b0 + 3) * beat_s, 205.0, 0.50, noise=0.35)
+
+    mid4 = _make_gm_midi(tmp_path / "adtof_snare_over_tom_cofire.mid", evs4)
+    _t4, cnt4 = td.build_hybrid_drums_from_midi(
+        midi_path=mid4,
+        y=y4,
+        sr=sr,
+        beat_times=bt_times,
+        beat_ticks=bt_ticks,
+        mix_wav=None,
+        lead_in_pad_sec=0.0,
+        is_neural_tom_midi=True,
+    )
+    assert cnt4["Snare"] >= 6
+    assert cnt4["Toms_Total"] == 0
