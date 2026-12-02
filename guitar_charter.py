@@ -1151,6 +1151,94 @@ def evaluate_palm_mute_flag(
     )
 
 
+_BASE_CHROMA_TRIADS: tuple[tuple[int, int, int], ...] = (
+    (0, 4, 7),   # Major
+    (0, 3, 7),   # Minor
+    (0, 3, 6),   # Diminished
+    (0, 4, 8),   # Augmented
+    (0, 2, 7),   # Sus2
+    (0, 5, 7),   # Sus4
+    (0, 4, 10),  # Dom7 (no 5th)
+    (0, 3, 10),  # Min7 (no 5th)
+    (0, 4, 11),  # Maj7 (no 5th)
+    (0, 7, 10),  # 7sus (no 3rd)
+    (0, 7, 11),  # Maj7 (no 3rd)
+)
+_VALID_PC_TRIAD_SHAPES: frozenset[frozenset[int]] = frozenset(
+    frozenset((p - r) % 12 for p in tpl)
+    for tpl in _BASE_CHROMA_TRIADS
+    for r in tpl
+)
+
+
+def _detect_harmonic_chroma_triad_pitch(
+    sieved: np.ndarray,
+    primary_bin: int,
+    sec_bin: int,
+    midi_min: int,
+    guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
+) -> int | None:
+    """
+    Detect a genuine 3rd pitch class in `sieved` CQT energy around an already-confirmed
+    2-note guitar chord `(primary_bin, sec_bin)` by folding into 12-chroma pitch classes
+    and matching canonical triad/sus/7th shapes. Rejects 2-note power-chord octaves.
+    """
+    n_bins = int(len(sieved))
+    if n_bins <= 0:
+        return None
+    pc1 = (int(midi_min) + int(primary_bin)) % 12
+    pc2 = (int(midi_min) + int(sec_bin)) % 12
+    if pc1 == pc2:
+        return None
+
+    pc_energy = np.zeros(12, dtype=np.float64)
+    pc_best_bin: dict[int, tuple[float, int]] = {}
+    for b in range(n_bins):
+        val = float(sieved[b])
+        if val <= 0.0:
+            continue
+        pc = (int(midi_min) + b) % 12
+        if val > pc_energy[pc]:
+            pc_energy[pc] = val
+        d_p = b - int(primary_bin)
+        d_s = b - int(sec_bin)
+        if (
+            abs(d_p) >= 3
+            and abs(d_s) >= 3
+            and abs(d_p) <= 16
+            and d_p not in (12, 19, 24)
+            and d_s not in (12, 19, 24)
+        ):
+            prev_best = pc_best_bin.get(pc)
+            if prev_best is None or val > prev_best[0]:
+                pc_best_bin[pc] = (val, b)
+
+    ref_e = float(max(pc_energy[pc1], pc_energy[pc2]))
+    if ref_e <= 1e-8:
+        return None
+    med_e = float(np.median(pc_energy))
+    chroma_thresh = 0.42 if int(guitar_dial) <= 5 else 0.36
+    min_floor = max(chroma_thresh * ref_e, 1.45 * max(med_e, 1e-8))
+
+    best_pc_val = -1.0
+    best_bin: int | None = None
+    for pc3, (cand_val, cand_bin) in pc_best_bin.items():
+        if pc3 == pc1 or pc3 == pc2:
+            continue
+        if float(pc_energy[pc3]) < min_floor or cand_val < 0.70 * min_floor:
+            continue
+        rel_set = frozenset(((pc1 - pc1) % 12, (pc2 - pc1) % 12, (pc3 - pc1) % 12))
+        if rel_set not in _VALID_PC_TRIAD_SHAPES:
+            continue
+        if float(pc_energy[pc3]) > best_pc_val:
+            best_pc_val = float(pc_energy[pc3])
+            best_bin = int(cand_bin)
+
+    if best_bin is None:
+        return None
+    return int(midi_min) + best_bin
+
+
 def select_rb3_chord_shape(
     pitches: list[int],
     root_prior_lane: int,
@@ -7333,6 +7421,16 @@ def _assemble_and_hygiene_guitar_events(
                                 third_midi = midi_min + third_bin
                                 if len({primary_midi % 12, sec_midi % 12, third_midi % 12}) == 3:
                                     pitches = sorted([primary_midi, sec_midi, third_midi])
+                        if len(pitches) == 2:
+                            chroma_third = _detect_harmonic_chroma_triad_pitch(
+                                sieved,
+                                primary_bin,
+                                sec_bin,
+                                midi_min,
+                                guitar_dial=g_dial_clamped,
+                            )
+                            if chroma_third is not None and len({primary_midi % 12, sec_midi % 12, chroma_third % 12}) == 3:
+                                pitches = sorted([primary_midi, sec_midi, chroma_third])
 
         prev_sieved_slice = sieved
         peak_rms, f_rel = measure_rms_attack_and_release(rms, f_on, f_next)
@@ -8349,9 +8447,11 @@ def _apply_ergonomic_expert_triads(
 
     eff_bar_ticks = max(GRID_4TH, int(ticks_per_measure or TICKS_PER_MEASURE))
     eff_mod = max(GRID_4TH, int(triad_beat_mod or eff_bar_ticks))
-    eff_cooldown = int(triad_cooldown_ticks)
+    is_dial_5_plus = int(guitar_dial) >= 5
+    eff_cooldown = min(int(triad_cooldown_ticks), TICKS_HALF) if is_dial_5_plus else int(triad_cooldown_ticks)
+    cap_ratio = (0.35 if int(guitar_dial) <= 5 else 0.45) if is_dial_5_plus else 0.20
     total_chords_base = sum(1 for ln in pre_resolved_lanes if len(ln) >= 2)
-    max_triads_cap = max(2, int(round(0.35 * float(total_chords_base))))
+    max_triads_cap = max(3 if is_dial_5_plus else 2, int(round(cap_ratio * float(total_chords_base))))
     phrase_triad_mem: dict[tuple[int, tuple[int, ...]], tuple[int, int, int]] = {}
     last_triad_tick = -999999
     promoted = 0
@@ -8375,12 +8475,16 @@ def _apply_ergonomic_expert_triads(
         if (t_cur - last_triad_tick) < eff_cooldown:
             continue
 
-        raw_dur = int(ev.get("raw_dur", TAP_GATE_TICKS))
-        is_bar_downbeat = (t_cur % eff_mod) == 0
-        is_anticipated_downbeat = (eff_mod >= TICKS_BAR_4_4) and ((t_cur % eff_mod) == (eff_mod - GRID_8TH))
-        is_long_sustain_beat = (raw_dur >= TICKS_HALF) and ((t_cur % GRID_4TH) == 0)
-        if not (is_bar_downbeat or is_anticipated_downbeat or is_long_sustain_beat):
-            continue
+        if is_dial_5_plus:
+            if (t_cur % GRID_8TH) != 0:
+                continue
+        else:
+            raw_dur = int(ev.get("raw_dur", TAP_GATE_TICKS))
+            is_bar_downbeat = (t_cur % eff_mod) == 0
+            is_anticipated_downbeat = (eff_mod >= TICKS_BAR_4_4) and ((t_cur % eff_mod) == (eff_mod - GRID_8TH))
+            is_long_sustain_beat = (raw_dur >= TICKS_HALF) and ((t_cur % GRID_4TH) == 0)
+            if not (is_bar_downbeat or is_anticipated_downbeat or is_long_sustain_beat):
+                continue
 
         if med_attack_rms > 0.0 and float(ev.get("attack_rms", med_attack_rms)) < 0.72 * med_attack_rms:
             continue
@@ -8400,9 +8504,13 @@ def _apply_ergonomic_expert_triads(
         prev_is_sust = False
         prev_rel_gap_ms = 120.0
         if i > 0:
+            prev_t_i = int(events[i - 1]["tick"])
             prev_dur = int(events[i - 1].get("raw_dur", TAP_GATE_TICKS))
-            prev_is_sust = prev_dur > GRID_8TH
-            prev_end_t = int(events[i - 1]["tick"]) + prev_dur
+            min_s_loc = get_guitar_sustain_min_ticks(loc_bpm, "GUITAR")
+            gap_loc = get_guitar_sustain_gap_ticks(loc_bpm, "EXPERT", "GUITAR")
+            eff_avail = min(prev_dur, max(0, (t_cur - prev_t_i) - gap_loc))
+            prev_is_sust = eff_avail >= min_s_loc
+            prev_end_t = (prev_t_i + eff_avail) if prev_is_sust else (prev_t_i + TAP_GATE_TICKS)
             prev_rel_gap_ms = max(0.0, float(t_cur - prev_end_t) * ms_per_tick)
 
         pid = guitar_phrase_ids[i] if i < len(guitar_phrase_ids) else 0

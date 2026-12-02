@@ -65,7 +65,7 @@ from charting_rules_and_profiles import (
     is_legal_5lane_chord,
 )
 from drum_qa import evaluate_drum_playability
-from fret_keys_qa import evaluate_fret_and_keys_playability
+from fret_keys_qa import evaluate_fret_and_keys_playability, evaluate_triad_candidate
 
 WINDOW_4BAR_TICKS: int = 4 * TICKS_BAR_4_4  # 7680 ticks at 480 TPQN
 MIN_RIFF_ONSETS: int = 8
@@ -731,12 +731,14 @@ def lock_repeating_riffs(
     lowest-strain canonical template while respecting `protected_ranges`, chord cardinality,
     and genuine harmonic transpositions.
     """
-    del tempo_bpm  # Kept in signature for caller uniformity
+    bpm_fn = _make_tick_to_bpm_callable(tempo_bpm)
     prot_spans = [(min(int(a), int(b)), max(int(a), int(b))) for a, b in (protected_ranges or [])]
 
     def _is_protected_tick(tick_val: int) -> bool:
         tv = int(tick_val)
         return any(pa <= tv <= pb for pa, pb in prot_spans)
+
+    rule_key, track_name = _normalize_instrument_key(instrument)
 
     def _chord_cardinality_compatible(
         wa: list[dict[str, Any]],
@@ -748,12 +750,23 @@ def lock_repeating_riffs(
             return False
         same_card = 0
         for ia, ib in prs:
-            if len(wa[ia]["lanes"]) != len(wb[ib]["lanes"]):
-                continue
+            la = wa[ia]["lanes"]
+            lb = wb[ib]["lanes"]
             pa = wa[ia]["pitches"]
             pb = wb[ib]["pitches"]
+            is_gtr_tri_pair = (
+                rule_key == "GUITAR"
+                and len(la) >= 2
+                and len(lb) >= 2
+                and {len(la), len(lb)} == {2, 3}
+            )
+            if len(la) != len(lb) and not is_gtr_tri_pair:
+                continue
             if require_pitch_intervals and pa and pb:
-                if len(pa) == len(pb):
+                if is_gtr_tri_pair:
+                    if abs(int(min(pa)) - int(min(pb))) <= 2:
+                        same_card += 1
+                elif len(pa) == len(pb):
                     iv_a = [int(p) - int(min(pa)) for p in sorted(set(int(x) for x in pa))]
                     iv_b = [int(p) - int(min(pb)) for p in sorted(set(int(x) for x in pb))]
                     if iv_a == iv_b:
@@ -761,8 +774,6 @@ def lock_repeating_riffs(
             else:
                 same_card += 1
         return (float(same_card) / float(len(prs))) >= 0.85
-
-    rule_key, track_name = _normalize_instrument_key(instrument)
     empty_log: dict[str, Any] = {
         "instrument": rule_key,
         "locked_windows_count": 0,
@@ -1077,33 +1088,82 @@ def lock_repeating_riffs(
                     dst_lanes = win_target[idx_t]["lanes"]
                     if src_lanes == dst_lanes:
                         continue
-                    if len(src_lanes) != len(dst_lanes) or len(src_lanes) > max_snappable_card:
+                    is_triad_prop = (
+                        rule_key == "GUITAR"
+                        and max_snappable_card >= 3
+                        and len(src_lanes) == 3
+                        and len(dst_lanes) == 2
+                    )
+                    if (len(src_lanes) != len(dst_lanes) and not is_triad_prop) or len(src_lanes) > max_snappable_card:
                         continue
 
                     if not trust_chroma_note_pitch:
                         src_p = sorted(set(int(p) for p in win_canon[idx_c]["pitches"]))
                         dst_p = sorted(set(int(p) for p in win_target[idx_t]["pitches"]))
                         if src_p and dst_p:
-                            if len(src_p) != len(dst_p):
-                                continue
-                            src_ivs = [p - src_p[0] for p in src_p]
-                            dst_ivs = [p - dst_p[0] for p in dst_p]
-                            if any(abs(a - b) > 2 for a, b in zip(src_ivs, dst_ivs)):
-                                continue
-                            if phrase_transpose is not None:
-                                d_root = dst_p[0] - src_p[0]
-                                eff_res = min(
-                                    abs(d_root - phrase_transpose),
-                                    abs(d_root - phrase_transpose - 12),
-                                    abs(d_root - phrase_transpose + 12),
-                                )
-                                if eff_res > 2:
+                            if is_triad_prop:
+                                d_root_tri = dst_p[0] - src_p[0]
+                                if phrase_transpose is not None:
+                                    eff_res_tri = min(
+                                        abs(d_root_tri - phrase_transpose),
+                                        abs(d_root_tri - phrase_transpose - 12),
+                                        abs(d_root_tri - phrase_transpose + 12),
+                                    )
+                                    if eff_res_tri > 2:
+                                        continue
+                                elif abs(d_root_tri) > 2:
                                     continue
+                            else:
+                                if len(src_p) != len(dst_p):
+                                    continue
+                                src_ivs = [p - src_p[0] for p in src_p]
+                                dst_ivs = [p - dst_p[0] for p in dst_p]
+                                if any(abs(a - b) > 2 for a, b in zip(src_ivs, dst_ivs)):
+                                    continue
+                                if phrase_transpose is not None:
+                                    d_root = dst_p[0] - src_p[0]
+                                    eff_res = min(
+                                        abs(d_root - phrase_transpose),
+                                        abs(d_root - phrase_transpose - 12),
+                                        abs(d_root - phrase_transpose + 12),
+                                    )
+                                    if eff_res > 2:
+                                        continue
 
                     valid_lanes = _sanitize_snapped_lanes_for_instrument(src_lanes, rule_key, track_name)
                     if valid_lanes is None:
                         continue
                     s_idx_target = int(win_target[idx_t]["slice_idx"])
+                    if is_triad_prop:
+                        t_dst = int(working_slices[s_idx_target]["tick"])
+                        prev_sl = working_slices[s_idx_target - 1] if s_idx_target > 0 else None
+                        next_sl = working_slices[s_idx_target + 1] if (s_idx_target + 1) < len(working_slices) else None
+                        dt_p_t = (t_dst - int(prev_sl["tick"])) if prev_sl is not None else 999999
+                        dt_n_t = (int(next_sl["tick"]) - t_dst) if next_sl is not None else 999999
+                        if dt_p_t < TICKS_8TH or dt_n_t < TICKS_8TH:
+                            continue
+                        dt_p_ms = _ticks_to_ms(int(prev_sl["tick"]), t_dst, bpm_fn) if prev_sl is not None else 500.0
+                        dt_n_ms = _ticks_to_ms(t_dst, int(next_sl["tick"]), bpm_fn) if next_sl is not None else 500.0
+                        prev_l_tri = prev_sl["lanes"] if prev_sl is not None else None
+                        next_l_tri = next_sl["lanes"] if next_sl is not None else None
+                        prev_dur_tri = int(prev_sl.get("L", 0)) if prev_sl is not None else 0
+                        prev_sust_tri = prev_dur_tri > TICKS_8TH
+                        prev_rel_gap_ms = (
+                            _ticks_to_ms(int(prev_sl["tick"]) + prev_dur_tri, t_dst, bpm_fn)
+                            if (prev_sl is not None and (int(prev_sl["tick"]) + prev_dur_tri) <= t_dst)
+                            else 0.0
+                        )
+                        tri_eval = evaluate_triad_candidate(
+                            prev_lanes=prev_l_tri,
+                            next_lanes=next_l_tri,
+                            dt_prev_ms=dt_p_ms,
+                            dt_next_ms=dt_n_ms,
+                            candidate_triad=valid_lanes,
+                            prev_is_sustain=prev_sust_tri,
+                            prev_release_gap_ms=prev_rel_gap_ms,
+                        )
+                        if (not tri_eval.get("ergonomic")) or float(tri_eval.get("cost", 999.0)) > 3.5:
+                            continue
                     new_lanes_by_slice[s_idx_target] = valid_lanes
                     working_slices[s_idx_target]["lanes"] = list(valid_lanes)
                     win_snapped += 1

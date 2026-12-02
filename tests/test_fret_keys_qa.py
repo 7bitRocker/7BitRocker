@@ -686,3 +686,84 @@ def test_phase2_ergonomic_expert_triads_promotion_and_downgrade():
         for t_d, lanes_d in d_map.items():
             assert len(lanes_d) <= 2, f"{d_nm} should have 0 triads at {t_d}: {lanes_d}"
             assert is_legal_5lane_chord("PART GUITAR", d_nm, lanes_d), f"Illegal {d_nm} chord at {t_d}: {lanes_d}"
+
+
+def test_harmonic_chroma_triad_detection_and_riff_lock_propagation():
+    """
+    1. _detect_harmonic_chroma_triad_pitch() detects genuine C-E-G / A-C-E triads from
+       sieved CQT energy while rejecting pure 2-note power chords (C-G + octave C).
+    2. lock_repeating_riffs() on PART GUITAR propagates ergonomic 3-note triads onto
+       matching repeated chorus 2-note chords and never downgrades 3-note triads to dyads.
+    """
+    import numpy as np
+    import guitar_charter as gc
+    import human_feel_coach as hfc
+
+    midi_min = 40  # E2
+    n_bins = 49
+    # C3 (48 -> bin 8), G3 (55 -> bin 15), E3 (52 -> bin 12)
+    sieved_triad = np.full(n_bins, 0.05, dtype=np.float64)
+    sieved_triad[8] = 1.00   # C3
+    sieved_triad[15] = 0.85  # G3
+    sieved_triad[12] = 0.62  # E3 (major 3rd)
+    det_p = gc._detect_harmonic_chroma_triad_pitch(sieved_triad, 8, 15, midi_min, guitar_dial=5)
+    assert det_p == 52
+
+    # Pure power chord C3 + G3 + C4 octave (bin 20) -> no 3rd pitch class -> None
+    sieved_power = np.full(n_bins, 0.05, dtype=np.float64)
+    sieved_power[8] = 1.00
+    sieved_power[15] = 0.85
+    sieved_power[20] = 0.80  # C4 octave
+    assert gc._detect_harmonic_chroma_triad_pitch(sieved_power, 8, 15, midi_min, guitar_dial=5) is None
+
+    # Riff-Lock propagation: 4-bar canonical window (Bars 1-4) has a legal triad at Beat 1;
+    # repeated 4-bar window (Bars 5-8) has matching 2-note dyad at Beat 1 -> MUST propagate 3-note triad!
+    # Also Bar 9-12 vs Bar 13-16: later window has triad while earlier has dyad -> MUST NOT downgrade triad!
+    def _make_win_events(bar_offset_ticks: int, first_lanes: list[int], later_lanes: list[int] | None = None):
+        evs_w = []
+        pattern = [
+            (0, first_lanes, [48, 52, 55] if len(first_lanes) == 3 else [48, 55]),
+            (480, [0], [48]),
+            (960, [1], [50]),
+            (1440, [2], [52]),
+            (1920, later_lanes or [1, 3], [53, 57]),
+            (2400, [1], [50]),
+            (2880, [2], [52]),
+            (3360, [3], [55]),
+            (3840, [0], [48]),
+            (4800, [1], [50]),
+        ]
+        for dt_w, lns, ps in pattern:
+            evs_w.append(
+                {
+                    "tick": bar_offset_ticks + dt_w,
+                    "L": 120,
+                    "lanes": list(lns),
+                    "pitches": list(ps),
+                }
+            )
+        return evs_w
+
+    w1 = _make_win_events(0, [0, 1, 2])         # Bar 1-4 canonical triad GRY
+    w2 = _make_win_events(4 * 1920, [0, 2])      # Bar 5-8 drifted to dyad GY -> propagate to GRY!
+    locked_evs, lock_log = hfc.lock_repeating_riffs(
+        w1 + w2,
+        tempo_bpm=120.0,
+        total_ticks=8 * 1920,
+        instrument="PART GUITAR",
+    )
+    assert lock_log["locked_windows_count"] >= 1
+    by_tick = {int(e["tick"]): e["lanes"] for e in locked_evs}
+    assert by_tick[4 * 1920] == [0, 1, 2]
+
+    # Ensure 2 -> 3 in opposite direction NEVER downgrades an existing 3-note triad
+    w3 = _make_win_events(0, [0, 2])             # Bar 1-4 dyad GY
+    w4 = _make_win_events(4 * 1920, [0, 1, 2])   # Bar 5-8 already has triad GRY -> preserve GRY!
+    locked_evs_2, _ = hfc.lock_repeating_riffs(
+        w3 + w4,
+        tempo_bpm=120.0,
+        total_ticks=8 * 1920,
+        instrument="PART GUITAR",
+    )
+    by_tick_2 = {int(e["tick"]): e["lanes"] for e in locked_evs_2}
+    assert by_tick_2[4 * 1920] == [0, 1, 2]
