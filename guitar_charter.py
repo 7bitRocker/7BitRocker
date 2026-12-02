@@ -7328,7 +7328,7 @@ def _assemble_and_hygiene_guitar_events(
                             third_bin = int(np.argmax(triad_vals))
                             third_val = float(triad_vals[third_bin])
                             third_ref = float(max(fresh_attack[primary_bin], primary_val * 0.70))
-                            third_thresh = 0.56 if g_dial_clamped <= 5 else 0.48
+                            third_thresh = 0.50 if g_dial_clamped <= 5 else 0.44
                             if third_val >= third_thresh * third_ref:
                                 third_midi = midi_min + third_bin
                                 if len({primary_midi % 12, sec_midi % 12, third_midi % 12}) == 3:
@@ -8333,6 +8333,7 @@ def _apply_ergonomic_expert_triads(
     ticks_per_measure: int,
     global_bpm: float,
     med_attack_rms: float,
+    guitar_dial: int = DEFAULT_INSTRUMENT_DIAL,
 ) -> int:
     """
     Phase-2 biomechanically-gated Expert triad promoter:
@@ -8348,11 +8349,16 @@ def _apply_ergonomic_expert_triads(
 
     eff_bar_ticks = max(GRID_4TH, int(ticks_per_measure or TICKS_PER_MEASURE))
     eff_mod = max(GRID_4TH, int(triad_beat_mod or eff_bar_ticks))
+    eff_cooldown = int(triad_cooldown_ticks)
+    total_chords_base = sum(1 for ln in pre_resolved_lanes if len(ln) >= 2)
+    max_triads_cap = max(2, int(round(0.35 * float(total_chords_base))))
     phrase_triad_mem: dict[tuple[int, tuple[int, ...]], tuple[int, int, int]] = {}
     last_triad_tick = -999999
     promoted = 0
 
     for i, ev in enumerate(events):
+        if promoted >= max_triads_cap:
+            break
         cur_lanes = pre_resolved_lanes[i]
         if len(cur_lanes) != 2:
             continue
@@ -8366,20 +8372,22 @@ def _apply_ergonomic_expert_triads(
             continue
 
         t_cur = int(ev["tick"])
-        if (t_cur - last_triad_tick) < int(triad_cooldown_ticks):
+        if (t_cur - last_triad_tick) < eff_cooldown:
             continue
 
         raw_dur = int(ev.get("raw_dur", TAP_GATE_TICKS))
-        on_accent_beat = ((t_cur % eff_mod) == 0) or (raw_dur >= TICKS_HALF and (t_cur % GRID_4TH) == 0)
-        if not on_accent_beat:
+        is_bar_downbeat = (t_cur % eff_mod) == 0
+        is_anticipated_downbeat = (eff_mod >= TICKS_BAR_4_4) and ((t_cur % eff_mod) == (eff_mod - GRID_8TH))
+        is_long_sustain_beat = (raw_dur >= TICKS_HALF) and ((t_cur % GRID_4TH) == 0)
+        if not (is_bar_downbeat or is_anticipated_downbeat or is_long_sustain_beat):
             continue
 
-        if med_attack_rms > 0.0 and float(ev.get("attack_rms", med_attack_rms)) < 0.90 * med_attack_rms:
+        if med_attack_rms > 0.0 and float(ev.get("attack_rms", med_attack_rms)) < 0.72 * med_attack_rms:
             continue
 
         dt_prev_t = (t_cur - int(events[i - 1]["tick"])) if i > 0 else 999999
         dt_next_t = (int(events[i + 1]["tick"]) - t_cur) if (i + 1 < len(events)) else 999999
-        if dt_prev_t <= GRID_16TH or dt_next_t <= GRID_16TH:
+        if dt_prev_t < GRID_8TH or dt_next_t < GRID_8TH:
             continue
 
         loc_bpm = max(40.0, float(ev.get("local_bpm", global_bpm) or global_bpm))
@@ -8969,6 +8977,7 @@ def build_guitar_5lane_track(
         ticks_per_measure=int(ticks_per_measure or TICKS_PER_MEASURE),
         global_bpm=global_bpm,
         med_attack_rms=med_attack_rms,
+        guitar_dial=g_dial_clamped,
     )
 
     # Snap collapsed palm-mute and pick-up single notes onto the lowest fret (`lanes[0]`) of their active or upcoming target chord

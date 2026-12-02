@@ -1,32 +1,32 @@
 # 7-Bit Rocker (v6.2.0) - Fret & Keys Playability Audit Report
-_Generated: 2026-11-30 01:00:15 | Difficulty: `Expert` | Scope: `Benchmarks`_
+_Generated: 2026-12-01 20:15:14 | Difficulty: `Expert` | Scope: `Benchmarks`_
 
-> **Fret & Keys Library Health Banner:** **Songs Audited:** `20` | **Mean Guitar Flow %:** `100.0%` | **Mean Bass Flow %:** `100.0%` | **Mean 5L Keys %:** `99.9%` | **Mean Pro Keys %:** `99.3%` | **Expert Guitar Triads:** `0` | **IllC / Ovlp / ImpsPK:** `0 / 0 / 0`
+> **Fret & Keys Library Health Banner:** **Songs Audited:** `20` | **Mean Guitar Flow %:** `100.0%` | **Mean Bass Flow %:** `100.0%` | **Mean 5L Keys %:** `99.9%` | **Mean Pro Keys %:** `99.3%` | **Expert Guitar Triads:** `13` | **IllC / Ovlp / ImpsPK:** `0 / 0 / 0`
 
 ## 1. Songs Ranked by Lowest Instrument Flow %
 
 | Rank | Song | Guitar Flow % | Bass Flow % | 5L Keys % | Pro Keys % | Exp Triads | IllC/Ovlp/Imps | Top Friction |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| 1 | **B2.0 05 - Fun, Fun, Fun** | `100.0%` | `100.0%` | `100.0%` | `96.3%` | `0` | `0/0/0` | [Bar 105-108 | 03:18 | PART REAL_KEYS_X] Pro Keys friction (LEAP=5) |
-| 2 | **B2.0 07 - Go Tell It on the Mountain** | `100.0%` | `99.4%` | `99.9%` | `98.7%` | `0` | `0/0/0` | [Bar 1-4 | 00:04 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
+| 1 | **B2.0 05 - Fun, Fun, Fun** | `100.0%` | `100.0%` | `100.0%` | `96.3%` | `2` | `0/0/0` | [Bar 105-108 | 03:18 | PART REAL_KEYS_X] Pro Keys friction (LEAP=5) |
+| 2 | **B2.0 07 - Go Tell It on the Mountain** | `100.0%` | `99.4%` | `99.9%` | `98.7%` | `1` | `0/0/0` | [Bar 1-4 | 00:04 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
 | 3 | **B2.0 10 - House Of The Rising Sun** | `100.0%` | `100.0%` | `99.2%` | `98.8%` | `0` | `0/0/0` | [Bar 45-48 | 00:46 | PART REAL_KEYS_X] Pro Keys friction (LEAP=3) |
-| 4 | **B2.0 19 - The Luckiest** | `N/A` | `N/A` | `100.0%` | `99.7%` | `0` | `0/0/0` | [Bar 101-104 | 03:14 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
-| 5 | **B2.0 17 - The Best Deceptions (MTV Unplugged)** | `100.0%` | `99.7%` | `N/A` | `N/A` | `0` | `0/0/0` | [Bar 161-164 | 03:55 | PART BASS (Expert)] Playability friction (TELE=1) |
-| 6 | **B2.0 11 - I Disappear** | `99.8%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | [Bar 5-8 | 00:13 | PART GUITAR (Expert)] Playability friction (TELE=1) |
-| 7 | **B2.0 16 - Superstition** | `100.0%` | `99.8%` | `100.0%` | `99.9%` | `0` | `0/0/0` | [Bar 61-64 | 01:16 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
-| 8 | **B2.0 01 - Agape** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
-| 9 | **B2.0 02 - Blinding Lights** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
-| 10 | **B2.0 03 - Christmas Waltz** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
-| 11 | **B2.0 04 - Fresh Snow** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
-| 12 | **B2.0 06 - Get Back 4 Pizza (TMNT)** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
-| 13 | **B2.0 08 - Go Your Own Way** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
-| 14 | **B2.0 09 - Have Yourself A Merry Little Christmas** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
-| 15 | **B2.0 12 - I Feel Alive** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
-| 16 | **B2.0 13 - More Than Words** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
-| 17 | **B2.0 14 - Run, Rudolph, Run** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
-| 18 | **B2.0 15 - Sleigh Ride (1965)** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
-| 19 | **B2.0 18 - The Distance** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
-| 20 | **B2.0 20 - Tom Sawyer** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
+| 4 | **B2.0 11 - I Disappear** | `99.6%` | `100.0%` | `N/A` | `N/A` | `2` | `0/0/0` | [Bar 5-8 | 00:13 | PART GUITAR (Expert)] Playability friction (TELE=1) |
+| 5 | **B2.0 19 - The Luckiest** | `N/A` | `N/A` | `100.0%` | `99.7%` | `0` | `0/0/0` | [Bar 101-104 | 03:14 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
+| 6 | **B2.0 17 - The Best Deceptions (MTV Unplugged)** | `100.0%` | `99.7%` | `N/A` | `N/A` | `0` | `0/0/0` | [Bar 161-164 | 03:55 | PART BASS (Expert)] Playability friction (TELE=1) |
+| 7 | **B2.0 16 - Superstition** | `100.0%` | `99.8%` | `100.0%` | `99.9%` | `1` | `0/0/0` | [Bar 61-64 | 01:16 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
+| 8 | **B2.0 20 - Tom Sawyer** | `99.8%` | `100.0%` | `100.0%` | `100.0%` | `2` | `0/0/0` | [Bar 145-148 | 03:21 | PART GUITAR (Expert)] Playability friction (TELE=1) |
+| 9 | **B2.0 01 - Agape** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
+| 10 | **B2.0 02 - Blinding Lights** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
+| 11 | **B2.0 03 - Christmas Waltz** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
+| 12 | **B2.0 04 - Fresh Snow** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
+| 13 | **B2.0 06 - Get Back 4 Pizza (TMNT)** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
+| 14 | **B2.0 08 - Go Your Own Way** | `100.0%` | `100.0%` | `N/A` | `N/A` | `1` | `0/0/0` | None (Clean) |
+| 15 | **B2.0 09 - Have Yourself A Merry Little Christmas** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
+| 16 | **B2.0 12 - I Feel Alive** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `3` | `0/0/0` | None (Clean) |
+| 17 | **B2.0 13 - More Than Words** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
+| 18 | **B2.0 14 - Run, Rudolph, Run** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
+| 19 | **B2.0 15 - Sleigh Ride (1965)** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
+| 20 | **B2.0 18 - The Distance** | `100.0%` | `100.0%` | `N/A` | `N/A` | `1` | `0/0/0` | None (Clean) |
 
 ## 2. Top Flagged Guitar & Keys ASCII Highway Strips
 
