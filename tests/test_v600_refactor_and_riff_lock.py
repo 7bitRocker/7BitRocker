@@ -47,7 +47,7 @@ EXPECTED_16_MODULES = {
 def test_v600_versions_and_acyclic_16_module_ast_dag() -> None:
     """Confirm v6.2.0 pipeline version, preserved beat/drum cache versions, and 0-cycle 16-module DAG."""
     assert crp.PIPELINE_VERSION == "v6.2.0"
-    assert td.DRUM_ENGINE_VERSION == "v5.7.0"
+    assert td.DRUM_ENGINE_VERSION == "v5.8.0"
     assert td.BEAT_GRID_VERSION == "v5.7.0"
 
     py_files = {p.name for p in REPO_ROOT.glob("*.py")}

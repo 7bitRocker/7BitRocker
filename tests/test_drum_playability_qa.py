@@ -501,3 +501,150 @@ def test_tom_sawyer_harmonix_gold_standard_and_stfs_reader():
         assert res["metrics"]["overall"]["f1"] >= 0.65
         assert res["metrics"]["kick"]["f1"] >= 0.60
         assert math.isfinite(res["gen_drum_flow_score"])
+
+
+def test_hybrid_drums_no_dsp_tom_theft_wash_crash_despam_and_whip_relief(tmp_path: Path):
+    """
+    Verify v5.8.0 drum charter fixes:
+      1. Resonant 220 Hz snares / kick+hat grooves with 0 GM toms must NOT be stolen into Toms.
+      2. Fast-tempo cymbal wash tracks with >=50% raw GM 49 Crash tags get de-spammed below crash-spam thresholds.
+      3. High-BPM same-lane Cymbal <-> Tom 16th vertical whips get relieved.
+    """
+    import pytakt as pt
+    import tempo_and_drums as td
+
+    sr = 44100
+    rng = np.random.default_rng(123)
+
+    def _make_gm_midi(path: Path, bpm: float, raw_evs: list[tuple[int, int, int]]) -> str:
+        mf = mido.MidiFile(ticks_per_beat=480)
+        t0 = mido.MidiTrack()
+        t0.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
+        mf.tracks.append(t0)
+        t1 = mido.MidiTrack()
+        msgs: list[tuple[int, str, int, int]] = []
+        for tk, pitch, vel in raw_evs:
+            msgs.append((tk, "note_on", pitch, vel))
+            msgs.append((tk + 60, "note_off", pitch, 0))
+        msgs.sort(key=lambda x: (x[0], 0 if x[1] == "note_off" else 1, x[2]))
+        prev = 0
+        for tk, tp, gp, gv in msgs:
+            t1.append(mido.Message(tp, channel=9, note=gp, velocity=gv, time=tk - prev))
+            prev = tk
+        mf.tracks.append(t1)
+        mf.save(str(path))
+        return str(path)
+
+    def _add_drum_hit(buf: np.ndarray, t0: float, kind: str, amp: float = 0.7) -> None:
+        i0 = int(round(t0 * sr))
+        if i0 < 0 or i0 >= len(buf) - int(0.30 * sr):
+            return
+        if kind == "kick":
+            ln = int(0.11 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            sig = amp * np.sin(2.0 * np.pi * 68.0 * tt) * np.exp(-tt / 0.032)
+        elif kind == "snare_resonant":
+            ln = int(0.14 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            body = 0.85 * np.sin(2.0 * np.pi * 220.0 * tt) * np.exp(-tt / 0.055)
+            snap = 0.35 * rng.standard_normal(ln).astype(np.float32) * np.exp(-tt / 0.035)
+            sig = amp * (body + snap)
+        else:  # crash_wash / hat
+            ln = int(0.22 * sr) if kind == "crash_wash" else int(0.05 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            decay = 0.095 if kind == "crash_wash" else 0.015
+            nz = rng.standard_normal(ln).astype(np.float32)
+            # Emphasize 3-9 kHz energy cleanly
+            sig = amp * 0.45 * nz * np.exp(-tt / decay)
+        buf[i0 : i0 + ln] += sig
+
+    # 1. No DSP Tom theft on 160 BPM resonant-snare rock beat (0 GM Toms in MIDI)
+    bpm1 = 160.0
+    beat_s1 = 60.0 / bpm1
+    n_beats1 = 44  # ~16.5s
+    bt_times1 = np.arange(n_beats1 + 1, dtype=np.float64) * beat_s1
+    bt_ticks1 = np.arange(n_beats1 + 1, dtype=np.int64) * 480
+    y1 = np.zeros(int((bt_times1[-1] + 0.5) * sr), dtype=np.float32)
+    evs1: list[tuple[int, int, int]] = []
+    for b_idx in range(8, n_beats1 - 2, 4):
+        for off_b, gp, kind in (
+            (0, 36, "kick"),
+            (1, 38, "snare_resonant"),
+            (2, 36, "kick"),
+            (3, 38, "snare_resonant"),
+        ):
+            t_s = (b_idx + off_b) * beat_s1
+            tk = (b_idx + off_b) * 480
+            evs1.append((tk, gp, 110))
+            _add_drum_hit(y1, t_s, kind, 0.75)
+        for s_step in range(8):
+            t_s = (b_idx + 0.5 * s_step) * beat_s1
+            tk = b_idx * 480 + s_step * 240
+            evs1.append((tk, 42, 95))
+            _add_drum_hit(y1, t_s, "hat", 0.50)
+
+    mid1 = _make_gm_midi(tmp_path / "no_tom_theft.mid", bpm1, evs1)
+    _trk1, cnt1 = td.build_hybrid_drums_from_midi(
+        midi_path=mid1,
+        y=y1,
+        sr=sr,
+        beat_times=bt_times1,
+        beat_ticks=bt_ticks1,
+        mix_wav=None,
+        lead_in_pad_sec=0.0,
+    )
+    assert cnt1["Snare"] >= 6
+    assert cnt1["Toms_Total"] == 0
+
+    # 2. Wash-song crash de-spamming at 220 BPM (raw MIDI tags >=50% of cymbals as GM 49 Crash)
+    bpm2 = 220.0
+    beat_s2 = 60.0 / bpm2
+    n_beats2 = 160  # ~43.6s (~40 bars)
+    bt_times2 = np.arange(n_beats2 + 1, dtype=np.float64) * beat_s2
+    bt_ticks2 = np.arange(n_beats2 + 1, dtype=np.int64) * 480
+    y2 = np.zeros(int((bt_times2[-1] + 0.5) * sr), dtype=np.float32)
+    evs2: list[tuple[int, int, int]] = []
+    for b_idx in range(12, n_beats2 - 4, 4):
+        for off_b, gp, kind in ((0, 36, "kick"), (1, 38, "snare_resonant"), (2, 36, "kick"), (3, 38, "snare_resonant")):
+            evs2.append(((b_idx + off_b) * 480, gp, 110))
+            _add_drum_hit(y2, (b_idx + off_b) * beat_s2, kind, 0.70)
+        for s_step in range(8):
+            tk = b_idx * 480 + s_step * 240
+            t_s = (b_idx + 0.5 * s_step) * beat_s2
+            # Tag downbeat + beats 2, 3, 4 (>=50% of cymbals) as raw GM 49 Crash
+            if s_step % 2 == 0:
+                evs2.append((tk, 49, 105))
+                _add_drum_hit(y2, t_s, "crash_wash", 0.65 if s_step == 0 else 0.55)
+            else:
+                evs2.append((tk, 46, 95))
+                _add_drum_hit(y2, t_s, "crash_wash", 0.52)
+
+    mid2 = _make_gm_midi(tmp_path / "wash_spam.mid", bpm2, evs2)
+    trk2, cnt2 = td.build_hybrid_drums_from_midi(
+        midi_path=mid2,
+        y=y2,
+        sr=sr,
+        beat_times=bt_times2,
+        beat_ticks=bt_ticks2,
+        mix_wav=None,
+        lead_in_pad_sec=0.0,
+    )
+    assert cnt2["Demoted_Crashes"] > 0
+    rb_wash_mid = tmp_path / "rb_wash_out.mid"
+    cond2 = td.build_dynamic_conductor(bt_times2, bpm2, "Wash Test", [("PART DRUMS", 3, 10)])
+    full2 = pt.EventList(list(cond2) + list(trk2), duration=int(bt_ticks2[-1]))
+    full2.writesmf(str(rb_wash_mid))
+    grv2 = audit_drum_groove_coherence(parse_drum_midi(str(rb_wash_mid)))
+    assert grv2["crash_spam_flagged"] is False
+
+    # 3. Same-lane vertical whip relief at 180 BPM (Hat_Y at 3840 -> Tom_Y at 3960, dt=83 ms)
+    _sn, hh_out, _rd, _cr, _toms, veto_stats = td.apply_expert_drum_playability_vetoes(
+        snare_ticks=[4320],
+        hihat_ticks=[3840, 4800],
+        ride_ticks=[],
+        crash_ticks=[],
+        tom_assignments={3960: (td.PITCH_TOM_Y_GEM, td.PITCH_TOM_Y, "Tom_Y")},
+        global_bpm=180.0,
+    )
+    assert 3840 not in hh_out
+    assert veto_stats["cym_tom_whip_relieved"] >= 1

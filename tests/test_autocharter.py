@@ -1109,7 +1109,7 @@ def test_v50_3way_cymbal_routing_and_measure_cohesion(tmp_path):
         DRUM_ENGINE_VERSION,
     )
 
-    assert DRUM_ENGINE_VERSION == "v5.7.0"
+    assert DRUM_ENGINE_VERSION == "v5.8.0"
 
     cym_candidates = {}
     snare_by_tick = {
@@ -1217,7 +1217,7 @@ def test_v50_3way_cymbal_routing_and_measure_cohesion(tmp_path):
 
     loaded_trk, loaded_cnts = load_cached_drums_from_npz(npz_path)
     assert loaded_trk is not None and loaded_cnts is not None
-    assert loaded_cnts["Drum_Engine_Version"] == "v5.7.0"
+    assert loaded_cnts["Drum_Engine_Version"] == "v5.8.0"
 
     # Simulate an older cache version -> load_cached_drums_from_npz must return (None, None)
     stale_trk, stale_cnts = load_cached_drums_from_npz(npz_path, required_version="v99.9")
@@ -4663,7 +4663,7 @@ def test_v550_complete_rbn_c3_overhaul(tmp_path):
     import vocals_and_harmonies as vh
 
     assert ac.PIPELINE_VERSION == "v6.2.0"
-    assert td.DRUM_ENGINE_VERSION == "v5.7.0"
+    assert td.DRUM_ENGINE_VERSION == "v5.8.0"
 
     # ==================================================================
     # PART 1: Harmonix Pro-Keys-First Piano & Skyline 5-Lane Compiler
