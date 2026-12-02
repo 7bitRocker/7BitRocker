@@ -68,7 +68,7 @@ DRUMS_TRACK = 3
 DRUMS_CHANNEL = 10
 
 # Expert Drum Gems & Pro Drum / Overdrive Markers
-DRUM_ENGINE_VERSION = "v5.8.0"
+DRUM_ENGINE_VERSION = "v5.9.0"
 BEAT_GRID_VERSION = "v5.7.0"
 
 PITCH_KICK = Pitch(96)
@@ -2324,18 +2324,18 @@ def apply_expert_drum_playability_vetoes(
                 ride_set.discard(next_bar_t)
                 crash_set.add(next_bar_t)
 
-    # 9. Same-Lane Rapid Cymbal-to-Tom Vertical Whip Relief (`sixteenth_ms < 115.0`, i.e., BPM > 130.4)
-    sixteenth_ms = (60000.0 / max(bpm, 40.0)) / 4.0
-    if toms and sixteenth_ms < 115.0:
+    # 9. Same-Lane Rapid Cymbal-to-Tom Vertical Whip Relief (`dt_ms <= 120 ms`)
+    max_whip_ticks = int(0.120 * (max(bpm, 40.0) / 60.0) * float(TICKS_PER_BEAT))
+    if toms and max_whip_ticks >= GRID_16TH:
         for tt, (_gp, _mp, lbl) in toms.items():
             if lbl == "Tom_Y":
-                for ht in (tt - GRID_16TH, tt + GRID_16TH):
-                    if ht in hihat_set:
+                for ht in list(hihat_set):
+                    if 0 < abs(ht - tt) <= max_whip_ticks:
                         hihat_set.discard(ht)
                         veto_stats["cym_tom_whip_relieved"] += 1
             elif lbl == "Tom_B":
-                for rt in (tt - GRID_16TH, tt + GRID_16TH):
-                    if rt in ride_set:
+                for rt in list(ride_set):
+                    if 0 < abs(rt - tt) <= max_whip_ticks:
                         ride_set.discard(rt)
                         veto_stats["cym_tom_whip_relieved"] += 1
 
@@ -4641,6 +4641,10 @@ def _reconcile_hybrid_cymbals_and_toms(
     oenv_tom: np.ndarray | None = None,
     global_bpm_est: float = 120.0,
     ticks_per_measure: int = TICKS_PER_MEASURE,
+    oenv_cym: np.ndarray | None = None,
+    floor_cym: float = 0.0,
+    beat_times: np.ndarray | None = None,
+    beat_ticks: np.ndarray | None = None,
 ) -> dict:
     """Reconcile Pro Toms, Snares (with bleed/ghost filters), and Crash/Ride/Hi-Hat cymbals."""
     coalesced = align_state["coalesced"]
@@ -4830,14 +4834,9 @@ def _reconcile_hybrid_cymbals_and_toms(
     f_tail_off1 = max(f_tail_off0 + 1, int(round(0.180 * sr / HOP_LENGTH)))
 
     cym_cat_prio = {"crash": 4, "ride": 3, "hat_open": 2, "hat_closed": 1}
-    cym_by_tick: dict[int, dict] = {}
-    for ev in coalesced:
-        if ev["cat"] not in cym_cat_prio:
-            continue
-        tk_c = ev["tick"]
-        if tk_c in tom_tick_set:
-            continue
-        f0 = min(ev["f0"], max(0, n_short - 1))
+
+    def _measure_cym_record(cat_str: str, vel_val: int, frame_idx: int) -> dict:
+        f0 = min(max(0, int(frame_idx)), max(0, n_short - 1))
         f_att = min(n_short, f0 + 4)
         r_ride = float(np.max(rms_ride_short[f0:f_att])) if f_att > f0 else 0.0
         r_hat = float(np.max(rms_hat_short[f0:f_att])) if f_att > f0 else 0.0
@@ -4856,10 +4855,9 @@ def _reconcile_hybrid_cymbals_and_toms(
             if tl_1 > tl_0
             else 0.0
         )
-
-        rec = {
-            "cat": ev["cat"],
-            "vel": ev["vel"],
+        return {
+            "cat": cat_str,
+            "vel": int(vel_val),
             "rms_ride": r_ride,
             "rms_hat": r_hat,
             "peak_rms": pk_rms,
@@ -4868,6 +4866,15 @@ def _reconcile_hybrid_cymbals_and_toms(
             "tail_rms": tail_rms,
             "tail_ratio": tail_rms / max(pk_rms, 1e-6),
         }
+
+    cym_by_tick: dict[int, dict] = {}
+    for ev in coalesced:
+        if ev["cat"] not in cym_cat_prio:
+            continue
+        tk_c = ev["tick"]
+        if tk_c in tom_tick_set:
+            continue
+        rec = _measure_cym_record(ev["cat"], ev["vel"], ev["f0"])
         if tk_c in cym_by_tick:
             if cym_cat_prio[rec["cat"]] > cym_cat_prio[cym_by_tick[tk_c]["cat"]]:
                 cym_by_tick[tk_c] = rec
@@ -4923,11 +4930,60 @@ def _reconcile_hybrid_cymbals_and_toms(
                     off16_cym_dropped += 1
                     continue
         else:
-            if r["peak_rms"] < 0.30 * med_8th_cym:
+            if r["peak_rms"] < 0.25 * min(med_8th_cym, local_8th_med):
                 off16_cym_dropped += 1
                 continue
 
         filtered_cym[t] = r
+
+    # Steady-Groove 8th-Note Cymbal Gap Rescue: recover masked 8th hats/rides inside established >=5/8 bars
+    if (
+        oenv_cym is not None
+        and beat_times is not None
+        and beat_ticks is not None
+        and len(beat_times) >= 2
+        and len(rms_cym) > 0
+        and n_short > 0
+    ):
+        by_bar_8th: dict[int, list[int]] = {}
+        for t, r in filtered_cym.items():
+            if ((t - drum_8th_phase) % 240 == 0) and (r["cat"] != "crash"):
+                by_bar_8th.setdefault(t // ticks_per_measure, []).append(t)
+        pos_oc = oenv_cym[oenv_cym > 1e-4]
+        med_oenv_cym = float(np.median(pos_oc)) if pos_oc.size > 0 else 0.0
+        tom_bars = {tt // ticks_per_measure for tt in tom_tick_set}
+        raw_crash_tks = sorted(t for t, r in filtered_cym.items() if r["cat"] == "crash")
+        n_steps_bar = max(2, int(round(float(ticks_per_measure) / 240.0)))
+        eff_bpm_gap = float(global_bpm_est if global_bpm_est and global_bpm_est > 0 else 120.0)
+        post_crash_win = 240 if eff_bpm_gap >= 110.0 else GRID_16TH
+
+        for m_idx, bar_tks in by_bar_8th.items():
+            if len(bar_tks) < 5 or (m_idx in tom_bars):
+                continue
+            loc_med = float(np.median([filtered_cym[tk]["peak_rms"] for tk in bar_tks]))
+            n_ride_b = sum(1 for tk in bar_tks if filtered_cym[tk]["cat"] == "ride")
+            dom_cat = "ride" if n_ride_b > (len(bar_tks) // 2) else "hat_closed"
+            for step in range(n_steps_bar):
+                tk = m_idx * ticks_per_measure + step * 240 + drum_8th_phase
+                if tk in filtered_cym or tk in tom_tick_set:
+                    continue
+                if any(0 < (tk - ct) <= post_crash_win for ct in raw_crash_tks):
+                    continue
+                ts = float(np.interp(tk, beat_ticks, beat_times))
+                if ts < FIRST_GEM_MIN_SEC or not is_onset_audible(ts, sr, mix_rms, mix_floor, rms_cym, floor_cym):
+                    continue
+                fr_c = int(librosa.time_to_frames(ts, sr=sr, hop_length=HOP_LENGTH))
+                f0 = max(0, min(fr_c, len(rms_cym) - 1))
+                f_att = min(n_short, f0 + 4)
+                pk_rms = (
+                    (float(np.max(rms_ride_short[f0:f_att])) + float(np.max(rms_hat_short[f0:f_att])))
+                    if f_att > f0
+                    else 0.0
+                )
+                oe_val = float(np.max(oenv_cym[max(0, f0 - 1) : min(len(oenv_cym), f0 + 3)]))
+                req_ratio = 0.48 if (tk in kept_snare_by_tick) else 0.40
+                if pk_rms >= req_ratio * loc_med and oe_val >= 0.42 * med_oenv_cym:
+                    filtered_cym[tk] = _measure_cym_record(dom_cat, 92, f0)
 
     # Crash Verification & Ride-Wash De-Spamming (49/52/55/57)
     crash_ticks: list[int] = []
@@ -5684,7 +5740,9 @@ def build_hybrid_drums_from_midi(
     def _reanchor_attack(t_s: float, env_band: np.ndarray) -> float:
         if not is_static_prequant:
             return t_s
-        rad_sec = min(0.105, 0.65 * midi_16th_sec)
+        is_cym_band = env_band is oenv_cym
+        rad_sec = min(0.075, 0.55 * midi_16th_sec) if is_cym_band else min(0.105, 0.65 * midi_16th_sec)
+        band_w = 0.90 if is_cym_band else 0.70
         fc = int(round(t_s / max(env_dt, 1e-6)))
         w = max(2, int(round(rad_sec / max(env_dt, 1e-6))))
         f0 = max(0, fc - w)
@@ -5695,7 +5753,7 @@ def build_hybrid_drums_from_midi(
         sub_len = min(f1 - f0, f1_full - f0)
         if sub_len <= 0:
             return t_s
-        sub_slice = 0.70 * env_band[f0 : f0 + sub_len] + 0.30 * oenv_full[f0 : f0 + sub_len]
+        sub_slice = band_w * env_band[f0 : f0 + sub_len] + (1.0 - band_w) * oenv_full[f0 : f0 + sub_len]
         if float(np.max(sub_slice)) <= 1e-4:
             return t_s
         f_pk = f0 + int(np.argmax(sub_slice))
@@ -5760,6 +5818,10 @@ def build_hybrid_drums_from_midi(
         oenv_tom=oenv_tom,
         global_bpm_est=global_bpm_est,
         ticks_per_measure=ticks_per_measure,
+        oenv_cym=oenv_cym,
+        floor_cym=floor_cym,
+        beat_times=bt_times,
+        beat_ticks=bt_ticks,
     )
     return _finalize_hybrid_drum_track_and_counts(
         align_state=align_state,

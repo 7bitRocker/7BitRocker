@@ -170,11 +170,12 @@ def audit_drum_groove_coherence(parsed_midi: dict[str, Any]) -> dict[str, Any]:
         or rapid_crash_clusters >= 16
     )
 
-    # 3. 4/4 Backbeat stability (isolated single-bar Beat 2 & 4 snare dropouts)
+    # 3. 4/4 Backbeat stability (isolated single-bar Beat 2 & 4 snare dropouts, with half-time Beat 3 awareness)
     backbeat_drop_bars: list[int] = []
     if ts_num == 4 and ts_den == 4 and len(by_bar) >= 6:
         tol_beat = 30.0 / float(tpqn)
-        bar_has_bb: dict[int, bool] = {}
+        raw_b24: dict[int, bool] = {}
+        bar_has_b3: dict[int, bool] = {}
         bar_is_groove: dict[int, bool] = {}
         for b_num, b_ons in by_bar.items():
             tom_cnt = sum(1 for o in b_ons for z in o["hand_zones"] if z in TOM_ZONES)
@@ -182,12 +183,24 @@ def audit_drum_groove_coherence(parsed_midi: dict[str, Any]) -> dict[str, Any]:
                 ZONE_SNARE in o["hand_zones"] and abs(float(o["beat_in_bar"]) - 1.0) <= tol_beat
                 for o in b_ons
             )
+            has_b3 = any(
+                ZONE_SNARE in o["hand_zones"] and abs(float(o["beat_in_bar"]) - 2.0) <= tol_beat
+                for o in b_ons
+            )
             has_b4 = any(
                 ZONE_SNARE in o["hand_zones"] and abs(float(o["beat_in_bar"]) - 3.0) <= tol_beat
                 for o in b_ons
             )
-            bar_has_bb[b_num] = has_b2 or has_b4
+            raw_b24[b_num] = has_b2 or has_b4
+            bar_has_b3[b_num] = has_b3
             bar_is_groove[b_num] = (tom_cnt < 2) and (len(b_ons) >= 4)
+
+        b3_ratio = float(sum(1 for v in bar_has_b3.values() if v)) / float(max(1, len(bar_has_b3)))
+        use_halftime_b3 = b3_ratio >= 0.15
+        bar_has_bb = {
+            b_num: bool(raw_b24[b_num] or (use_halftime_b3 and bar_has_b3[b_num]))
+            for b_num in raw_b24
+        }
 
         bb_ratio = float(sum(1 for v in bar_has_bb.values() if v)) / float(max(1, len(bar_has_bb)))
         if bb_ratio >= 0.35:

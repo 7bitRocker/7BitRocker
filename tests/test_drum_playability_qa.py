@@ -648,3 +648,144 @@ def test_hybrid_drums_no_dsp_tom_theft_wash_crash_despam_and_whip_relief(tmp_pat
     )
     assert 3840 not in hh_out
     assert veto_stats["cym_tom_whip_relieved"] >= 1
+
+
+def test_v590_local_hat_retention_gap_rescue_whip_and_halftime_b3(tmp_path: Path):
+    """
+    Verify v5.9.0 drum & QA additions:
+      1. Quiet verse 8th-note closed Hi-Hats survive when loud chorus cymbals dominate global median.
+      2. Steady-groove 8th-note Hi-Hat gaps (6/8 MIDI notes vs 8/8 acoustic hits) are rescued.
+      3. Real-time <=120 ms Cymbal <-> Tom whip relief works at 220 BPM for dt = 160 ticks (~91 ms).
+      4. Half-time Beat-3 backbeats pass backbeat check, while an isolated Beat-3 dropout still flags.
+    """
+    import tempo_and_drums as td
+
+    sr = 44100
+    rng = np.random.default_rng(77)
+
+    def _make_gm_midi(path: Path, bpm: float, raw_evs: list[tuple[int, int, int]]) -> str:
+        mf = mido.MidiFile(ticks_per_beat=480)
+        t0 = mido.MidiTrack()
+        t0.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
+        mf.tracks.append(t0)
+        t1 = mido.MidiTrack()
+        msgs: list[tuple[int, str, int, int]] = []
+        for tk, pitch, vel in raw_evs:
+            msgs.append((tk, "note_on", pitch, vel))
+            msgs.append((tk + 60, "note_off", pitch, 0))
+        msgs.sort(key=lambda x: (x[0], 0 if x[1] == "note_off" else 1, x[2]))
+        prev = 0
+        for tk, tp, gp, gv in msgs:
+            t1.append(mido.Message(tp, channel=9, note=gp, velocity=gv, time=tk - prev))
+            prev = tk
+        mf.tracks.append(t1)
+        mf.save(str(path))
+        return str(path)
+
+    def _synth_hat_kick_snare(buf: np.ndarray, t0: float, kind: str, amp: float) -> None:
+        i0 = int(round(t0 * sr))
+        if i0 < 0 or i0 >= len(buf) - int(0.25 * sr):
+            return
+        if kind == "kick":
+            ln = int(0.10 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            buf[i0 : i0 + ln] += amp * np.sin(2.0 * np.pi * 68.0 * tt) * np.exp(-tt / 0.03)
+        elif kind == "snare":
+            ln = int(0.11 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            buf[i0 : i0 + ln] += amp * (
+                0.7 * np.sin(2.0 * np.pi * 200.0 * tt) * np.exp(-tt / 0.03)
+                + 0.4 * rng.standard_normal(ln).astype(np.float32) * np.exp(-tt / 0.025)
+            )
+        else:  # high-band cymbal / hi-hat
+            ln = int(0.055 * sr)
+            tt = np.arange(ln, dtype=np.float32) / float(sr)
+            nz = rng.standard_normal(ln).astype(np.float32)
+            # High-pass emphasize >6 kHz using first-order difference so rms_hat_short stays crisp
+            hp = np.diff(nz, prepend=0.0)
+            buf[i0 : i0 + ln] += amp * 0.65 * hp * np.exp(-tt / 0.018)
+
+    # 1. Local-bar quiet verse Hi-Hat retention (7 loud chorus bars @ amp=0.95 + 6 quiet verse bars @ amp=0.20)
+    bpm1 = 150.0
+    beat_s1 = 60.0 / bpm1
+    n_bars1 = 15  # start at bar 2 (3.20s > 2.60s), 7 chorus + 6 verse = 13 active bars
+    n_beats1 = n_bars1 * 4
+    bt_times1 = np.arange(n_beats1 + 1, dtype=np.float64) * beat_s1
+    bt_ticks1 = np.arange(n_beats1 + 1, dtype=np.int64) * 480
+    y1 = np.zeros(int((bt_times1[-1] + 0.5) * sr), dtype=np.float32)
+    evs1: list[tuple[int, int, int]] = []
+    for bar_i in range(2, n_bars1):
+        b0 = bar_i * 4
+        amp_cym = 0.95 if bar_i < 9 else 0.20
+        for off_b, gp, knd in ((0, 36, "kick"), (1, 38, "snare"), (2, 36, "kick"), (3, 38, "snare")):
+            evs1.append(((b0 + off_b) * 480, gp, 100))
+            _synth_hat_kick_snare(y1, (b0 + off_b) * beat_s1, knd, 0.55)
+        for st in range(8):
+            tk = b0 * 480 + st * 240
+            ts = (b0 + 0.5 * st) * beat_s1
+            evs1.append((tk, 42, 96))
+            _synth_hat_kick_snare(y1, ts, "hat", amp_cym)
+
+    mid1 = _make_gm_midi(tmp_path / "quiet_verse_hats.mid", bpm1, evs1)
+    _t1, cnt1 = td.build_hybrid_drums_from_midi(
+        midi_path=mid1, y=y1, sr=sr, beat_times=bt_times1, beat_ticks=bt_ticks1, mix_wav=None, lead_in_pad_sec=0.0
+    )
+    assert cnt1["HiHat_Y"] >= 88  # both 56 chorus + >=36 of 48 quiet verse hats retained
+
+    # 2. Steady-groove 8th-note cymbal gap rescue (6/8 MIDI notes vs 8/8 acoustic hits across 6 bars)
+    bpm2 = 160.0
+    beat_s2 = 60.0 / bpm2
+    n_bars2 = 8  # start at bar 2 (3.0s > 2.60s) -> 6 active bars
+    n_beats2 = n_bars2 * 4
+    bt_times2 = np.arange(n_beats2 + 1, dtype=np.float64) * beat_s2
+    bt_ticks2 = np.arange(n_beats2 + 1, dtype=np.int64) * 480
+    y2 = np.zeros(int((bt_times2[-1] + 0.5) * sr), dtype=np.float32)
+    evs2: list[tuple[int, int, int]] = []
+    for bar_i in range(2, n_bars2):
+        b0 = bar_i * 4
+        for off_b, gp, knd in ((0, 36, "kick"), (1, 38, "snare"), (2, 36, "kick"), (3, 38, "snare")):
+            evs2.append(((b0 + off_b) * 480, gp, 100))
+            _synth_hat_kick_snare(y2, (b0 + off_b) * beat_s2, knd, 0.45)
+        for st in range(8):
+            tk = b0 * 480 + st * 240
+            ts = (b0 + 0.5 * st) * beat_s2
+            _synth_hat_kick_snare(y2, ts, "hat", 0.70)
+            if st not in (3, 7):  # omit 2 of 8 steps from raw MIDI
+                evs2.append((tk, 42, 96))
+
+    mid2 = _make_gm_midi(tmp_path / "gap_rescue_hats.mid", bpm2, evs2)
+    _t2, cnt2 = td.build_hybrid_drums_from_midi(
+        midi_path=mid2, y=y2, sr=sr, beat_times=bt_times2, beat_ticks=bt_ticks2, mix_wav=None, lead_in_pad_sec=0.0
+    )
+    assert cnt2["HiHat_Y"] >= 7 * 6
+
+    # 3. Real-time <= 120 ms whip relief at 220 BPM (Hat_Y @ 3840, Tom_Y @ 4000 -> dt=160t = 90.9 ms)
+    _sn, hh3, _rd, _cr, _tm, vs3 = td.apply_expert_drum_playability_vetoes(
+        snare_ticks=[4320],
+        hihat_ticks=[3840, 4800],
+        ride_ticks=[],
+        crash_ticks=[],
+        tom_assignments={4000: (td.PITCH_TOM_Y_GEM, td.PITCH_TOM_Y, "Tom_Y")},
+        global_bpm=220.0,
+    )
+    assert 3840 not in hh3
+    assert vs3["cym_tom_whip_relieved"] >= 1
+
+    # 4. Half-time Beat-3 backbeat recognition vs isolated Beat-3 dropout
+    ht_evs_clean: list[tuple[int, int, int, int]] = []
+    ht_evs_drop: list[tuple[int, int, int, int]] = []
+    for b in range(8):
+        bt = b * 1920
+        row_evs = [(bt, 96, 60, 100), (bt + 480, 96, 60, 100)] + [
+            (bt + st * 240, 98, 60, 96) for st in range(8)
+        ]
+        ht_evs_clean.extend(row_evs + [(bt + 960, 97, 60, 110)])
+        ht_evs_drop.extend(row_evs if b == 4 else (row_evs + [(bt + 960, 97, 60, 110)]))
+
+    ht_clean_mid = _write_synthetic_drum_midi(tmp_path / "ht_clean.mid", ht_evs_clean, bpm=174.0)
+    grv_ht_clean = audit_drum_groove_coherence(parse_drum_midi(str(ht_clean_mid)))
+    assert grv_ht_clean["backbeat_drop_bars"] == []
+
+    ht_drop_mid = _write_synthetic_drum_midi(tmp_path / "ht_drop.mid", ht_evs_drop, bpm=174.0)
+    grv_ht_drop = audit_drum_groove_coherence(parse_drum_midi(str(ht_drop_mid)))
+    assert 7 in grv_ht_drop["backbeat_drop_bars"]
