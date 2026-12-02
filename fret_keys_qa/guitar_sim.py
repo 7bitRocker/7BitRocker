@@ -234,6 +234,7 @@ def evaluate_triad_candidate(
                 "cost": 999.0,
                 "flags": ["ILLC"],
                 "ranked_shapes": [(cand_clean, 999.0)],
+                "ranked_details": [{"shape": cand_clean, "cost": 999.0, "ergonomic": False, "flags": ["ILLC"]}],
             }
         candidates = (cand_clean,)
     else:
@@ -316,6 +317,15 @@ def evaluate_triad_candidate(
         "cost": best_cost,
         "flags": best_flags,
         "ranked_shapes": [(sh, sc) for sh, sc, _ in ranked],
+        "ranked_details": [
+            {
+                "shape": sh,
+                "cost": sc,
+                "ergonomic": len(fl) == 0,
+                "flags": fl,
+            }
+            for sh, sc, fl in ranked
+        ],
     }
 
 

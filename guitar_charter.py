@@ -8420,6 +8420,137 @@ def _clamp_fast_single_note_lane_jumps(
                 break
 
 
+_SPREAD_124_TRIADS = frozenset({(0, 1, 3), (1, 2, 4)})  # GRB, RBO
+_SPREAD_134_TRIADS = frozenset({(0, 2, 3), (1, 3, 4)})  # GYB, RYO
+_ALL_SPREAD_TRIADS = _SPREAD_124_TRIADS | _SPREAD_134_TRIADS
+
+
+def _choose_musical_triad_shape(
+    ranked_details: list[dict],
+    *,
+    pitches: tuple[int, ...],
+    base_lanes: list[int],
+    prev_triad_info: dict | None,
+    t_cur: int,
+    progression_window_ticks: int,
+    consec_spread_count: int = 0,
+    max_cost: float = 3.5,
+) -> tuple[tuple[int, int, int] | None, float]:
+    """Select an ergonomic RB3 triad shape balancing acoustic spread and progression motion."""
+    ergo_cands: list[dict] = []
+    for d in ranked_details:
+        sh = tuple(int(x) for x in (d.get("shape") or ()))
+        bio_c = float(d.get("cost", 999.0))
+        if (
+            d.get("ergonomic") is True
+            and bio_c <= max_cost
+            and len(sh) == 3
+            and not ({0, 4}.issubset(sh))
+        ):
+            ergo_cands.append({"shape": (sh[0], sh[1], sh[2]), "cost": bio_c})
+    if not ergo_cands:
+        return None, 999.0
+
+    uniq_p = sorted(set(int(p) for p in pitches))
+    pc_set = frozenset(p % 12 for p in uniq_p)
+    root_midi = uniq_p[0]
+    top_midi = uniq_p[-1]
+    mean_midi = float(sum(uniq_p)) / float(len(uniq_p))
+    ds = top_midi - root_midi
+    pc_ivs = frozenset((p - root_midi) % 12 for p in uniq_p)
+    iv1 = (uniq_p[1] - uniq_p[0]) if len(uniq_p) >= 2 else 4
+    iv2 = (uniq_p[2] - uniq_p[1]) if len(uniq_p) >= 3 else 3
+    is_wide_base = len(base_lanes) == 2 and (int(base_lanes[-1]) - int(base_lanes[0])) >= 3
+    is_extended_or_sus = bool(pc_ivs & {2, 5, 9, 10, 11})
+    is_wide_acoustic = (ds >= 9) or is_wide_base or is_extended_or_sus
+
+    in_progression = (
+        prev_triad_info is not None
+        and 0 < (int(t_cur) - int(prev_triad_info["tick"])) <= int(progression_window_ticks)
+    )
+    same_harmony = False
+    harmony_shifted = False
+    prev_shape: tuple[int, int, int] = (-1, -1, -1)
+    shift_dir = 0
+    c_prev = 2.0
+    target_c_step = 0.0
+    prev_in_box0 = False
+    prev_in_box1 = False
+
+    if in_progression and prev_triad_info is not None:
+        prev_shape = tuple(prev_triad_info["shape"])  # type: ignore[assignment]
+        prev_pc_set = prev_triad_info["pc_set"]
+        prev_root_midi = int(prev_triad_info["root_midi"])
+        prev_mean_midi = float(prev_triad_info["mean_midi"])
+        same_harmony = (pc_set == prev_pc_set) and abs(root_midi - prev_root_midi) <= 2
+        harmony_shifted = (pc_set != prev_pc_set) or abs(root_midi - prev_root_midi) >= 3
+        delta_mean = mean_midi - prev_mean_midi
+        delta_root = root_midi - prev_root_midi
+        if delta_mean > 0.75 or (abs(delta_mean) <= 0.75 and delta_root > 0):
+            shift_dir = 1
+        elif delta_mean < -0.75 or (abs(delta_mean) <= 0.75 and delta_root < 0):
+            shift_dir = -1
+        c_prev = sum(prev_shape) / 3.0
+        target_c_step = float(np.clip(delta_mean / 4.5, -1.6, 1.6))
+        prev_in_box0 = max(prev_shape) <= 3
+        prev_in_box1 = min(prev_shape) >= 1
+
+    best_key: tuple[float, float, tuple[int, int, int]] | None = None
+    best_shape: tuple[int, int, int] | None = None
+    best_bio_cost = 999.0
+
+    for d in ergo_cands:
+        shape: tuple[int, int, int] = d["shape"]
+        a, b, c = shape
+        bio_c = float(d["cost"])
+        score = bio_c
+
+        if base_lanes and a == int(base_lanes[0]):
+            score -= 0.15
+        if is_wide_base and (a, c) == (int(base_lanes[0]), int(base_lanes[-1])):
+            score -= 0.25
+
+        if is_wide_acoustic:
+            if shape in _SPREAD_124_TRIADS and iv1 <= iv2:
+                score -= 0.65
+            elif shape in _SPREAD_134_TRIADS and iv1 > iv2:
+                score -= 0.90
+            elif shape in _ALL_SPREAD_TRIADS:
+                score -= 0.45
+
+        if in_progression:
+            if same_harmony:
+                if shape == prev_shape:
+                    score -= 1.25
+            elif harmony_shifted:
+                if shape == prev_shape:
+                    score += 1.45
+                c_cand = float(a + b + c) / 3.0
+                if shift_dir > 0 and c_cand > c_prev:
+                    score -= 0.65
+                elif shift_dir < 0 and c_cand < c_prev:
+                    score -= 0.65
+                elif shift_dir != 0 and (c_cand - c_prev) * float(shift_dir) < 0.0:
+                    score += 0.55
+                score += 0.65 * abs((c_cand - c_prev) - target_c_step)
+
+                cand_in_box0 = c <= 3
+                cand_in_box1 = a >= 1
+                if shape != prev_shape and ((prev_in_box0 and cand_in_box0) or (prev_in_box1 and cand_in_box1)):
+                    score -= 0.25
+
+        if consec_spread_count >= 2 and shape in _ALL_SPREAD_TRIADS:
+            score += 0.85
+
+        k_cmp = (score, bio_c, shape)
+        if best_key is None or k_cmp < best_key:
+            best_key = k_cmp
+            best_shape = shape
+            best_bio_cost = bio_c
+
+    return best_shape, best_bio_cost
+
+
 def _apply_ergonomic_expert_triads(
     events: list[dict],
     pre_resolved_lanes: list[list[int]],
@@ -8440,7 +8571,7 @@ def _apply_ergonomic_expert_triads(
         collapsed pickups/palm-mutes).
       - Evaluates all 7 legal RB3 triads (`LEGAL_GUITAR_BASS_3NOTE_CHORDS`) via
         `fret_keys_qa.evaluate_triad_candidate` against `[prev -> triad -> next]`
-        and rejects/keeps the 2-note dyad whenever ergonomics or cost (`<= 3.5`) fail.
+        and selects compact or spread triads musically while rejecting ergonomics or cost (`<= 3.5`) failures.
     """
     if (not allow_guitar_triads) or (not events) or len(pre_resolved_lanes) != len(events):
         return 0
@@ -8452,7 +8583,10 @@ def _apply_ergonomic_expert_triads(
     cap_ratio = (0.35 if int(guitar_dial) <= 5 else 0.45) if is_dial_5_plus else 0.20
     total_chords_base = sum(1 for ln in pre_resolved_lanes if len(ln) >= 2)
     max_triads_cap = max(3 if is_dial_5_plus else 2, int(round(cap_ratio * float(total_chords_base))))
-    phrase_triad_mem: dict[tuple[int, tuple[int, ...]], tuple[int, int, int]] = {}
+    progression_window_ticks = 2 * eff_bar_ticks
+    phrase_triad_mem: dict[tuple[int, frozenset[int], int], tuple[int, int, int]] = {}
+    prev_triad_info: dict | None = None
+    consec_spread_count = 0
     last_triad_tick = -999999
     promoted = 0
 
@@ -8468,11 +8602,23 @@ def _apply_ergonomic_expert_triads(
             continue
 
         p_sig = tuple(sorted(set(int(p) for p in ev.get("pitches", []))))
-        if len(p_sig) < 3 or len({p % 12 for p in p_sig}) < 3:
+        pc_set = frozenset(p % 12 for p in p_sig)
+        if len(p_sig) < 3 or len(pc_set) < 3:
             continue
 
         t_cur = int(ev["tick"])
-        if (t_cur - last_triad_tick) < eff_cooldown:
+        loc_bpm = max(40.0, float(ev.get("local_bpm", global_bpm) or global_bpm))
+        ms_per_tick = 60000.0 / (float(TPQN) * loc_bpm)
+        dt_last_triad_t = t_cur - last_triad_tick
+        dt_last_triad_ms = float(dt_last_triad_t) * ms_per_tick
+        is_prog_shift = (
+            is_dial_5_plus
+            and prev_triad_info is not None
+            and pc_set != prev_triad_info["pc_set"]
+            and dt_last_triad_t >= GRID_4TH
+            and dt_last_triad_ms >= 320.0
+        )
+        if dt_last_triad_t < eff_cooldown and (not is_prog_shift):
             continue
 
         if is_dial_5_plus:
@@ -8494,8 +8640,6 @@ def _apply_ergonomic_expert_triads(
         if dt_prev_t < GRID_8TH or dt_next_t < GRID_8TH:
             continue
 
-        loc_bpm = max(40.0, float(ev.get("local_bpm", global_bpm) or global_bpm))
-        ms_per_tick = 60000.0 / (float(TPQN) * loc_bpm)
         dt_prev_ms = float(dt_prev_t) * ms_per_tick if i > 0 else 500.0
         dt_next_ms = float(dt_next_t) * ms_per_tick if (i + 1 < len(events)) else 500.0
 
@@ -8514,20 +8658,42 @@ def _apply_ergonomic_expert_triads(
             prev_rel_gap_ms = max(0.0, float(t_cur - prev_end_t) * ms_per_tick)
 
         pid = guitar_phrase_ids[i] if i < len(guitar_phrase_ids) else 0
-        mem_k = (int(pid), p_sig)
+        mem_k = (int(pid), pc_set, int(cur_lanes[0]))
         cached_shape = phrase_triad_mem.get(mem_k)
 
-        res = evaluate_triad_candidate(
-            prev_lanes=prev_l,
-            next_lanes=next_l,
-            dt_prev_ms=dt_prev_ms,
-            dt_next_ms=dt_next_ms,
-            candidate_triad=cached_shape,
-            preferred_root_lane=int(cur_lanes[0]),
-            prev_is_sustain=prev_is_sust,
-            prev_release_gap_ms=prev_rel_gap_ms,
+        in_progression = (
+            prev_triad_info is not None
+            and 0 < (t_cur - int(prev_triad_info["tick"])) <= progression_window_ticks
         )
-        if (not res["ergonomic"] or float(res["cost"]) > 3.5) and cached_shape is not None:
+        harmony_shifted = bool(
+            in_progression
+            and prev_triad_info is not None
+            and (
+                pc_set != prev_triad_info["pc_set"]
+                or abs(p_sig[0] - int(prev_triad_info["root_midi"])) >= 3
+            )
+        )
+
+        chosen_shape: tuple[int, int, int] | None = None
+        if cached_shape is not None:
+            res_c = evaluate_triad_candidate(
+                prev_lanes=prev_l,
+                next_lanes=next_l,
+                dt_prev_ms=dt_prev_ms,
+                dt_next_ms=dt_next_ms,
+                candidate_triad=cached_shape,
+                preferred_root_lane=int(cur_lanes[0]),
+                prev_is_sustain=prev_is_sust,
+                prev_release_gap_ms=prev_rel_gap_ms,
+            )
+            if (
+                res_c.get("ergonomic")
+                and float(res_c.get("cost", 999.0)) <= 3.5
+                and (not harmony_shifted or prev_triad_info is None or tuple(cached_shape) != tuple(prev_triad_info["shape"]))
+            ):
+                chosen_shape = tuple(cached_shape)  # type: ignore[assignment]
+
+        if chosen_shape is None:
             res = evaluate_triad_candidate(
                 prev_lanes=prev_l,
                 next_lanes=next_l,
@@ -8538,13 +8704,31 @@ def _apply_ergonomic_expert_triads(
                 prev_is_sustain=prev_is_sust,
                 prev_release_gap_ms=prev_rel_gap_ms,
             )
+            chosen_shape, _ = _choose_musical_triad_shape(
+                res.get("ranked_details", []),
+                pitches=p_sig,
+                base_lanes=cur_lanes,
+                prev_triad_info=prev_triad_info,
+                t_cur=t_cur,
+                progression_window_ticks=progression_window_ticks,
+                consec_spread_count=consec_spread_count,
+                max_cost=3.5,
+            )
 
-        best_sh = tuple(res.get("best_shape") or ())
-        if res.get("ergonomic") and float(res.get("cost", 999.0)) <= 3.5 and len(best_sh) == 3:
-            clean_tri = sanitize_guitar_chord_lanes(list(best_sh), is_bass=False)
+        if chosen_shape is not None and len(chosen_shape) == 3:
+            clean_tri = sanitize_guitar_chord_lanes(list(chosen_shape), is_bass=False)
             if len(clean_tri) == 3:
+                tri_tup = (clean_tri[0], clean_tri[1], clean_tri[2])
                 pre_resolved_lanes[i] = clean_tri
-                phrase_triad_mem.setdefault(mem_k, (clean_tri[0], clean_tri[1], clean_tri[2]))
+                phrase_triad_mem.setdefault(mem_k, tri_tup)
+                prev_triad_info = {
+                    "tick": t_cur,
+                    "shape": tri_tup,
+                    "pc_set": pc_set,
+                    "root_midi": p_sig[0],
+                    "mean_midi": float(sum(p_sig)) / float(len(p_sig)),
+                }
+                consec_spread_count = (consec_spread_count + 1) if tri_tup in _ALL_SPREAD_TRIADS else 0
                 last_triad_tick = t_cur
                 promoted += 1
 

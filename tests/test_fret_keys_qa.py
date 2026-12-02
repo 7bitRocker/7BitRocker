@@ -767,3 +767,118 @@ def test_harmonic_chroma_triad_detection_and_riff_lock_propagation():
     )
     by_tick_2 = {int(e["tick"]): e["lanes"] for e in locked_evs_2}
     assert by_tick_2[4 * 1920] == [0, 1, 2]
+
+
+def test_spread_triads_and_chord_progression_variation(tmp_path):
+    """
+    Verify:
+      1. evaluate_triad_candidate() returns ranked_details covering all 7 legal RB3 triads.
+      2. A shifting 4-chord progression (F -> G7 -> Am7 -> Cmaj) promoted with
+         _apply_ergonomic_expert_triads(..., guitar_dial=5) yields >= 3 triads, >= 2 distinct shapes,
+         at least 1 legal spread triad (GRB/GYB/RBO/RYO), monotonic upward contour, 0 G+O triads,
+         and 100.0% Guitar Flow with 0 ILLC/TCHN/REGP flags.
+      3. Identical-harmony chords spaced 480 ticks apart respect the 960-tick cooldown and retain
+         shape consistency on the next half-bar hit.
+      4. A wide-voiced sus4/1-4 chord selects a legal spread triad shape.
+    """
+    import guitar_charter as gc
+    from charting_rules_and_profiles import LEGAL_GUITAR_BASS_3NOTE_CHORDS, is_legal_5lane_chord
+
+    SPREAD_TRIADS = {(0, 1, 3), (0, 2, 3), (1, 2, 4), (1, 3, 4)}
+
+    # 1. ranked_details contract
+    probe = evaluate_triad_candidate(prev_lanes=[0, 1], next_lanes=[2, 3], dt_prev_ms=500.0, dt_next_ms=500.0)
+    assert "ranked_details" in probe
+    assert len(probe["ranked_details"]) == len(LEGAL_GUITAR_BASS_3NOTE_CHORDS)
+    for item in probe["ranked_details"]:
+        assert {"shape", "cost", "ergonomic", "flags"}.issubset(item.keys())
+
+    # 2. Shifting 4-chord progression -> multiple distinct triad shapes + spread triad + 100% flow
+    evs = [
+        {"tick": 1920, "raw_dur": 480, "pitches": [41, 45, 48], "local_bpm": 120.0, "attack_rms": 0.25},      # F
+        {"tick": 2880, "raw_dur": 480, "pitches": [43, 50, 55, 59], "local_bpm": 120.0, "attack_rms": 0.25},  # G (wide)
+        {"tick": 3840, "raw_dur": 480, "pitches": [45, 52, 57, 60], "local_bpm": 120.0, "attack_rms": 0.25},  # Am7 (wide)
+        {"tick": 4800, "raw_dur": 480, "pitches": [48, 55, 60, 64], "local_bpm": 120.0, "attack_rms": 0.25},  # C (wide)
+    ]
+    pre_lanes = [[0, 1], [0, 3], [1, 3], [2, 4]]
+    # Add 6 power-chord octave dyads later so cap (35% of 10 = 4) allows all 4 progression triads
+    for k in range(6):
+        evs.append({"tick": 6720 + k * 960, "raw_dur": 240, "pitches": [40, 47, 52], "local_bpm": 120.0, "attack_rms": 0.20})
+        pre_lanes.append([0, 2])
+    phrase_ids = [1] * len(evs)
+
+    promoted = gc._apply_ergonomic_expert_triads(
+        evs,
+        pre_lanes,
+        phrase_ids,
+        allow_guitar_triads=True,
+        triad_cooldown_ticks=1920,
+        triad_beat_mod=1920,
+        ticks_per_measure=1920,
+        global_bpm=120.0,
+        med_attack_rms=0.20,
+        guitar_dial=5,
+    )
+    assert promoted >= 3
+    prog_triads = [tuple(pre_lanes[idx]) for idx in range(4) if len(pre_lanes[idx]) == 3]
+    assert len(prog_triads) >= 3
+    assert len(set(prog_triads)) >= 2
+    assert any(sh in SPREAD_TRIADS for sh in prog_triads), f"Expected at least one spread triad in {prog_triads}"
+    centroids = [sum(sh) / 3.0 for sh in prog_triads]
+    assert centroids == sorted(centroids), f"Expected monotonic upward contour, got {prog_triads}"
+    for sh in prog_triads:
+        assert not ({0, 4}.issubset(sh))
+        assert is_legal_5lane_chord("PART GUITAR", "EXPERT", sh)
+
+    # Full Guitar Flow verification on the resulting Expert notes
+    midi_notes = [
+        (int(ev["tick"]), 96 + int(ln), 60, 96)
+        for ev, lns in zip(evs, pre_lanes)
+        for ln in lns
+    ]
+    mid_p = tmp_path / "prog_triads.mid"
+    _make_midi({"PART GUITAR": midi_notes}, bpm=120.0).save(str(mid_p))
+    qa = evaluate_guitar_playability(str(mid_p))
+    assert qa["guitar_flow_score"] == 100.0
+    assert qa["illegal_chord_count"] == 0
+    assert qa["triad_chain_count"] == 0
+    assert qa["regrip_count"] == 0
+
+    # 3. Identical repeated harmony spaced 480t apart respects 960t cooldown and stays consistent
+    rep_evs = [
+        {"tick": 1920, "raw_dur": 240, "pitches": [48, 52, 55], "local_bpm": 120.0, "attack_rms": 0.25},
+        {"tick": 2400, "raw_dur": 240, "pitches": [48, 52, 55], "local_bpm": 120.0, "attack_rms": 0.25},
+        {"tick": 2880, "raw_dur": 240, "pitches": [48, 52, 55], "local_bpm": 120.0, "attack_rms": 0.25},
+    ]
+    rep_lanes = [[1, 3], [1, 3], [1, 3]]
+    for k in range(7):
+        rep_evs.append({"tick": 4800 + k * 960, "raw_dur": 240, "pitches": [40, 47, 52], "local_bpm": 120.0, "attack_rms": 0.20})
+        rep_lanes.append([0, 2])
+    gc._apply_ergonomic_expert_triads(
+        rep_evs,
+        rep_lanes,
+        [1] * len(rep_evs),
+        allow_guitar_triads=True,
+        triad_cooldown_ticks=1920,
+        triad_beat_mod=1920,
+        ticks_per_measure=1920,
+        global_bpm=120.0,
+        med_attack_rms=0.20,
+        guitar_dial=5,
+    )
+    assert len(rep_lanes[0]) == 3
+    assert len(rep_lanes[1]) == 2  # +480t same harmony blocked by 960t cooldown
+    assert tuple(rep_lanes[2]) == tuple(rep_lanes[0])
+
+    # 4. Wide-voiced sus4 / 1-4 chord selects a legal spread triad
+    wide_res = evaluate_triad_candidate(prev_lanes=None, next_lanes=None, preferred_root_lane=0)
+    wide_shape, _ = gc._choose_musical_triad_shape(
+        wide_res["ranked_details"],
+        pitches=(45, 52, 57, 62),  # A2-E3-A3-D4 wide sus4 (ds=17, 1-4 GB outer frame)
+        base_lanes=[0, 3],
+        prev_triad_info=None,
+        t_cur=1920,
+        progression_window_ticks=3840,
+        max_cost=3.5,
+    )
+    assert wide_shape in SPREAD_TRIADS, f"Expected spread triad for wide sus4 chord, got {wide_shape}"

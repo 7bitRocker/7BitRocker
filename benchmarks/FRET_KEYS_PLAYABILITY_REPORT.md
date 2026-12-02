@@ -1,7 +1,7 @@
 # 7-Bit Rocker (v6.2.0) - Fret & Keys Playability Audit Report
-_Generated: 2026-12-01 21:27:10 | Difficulty: `Expert` | Scope: `Benchmarks`_
+_Generated: 2026-12-01 22:24:56 | Difficulty: `Expert` | Scope: `Benchmarks`_
 
-> **Fret & Keys Library Health Banner:** **Songs Audited:** `20` | **Mean Guitar Flow %:** `100.0%` | **Mean Bass Flow %:** `100.0%` | **Mean 5L Keys %:** `99.9%` | **Mean Pro Keys %:** `99.3%` | **Expert Guitar Triads:** `162` | **IllC / Ovlp / ImpsPK:** `0 / 0 / 0`
+> **Fret & Keys Library Health Banner:** **Songs Audited:** `20` | **Mean Guitar Flow %:** `100.0%` | **Mean Bass Flow %:** `100.0%` | **Mean 5L Keys %:** `99.9%` | **Mean Pro Keys %:** `99.3%` | **Expert Guitar Triads:** `173` | **IllC / Ovlp / ImpsPK:** `0 / 0 / 0`
 
 ## 1. Songs Ranked by Lowest Instrument Flow %
 
@@ -14,7 +14,7 @@ _Generated: 2026-12-01 21:27:10 | Difficulty: `Expert` | Scope: `Benchmarks`_
 | 5 | **B2.0 19 - The Luckiest** | `N/A` | `N/A` | `100.0%` | `99.7%` | `0` | `0/0/0` | [Bar 101-104 | 03:14 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
 | 6 | **B2.0 17 - The Best Deceptions (MTV Unplugged)** | `100.0%` | `99.7%` | `N/A` | `N/A` | `0` | `0/0/0` | [Bar 161-164 | 03:55 | PART BASS (Expert)] Playability friction (TELE=1) |
 | 7 | **B2.0 16 - Superstition** | `100.0%` | `99.8%` | `100.0%` | `99.9%` | `27` | `0/0/0` | [Bar 61-64 | 01:16 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
-| 8 | **B2.0 20 - Tom Sawyer** | `99.8%` | `100.0%` | `100.0%` | `100.0%` | `2` | `0/0/0` | [Bar 145-148 | 03:21 | PART GUITAR (Expert)] Playability friction (TELE=1) |
+| 8 | **B2.0 20 - Tom Sawyer** | `99.8%` | `100.0%` | `100.0%` | `100.0%` | `13` | `0/0/0` | [Bar 145-148 | 03:21 | PART GUITAR (Expert)] Playability friction (TELE=1) |
 | 9 | **B2.0 01 - Agape** | `100.0%` | `100.0%` | `N/A` | `N/A` | `0` | `0/0/0` | None (Clean) |
 | 10 | **B2.0 02 - Blinding Lights** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
 | 11 | **B2.0 03 - Christmas Waltz** | `100.0%` | `100.0%` | `100.0%` | `100.0%` | `0` | `0/0/0` | None (Clean) |
