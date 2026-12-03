@@ -805,11 +805,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"[FAIL] Core Python Packages : Missing {missing_pkgs}")
     else:
         print(f"[PASS] Core Python Packages : {len(req_pkgs)}/{len(req_pkgs)} importable ({', '.join(req_pkgs)})")
-    try:
-        importlib.import_module("mutagen")
-        print("[PASS] Optional Mutagen     : Available")
-    except Exception:
-        print("[INFO] Optional Mutagen     : Not installed (ffprobe metadata fallback active)")
 
     ffmpeg_bin = find_ffmpeg_executable()
     ffprobe_bin = find_ffprobe_executable()

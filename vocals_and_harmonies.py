@@ -1151,7 +1151,7 @@ def discover_lyrics_file_or_tags(
 
 
 def _extract_embedded_lyrics_text(audio_path: str) -> str:
-    """Extracts embedded USLT / SYLT / LYRICS text from an audio file via ffprobe or mutagen."""
+    """Extracts embedded USLT / SYLT / LYRICS text from an audio file via ffprobe."""
     import json
     import shutil
     import subprocess
@@ -1192,26 +1192,6 @@ def _extract_embedded_lyrics_text(audio_path: str) -> str:
                         return str(v).strip()
         except Exception:
             pass
-
-    try:
-        import mutagen  # type: ignore
-
-        mf = mutagen.File(audio_path)
-        if mf and getattr(mf, "tags", None):
-            for k in mf.tags.keys():
-                kl = str(k).lower()
-                if "lyric" in kl or "uslt" in kl or "sylt" in kl or "©lyr" in kl:
-                    val = mf.tags[k]
-                    if hasattr(val, "text"):
-                        txt = val.text
-                        if isinstance(txt, list):
-                            return "\n".join(str(x) for x in txt).strip()
-                        return str(txt).strip()
-                    if isinstance(val, list) and val:
-                        return str(val[0]).strip()
-                    return str(val).strip()
-    except Exception:
-        pass
 
     return ""
 

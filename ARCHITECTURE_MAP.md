@@ -2,7 +2,7 @@
 
 Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_architecture_map_md()` / `python 7br.py map`).
 - **Active Root Modules:** `17` (Topological Leaf -> Orchestrator -> CLI Order)
-- **Total Pipeline Source Lines:** `61,089` lines
+- **Total Pipeline Source Lines:** `61,285` lines
 - **Internal Import Graph Verification:** **`0` import cycles (`100%` Strictly Acyclic DAG)**
 
 ---
@@ -107,30 +107,30 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L1940-L2164`** `parse_args(argv)` — Top-level function `parse_args`.
 - **`L2177-L2464`** `coordinate_band_overdrive_and_unisons(built_tracks_by_inst, beat_ticks, pro_keys_tracks, ticks_per_measure)` — Part 3.5 — Master Band Unison & Overdrive Coordinator (v5.7.0, Meter-Aware):
 
-## 9. [`fetch_lyrics.py`](fetch_lyrics.py) (`618` lines) — Internal Imports: `charting_rules_and_profiles`, `package_song`, `vocals_and_harmonies` *(showing `8/10` top-level defs)*
+## 9. [`fetch_lyrics.py`](fetch_lyrics.py) (`644` lines) — Internal Imports: `charting_rules_and_profiles`, `package_song`, `vocals_and_harmonies` *(showing `8/10` top-level defs)*
 - **`L53-L66`** `_tokens_match(query_str, candidate_str)` — Verify normalized substring containment or >= 50% alphanumeric token overlap.
 - **`L88-L100`** `_http_get_json(url, retries, timeout)` — Perform GET request with fast fail on HTTP 502/503/504 or 4.0s timeout (`max_retries = 1`).
 - **`L103-L256`** `query_lrclib(artist, track, album, duration_sec, status_out)` — Query LRCLIB `/api/get` and `/api/search` (with parenthetical-stripped fallback) and fast-fail on HTTP 502/503/504.
-- **`L263-L307`** `get_unpadded_track_duration_sec(song_entry)` — Measure the unpadded source track duration in seconds for LRCLIB version-guard validation.
-- **`L310-L324`** `strip_lrc_timestamps_to_text(synced_lrc)` — Strip `[mm:ss.xx]` timestamps and LRC metadata tags from `syncedLyrics`, returning clean Tier-2 plain text.
-- **`L327-L377`** `evaluate_lrclib_version_sync_guard(song_id, track_name, unpadded_duration_sec, record)` — Upgrade 6.1 -- Duration & Version-Modifier Guard:
-- **`L380-L559`** `fetch_and_save_for_song(song_entry, overwrite, known_metadata)` — Fetch lyrics from LRCLIB for `song_entry` and write `.lrc` (or `.txt`) sidecars.
-- **`L562-L614`** `main()` — Top-level function `main`.
+- **`L263-L333`** `get_unpadded_track_duration_sec(song_entry)` — Measure the unpadded source track duration in seconds for LRCLIB version-guard validation.
+- **`L336-L350`** `strip_lrc_timestamps_to_text(synced_lrc)` — Strip `[mm:ss.xx]` timestamps and LRC metadata tags from `syncedLyrics`, returning clean Tier-2 plain text.
+- **`L353-L403`** `evaluate_lrclib_version_sync_guard(song_id, track_name, unpadded_duration_sec, record)` — Upgrade 6.1 -- Duration & Version-Modifier Guard:
+- **`L406-L585`** `fetch_and_save_for_song(song_entry, overwrite, known_metadata)` — Fetch lyrics from LRCLIB for `song_entry` and write `.lrc` (or `.txt`) sidecars.
+- **`L588-L640`** `main()` — Top-level function `main`.
 
-## 10. [`fetch_instruments.py`](fetch_instruments.py) (`829` lines) — Internal Imports: `charting_rules_and_profiles`, `guitar_and_bass` *(showing `11/13` top-level defs)*
-- **`L75-L99`** `clean_song_title(song_id)` — Extract (artist_guess, clean_title) from a song folder/filename such as:
-- **`L102-L199`** `extract_local_audio_metadata(song_id, input_dirs)` — Inspect source audio files (via `mutagen`) and existing `Output/<song_id>*/song.ini`
-- **`L202-L210`** `load_instrument_lookup_cache(cache_path)` — Top-level function `load_instrument_lookup_cache`.
-- **`L223-L266`** `query_itunes_metadata(artist, title, raw_song_id)` — Query the iTunes Search API (`https://itunes.apple.com/search`) with a 4.0s timeout
-- **`L269-L367`** `query_musicbrainz_instruments_and_tags(artist, title, raw_song_id)` — Query MusicBrainz Recording API (`https://musicbrainz.org/ws/2/recording/`) with a 4.0s timeout
-- **`L370-L518`** `analyze_stem_instrument_fingerprint(stem_dir)` — Compute the fast local Stereo & Sub-Bass Stem Fingerprint on `stems_demucs/htdemucs_6s/<song>/`:
-- **`L521-L629`** `recommend_chart_hints_from_discovery(song_id, local_meta, itunes_info, mb_info, stem_fp)` — Synthesize Web Metadata (MusicBrainz + iTunes + ID3 tags) and the Local Stem Fingerprint
-- **`L632-L678`** `discover_song_instruments(song_id, stems_root, input_dirs, offline, overwrite_cache)` — Run full Web + Stem Instrument Discovery for `song_id`.
-- **`L681-L748`** `update_chart_hints_file(discoveries, hints_path, overwrite_existing)` — Safely merge non-empty `recommended_hints` from `discoveries` into `chart_hints.json`.
-- **`L751-L763`** `parse_args(argv)` — Top-level function `parse_args`.
-- **`L766-L825`** `main(argv)` — Top-level function `main`.
+## 10. [`fetch_instruments.py`](fetch_instruments.py) (`863` lines) — Internal Imports: `charting_rules_and_profiles`, `guitar_and_bass` *(showing `11/15` top-level defs)*
+- **`L77-L101`** `clean_song_title(song_id)` — Extract (artist_guess, clean_title) from a song folder/filename such as:
+- **`L148-L233`** `extract_local_audio_metadata(song_id, input_dirs)` — Inspect source audio files (via `ffprobe`) and existing `Output/<song_id>*/song.ini`
+- **`L236-L244`** `load_instrument_lookup_cache(cache_path)` — Top-level function `load_instrument_lookup_cache`.
+- **`L257-L300`** `query_itunes_metadata(artist, title, raw_song_id)` — Query the iTunes Search API (`https://itunes.apple.com/search`) with a 4.0s timeout
+- **`L303-L401`** `query_musicbrainz_instruments_and_tags(artist, title, raw_song_id)` — Query MusicBrainz Recording API (`https://musicbrainz.org/ws/2/recording/`) with a 4.0s timeout
+- **`L404-L552`** `analyze_stem_instrument_fingerprint(stem_dir)` — Compute the fast local Stereo & Sub-Bass Stem Fingerprint on `stems_demucs/htdemucs_6s/<song>/`:
+- **`L555-L663`** `recommend_chart_hints_from_discovery(song_id, local_meta, itunes_info, mb_info, stem_fp)` — Synthesize Web Metadata (MusicBrainz + iTunes + ID3 tags) and the Local Stem Fingerprint
+- **`L666-L712`** `discover_song_instruments(song_id, stems_root, input_dirs, offline, overwrite_cache)` — Run full Web + Stem Instrument Discovery for `song_id`.
+- **`L715-L782`** `update_chart_hints_file(discoveries, hints_path, overwrite_existing)` — Safely merge non-empty `recommended_hints` from `discoveries` into `chart_hints.json`.
+- **`L785-L797`** `parse_args(argv)` — Top-level function `parse_args`.
+- **`L800-L859`** `main(argv)` — Top-level function `main`.
 
-## 11. [`vocals_and_harmonies.py`](vocals_and_harmonies.py) (`5,607` lines) — Internal Imports: *(None — Pure Leaf)* *(showing `11/47` top-level defs)*
+## 11. [`vocals_and_harmonies.py`](vocals_and_harmonies.py) (`5,587` lines) — Internal Imports: *(None — Pure Leaf)* *(showing `11/47` top-level defs)*
 - **`L143-L148`** `class TimedWord` — Class definition.
 - **`L152-L160`** `class VocalNoteTube` — Class definition.
 - **`L164-L171`** `class VocalPhraseSpan` — Class definition.
@@ -138,23 +138,23 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L194-L394`** `evaluate_vocal_activity_gate(vocal_wav_path, stem_dir, force_instrumental, is_backing_stem, _companion_cache)` — 4-Stage Instrumental / Vocal-Activity Gate ("Fresh Snow" & "Great Fairy" Guard).
 - **`L400-L596`** `class LyricFormatter` — Applies Rock Band 3 / YARG / Clone Hero hyphenation, contraction, and talkie rules. (methods: `normalize_lyric_line, capitalize_lyric_token, clean_and_syllabify_word, _split_single_token, _regex_vowel_syllabify`)
 - **`L602-L973`** `class MelodicPitchExtractor` — Extracts F0 via pYIN, applies Delta-F0 Subharmonic Correction (SHC), and resolves notes. (methods: `extract_clean_f0, subharmonic_correction, resolve_word_to_tubes`)
-- **`L2485-L2915`** `parse_and_align_lyrics_file(lyrics_path, y_formant, phrase_spans, formatter, sr, hop_length, ...)` — Loads a synced .lrc or plain .txt lyric file and aligns every word and syllable using
-- **`L3766-L4259`** `build_phrase_markers_and_overdrive(tubes, extra_harmony_tubes, max_end_tick, global_bpm, beat_times, beat_ticks)` — Constructs MIDI 105 Phrase Markers and MIDI 116 Overdrive markers (v5.5.0):
-- **`L5001-L5218`** `transcribe_stem_to_tubes(wav_path, y_vox, y_formant, stem_dir, song_title, beat_times, ...)` — Full stem-to-quantized-VocalNoteTubes pipeline for Lead or Backing vocal audio.
-- **`L5224-L5607`** `build_vocals_and_harmonies_tracks(stem_dir, beat_times, beat_ticks, global_bpm, song_title, start_track_num, ...)` — Evaluates Lead and Backing vocal stems in `stem_dir` using the 4-Tier Lyric Ingestion Cascade:
+- **`L2465-L2895`** `parse_and_align_lyrics_file(lyrics_path, y_formant, phrase_spans, formatter, sr, hop_length, ...)` — Loads a synced .lrc or plain .txt lyric file and aligns every word and syllable using
+- **`L3746-L4239`** `build_phrase_markers_and_overdrive(tubes, extra_harmony_tubes, max_end_tick, global_bpm, beat_times, beat_ticks)` — Constructs MIDI 105 Phrase Markers and MIDI 116 Overdrive markers (v5.5.0):
+- **`L4981-L5198`** `transcribe_stem_to_tubes(wav_path, y_vox, y_formant, stem_dir, song_title, beat_times, ...)` — Full stem-to-quantized-VocalNoteTubes pipeline for Lead or Backing vocal audio.
+- **`L5204-L5587`** `build_vocals_and_harmonies_tracks(stem_dir, beat_times, beat_ticks, global_bpm, song_title, start_track_num, ...)` — Evaluates Lead and Backing vocal stems in `stem_dir` using the 4-Tier Lyric Ingestion Cascade:
 
-## 12. [`package_song.py`](package_song.py) (`3,204` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `vocals_and_harmonies` *(showing `11/23` top-level defs)*
-- **`L178-L383`** `discover_songs(test_songs_dir, demucs_6s_dir, only_in_test_dir, benchmark_mode, benchmark_songs_dir)` — Discover all songs in `test_songs_dir` (including Multi-Stem folders and nested Artist/Album subfolders)
-- **`L386-L469`** `match_songs_query(songs, query, album_mode)` — Match `--song` or `--album` against an Artist/Album subfolder name or semicolon-separated song queries.
-- **`L584-L752`** `prune_old_song_outputs(output_root, song_id, keep_versions, dry_run)` — Rolling N-Version `Output/` Retention (`keep_versions=2` by default):
-- **`L895-L1012`** `extract_audio_metadata(audio_path, fallback_id, artist_hint, album_hint)` — Extract ID3 / container metadata (`name`, `artist`, `album`, `genre`, `year`, `album_track`)
-- **`L1015-L1097`** `export_album_art(audio_path, out_dir, album_dir, song_id)` — Copy or extract album cover art into `<out_dir>/album.png` from either:
-- **`L1137-L1605`** `build_musical_crowd_and_sections(beat_times, beat_ticks, total_measures, first_measure_idx, last_active_measure_idx, ticks_per_measure, ...)` — v5.7.0 Energy- & Groove-Aware Crowd Choreography Director + Audio-Segmented `[prc_*]` Sections:
-- **`L1608-L2206`** `build_drum_fills_events_and_beat(base_score, beat_times, beat_ticks, stem_dir, global_bpm, song_title, ...)` — Dynamically detect meter (`M_TIMESIG`) and active instrument tracks (PART GUITAR, PART BASS,
-- **`L2209-L2780`** `convert_stems_to_ogg(stem_dir, out_dir, song_id, include_keys, include_vocals, fold_skipped_piano_into_song, ...)` — Upgrade 7.1 & 7.2:
-- **`L2783-L2959`** `write_song_ini(out_dir, song_length_ms, name, artist, album, genre, ...)` — Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks.
-- **`L2962-L3033`** `parse_args(argv)` — Top-level function `parse_args`.
-- **`L3036-L3200`** `main(argv)` — Top-level function `main`.
+## 12. [`package_song.py`](package_song.py) (`3,356` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `vocals_and_harmonies` *(showing `11/27` top-level defs)*
+- **`L179-L384`** `discover_songs(test_songs_dir, demucs_6s_dir, only_in_test_dir, benchmark_mode, benchmark_songs_dir)` — Discover all songs in `test_songs_dir` (including Multi-Stem folders and nested Artist/Album subfolders)
+- **`L387-L470`** `match_songs_query(songs, query, album_mode)` — Match `--song` or `--album` against an Artist/Album subfolder name or semicolon-separated song queries.
+- **`L585-L753`** `prune_old_song_outputs(output_root, song_id, keep_versions, dry_run)` — Rolling N-Version `Output/` Retention (`keep_versions=2` by default):
+- **`L896-L999`** `extract_audio_metadata(audio_path, fallback_id, artist_hint, album_hint)` — Extract ID3 / container metadata (`name`, `artist`, `album`, `genre`, `year`, `album_track`)
+- **`L1002-L1084`** `export_album_art(audio_path, out_dir, album_dir, song_id)` — Copy or extract album cover art into `<out_dir>/album.png` from either:
+- **`L1124-L1592`** `build_musical_crowd_and_sections(beat_times, beat_ticks, total_measures, first_measure_idx, last_active_measure_idx, ticks_per_measure, ...)` — v5.7.0 Energy- & Groove-Aware Crowd Choreography Director + Audio-Segmented `[prc_*]` Sections:
+- **`L1733-L2336`** `build_drum_fills_events_and_beat(base_score, beat_times, beat_ticks, stem_dir, global_bpm, song_title, ...)` — Dynamically detect meter (`M_TIMESIG`) and active instrument tracks (PART GUITAR, PART BASS,
+- **`L2339-L2910`** `convert_stems_to_ogg(stem_dir, out_dir, song_id, include_keys, include_vocals, fold_skipped_piano_into_song, ...)` — Upgrade 7.1 & 7.2:
+- **`L2913-L3109`** `write_song_ini(out_dir, song_length_ms, name, artist, album, genre, ...)` — Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks.
+- **`L3112-L3183`** `parse_args(argv)` — Top-level function `parse_args`.
+- **`L3186-L3352`** `main(argv)` — Top-level function `main`.
 
 ## 13. [`scoreboard_reporter.py`](scoreboard_reporter.py) (`1,141` lines) — Internal Imports: `charting_rules_and_profiles`, `package_song` *(showing `9/18` top-level defs)*
 - **`L139-L285`** `_parse_scorecard_text(text, fallback_song_id)` — Parse key metrics from a combined Stage 3 + Stage 4 + Stage 5 scorecard text file.
@@ -193,25 +193,25 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L3071-L3342`** `parse_args()` — Top-level function `parse_args`.
 - **`L3591-L3738`** `main()` — Top-level function `main`.
 
-## 16. [`stitch_album.py`](stitch_album.py) (`1,696` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `package_song` *(showing `8/17` top-level defs)*
-- **`L93-L150`** `discover_album_packages(album_dir, output_root, packages)` — Resolve ordered compiled song package folders (`notes.mid` + `song.ogg`):
-- **`L173-L338`** `stitch_audio_stems(package_dirs, out_dir, target_sr, reuse_audio)` — Sample-accurately concatenate compiled `.ogg` stems across `package_dirs`, inserting
-- **`L425-L599`** `_smooth_pro_keys_hard_seams(events, tk_num)` — Preserve in-song Pro Keys Hard melodies while folding cross-song/rest phrases (`>= 960` ticks)
-- **`L602-L768`** `_repair_stitched_pro_keys_medium_easy(events, trk_name, tk_num, fixed_shift)` — Enforce RB3 Magma/CARV single fixed white-key viewport shift in `{0, 5, 9}` at tick 0
-- **`L868-L1533`** `stitch_midi_tracks(package_dirs, t_start_sec, track_durations_sec, album_title, out_target)` — Merge compiled Format-1 SMFs from `package_dirs` onto one sample-locked `480` TPQN
-- **`L1536-L1621`** `stitch_album(package_dirs, out_dir, name, artist, album, genre, ...)` — End-to-end stitcher: merges compiled audio `.ogg` stems and `notes.mid`, writes `song.ini`
-- **`L1624-L1666`** `parse_args(argv)` — Top-level function `parse_args`.
-- **`L1669-L1692`** `main(argv)` — Top-level function `main`.
+## 16. [`stitch_album.py`](stitch_album.py) (`1,705` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `package_song` *(showing `8/17` top-level defs)*
+- **`L98-L155`** `discover_album_packages(album_dir, output_root, packages)` — Resolve ordered compiled song package folders (`notes.mid` + `song.ogg`):
+- **`L178-L343`** `stitch_audio_stems(package_dirs, out_dir, target_sr, reuse_audio)` — Sample-accurately concatenate compiled `.ogg` stems across `package_dirs`, inserting
+- **`L430-L604`** `_smooth_pro_keys_hard_seams(events, tk_num)` — Preserve in-song Pro Keys Hard melodies while folding cross-song/rest phrases (`>= 960` ticks)
+- **`L607-L773`** `_repair_stitched_pro_keys_medium_easy(events, trk_name, tk_num, fixed_shift)` — Enforce RB3 Magma/CARV single fixed white-key viewport shift in `{0, 5, 9}` at tick 0
+- **`L873-L1538`** `stitch_midi_tracks(package_dirs, t_start_sec, track_durations_sec, album_title, out_target)` — Merge compiled Format-1 SMFs from `package_dirs` onto one sample-locked `480` TPQN
+- **`L1541-L1630`** `stitch_album(package_dirs, out_dir, name, artist, album, genre, ...)` — End-to-end stitcher: merges compiled audio `.ogg` stems and `notes.mid`, writes `song.ini`
+- **`L1633-L1675`** `parse_args(argv)` — Top-level function `parse_args`.
+- **`L1678-L1701`** `main(argv)` — Top-level function `main`.
 
-## 17. [`7br.py`](7br.py) (`1,796` lines) — Internal Imports: `autocharter`, `charting_rules_and_profiles`, `human_feel_coach`, `package_song`, `scoreboard_reporter`, `stitch_album` *(showing `11/25` top-level defs)*
+## 17. [`7br.py`](7br.py) (`1,791` lines) — Internal Imports: `autocharter`, `charting_rules_and_profiles`, `human_feel_coach`, `package_song`, `scoreboard_reporter`, `stitch_album` *(showing `11/25` top-level defs)*
 - **`L239-L494`** `cmd_chart(args)` — Compile & audit a single song (or substring match) and print the 10-line Charter's Dashboard Summary Card.
 - **`L530-L588`** `cmd_queue(args)` — Run the playtest queue in safe chunked waves (`15–21` songs/wave).
 - **`L591-L699`** `cmd_triage(args)` — Scan the compiled library, refresh `benchmarks/PLAYTEST_TRIAGE.md`, and print top YARG playtest priorities.
 - **`L728-L755`** `cmd_clean(args)` — Run `prune_old_song_outputs()` and clean temporary root scratch files.
-- **`L770-L958`** `cmd_doctor(args)` — Verify Python dependencies, FFmpeg/FFprobe/Demucs binaries, optional sidecars, and 16-module acyclic AST topology.
-- **`L1037-L1099`** `cmd_diff(args)` — Compare two `Output/` builds (either `--a` vs `--b` or the 2 newest folders matching `<song>`).
-- **`L1102-L1135`** `cmd_stitch_album(args)` — Merge compiled packages into a single playable, zero-drift Full Album folder and run CARV audit.
-- **`L1191-L1311`** `cmd_drum_audit(args)` — Run the Virtual Drummer, Groove Coherence & Audio-Fidelity Drum Playability Audit.
-- **`L1314-L1353`** `cmd_drum_preview(args)` — Render an offline headphones drum playtest WAV (`replace`, `ab`, or `solo`).
-- **`L1356-L1492`** `cmd_fret_audit(args)` — Run the Virtual Guitarist & Keyboardist Playability Audit.
-- **`L1495-L1786`** `build_parser()` — Top-level function `build_parser`.
+- **`L770-L953`** `cmd_doctor(args)` — Verify Python dependencies, FFmpeg/FFprobe/Demucs binaries, optional sidecars, and 16-module acyclic AST topology.
+- **`L1032-L1094`** `cmd_diff(args)` — Compare two `Output/` builds (either `--a` vs `--b` or the 2 newest folders matching `<song>`).
+- **`L1097-L1130`** `cmd_stitch_album(args)` — Merge compiled packages into a single playable, zero-drift Full Album folder and run CARV audit.
+- **`L1186-L1306`** `cmd_drum_audit(args)` — Run the Virtual Drummer, Groove Coherence & Audio-Fidelity Drum Playability Audit.
+- **`L1309-L1348`** `cmd_drum_preview(args)` — Render an offline headphones drum playtest WAV (`replace`, `ab`, or `solo`).
+- **`L1351-L1487`** `cmd_fret_audit(args)` — Run the Virtual Guitarist & Keyboardist Playability Audit.
+- **`L1490-L1781`** `build_parser()` — Top-level function `build_parser`.

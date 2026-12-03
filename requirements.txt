@@ -13,14 +13,13 @@ mido>=1.3.0
 torch>=2.2.0
 torchaudio>=2.2.0
 demucs>=4.0.1
-# Optional CPU neural drum transcriber (`_adtof_drums.mid`, gated by pure-DSP audio checks):
+# Optional non-commercial (CC-BY-NC-SA 4.0) CPU neural drum transcriber; unbundled and not required for commercial or pure-DSP use:
 # adtof-pytorch>=0.1.0
 
-# Lyrics Syllabification, Web Metadata Lookup & Optional Audio Metadata / Whisper Fallback
+# Lyrics Syllabification, Web Metadata Lookup & Optional Audio Helpers
 pyphen>=0.15.0
 requests>=2.31.0
 faster-whisper>=1.0.0
-mutagen>=1.47.0
 imageio-ffmpeg>=0.5.1
 
 # Testing & CARV Invariant Verification

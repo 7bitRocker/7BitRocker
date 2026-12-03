@@ -273,13 +273,39 @@ def get_unpadded_track_duration_sec(song_entry: dict) -> Optional[float]:
         except Exception:
             pass
         try:
-            from mutagen import File as MutagenFile
+            import shutil
+            import subprocess
+            import sys
 
-            mf = MutagenFile(audio_path)
-            if mf is not None and getattr(mf, "info", None) is not None:
-                length = getattr(mf.info, "length", None)
-                if length and float(length) > 1.0:
-                    return float(length)
+            ffprobe_exe = shutil.which("ffprobe")
+            if not ffprobe_exe:
+                py_dir = os.path.dirname(os.path.abspath(sys.executable))
+                home_dir = os.path.expanduser("~")
+                exe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+                for cand in (
+                    os.path.join(py_dir, "Library", "bin", exe_name),
+                    os.path.join(py_dir, "bin", exe_name),
+                    os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
+                    os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
+                    r"C:\ffmpeg\bin\ffprobe.exe",
+                    r"C:\Program Files\ffmpeg\bin\ffprobe.exe",
+                ):
+                    if os.path.isfile(cand):
+                        ffprobe_exe = cand
+                        break
+            if ffprobe_exe:
+                res = subprocess.run(
+                    [ffprobe_exe, "-v", "quiet", "-print_format", "json", "-show_format", audio_path],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                if res.returncode == 0 and res.stdout:
+                    dur_val = json.loads(res.stdout).get("format", {}).get("duration")
+                    if dur_val is not None and float(dur_val) > 1.0:
+                        return float(dur_val)
         except Exception:
             pass
 

@@ -29,6 +29,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -99,9 +101,53 @@ def clean_song_title(song_id: str) -> tuple[str, str]:
     return artist_guess, (title_clean or title_guess)
 
 
+def _find_ffprobe_exe() -> str | None:
+    """Locate `ffprobe` on PATH or standard Conda/Windows locations."""
+    exe = shutil.which("ffprobe")
+    if exe:
+        return exe
+    exe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+    py_dir = os.path.dirname(os.path.abspath(sys.executable))
+    home_dir = os.path.expanduser("~")
+    for cand in (
+        os.path.join(py_dir, "Library", "bin", exe_name),
+        os.path.join(py_dir, "bin", exe_name),
+        os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
+        os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
+        r"C:\ffmpeg\bin\ffprobe.exe",
+        r"C:\Program Files\ffmpeg\bin\ffprobe.exe",
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _probe_audio_tags_ffprobe(audio_path: str) -> dict[str, str]:
+    """Read lowercased container/ID3/Vorbis format tags via `ffprobe`."""
+    ffprobe_exe = _find_ffprobe_exe()
+    if not ffprobe_exe or not audio_path or not os.path.isfile(audio_path):
+        return {}
+    try:
+        res = subprocess.run(
+            [ffprobe_exe, "-v", "quiet", "-print_format", "json", "-show_format", audio_path],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout:
+            data = json.loads(res.stdout)
+            fmt_tags = data.get("format", {}).get("tags", {}) or {}
+            return {str(k).lower(): str(v).strip() for k, v in fmt_tags.items() if v is not None}
+    except Exception:
+        pass
+    return {}
+
+
 def extract_local_audio_metadata(song_id: str, input_dirs: list[str] | None = None) -> dict[str, str]:
     """
-    Inspect source audio files (via `mutagen`) and existing `Output/<song_id>*/song.ini`
+    Inspect source audio files (via `ffprobe`) and existing `Output/<song_id>*/song.ini`
     to recover Artist, Title, Album, and Genre tags before querying web APIs.
     """
     meta: dict[str, str] = {"artist": "", "title": "", "album": "", "genre": "", "source_file": ""}
@@ -138,39 +184,27 @@ def extract_local_audio_metadata(song_id: str, input_dirs: list[str] | None = No
 
     if cand_audio and os.path.isfile(cand_audio):
         meta["source_file"] = cand_audio
-        try:
-            import mutagen
+        tags = _probe_audio_tags_ffprobe(cand_audio)
+        if tags:
+            def _first_tag(keys: tuple[str, ...]) -> str:
+                for k in keys:
+                    s = str(tags.get(k) or "").strip()
+                    if s:
+                        return s
+                return ""
 
-            m_file = mutagen.File(cand_audio, easy=True)
-            if m_file is not None and m_file.tags is not None:
-                tags = m_file.tags
-
-                def _first_tag(keys: tuple[str, ...]) -> str:
-                    for k in keys:
-                        val = tags.get(k)
-                        if val:
-                            if isinstance(val, (list, tuple)):
-                                s = str(val[0]).strip()
-                            else:
-                                s = str(val).strip()
-                            if s:
-                                return s
-                    return ""
-
-                artist_t = _first_tag(("artist", "albumartist", "performer"))
-                title_t = _first_tag(("title",))
-                album_t = _first_tag(("album",))
-                genre_t = _first_tag(("genre",))
-                if artist_t:
-                    meta["artist"] = artist_t
-                if title_t:
-                    meta["title"] = title_t
-                if album_t:
-                    meta["album"] = album_t
-                if genre_t:
-                    meta["genre"] = genre_t
-        except Exception:
-            pass
+            artist_t = _first_tag(("artist", "album_artist", "albumartist", "performer"))
+            title_t = _first_tag(("title",))
+            album_t = _first_tag(("album",))
+            genre_t = _first_tag(("genre",))
+            if artist_t:
+                meta["artist"] = artist_t
+            if title_t:
+                meta["title"] = title_t
+            if album_t:
+                meta["album"] = album_t
+            if genre_t:
+                meta["genre"] = genre_t
 
     # 2. Fallback to Output/<song_id>*/song.ini if artist is still unknown
     if not meta["artist"] and os.path.isdir(DEFAULT_OUTPUT_DIR):

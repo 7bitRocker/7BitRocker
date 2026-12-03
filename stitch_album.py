@@ -44,7 +44,12 @@ from charting_rules_and_profiles import (
     VALID_OUTPUT_TARGETS,
     normalize_output_target,
 )
-from package_song import find_ffmpeg_executable, format_versioned_name, write_song_ini
+from package_song import (
+    find_ffmpeg_executable,
+    format_versioned_name,
+    stamp_score_provenance,
+    write_song_ini,
+)
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_OUTPUT_ROOT = os.path.join(ROOT_DIR, "Output")
@@ -1569,6 +1574,9 @@ def stitch_album(
         album_title=name,
         out_target=out_target,
     )
+    final_score, album_prov_id = stamp_score_provenance(
+        final_score, version_label=PIPELINE_VERSION, target=out_target
+    )
     out_mid = os.path.join(out_dir, "notes.mid")
     final_score.writesmf(out_mid)
 
@@ -1605,6 +1613,7 @@ def stitch_album(
         active_tracks=midi_meta["active_tracks"],
         bpm=init_bpm,
         chart_score=final_score,
+        provenance_id=album_prov_id,
     )
     # Write unversioned display name `name = Christmas Portrait (Full Album)` in stitched song.ini cleanly
     ini_p = os.path.join(out_dir, "song.ini")
@@ -1612,7 +1621,7 @@ def stitch_album(
         with open(ini_p, "r", encoding="utf-8") as rf:
             ini_txt = rf.read()
         ini_txt = re.sub(r"^name\s*=.*$", f"name = {name}", ini_txt, count=1, flags=re.MULTILINE)
-        with open(ini_p, "w", encoding="utf-8") as wf:
+        with open(ini_p, "w", encoding="utf-8", newline="\n") as wf:
             wf.write(ini_txt)
 
     if run_audit:

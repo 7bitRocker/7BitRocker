@@ -128,5 +128,20 @@ pytest -q
 * [`tests/`](tests/) — `249` deterministic unit, CARV auditor, Drum QA, Fret & Keys QA, Human-Feel Coach, and outcome-driven regression tests across `20` test modules (`test_autocharter.py`, `test_drum_playability_qa.py`, `test_fret_keys_qa.py`, `test_v600_refactor_and_riff_lock.py`, `test_instrument_rules_and_profiles.py`, `test_v601_vintage_and_pocket_guitar.py`, `test_ai_song_advisor_addon.py`, `test_v611_milestone1_p0_fixes.py`, `test_v563_phase_a_regressions.py`, `test_human_feel_coach.py`, `test_v570_meter_crowd_playability.py`, `test_v611_milestone2_plumbing_and_cache.py`, `test_v611_milestone3_performance.py`, `test_v611_milestone4_meter_and_hygiene.py`, `test_v570_cli_audit_cleanup.py`, `test_v564_audit_fixes.py`, `test_v612_wave1_routing_meter_hygiene.py`, `test_v613_wave2_guitar_lead_sustain.py`, `test_v614_stereo_solo_isolation.py`, `test_v615_playtest_fixes.py`).
 * [`requirements.txt`](requirements.txt) & [`requirements-lock.txt`](requirements-lock.txt) — Top-level and exact pinned Conda/pip dependency specifications.
 * [`research_report.md`](research_report.md) & [`AGENTS.md`](AGENTS.md) — Playability-First MIR research, official RB3 / C3 / RBN 2.0 authoring specifications, and AI agent engineering rules.
+* [`LICENSE`](LICENSE) & [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) — GNU GPLv3 community license and commercial/enterprise dual-licensing terms.
 
 *(Note: Local audio inputs (`Test Songs/`, `Benchmark Songs/`), separated stems (`stems_demucs/`), and compiled chart packages (`Output/`, `Output_Archive/`) are intentionally excluded via [`.gitignore`](.gitignore) to keep the repository lightweight and free of copyrighted media.)*
+
+---
+
+## License (Dual-Licensed: GNU GPLv3 + Commercial)
+
+**Copyright (C) 2026 Second Chance Audio LLC.**
+
+`7-Bit Rocker` (`AutoCharter`) is offered under a **dual license**:
+1. **Open-Source Community Tier ([`LICENSE`](LICENSE) — GNU GPLv3):** Free to use, study, modify, and redistribute under the terms of the GNU General Public License v3.0. Distributed derivative or combined works must also release their full source code under GPLv3.
+2. **Commercial / Enterprise Tier ([`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md)):** Available directly from **Second Chance Audio LLC** for integrating `7-Bit Rocker`'s pure-DSP charting engine into proprietary or closed-source products without GPLv3 copyleft obligations.
+
+### Unbundled Third-Party Neural Weights & External Tools
+* `7-Bit Rocker`'s core instrument compilers are **100% deterministic pure DSP** (not trained on community rhythm-game charts).
+* **No neural network weights are bundled in this repository.** Optional runtime tools (`Demucs`, `BS-Roformer-SW`, `torchaudio MMS_FA`, `ADTOF-PyTorch`, `DrumScript`, `Transkun`, `faster-whisper`) and external CLI binaries (`ffmpeg`/`ffprobe`) remain separate under their respective upstream licenses. Commercial licensees bring commercially cleared stem/alignment models or run pure-DSP + `.lrc` workflows. See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) for the full dependency and provenance breakdown.
