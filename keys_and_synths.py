@@ -860,9 +860,20 @@ def schedule_pro_keys_viewports_viterbi(
         t_change = int(events[idx_e].tick_start)
         lo_n, hi_n, _ = PRO_KEYS_VIEWPORTS[nxt_vp]
 
-        # Walk backward across earlier held notes using actual per-pitch sustain release ticks
-        earliest_t = max(last_shift_tick + GRID_8TH, t_change - TICKS_PER_MEASURE)
+        # Walk backward across earlier held notes using actual per-pitch sustain release ticks,
+        # while keeping >= 1 note anchored in `cur_vp` so two shifts never create a 0-note churn segment.
+        first_in_cur_vp_t: int | None = None
+        for k_prev in range(idx_e):
+            ts_prev = int(events[k_prev].tick_start)
+            if ts_prev >= last_shift_tick and ts_prev < t_change:
+                first_in_cur_vp_t = ts_prev
+                break
+        min_after_prev_note = (first_in_cur_vp_t + GRID_16TH) if first_in_cur_vp_t is not None else (last_shift_tick + GRID_8TH)
+        earliest_t = max(last_shift_tick + GRID_8TH, min_after_prev_note, t_change - TICKS_PER_MEASURE)
+        earliest_t = min(earliest_t, t_change)
         earliest_floor = int((earliest_t // GRID_8TH) * GRID_8TH)
+        if first_in_cur_vp_t is not None and earliest_floor <= first_in_cur_vp_t:
+            earliest_floor = min(t_change, int(((first_in_cur_vp_t + GRID_16TH + GRID_8TH - 1) // GRID_8TH) * GRID_8TH))
         incompatible_end = earliest_floor
         overlapping_incompatible: List[Tuple[KeyEvent, List[int]]] = []
         for k_back in range(idx_e - 1, -1, -1):
@@ -2477,19 +2488,21 @@ def generate_keys_overdrive_phrases(
     max_tick: int,
     tk: int,
     ch: int,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ) -> Tuple[List[NoteEvent], int]:
     """
     Place Unison-Safe Overdrive phrases (`MIDI 116`) on `PART KEYS` / `PART REAL_KEYS_X`
     only in measures containing `>= 2` playable keyboard notes.
     """
-    total_measures = max_tick // TICKS_PER_MEASURE
+    bar_t_od = max(TICKS_PER_BEAT, int(ticks_per_measure or TICKS_PER_MEASURE))
+    total_measures = max_tick // bar_t_od
     safe_limit_measure = max(0, total_measures - 8)
     if safe_limit_measure <= 0 or len(onset_ticks) < 2:
         return [], 0
 
     measure_counts: Dict[int, int] = {}
     for t in onset_ticks:
-        m = int(t // TICKS_PER_MEASURE)
+        m = int(t // bar_t_od)
         if m < safe_limit_measure:
             measure_counts[m] = measure_counts.get(m, 0) + 1
 
@@ -2537,9 +2550,9 @@ def generate_keys_overdrive_phrases(
             phrase_bars = 2 if use_two_bars else 1
             od_events.append(
                 NoteEvent(
-                    t=best_m * TICKS_PER_MEASURE,
+                    t=best_m * bar_t_od,
                     n=PITCH_OVERDRIVE,
-                    L=phrase_bars * TICKS_PER_MEASURE,
+                    L=phrase_bars * bar_t_od,
                     v=NOTE_VELOCITY,
                     tk=tk,
                     ch=ch,
@@ -2663,6 +2676,7 @@ def build_pro_keys_tracks(
     rbn_strict: Optional[bool] = None,
     pro_keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
     emit_solo_markers: bool = False,
+    ticks_per_measure: int = TICKS_PER_MEASURE,
 ) -> Tuple[Dict[str, EventList], dict]:
     """
     Part 1C (v5.5.0): Build RB3 Multi-Difficulty 25-Key Pro Keys & Avatar Animation Tracks:
@@ -2730,7 +2744,16 @@ def build_pro_keys_tracks(
                 sh = 12 * ((48 - unfolded[0] + 11) // 12)
             else:
                 sh = 0
-            folded = sorted({int(np.clip(p + sh, 48, 72)) for p in unfolded if 48 <= (p + sh) <= 72})
+            folded_set: set[int] = set()
+            for p in unfolded:
+                ps = int(p + sh)
+                while ps > 72:
+                    ps -= 12
+                while ps < 48:
+                    ps += 12
+                if 48 <= ps <= 72:
+                    folded_set.add(ps)
+            folded = sorted(folded_set)
             if folded:
                 return folded
         src = ev.pitches if ev.pitches else ev.raw_pitches
@@ -2822,7 +2845,9 @@ def build_pro_keys_tracks(
     if solo_spans is None:
         solo_spans = _detect_keys_solo_spans(work_evs, max_tick) if emit_solo_markers else []
     if overdrive_spans is None:
-        od_tmp, _ = generate_keys_overdrive_phrases([e.tick_start for e in work_evs], max_tick=max_tick, tk=1, ch=ch)
+        od_tmp, _ = generate_keys_overdrive_phrases(
+            [e.tick_start for e in work_evs], max_tick=max_tick, tk=1, ch=ch, ticks_per_measure=ticks_per_measure
+        )
         overdrive_spans = [(int(e.t), int(e.t + e.L)) for e in od_tmp]
 
     # ------------------------------------------------------------------
@@ -2956,6 +2981,7 @@ def build_pro_keys_tracks(
         ch=ch,
         viewport_table={k: (v[0], v[1]) for k, v in PRO_KEYS_VIEWPORTS.items()},
         dial=pk_dial,
+        ticks_per_measure=ticks_per_measure,
     )
     evs_h = reduced_pk_evs["PART REAL_KEYS_H"]
     evs_m = reduced_pk_evs["PART REAL_KEYS_M"]
@@ -3199,7 +3225,10 @@ def compile_key_events_to_5lane_track(
             ticks_per_measure=ticks_per_measure,
         )
         max_cn_k = int(EXPERT_CHARTING_RULES["KEYS_5LANE"].get("max_chord_notes", 3))
+        allow_keys_forced_hopo = bool(EXPERT_CHARTING_RULES["KEYS_5LANE"].get("allow_forced_hopo", False))
         tick_to_ev_map = {int(ke.tick_start): ke for ke in key_events}
+        surviving_key_events: List[KeyEvent] = []
+        polished_ev_objs: List[Optional[KeyEvent]] = []
         for r_ev in resolved_events:
             lns_k = sorted(set(int(x) for x in r_ev.get("lanes", [0]) if 0 <= int(x) <= 4))[:max_cn_k]
             if not lns_k:
@@ -3211,10 +3240,13 @@ def compile_key_events_to_5lane_track(
                 if (orig_k_idx is not None and 0 <= int(orig_k_idx) < len(key_events))
                 else tick_to_ev_map.get(int(r_ev["tick"]))
             )
-            if ev_k_ref is not None and lns_k != ev_k_ref.lanes_5:
-                ev_k_ref.lanes_5 = list(lns_k)
-        # Re-run broken-chord & sustain release rules after Auto-Polish lane edits to guarantee zero same-lane overlaps
-        apply_broken_chord_and_sustain_rules(key_events, tick_to_bpm_fn, allow_broken_chords=True)
+            if ev_k_ref is not None:
+                if lns_k != ev_k_ref.lanes_5:
+                    ev_k_ref.lanes_5 = list(lns_k)
+                surviving_key_events.append(ev_k_ref)
+            polished_ev_objs.append(ev_k_ref)
+        # Re-run broken-chord & sustain release rules over surviving polished events only
+        apply_broken_chord_and_sustain_rules(surviving_key_events, tick_to_bpm_fn, allow_broken_chords=True)
         rebuilt_k_notes: List[NoteEvent] = []
         single_note_count = 0
         dyad_count = 0
@@ -3232,20 +3264,7 @@ def compile_key_events_to_5lane_track(
                 dyad_count += 1
             elif len(lns_k) >= 3:
                 triad_count += 1
-            if idx_r > 0 and lns_k == resolved_events[idx_r - 1]["lanes"]:
-                r_ev["is_hopo"] = False
-            if r_ev.get("is_hopo"):
-                hopo_L = TAP_GATE_TICKS if (120 < L_r <= 240) else L_r
-                rebuilt_k_notes.append(
-                    NoteEvent(t=t_r, n=PITCH_FORCE_HOPO, L=hopo_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
-                )
-                hopo_count += 1
-            orig_k_idx = r_ev.get("key_event_idx")
-            ev_k_obj = (
-                key_events[int(orig_k_idx)]
-                if (orig_k_idx is not None and 0 <= int(orig_k_idx) < len(key_events))
-                else tick_to_ev_map.get(t_r)
-            )
+            ev_k_obj = polished_ev_objs[idx_r]
             ev_sustain_gems = 0
             max_dur_ev = TAP_GATE_TICKS
             for ln_k in lns_k:
@@ -3259,6 +3278,23 @@ def compile_key_events_to_5lane_track(
                 rebuilt_k_notes.append(
                     NoteEvent(t=t_r, n=EXPERT_PITCHES[int(ln_k)], L=l_dur, v=NOTE_VELOCITY, tk=tk, ch=ch)
                 )
+            prev_lns_k = resolved_events[idx_r - 1]["lanes"] if idx_r > 0 else []
+            dt_prev_k = (t_r - int(resolved_events[idx_r - 1]["tick"])) if idx_r > 0 else 999999
+            if (
+                not allow_keys_forced_hopo
+                or idx_r == 0
+                or len(lns_k) > 1
+                or len(prev_lns_k) > 1
+                or lns_k == prev_lns_k
+                or dt_prev_k > 240
+            ):
+                r_ev["is_hopo"] = False
+            if r_ev.get("is_hopo"):
+                hopo_L = TAP_GATE_TICKS if (120 < max_dur_ev <= 240) else max_dur_ev
+                rebuilt_k_notes.append(
+                    NoteEvent(t=t_r, n=PITCH_FORCE_HOPO, L=hopo_L, v=NOTE_VELOCITY, tk=tk, ch=ch)
+                )
+                hopo_count += 1
             r_ev["L"] = max_dur_ev
             if ev_sustain_gems > 0:
                 sustain_event_count += 1
@@ -3266,12 +3302,22 @@ def compile_key_events_to_5lane_track(
         note_events = rebuilt_k_notes
 
     reduced_events, diff_counts = reduce_keys_difficulties(
-        resolved_events, global_bpm=global_bpm, tk=tk, ch=ch, dial=k_dial
+        resolved_events,
+        global_bpm=global_bpm,
+        tk=tk,
+        ch=ch,
+        dial=k_dial,
+        tick_to_bpm_fn=tick_to_bpm_fn,
+        ticks_per_measure=ticks_per_measure,
     )
     note_events.extend(reduced_events)
 
     od_events, od_count = generate_keys_overdrive_phrases(
-        [ev["tick"] for ev in resolved_events], max_tick=max_tick, tk=tk, ch=ch
+        [ev["tick"] for ev in resolved_events],
+        max_tick=max_tick,
+        tk=tk,
+        ch=ch,
+        ticks_per_measure=ticks_per_measure,
     )
     note_events.extend(od_events)
     od_spans = [(int(e.t), int(e.t + e.L)) for e in od_events]
@@ -3294,6 +3340,7 @@ def compile_key_events_to_5lane_track(
         ch=ch,
         pro_keys_dial=pk_dial,
         emit_solo_markers=emit_solo_markers,
+        ticks_per_measure=ticks_per_measure,
     )
 
     note_events.sort(key=lambda e: (int(e.t), int(getattr(e, "n", 0))))
@@ -3551,7 +3598,16 @@ def compile_key_events_to_guitar_mirror_track(
                 r_ev["lanes"] = lns_m
                 t_r = int(r_ev["tick"])
                 L_r = int(r_ev["L"])
-                if idx_m > 0 and lns_m == resolved_events[idx_m - 1]["lanes"]:
+                prev_lns_m = resolved_events[idx_m - 1]["lanes"] if idx_m > 0 else []
+                dt_prev_m = (t_r - int(resolved_events[idx_m - 1]["tick"])) if idx_m > 0 else 999999
+                if (
+                    idx_m == 0
+                    or len(lns_m) > 1
+                    or len(prev_lns_m) > 1
+                    or lns_m == prev_lns_m
+                    or dt_prev_m <= 0
+                    or dt_prev_m > GRID_8TH
+                ):
                     r_ev["is_hopo"] = False
                 if r_ev.get("is_hopo"):
                     rebuilt_m_notes.append(
@@ -3577,11 +3633,17 @@ def compile_key_events_to_guitar_mirror_track(
         is_bass=False,
         dial=g_dial,
         emit_ld_range_shift=emit_ld_range_shift,
+        tick_to_bpm_fn=tick_to_bpm_fn,
+        ticks_per_measure=ticks_per_measure,
     )
     note_events.extend(reduced_events)
 
     od_events, od_count = generate_keys_overdrive_phrases(
-        [ev["tick"] for ev in resolved_events], max_tick=max_tick, tk=tk, ch=ch
+        [ev["tick"] for ev in resolved_events],
+        max_tick=max_tick,
+        tk=tk,
+        ch=ch,
+        ticks_per_measure=ticks_per_measure,
     )
     note_events.extend(od_events)
 
@@ -3906,13 +3968,18 @@ def load_transkun_midi_events(
         b_id = int(round(ce["raw_tick"]) // TICKS_PER_BEAT)
         by_beat.setdefault(b_id, []).append(idx_e)
 
+    min_fg_tk = int(np.ceil(float(time_to_tick_fn(min_playable_sec)))) if float(shifted_notes[-1]["start"]) >= min_playable_sec else 0
+
     for _b_id, idxs in by_beat.items():
         err_16 = sum(abs(cand_events[i]["raw_tick"] - round(cand_events[i]["raw_tick"] / float(GRID_16TH)) * GRID_16TH) for i in idxs)
         err_12 = sum(abs(cand_events[i]["raw_tick"] - round(cand_events[i]["raw_tick"] / float(GRID_12TH)) * GRID_12TH) for i in idxs)
         use_12 = (len(idxs) >= 2 and (err_12 + 10.0 * len(idxs)) < err_16) or (len(idxs) == 1 and (err_12 + 16.0) < err_16)
         step_q = GRID_12TH if use_12 else GRID_16TH
         for i in idxs:
-            cand_events[i]["t_start"] = int(round(cand_events[i]["raw_tick"] / float(step_q)) * step_q)
+            q_tk_v = int(round(cand_events[i]["raw_tick"] / float(step_q)) * step_q)
+            if q_tk_v < min_fg_tk:
+                q_tk_v = int(np.ceil(float(min_fg_tk) / float(step_q)) * step_q)
+            cand_events[i]["t_start"] = q_tk_v
 
     # Merge ONLY clusters that quantize to the exact same grid tick
     merged_clusters: List[dict] = []

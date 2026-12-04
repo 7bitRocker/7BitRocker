@@ -11,14 +11,18 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 import pytakt as pt
-from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_TEXT, M_COPYRIGHT
+from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_TEXT, M_COPYRIGHT, M_LYRIC
 from charting_rules_and_profiles import (
     DEFAULT_OUTPUT_TARGET,
     OUTPUT_TARGET_PROFILES,
     PIPELINE_VERSION,
     VALID_OUTPUT_TARGETS,
+    find_ffmpeg_executable as _crp_find_ffmpeg,
+    find_ffprobe_executable as _crp_find_ffprobe,
     format_benchmark_prefix,
+    hidden_subprocess_kwargs,
     normalize_output_target,
+    probe_audio_ffprobe,
     strip_benchmark_prefix,
 )
 from auditor import (
@@ -699,11 +703,16 @@ def prune_old_song_outputs(
                 for kept_name, kept_dir in kept:
                     if fn_low in kept_disabled_map.get(kept_name, set()):
                         continue
-                    # Never overwrite or forward-copy an unfolded/folded song.ogg across mismatched keys parity
+                    # Never overwrite or forward-copy an unfolded/folded song.ogg across mismatched stem parity
                     if fn_low == "song.ogg":
-                        old_has_keys = os.path.isfile(os.path.join(old_dir, "keys.ogg"))
-                        kept_wants_keys = "keys.ogg" not in kept_disabled_map.get(kept_name, set())
-                        if old_has_keys != kept_wants_keys:
+                        parity_mismatch = False
+                        for st_ogg in ("keys.ogg", "drums.ogg", "bass.ogg", "guitar.ogg", "vocals.ogg"):
+                            old_has_st = os.path.isfile(os.path.join(old_dir, st_ogg))
+                            kept_wants_st = st_ogg not in kept_disabled_map.get(kept_name, set())
+                            if old_has_st != kept_wants_st:
+                                parity_mismatch = True
+                                break
+                        if parity_mismatch:
                             continue
                     dst_fp = os.path.join(kept_dir, fn)
                     has_valid = (
@@ -837,17 +846,31 @@ PRACTICE_SECTIONS = [
 
 
 def find_ffmpeg_executable() -> str | None:
-    """Locate ffmpeg executable on PATH or common Windows/Conda locations."""
+    """Locate ffmpeg executable via bundled app binaries, env override, PATH, or Windows/Conda paths."""
+    env_bin = os.environ.get("AUTOCHARTER_FFMPEG_BIN", "").strip()
+    if env_bin and os.path.isfile(env_bin):
+        return env_bin
+
+    py_dir = os.path.dirname(os.path.abspath(sys.executable))
+    meipass = getattr(sys, "_MEIPASS", "") or ""
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    bundled_candidates = [
+        os.path.join(meipass, "bin", exe_name) if meipass else "",
+        os.path.join(py_dir, "bin", exe_name),
+        os.path.join(py_dir, "_internal", "bin", exe_name),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", exe_name),
+    ]
+    for bc in bundled_candidates:
+        if bc and os.path.isfile(bc):
+            return bc
+
     exe = shutil.which("ffmpeg")
     if exe:
         return exe
 
-    py_dir = os.path.dirname(os.path.abspath(sys.executable))
     home_dir = os.path.expanduser("~")
-    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     candidates = [
         os.path.join(py_dir, "Library", "bin", exe_name),
-        os.path.join(py_dir, "bin", exe_name),
         os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
         os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
         r"C:\ffmpeg\bin\ffmpeg.exe",
@@ -865,31 +888,19 @@ def find_ffmpeg_executable() -> str | None:
 
 
 def find_ffprobe_executable() -> str | None:
-    """Locate ffprobe executable on PATH or alongside ffmpeg."""
-    exe = shutil.which("ffprobe")
-    if exe:
-        return exe
-
+    """Locate ffprobe executable via bundled app binaries, env override, PATH, or alongside ffmpeg."""
+    env_bin = os.environ.get("AUTOCHARTER_FFPROBE_BIN", "").strip()
+    if env_bin and os.path.isfile(env_bin):
+        return env_bin
+    shared = _crp_find_ffprobe()
+    if shared:
+        return shared
     ffmpeg_exe = find_ffmpeg_executable()
     if ffmpeg_exe:
-        cand = os.path.join(os.path.dirname(ffmpeg_exe), "ffprobe.exe" if os.name == "nt" else "ffprobe")
-        if os.path.exists(cand):
+        exe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+        cand = os.path.join(os.path.dirname(ffmpeg_exe), exe_name)
+        if os.path.isfile(cand):
             return cand
-
-    py_dir = os.path.dirname(os.path.abspath(sys.executable))
-    home_dir = os.path.expanduser("~")
-    exe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
-    candidates = [
-        os.path.join(py_dir, "Library", "bin", exe_name),
-        os.path.join(py_dir, "bin", exe_name),
-        os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
-        os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
-        r"C:\ffmpeg\bin\ffprobe.exe",
-        r"C:\Program Files\ffmpeg\bin\ffprobe.exe",
-    ]
-    for c in candidates:
-        if os.path.exists(c):
-            return c
     return None
 
 
@@ -952,24 +963,8 @@ def extract_audio_metadata(
     if not audio_path or not os.path.exists(audio_path):
         return meta
 
-    raw_tags = {}
-    ffprobe_exe = find_ffprobe_executable()
-    if ffprobe_exe:
-        try:
-            res = subprocess.run(
-                [ffprobe_exe, "-v", "quiet", "-print_format", "json", "-show_format", audio_path],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-            if res.returncode == 0 and res.stdout:
-                data = json.loads(res.stdout)
-                fmt_tags = data.get("format", {}).get("tags", {}) or {}
-                raw_tags = {str(k).lower(): str(v).strip() for k, v in fmt_tags.items() if v is not None}
-        except Exception:
-            raw_tags = {}
+    pr_meta = probe_audio_ffprobe(audio_path, timeout=15.0)
+    raw_tags = dict(pr_meta.get("tags") or {})
 
     if raw_tags.get("title"):
         meta["name"] = raw_tags["title"]
@@ -1345,20 +1340,26 @@ def build_musical_crowd_and_sections(
 
     if lyric_sec_markers:
         seen_m: set[int] = set()
+        seen_sec_ticks: set[int] = set()
         tag_counts: dict[str, int] = {}
+        max_sec_m = max(last_m, n_bars - 1)
         for sec_time_s, raw_tag in lyric_sec_markers:
             raw_tick = float(np.interp(sec_time_s, beat_times, beat_ticks))
             m_int = max(first_m, min(last_m, int(round(raw_tick / float(bar_ticks)))))
-            while m_int in seen_m and m_int < last_m:
+            while m_int in seen_m and m_int < max_sec_m:
                 m_int += 1
             seen_m.add(m_int)
+            sec_tick = m_int * bar_ticks
+            while sec_tick in seen_sec_ticks and (sec_tick + TICKS_PER_BEAT) < n_bars * bar_ticks:
+                sec_tick += TICKS_PER_BEAT
+            seen_sec_ticks.add(sec_tick)
             base_tag = raw_tag.strip("[]")
             tag_counts[base_tag] = tag_counts.get(base_tag, 0) + 1
             if tag_counts[base_tag] > 1 and not base_tag[-1].isdigit():
                 final_sec = f"[{base_tag}_{tag_counts[base_tag]}]"
             else:
                 final_sec = f"[{base_tag}]"
-            section_events.append((m_int * bar_ticks, final_sec))
+            section_events.append((sec_tick, final_sec))
             if m_int not in section_boundaries:
                 section_boundaries.append(m_int)
         section_boundaries = sorted(set(section_boundaries))
@@ -1589,7 +1590,12 @@ def build_musical_crowd_and_sections(
             clean_crowd.append((t_c, txt_c))
 
     section_events.sort(key=lambda x: x[0])
-    return clean_crowd, section_events
+    # Deduplicate same-tick `[prc_*]` collisions (keeping the final/most-specific section tag per tick)
+    dedup_sec_by_tick: dict[int, str] = {}
+    for t_s, txt_s in section_events:
+        dedup_sec_by_tick[int(t_s)] = txt_s
+    clean_sections = [(t_s, dedup_sec_by_tick[t_s]) for t_s in sorted(dedup_sec_by_tick.keys())]
+    return clean_crowd, clean_sections
 
 
 PROVENANCE_ENGINE_NAME: str = "7-Bit Rocker"
@@ -1658,6 +1664,8 @@ def stamp_score_provenance(
     eff_target = normalize_output_target(target)
     kept: list[Any] = []
     for ev in score.stream():
+        if getattr(ev, "mtype", None) == pt.M_EOT:
+            continue
         if int(getattr(ev, "tk", 0)) == 0 and isinstance(ev, MetaEvent):
             mt = getattr(ev, "mtype", None)
             raw_v = getattr(ev, "value", "")
@@ -1672,7 +1680,15 @@ def stamp_score_provenance(
     prov_evs = build_midi_provenance_events(fp, version_label=eff_ver, target=eff_target)
     combined = kept + prov_evs
     combined.sort(key=lambda e: (int(getattr(e, "t", 0)), int(getattr(e, "tk", 0))))
-    stamped = EventList(combined, duration=getattr(score, "duration", None))
+    dur_val = getattr(score, "duration", None)
+    if dur_val is None and hasattr(score, "get_duration"):
+        try:
+            dur_val = int(score.get_duration())
+        except Exception:
+            dur_val = None
+    if dur_val is None:
+        dur_val = max((int(getattr(e, "t", 0)) + int(getattr(e, "L", 0)) for e in combined), default=0)
+    stamped = EventList(combined, duration=dur_val)
     return stamped, f"7br:{eff_ver}:{fp}"
 
 
@@ -2051,6 +2067,7 @@ def build_drum_fills_events_and_beat(
     # 2b. Stage 5: PART VOCALS, HARM1, and HARM2
     effective_lyrics_guard = str(lyrics_guard or "").strip()
     effective_force_instrumental = bool(force_instrumental)
+    effective_choral_harmonies = bool(choral_harmonies)
     for _h_dir in (hints_dir, stem_dir):
         if _h_dir and os.path.isdir(_h_dir):
             hints_cache_p = os.path.join(_h_dir, "_resolved_chart_hints.json")
@@ -2063,6 +2080,8 @@ def build_drum_fills_events_and_beat(
                             effective_lyrics_guard = str(_hobj["lyrics_guard"]).strip()
                         if _hobj.get("vocals") is False or _hobj.get("vocals_enabled") is False:
                             effective_force_instrumental = True
+                        if _hobj.get("choral_harmonies") is True or _hobj.get("orchestral_drums") is True:
+                            effective_choral_harmonies = True
                         break
                 except Exception:
                     pass
@@ -2082,7 +2101,7 @@ def build_drum_fills_events_and_beat(
             album_dir=album_dir,
             song_id=song_id,
             lyrics_guard=effective_lyrics_guard,
-            choral_harmonies=bool(choral_harmonies),
+            choral_harmonies=effective_choral_harmonies,
         )
     else:
         vocal_tracks, vocal_summary = [], {
@@ -2120,8 +2139,10 @@ def build_drum_fills_events_and_beat(
 
     if vocal_summary["active"] and vocal_summary["phrase_spans"]:
         first_vox_tick = min(int(sp.start_tick) for sp in vocal_summary["phrase_spans"])
+        last_vox_start_tick = max(int(sp.start_tick) for sp in vocal_summary["phrase_spans"])
         last_vox_end_tick = max(int(sp.end_tick) for sp in vocal_summary["phrase_spans"])
         first_note_tick = min(first_note_tick, first_vox_tick)
+        last_note_start_tick = max(last_note_start_tick, last_vox_start_tick)
         last_note_end_tick = max(last_note_end_tick, last_vox_end_tick)
 
     last_playable_note_sec = (
@@ -2147,7 +2168,8 @@ def build_drum_fills_events_and_beat(
             if p_od == 116:
                 b_od = int(ev_od.t) // bar_ticks
                 solo_od_bars.append(b_od)
-                od_by_bar_tr.setdefault(b_od, set()).add(tname_od)
+                if tname_od not in ("PART VOCALS", "HARM1", "HARM2", "HARM3"):
+                    od_by_bar_tr.setdefault(b_od, set()).add(tname_od)
             elif p_od == 115 and tname_od == "PART REAL_KEYS_X":
                 b_rk_end = (int(ev_od.t) + int(ev_od.L) + bar_ticks - 1) // bar_ticks
                 rk_solo_end_bar = max(rk_solo_end_bar, b_rk_end)
@@ -2285,12 +2307,22 @@ def build_drum_fills_events_and_beat(
             MetaEvent(end_tick, M_TEXT, "[end]", tk=events_tk, ch=EVENTS_CHANNEL),
         ]
     )
+    events_track = [
+        ev_e
+        for ev_e in events_track
+        if int(ev_e.t) < end_tick or (int(ev_e.t) == end_tick and str(getattr(ev_e, "value", "")).strip() == "[end]")
+    ]
     events_track.sort(key=lambda e: int(e.t))
 
     # 4. BEAT Track (tk=beat_tk, ch=1) — driven by actual Track-0 meter (`bar_ticks`, never hardcoded 1920!)
     beat_list = [MetaEvent(0, M_TRACKNAME, "BEAT", tk=beat_tk, ch=BEAT_CHANNEL)]
     beat_note_count = 0
-    beat_step_ticks = (TICKS_PER_BEAT // 2) if (time_sig_den == 8 and (time_sig_num % 3) != 0) else TICKS_PER_BEAT
+    if time_sig_den == 8 and (time_sig_num % 3) == 0:
+        beat_step_ticks = (3 * TICKS_PER_BEAT) // 2
+    elif time_sig_den == 8:
+        beat_step_ticks = TICKS_PER_BEAT // 2
+    else:
+        beat_step_ticks = TICKS_PER_BEAT
     max_beat_tick = end_tick - beat_step_ticks
     for b_tick in range(0, max_beat_tick + 1, beat_step_ticks):
         p_beat = PITCH_BEAT_DOWNBEAT if (b_tick % bar_ticks == 0) else PITCH_BEAT_SUBBEAT
@@ -2306,6 +2338,53 @@ def build_drum_fills_events_and_beat(
         )
         beat_note_count += 1
 
+    # Re-filter base `out_score` against `end_tick` (handles `[OutroTrim]` and prevents post-`[end]` M_TEMPO / M_EOT overhang)
+    vox_tks = {
+        tk_k
+        for tk_k, nm_k in track_name_by_tk.items()
+        if nm_k in ("PART VOCALS", "HARM1", "HARM2", "HARM3")
+    }
+    surviving_vox_note_ticks: set[tuple[int, int]] = set()
+    trimmed_base_notes_and_meta: list = []
+    deferred_base_lyrics: list = []
+    for ev_b in out_score.stream():
+        t_b = int(getattr(ev_b, "t", 0))
+        tk_b = int(getattr(ev_b, "tk", 0))
+        if t_b >= end_tick and t_b > 0:
+            continue
+        if isinstance(ev_b, NoteEvent):
+            p_b = int(ev_b.n)
+            L_b = int(ev_b.L)
+            if t_b + L_b > end_tick - 15:
+                L_b = (end_tick - 15) - t_b
+                min_stub = 15 if (tk_b in vox_tks and 36 <= p_b <= 83) else 30
+                if L_b < min_stub:
+                    continue
+                if tk_b not in vox_tks and 60 <= p_b <= 102 and 120 < L_b <= 240:
+                    L_b = 60
+                ev_b = NoteEvent(
+                    t=t_b,
+                    n=Pitch(p_b),
+                    L=int(L_b),
+                    v=int(getattr(ev_b, "v", NOTE_VELOCITY)),
+                    tk=tk_b,
+                    ch=int(getattr(ev_b, "ch", 1)),
+                )
+            if tk_b in vox_tks and 36 <= p_b <= 83:
+                surviving_vox_note_ticks.add((tk_b, t_b))
+            trimmed_base_notes_and_meta.append(ev_b)
+        elif getattr(ev_b, "mtype", None) == M_LYRIC:
+            deferred_base_lyrics.append(ev_b)
+        else:
+            trimmed_base_notes_and_meta.append(ev_b)
+
+    for ev_l in deferred_base_lyrics:
+        tk_l = int(getattr(ev_l, "tk", 0))
+        t_l = int(getattr(ev_l, "t", 0))
+        if tk_l not in vox_tks or (tk_l, t_l) in surviving_vox_note_ticks:
+            trimmed_base_notes_and_meta.append(ev_l)
+
+    out_score = EventList(trimmed_base_notes_and_meta, duration=end_tick)
     out_score = out_score & EventList(events_track, duration=end_tick) & EventList(beat_list, duration=end_tick)
     final_evs = list(out_score)
     final_evs.sort(key=lambda e: (int(e.t), getattr(e, "tk", 0)))
@@ -2348,6 +2427,7 @@ def convert_stems_to_ogg(
     include_drums: bool = True,
     reencode_audio: bool = False,
     ogg_threads: int = 6,
+    fold_skipped_vocals_into_song: bool = False,
 ) -> int:
     """
     Upgrade 7.1 & 7.2:
@@ -2459,6 +2539,12 @@ def convert_stems_to_ogg(
         and _stem_has_audible_signal(os.path.join(stem_dir, "piano.wav"))
     ):
         folded_extra_stems.append("piano.wav")
+    if (
+        not include_vocals
+        and fold_skipped_vocals_into_song
+        and _stem_has_audible_signal(os.path.join(stem_dir, "vocals.wav"))
+    ):
+        folded_extra_stems.append("vocals.wav")
     want_piano_in_song_ogg = "piano.wav" in folded_extra_stems
 
     other_wav_base = os.path.join(stem_dir, "other.wav")
@@ -2689,11 +2775,11 @@ def convert_stems_to_ogg(
         )
         return song_length_ms
 
-    # Validated .ogg seeding from prior output directory when fingerprints & options match
+    # Validated .ogg seeding across ALL matching donor output directories when fingerprints & options match
     if not reencode_audio:
-        existing_dir = None
-        donor_manifest = None
         for d in find_donor_output_dirs(out_dir, song_id=song_id):
+            if not pending_mappings:
+                break
             d_ref_ogg = None
             d_ref_src_wav = None
             for cand_ogg_fn, cand_wav_fn in (("drums.ogg", "drums.wav"), ("guitar.ogg", "guitar.wav"), ("song.ogg", "other.wav")):
@@ -2709,15 +2795,12 @@ def convert_stems_to_ogg(
                 if os.path.basename(d_ref_ogg) == "song.ogg"
                 else _ogg_matches_ref_wav(d_ref_ogg, d_ref_src_wav)
             )
-            if donor_ok:
-                existing_dir = d
-                donor_manifest = _load_ogg_manifest_dict(os.path.join(d, ".ogg_manifest.json"))
-                break
-
-        if existing_dir:
+            if not donor_ok:
+                continue
+            donor_manifest = _load_ogg_manifest_dict(os.path.join(d, ".ogg_manifest.json"))
             still_pending: list[tuple[str, str]] = []
             seeded_cnt = 0
-            neighbor_has_keys = os.path.isfile(os.path.join(existing_dir, "keys.ogg"))
+            neighbor_has_keys = os.path.isfile(os.path.join(d, "keys.ogg"))
             for src_name, dst_name in pending_mappings:
                 if (
                     dst_name == "song.ogg"
@@ -2727,7 +2810,7 @@ def convert_stems_to_ogg(
                 ):
                     still_pending.append((src_name, dst_name))
                     continue
-                cand_ogg = os.path.join(existing_dir, dst_name)
+                cand_ogg = os.path.join(d, dst_name)
                 if _manifest_allows_reuse(donor_manifest, cand_ogg, dst_name, src_name):
                     new_ogg = os.path.join(out_dir, dst_name)
                     tmp_seed = f"{new_ogg}.{os.getpid()}.seed.tmp"
@@ -2738,10 +2821,10 @@ def convert_stems_to_ogg(
                     still_pending.append((src_name, dst_name))
             pending_mappings = still_pending
             if seeded_cnt > 0:
-                print(f"Seeded {seeded_cnt} existing .ogg stem(s) (> 10 KB) from '{existing_dir}'...", flush=True)
-            if not pending_mappings:
-                _write_ogg_manifest()
-                return song_length_ms
+                print(f"Seeded {seeded_cnt} existing .ogg stem(s) (> 10 KB) from '{d}'...", flush=True)
+        if not pending_mappings:
+            _write_ogg_manifest()
+            return song_length_ms
 
     # Fold every uncharted/disabled audible non-vocal stem into `song.ogg` once at 1.0x unity gain
     if any(dst_n == "song.ogg" for _, dst_n in pending_mappings) and folded_extra_stems:
@@ -2845,6 +2928,7 @@ def convert_stems_to_ogg(
                 cmd = [
                     ffmpeg_exe,
                     "-y",
+                    "-nostdin",
                     "-loglevel",
                     "error",
                     "-i",
@@ -2855,7 +2939,7 @@ def convert_stems_to_ogg(
                     "6",
                     tmp_dst_path,
                 ]
-                subprocess.run(cmd, check=True)
+                subprocess.run(cmd, stdin=subprocess.DEVNULL, timeout=300, check=True, **hidden_subprocess_kwargs())
                 valid_ff, _ = _is_valid_ogg_vorbis(tmp_dst_path)
                 if not valid_ff:
                     raise RuntimeError(f"Encoded Ogg Vorbis validation failed for '{dst_name}'")
@@ -2933,6 +3017,7 @@ def write_song_ini(
     diff_bass_override: int | None = None,
     version_label: str = PIPELINE_VERSION,
     provenance_id: str = "",
+    target: str = DEFAULT_OUTPUT_TARGET,
 ):
     """Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks."""
     if active_tracks is None:
@@ -3025,21 +3110,32 @@ def write_song_ini(
     else:
         diff_band_val = 3
 
-    eff_ver = str(version_label or PIPELINE_VERSION).strip() or PIPELINE_VERSION
-    full_name = format_versioned_name(name, eff_ver)
+    def _clean_ini_val(val: Any) -> str:
+        return re.sub(r"[\r\n]+", " ", str(val if val is not None else "")).strip()
+
+    eff_ver = _clean_ini_val(version_label or PIPELINE_VERSION) or PIPELINE_VERSION
+    eff_target = normalize_output_target(target)
+    clean_name_in = _clean_ini_val(name)
+    clean_artist = _clean_ini_val(artist)
+    clean_album = _clean_ini_val(album)
+    clean_genre = _clean_ini_val(genre)
+    clean_year = _clean_ini_val(year)
+    clean_tag = _clean_ini_val(tag)
+    clean_ts = _clean_ini_val(timestamp)
+    full_name = _clean_ini_val(format_versioned_name(clean_name_in, eff_ver))
     charter = f"AutoCharter ({eff_ver})"
     loading_phrase = f"AutoCharter {eff_ver} Generated Chart"
 
-    if timestamp and tag:
-        charter = f"AutoCharter ({eff_ver} | {tag} | {timestamp})"
+    if clean_ts and clean_tag:
+        charter = f"AutoCharter ({eff_ver} | {clean_tag} | {clean_ts})"
 
         if gem_counts:
             counts_str = " | ".join(
                 f"{k}: {v}" for k, v in gem_counts.items() if k in ["Expert", "Hard", "Medium", "Easy"]
             )
-            loading_phrase = f"Build: {timestamp} ({eff_ver}) | BPM: {bpm:.1f}<br>Gems: {counts_str}"
+            loading_phrase = f"Build: {clean_ts} ({eff_ver}) | BPM: {bpm:.1f}<br>Gems: {counts_str}"
         else:
-            loading_phrase = f"Build: {timestamp} ({eff_ver}) | BPM: {bpm:.1f}"
+            loading_phrase = f"Build: {clean_ts} ({eff_ver}) | BPM: {bpm:.1f}"
     loading_phrase = loading_phrase.replace("\r", " ").replace("\n", "<br>")
 
     album_track_line = ""
@@ -3052,8 +3148,9 @@ def write_song_ini(
             pass
 
     playlist_lines = ""
-    if playlist and str(playlist).strip():
-        playlist_lines += f"playlist = {str(playlist).strip()}\n"
+    clean_playlist = _clean_ini_val(playlist)
+    if clean_playlist:
+        playlist_lines += f"playlist = {clean_playlist}\n"
     if playlist_track is not None and str(playlist_track).strip() != "":
         try:
             pl_trk_int = int(str(playlist_track).strip())
@@ -3062,15 +3159,15 @@ def write_song_ini(
         except Exception:
             pass
 
-    eff_prov_id = str(provenance_id or "").strip()
+    eff_prov_id = _clean_ini_val(provenance_id)
     if not eff_prov_id and chart_score is not None:
         try:
-            eff_prov_id = extract_midi_provenance(chart_score).get("provenance_id", "")
+            eff_prov_id = _clean_ini_val(extract_midi_provenance(chart_score).get("provenance_id", ""))
         except Exception:
             eff_prov_id = ""
         if not eff_prov_id:
             try:
-                eff_prov_id = f"7br:{eff_ver}:{compute_chart_provenance_fingerprint(chart_score, version_label=eff_ver)}"
+                eff_prov_id = f"7br:{eff_ver}:{compute_chart_provenance_fingerprint(chart_score, version_label=eff_ver, target=eff_target)}"
             except Exception:
                 eff_prov_id = ""
 
@@ -3081,18 +3178,19 @@ def write_song_ini(
     if eff_prov_id:
         provenance_lines += f"provenance_id = {eff_prov_id}\n"
 
+    pro_drums_str = "True" if diff_d >= 0 else "False"
     preview_start_ms = min(45000, max(0, int(song_length_ms) // 3))
     ini_path = os.path.join(out_dir, "song.ini")
     ini_content = f"""[song]
 name = {full_name}
-artist = {artist}
-album = {album}
-genre = {genre}
-year = {year}
+artist = {clean_artist}
+album = {clean_album}
+genre = {clean_genre}
+year = {clean_year}
 {album_track_line}{playlist_lines}charter = {charter}
 song_length = {song_length_ms}
 preview_start_time = {preview_start_ms}
-pro_drums = True
+pro_drums = {pro_drums_str}
 diff_guitar = {diff_g}
 diff_bass = {diff_b}
 diff_drums = {diff_d}
@@ -3156,6 +3254,12 @@ def parse_args(argv: list[str] | None = None):
     parser.add_argument("--timestamp", default="", help="Build timestamp")
     parser.add_argument("--tag", default="", help="Build tag")
     parser.add_argument("--version-label", default="", help="Optional full version tag (e.g. 'v6.0.0-ai')")
+    parser.add_argument(
+        "--exact-out-dir",
+        action="store_true",
+        default=False,
+        help="Write directly to --out-dir without appending a version suffix",
+    )
     parser.add_argument("--bpm", default=120.0, type=float, help="Global BPM")
     parser.add_argument("--gem-counts", default="", help="JSON string of gem counts")
     parser.add_argument("--song-id", default="", help="Original Song ID for ogg reuse")
@@ -3188,7 +3292,7 @@ def main(argv: list[str] | None = None) -> int:
     eff_ver = str(getattr(args, "version_label", "") or "").strip() or PIPELINE_VERSION
     out_parent = os.path.dirname(os.path.abspath(args.out_dir))
     out_base = os.path.basename(os.path.abspath(args.out_dir))
-    if not re.search(r"\[\d{8}_\d{4}[^\]]*\]\s*$", out_base):
+    if not getattr(args, "exact_out_dir", False) and not re.search(r"\[\d{8}_\d{4}[^\]]*\]\s*$", out_base):
         args.out_dir = os.path.join(out_parent, format_versioned_name(out_base, eff_ver))
     os.makedirs(args.out_dir, exist_ok=True)
     output_notes_mid = os.path.join(args.out_dir, "notes.mid")
@@ -3279,6 +3383,7 @@ def main(argv: list[str] | None = None) -> int:
         include_drums=has_drums,
         reencode_audio=args.reencode_audio,
         ogg_threads=max(1, int(args.ogg_threads or 6)),
+        fold_skipped_vocals_into_song=(not effective_no_vocals),
     )
 
     art_path = export_album_art(
@@ -3330,6 +3435,7 @@ def main(argv: list[str] | None = None) -> int:
         diff_bass_override=(csc_b_tier if csc_b_tier >= 0 else None),
         version_label=eff_ver,
         provenance_id=str(midi_summary.get("provenance_id", "")),
+        target=args.target,
     )
     print(
         f"4. Generated '{ini_path}' (song_length = {song_length_ms} ms, "

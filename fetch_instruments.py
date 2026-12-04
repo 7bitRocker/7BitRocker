@@ -41,7 +41,11 @@ import numpy as np
 import requests
 import soundfile as sf
 
-from charting_rules_and_profiles import PIPELINE_VERSION
+from charting_rules_and_profiles import (
+    PIPELINE_VERSION,
+    find_ffprobe_executable,
+    probe_audio_ffprobe,
+)
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_STEMS_ROOT = os.path.join(ROOT_DIR, "stems_demucs", "htdemucs_6s")
@@ -53,7 +57,7 @@ DEFAULT_LOCAL_SONGS_DIR = os.path.join(ROOT_DIR, "Songs")
 DEFAULT_BENCHMARK_SONGS_DIR = os.path.join(ROOT_DIR, "Benchmark Songs")
 DEFAULT_TEST_SONGS_DIR = os.path.join(ROOT_DIR, "Test Songs")
 DEFAULT_OUTPUT_DIR = os.path.join(ROOT_DIR, "Output")
-CACHE_DIR = os.path.join(ROOT_DIR, "cache")
+CACHE_DIR = os.environ.get("AUTOCHARTER_CACHE_ROOT", "").strip() or os.path.join(ROOT_DIR, "cache")
 INSTRUMENT_CACHE_PATH = os.path.join(CACHE_DIR, "instrument_lookup_cache.json")
 CHART_HINTS_PATH = os.path.join(ROOT_DIR, "chart_hints.json")
 
@@ -102,47 +106,15 @@ def clean_song_title(song_id: str) -> tuple[str, str]:
 
 
 def _find_ffprobe_exe() -> str | None:
-    """Locate `ffprobe` on PATH or standard Conda/Windows locations."""
-    exe = shutil.which("ffprobe")
-    if exe:
-        return exe
-    exe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
-    py_dir = os.path.dirname(os.path.abspath(sys.executable))
-    home_dir = os.path.expanduser("~")
-    for cand in (
-        os.path.join(py_dir, "Library", "bin", exe_name),
-        os.path.join(py_dir, "bin", exe_name),
-        os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
-        os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
-        r"C:\ffmpeg\bin\ffprobe.exe",
-        r"C:\Program Files\ffmpeg\bin\ffprobe.exe",
-    ):
-        if os.path.isfile(cand):
-            return cand
-    return None
+    """Locate `ffprobe` across bundled `_internal/bin`, PATH, Conda, and standard Windows locations."""
+    return find_ffprobe_executable()
 
 
 def _probe_audio_tags_ffprobe(audio_path: str) -> dict[str, str]:
-    """Read lowercased container/ID3/Vorbis format tags via `ffprobe`."""
-    ffprobe_exe = _find_ffprobe_exe()
-    if not ffprobe_exe or not audio_path or not os.path.isfile(audio_path):
-        return {}
-    try:
-        res = subprocess.run(
-            [ffprobe_exe, "-v", "quiet", "-print_format", "json", "-show_format", audio_path],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout:
-            data = json.loads(res.stdout)
-            fmt_tags = data.get("format", {}).get("tags", {}) or {}
-            return {str(k).lower(): str(v).strip() for k, v in fmt_tags.items() if v is not None}
-    except Exception:
-        pass
-    return {}
+    """Read lowercased container + stream ID3/Vorbis/MP4 tags via `probe_audio_ffprobe`."""
+    pr = probe_audio_ffprobe(audio_path, timeout=15.0)
+    tags = pr.get("tags")
+    return dict(tags) if isinstance(tags, dict) else {}
 
 
 def extract_local_audio_metadata(song_id: str, input_dirs: list[str] | None = None) -> dict[str, str]:
@@ -233,25 +205,34 @@ def extract_local_audio_metadata(song_id: str, input_dirs: list[str] | None = No
     return meta
 
 
-def load_instrument_lookup_cache(cache_path: str = INSTRUMENT_CACHE_PATH) -> dict[str, dict[str, Any]]:
-    if not os.path.isfile(cache_path):
+def _default_instrument_cache_path() -> str:
+    env_root = os.environ.get("AUTOCHARTER_CACHE_ROOT", "").strip()
+    if env_root:
+        return os.path.join(env_root, "instrument_lookup_cache.json")
+    return INSTRUMENT_CACHE_PATH
+
+
+def load_instrument_lookup_cache(cache_path: str | None = None) -> dict[str, dict[str, Any]]:
+    eff_path = cache_path or _default_instrument_cache_path()
+    if not os.path.isfile(eff_path):
         return {}
     try:
-        with open(cache_path, "r", encoding="utf-8") as f:
+        with open(eff_path, "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
-def save_instrument_lookup_cache(cache: dict[str, dict[str, Any]], cache_path: str = INSTRUMENT_CACHE_PATH) -> None:
+def save_instrument_lookup_cache(cache: dict[str, dict[str, Any]], cache_path: str | None = None) -> None:
     import uuid
 
-    os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
-    tmp_path = f"{cache_path}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+    eff_path = cache_path or _default_instrument_cache_path()
+    os.makedirs(os.path.dirname(os.path.abspath(eff_path)), exist_ok=True)
+    tmp_path = f"{eff_path}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(cache, f, indent=2, ensure_ascii=False)
-    os.replace(tmp_path, cache_path)
+    os.replace(tmp_path, eff_path)
 
 
 def query_itunes_metadata(artist: str, title: str, raw_song_id: str = "") -> dict[str, Any]:
@@ -431,7 +412,7 @@ def analyze_stem_instrument_fingerprint(stem_dir: str) -> dict[str, Any]:
     if not stem_dir or not os.path.isdir(stem_dir):
         return fp
 
-    # Reuse cached stem activity if available
+    # Reuse cached stem activity if available, else compute live via guitar_and_bass.inspect_stem_activity on cold runs
     cache_p = os.path.join(stem_dir, ".stem_analysis_cache.json")
     stem_info: dict[str, Any] = {}
     if os.path.isfile(cache_p):
@@ -440,6 +421,13 @@ def analyze_stem_instrument_fingerprint(stem_dir: str) -> dict[str, Any]:
                 c_data = json.load(f)
             if isinstance(c_data, dict):
                 stem_info = c_data.get("info", c_data.get("result", c_data))
+        except Exception:
+            stem_info = {}
+    if not stem_info:
+        try:
+            import guitar_and_bass as _gab_cold
+
+            stem_info = _gab_cold.inspect_stem_activity(stem_dir)
         except Exception:
             stem_info = {}
 

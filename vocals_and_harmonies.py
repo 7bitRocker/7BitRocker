@@ -773,6 +773,7 @@ class MelodicPitchExtractor:
             if np.sum(neigh_valid) >= 3 and float(np.percentile(neigh_prob, 75)) >= voicing_threshold:
                 word_f0 = neigh_f0
                 word_prob = neigh_prob
+                word_flat = flatness[n_f0:n_f1]
                 valid_f0_mask = neigh_valid
 
         # 1. Word-Level Unpitched Talkie Gate (evaluated on the vowel nucleus)
@@ -1151,45 +1152,73 @@ def discover_lyrics_file_or_tags(
 
 
 def _extract_embedded_lyrics_text(audio_path: str) -> str:
-    """Extracts embedded USLT / SYLT / LYRICS text from an audio file via ffprobe."""
+    """Extracts embedded USLT / SYLT / LYRICS text from an audio file via ffprobe (`-show_format -show_streams`)."""
     import json
     import shutil
     import subprocess
     import sys
 
-    ffprobe_exe = shutil.which("ffprobe")
-    if not ffprobe_exe:
-        py_dir = os.path.dirname(os.path.abspath(sys.executable))
-        home_dir = os.path.expanduser("~")
-        exe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
-        for cand in (
-            os.path.join(py_dir, "Library", "bin", exe_name),
-            os.path.join(py_dir, "bin", exe_name),
-            os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
-            os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
-            r"C:\ffmpeg\bin\ffprobe.exe",
-        ):
-            if os.path.exists(cand):
-                ffprobe_exe = cand
-                break
+    if not audio_path or not os.path.isfile(audio_path):
+        return ""
+    exe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+    py_dir = os.path.dirname(os.path.abspath(sys.executable))
+    home_dir = os.path.expanduser("~")
+    meipass = getattr(sys, "_MEIPASS", None)
+    cands = [
+        os.environ.get("AUTOCHARTER_FFPROBE_EXE", "").strip(),
+        os.path.join(str(meipass), "bin", exe_name) if meipass else "",
+        os.path.join(str(meipass), exe_name) if meipass else "",
+        os.path.join(py_dir, "_internal", "bin", exe_name),
+        os.path.join(py_dir, "bin", exe_name),
+        os.path.join(py_dir, "Library", "bin", exe_name),
+        shutil.which("ffprobe") or "",
+        os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
+        os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
+        r"C:\ffmpeg\bin\ffprobe.exe" if os.name == "nt" else "",
+        r"C:\Program Files\ffmpeg\bin\ffprobe.exe" if os.name == "nt" else "",
+    ]
+    ffprobe_exe = next((c for c in cands if c and os.path.isfile(c)), None)
 
     if ffprobe_exe:
         try:
+            extra_kw = {"creationflags": int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))} if os.name == "nt" else {}
             res = subprocess.run(
-                [ffprobe_exe, "-v", "quiet", "-print_format", "json", "-show_format", audio_path],
+                [
+                    ffprobe_exe,
+                    "-v",
+                    "quiet",
+                    "-print_format",
+                    "json",
+                    "-show_format",
+                    "-show_streams",
+                    "-i",
+                    audio_path,
+                ],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                timeout=15.0,
                 check=False,
+                **extra_kw,
             )
             if res.returncode == 0 and res.stdout:
                 data = json.loads(res.stdout)
-                tags = data.get("format", {}).get("tags", {}) or {}
-                for k, v in tags.items():
-                    kl = str(k).lower()
-                    if v and ("lyric" in kl or "uslt" in kl or "sylt" in kl or kl == "©lyr"):
-                        return str(v).strip()
+                tag_sources: list[dict] = []
+                fmt_tags = (data.get("format") or {}).get("tags")
+                if isinstance(fmt_tags, dict):
+                    tag_sources.append(fmt_tags)
+                for st_obj in (data.get("streams") or []):
+                    if isinstance(st_obj, dict) and isinstance(st_obj.get("tags"), dict):
+                        tag_sources.append(st_obj["tags"])
+                for tags in tag_sources:
+                    for k, v in tags.items():
+                        kl = str(k).lower()
+                        if v and ("lyric" in kl or "uslt" in kl or "sylt" in kl or kl == "©lyr"):
+                            txt_v = str(v).strip()
+                            if txt_v:
+                                return txt_v
         except Exception:
             pass
 
@@ -1205,7 +1234,7 @@ def check_explicit_instrumental_lyrics(lyrics_path: Optional[str]) -> Optional[s
     if not lyrics_path or not os.path.exists(lyrics_path):
         return None
     try:
-        with open(lyrics_path, "r", encoding="utf-8", errors="ignore") as f:
+        with open(lyrics_path, "r", encoding="utf-8-sig", errors="ignore") as f:
             raw_lines = [ln.strip() for ln in f.readlines()]
     except Exception:
         return None
@@ -1461,7 +1490,7 @@ def _get_or_compute_ctc_emissions(
                                 em_f32 = (resampled - log_sum_exp).astype(np.float32)
                                 tmp_cache = f"{cache_file}.{os.getpid()}.tmp.npy"
                                 try:
-                                    np.save(tmp_cache, em_f32.astype(np.float16))
+                                    np.save(tmp_cache, np.clip(em_f32, -65000.0, 65000.0).astype(np.float16))
                                     os.replace(tmp_cache, cache_file)
                                 except Exception:
                                     if os.path.exists(tmp_cache):
@@ -1526,7 +1555,7 @@ def _get_or_compute_ctc_emissions(
         if cache_file:
             tmp_cache = f"{cache_file}.{os.getpid()}.tmp.npy"
             try:
-                np.save(tmp_cache, full_em.astype(np.float16))
+                np.save(tmp_cache, np.clip(full_em, -65000.0, 65000.0).astype(np.float16))
                 os.replace(tmp_cache, cache_file)
                 if meta_file:
                     _write_ctc_emissions_meta_atomic(meta_file, final_meta)
@@ -2482,7 +2511,7 @@ def parse_and_align_lyrics_file(
     if not lyrics_path or not os.path.exists(lyrics_path):
         return None
 
-    with open(lyrics_path, "r", encoding="utf-8", errors="ignore") as f:
+    with open(lyrics_path, "r", encoding="utf-8-sig", errors="ignore") as f:
         raw_lines = [ln.strip() for ln in f.readlines()]
 
     non_empty = [ln for ln in raw_lines if ln and not ln.startswith("#")]
@@ -2495,6 +2524,7 @@ def parse_and_align_lyrics_file(
 
     lrc_multi_regex = re.compile(r"^((?:\[\d+:\d+(?:\.\d+)?\])+)(.*)$")
     lrc_tag_regex = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
+    inline_time_tag_regex = re.compile(r"<\d+:\d+(?:\.\d+)?>|\[\d+:\d+(?:\.\d+)?\]")
     offset_regex = re.compile(r"^\[offset:\s*([+-]?\d+)\s*\]$", re.I)
     padded_tag_regex = re.compile(r"^\[(?:7br_)?padded:\s*(true|1|yes)\s*\]$", re.I)
     section_regex = re.compile(
@@ -2511,13 +2541,17 @@ def parse_and_align_lyrics_file(
     lrc_offset_sec = 0.0
     lrc_already_padded = False
 
-    for ln in non_empty:
-        if padded_tag_regex.match(ln):
+    # Pass 1: Pre-scan global header tags ([offset:...] and [7br_padded:...]) regardless of file order
+    for ln_hdr in non_empty:
+        if padded_tag_regex.match(ln_hdr):
             lrc_already_padded = True
-            continue
-        off_m = offset_regex.match(ln)
-        if off_m:
-            lrc_offset_sec = float(int(off_m.group(1))) / 1000.0
+        else:
+            off_m_hdr = offset_regex.match(ln_hdr)
+            if off_m_hdr:
+                lrc_offset_sec = float(int(off_m_hdr.group(1))) / 1000.0
+
+    for ln in non_empty:
+        if padded_tag_regex.match(ln) or offset_regex.match(ln):
             continue
 
         # 1. Check for [Verse 1], [Chorus], etc.
@@ -2531,7 +2565,8 @@ def parse_and_align_lyrics_file(
         lrc_m = lrc_multi_regex.match(ln)
         if lrc_m:
             ts_pairs = lrc_tag_regex.findall(lrc_m.group(1))
-            body = lrc_m.group(2).strip()
+            body = inline_time_tag_regex.sub(" ", lrc_m.group(2)).strip()
+            body = re.sub(r"\s+", " ", body).strip()
             eff_pad_sec = 0.0 if lrc_already_padded else lead_in_pad_sec
             t_secs = [
                 max(0.0, int(mm_s) * 60.0 + float(ss_s) - lrc_offset_sec) + eff_pad_sec
@@ -2562,9 +2597,10 @@ def parse_and_align_lyrics_file(
         # 3. Plain text lyric line (no timestamp)
         if ln.startswith("[") and ln.endswith("]"):
             continue
-        back_matches = paren_regex.findall(ln)
+        clean_plain = re.sub(r"\s+", " ", inline_time_tag_regex.sub(" ", ln)).strip()
+        back_matches = paren_regex.findall(clean_plain)
         back_txt = formatter.normalize_lyric_line(" ".join(back_matches).strip())
-        lead_txt = formatter.normalize_lyric_line(paren_regex.sub("", ln).strip())
+        lead_txt = formatter.normalize_lyric_line(paren_regex.sub("", clean_plain).strip())
         if lead_txt or back_txt:
             plain_lines.append((lead_txt, back_txt, pending_sec_tag))
             pending_sec_tag = None
@@ -4337,10 +4373,14 @@ def detect_parallel_duet_harmonies(
     )
     n_frames = cqt_mag.shape[1]
     duet_tubes: List[VocalNoteTube] = []
+    harmonized_lead_indices: set[int] = set()
 
-    for tube in lead_tubes:
+    for idx_lt, tube in enumerate(lead_tubes):
         if tube.unpitched:
             continue
+        if str(tube.lyric).strip() == "+":
+            if (idx_lt - 1) not in harmonized_lead_indices or lead_tubes[idx_lt - 1].phrase_id != tube.phrase_id:
+                continue
         dur_sec = float(tube.end_sec) - float(tube.start_sec)
         if dur_sec < 0.16:
             continue
@@ -4378,18 +4418,20 @@ def detect_parallel_duet_harmonies(
         req_ratio = 0.50 if is_independent_backing_stem else 0.34
         if best_d_sem is not None and best_e_harm >= req_ratio * ref_energy:
             harm_pitch = int(np.clip(int(tube.midi_pitch) + best_d_sem, PITCH_MIN, PITCH_MAX))
+            clean_harm_lyr = str(tube.lyric).rstrip("#^")
             duet_tubes.append(
                 VocalNoteTube(
                     start_sec=float(tube.start_sec),
                     end_sec=float(tube.end_sec),
                     midi_pitch=harm_pitch,
-                    lyric=str(tube.lyric),
+                    lyric=clean_harm_lyr or "ah",
                     phrase_id=int(tube.phrase_id),
                     unpitched=False,
                     start_tick=int(tube.start_tick),
                     end_tick=int(tube.end_tick),
                 )
             )
+            harmonized_lead_indices.add(idx_lt)
 
     return duet_tubes
 
@@ -4643,9 +4685,12 @@ def apply_choral_harmony_guardrails(
     for i_f in range(len(final_tubes) - 1):
         cur_f = final_tubes[i_f]
         nxt_f = final_tubes[i_f + 1]
-        if int(cur_f.end_tick) > int(nxt_f.start_tick):
-            cur_f.end_tick = max(int(cur_f.start_tick) + GRID_128TH, int(nxt_f.start_tick))
-            cur_f.end_sec = min(float(cur_f.end_sec), float(nxt_f.start_sec))
+        min_gap_t = GRID_128TH
+        if int(cur_f.end_tick) > int(nxt_f.start_tick) - min_gap_t:
+            cur_f.end_tick = max(int(cur_f.start_tick) + GRID_128TH, int(nxt_f.start_tick) - min_gap_t)
+            if int(cur_f.end_tick) > int(nxt_f.start_tick):
+                cur_f.end_tick = max(int(cur_f.start_tick) + 1, int(nxt_f.start_tick) - 1)
+            cur_f.end_sec = min(float(cur_f.end_sec), max(float(cur_f.start_sec) + 0.01, float(nxt_f.start_sec) - 0.015))
 
     return final_tubes
 
@@ -5499,6 +5544,42 @@ def build_vocals_and_harmonies_tracks(
                 lead_tubes.append(h_tube)
         lead_tubes.sort(key=lambda t: t.start_tick)
         harm2_tubes = []
+
+    if harm2_tubes:
+        harm2_tubes.sort(key=lambda t: int(t.start_tick))
+        lead_by_tick = {int(lt.start_tick): lt for lt in lead_tubes}
+        for idx_h2, ht in enumerate(harm2_tubes):
+            raw_l = str(ht.lyric).strip()
+            has_hide = raw_l.endswith("$")
+            core_l = raw_l[:-1] if has_hide else raw_l
+            if not ht.unpitched:
+                core_l = core_l.rstrip("#^")
+            if core_l == "+":
+                has_valid_parent = (
+                    idx_h2 > 0
+                    and (not harm2_tubes[idx_h2 - 1].unpitched)
+                    and harm2_tubes[idx_h2 - 1].phrase_id == ht.phrase_id
+                    and (int(ht.start_tick) - int(harm2_tubes[idx_h2 - 1].end_tick)) <= 240
+                    and str(harm2_tubes[idx_h2 - 1].lyric).rstrip("$#^") != ""
+                )
+                if not has_valid_parent:
+                    # Recover parent lead syllable text instead of emitting illegal phrase-initial/post-talkie '+'
+                    fallback_syl = "ah"
+                    for lt_cand in reversed(lead_tubes):
+                        if int(lt_cand.start_tick) <= int(ht.start_tick):
+                            cand_s = str(lt_cand.lyric).rstrip("#^$").strip()
+                            if cand_s and cand_s != "+":
+                                fallback_syl = cand_s
+                                break
+                    mt = lead_by_tick.get(int(ht.start_tick))
+                    if mt is not None:
+                        mt_s = str(mt.lyric).rstrip("#^$").strip()
+                        if mt_s and mt_s != "+":
+                            fallback_syl = mt_s
+                    core_l = fallback_syl
+            if not core_l:
+                core_l = "ah#" if ht.unpitched else "ah"
+            ht.lyric = f"{core_l}$" if (has_hide and core_l != "+") else core_l
 
     max_phrase_end_tick = int(beat_ticks[-1]) - 60
     tracks: List[EventList] = []

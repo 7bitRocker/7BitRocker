@@ -37,6 +37,7 @@ from charting_rules_and_profiles import (
     DEFAULT_INSTRUMENT_DIAL,
     EXPERT_CHARTING_RULES,
     HARD_LANE_VELOCITY,
+    HARD_MIN_FIRST_GEM_SEC,
     clamp_instrument_dial,
     get_guitar_sustain_gap_ticks,
     is_legal_5lane_chord,
@@ -48,6 +49,7 @@ from tempo_and_drums import (
     load_full_mix_audibility_gate,
     is_onset_audible,
     generate_overdrive_phrases,
+    make_track0_tick_to_bpm_fn,
 )
 from difficulty_reducer import (
     reduce_5lane_difficulties,
@@ -1577,6 +1579,7 @@ def recover_low_synth_bass_notes(
                     continue
 
                 prev_slot_bin = dom_bin
+                loc_bpm_syn = float(make_track0_tick_to_bpm_fn(beat_times, 120.0)(q_t))
                 bar_cands.append(
                     {
                         "tick": q_t,
@@ -1590,6 +1593,7 @@ def recover_low_synth_bass_notes(
                         "sub_180_rms": slot_sub_150_rms,
                         "is_banjo_or_trill": False,
                         "is_synth_bass_recovery": True,
+                        "local_bpm": loc_bpm_syn,
                     }
                 )
 
@@ -1838,6 +1842,7 @@ def recover_upper_neck_bass_notes(
                     continue
 
                 prev_bin = dom_bin
+                loc_bpm_up = float(make_track0_tick_to_bpm_fn(beat_times, 120.0)(q_t))
                 bar_cands.append(
                     {
                         "tick": q_t,
@@ -1852,6 +1857,7 @@ def recover_upper_neck_bass_notes(
                         "is_banjo_or_trill": False,
                         "is_upper_neck_bass": True,
                         "is_true_bass": True,
+                        "local_bpm": loc_bpm_up,
                     }
                 )
 
@@ -2218,6 +2224,11 @@ def integrate_long_drought_bass_companion(
                     if is_on_beat and raw_g_dur >= GRID_8TH:
                         raw_g_dur = max(raw_g_dur, GRID_HALF)
                     raw_d = max(TAP_GATE_TICKS, min(raw_g_dur, TICKS_PER_MEASURE))
+                    loc_bpm_c1 = (
+                        float(make_track0_tick_to_bpm_fn(beat_times, 120.0)(q_t))
+                        if has_beat_map
+                        else float(gev.get("local_bpm", 120.0))
+                    )
                     cand = {
                         "tick": q_t,
                         "tick_raw": float(q_t),
@@ -2229,6 +2240,7 @@ def integrate_long_drought_bass_companion(
                         "is_banjo_or_trill": False,
                         "is_guitar_crossover": True,
                         "is_true_bass": False,
+                        "local_bpm": loc_bpm_c1,
                         "_priority": priority,
                         "_is_intro": is_intro_run,
                     }
@@ -2339,6 +2351,7 @@ def integrate_long_drought_bass_companion(
                         continue
 
                     prev_swell_bin = dom_bin
+                    loc_bpm_c2 = float(make_track0_tick_to_bpm_fn(beat_times, 120.0)(q_t))
                     swell_cands.append(
                         {
                             "tick": q_t,
@@ -2351,6 +2364,7 @@ def integrate_long_drought_bass_companion(
                             "is_banjo_or_trill": False,
                             "is_guitar_crossover": True,
                             "is_true_bass": False,
+                            "local_bpm": loc_bpm_c2,
                             "_priority": slot_rms * (1.20 if (step_b % 2 == 0) else 1.0),
                             "_is_intro": is_intro_run,
                         }
@@ -2975,8 +2989,18 @@ def extract_bass_f0_notes(
                 ev["attack_rms"] = max(float(ev["attack_rms"]), float(prev_ev["attack_rms"]))
                 by_tick[t] = ev
 
-    deduped_events = [by_tick[t] for t in sorted(by_tick.keys())]
-    deduped_events = resolve_isolated_16th_pairs(deduped_events)
+    min_fg_b = (
+        int(np.ceil(float(np.interp(HARD_MIN_FIRST_GEM_SEC, beat_times, beat_ticks))))
+        if len(beat_times) >= 2 and float(beat_times[-1]) > HARD_MIN_FIRST_GEM_SEC
+        else 0
+    )
+    max_tk_b = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
+    deduped_events = [
+        by_tick[t]
+        for t in sorted(by_tick.keys())
+        if t >= min_fg_b and (max_tk_b <= 0 or t < max_tk_b)
+    ]
+    deduped_events = resolve_isolated_16th_pairs(deduped_events, min_first_gem_tick=min_fg_b)
 
     deduped_events, bass_pulse_stats = apply_bass_pocket_and_crescendo_subdivision(
         deduped_events,
@@ -3834,8 +3858,18 @@ def extract_dual_guitar_rhythm_split(
             tu = int(ev_u["tick"])
             if tu not in up_by_t or float(ev_u["strength"]) > float(up_by_t[tu]["strength"]):
                 up_by_t[tu] = ev_u
-        upper_events = [up_by_t[t] for t in sorted(up_by_t.keys())]
-        upper_events = resolve_isolated_16th_pairs(upper_events)
+        min_fg_rs = (
+            int(np.ceil(float(np.interp(HARD_MIN_FIRST_GEM_SEC, beat_times, beat_ticks))))
+            if len(beat_times) >= 2 and float(beat_times[-1]) > HARD_MIN_FIRST_GEM_SEC
+            else 0
+        )
+        max_tk_rs = int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0
+        upper_events = [
+            up_by_t[t]
+            for t in sorted(up_by_t.keys())
+            if t >= min_fg_rs and (max_tk_rs <= 0 or t < max_tk_rs)
+        ]
+        upper_events = resolve_isolated_16th_pairs(upper_events, min_first_gem_tick=min_fg_rs)
         upper_events = enforce_riff_consistency(
             upper_events, beat_times=beat_times, ticks_per_beat=TICKS_PER_BEAT, role="guitar"
         )
@@ -4302,6 +4336,7 @@ def build_bass_5lane_track(
     emit_solo_markers: bool = False,
     audio_chroma: np.ndarray | None = None,
     ticks_per_measure: int = TICKS_PER_MEASURE,
+    tick_to_bpm_fn=None,
 ):
     """
     Monophonic Pocket-Locked 5-Lane PART BASS Compiler (v5.4.2+):
@@ -4312,10 +4347,11 @@ def build_bass_5lane_track(
         register independently so octave shifts between verse/chorus/bridge never trap frets at Green (0)
         or Orange (4), while locking identical pitches inside each section to the exact same lane.
     """
+    bar_t_b = max(GRID_4TH, int(ticks_per_measure or TICKS_PER_MEASURE))
     b_dial_clamped = clamp_instrument_dial(bass_dial)
     b_dial_params = resolve_instrument_dial_params("BASS", b_dial_clamped)
     bass_max_chord_share = float(b_dial_params["max_chord_share"])
-    bass_chord_cooldown_ticks = int(b_dial_params["chord_cooldown_bars"]) * TICKS_PER_MEASURE
+    bass_chord_cooldown_ticks = int(b_dial_params["chord_cooldown_bars"]) * bar_t_b
     bass_repluck_thresh = float(b_dial_params["repluck_ratio_thresh"])
     min_sustain_ticks, sustain_gap_ticks = get_tempo_sustain_params(global_bpm)
     if events:
@@ -4505,12 +4541,22 @@ def build_bass_5lane_track(
         wrap_beat = 0.65
         epsilon = 60.0
 
+        def _bass_chord_span(ev_item: dict) -> int:
+            ps = sorted(set(int(x) for x in ev_item.get("pitches", [40])))
+            if len(ps) >= 2 and int(ev_item.get("raw_dur", 0)) >= min_sustain_ticks:
+                return 1 if (ps[-1] - ps[0]) <= 4 else 2
+            return 0
+
+        event_chord_spans = [_bass_chord_span(ev_item) for ev_item in events]
+
         first_is_comp = bool(events[0].get("is_guitar_crossover", False))
         for s in range(5):
             u0 = float(abs(s - bass_event_priors[0]))
             if first_is_comp and s == 0:
                 u0 += 1e6
             if (0 in final_two_companion_set) and s < 2:
+                u0 += 1e6
+            if s + event_chord_spans[0] > 4:
                 u0 += 1e6
             dp[0, s] = u0
 
@@ -4526,6 +4572,7 @@ def build_bass_5lane_track(
             t_is_comp = bool(events[t].get("is_guitar_crossover", False))
             t_in_final_two = t in final_two_companion_set
             t_is_reentry = t in reentry_real_bass_set
+            span_t = event_chord_spans[t]
 
             for s in range(5):
                 unary_cost = float(abs(s - prior_s))
@@ -4534,6 +4581,8 @@ def build_bass_5lane_track(
                 if t_in_final_two and s < 2:
                     unary_cost += 1e6
                 if t_is_reentry and s not in (0, 1):
+                    unary_cost += 1e6
+                if s + span_t > 4:
                     unary_cost += 1e6
                 for prev_s in range(5):
                     if dp[t - 1, prev_s] == np.inf:
@@ -4629,7 +4678,7 @@ def build_bass_5lane_track(
             orig_l = int(viterbi_lanes[idx_e])
             ev_is_comp = bool(ev.get("is_guitar_crossover", False))
             min_allowed_lane = 2 if (idx_e in final_two_companion_set) else (1 if ev_is_comp else 0)
-            max_allowed_lane = 1 if (idx_e in reentry_real_bass_set) else 4
+            max_allowed_lane = 1 if (idx_e in reentry_real_bass_set) else max(min_allowed_lane, 4 - event_chord_spans[idx_e])
 
             if idx_e in reentry_real_bass_set:
                 cand_l = int(np.clip(bass_event_priors[idx_e], 0, 1))
@@ -4698,16 +4747,34 @@ def build_bass_5lane_track(
     MAX_CONSECUTIVE_HOPOS = 3
     last_bass_chord_tick = -999999
 
+    def _eff_bass_bpm(t_q: int, fallback_b: float) -> float:
+        if tick_to_bpm_fn is not None:
+            try:
+                return float(tick_to_bpm_fn(int(t_q)))
+            except Exception:
+                return float(fallback_b)
+        return float(fallback_b)
+
+    def _eff_bass_gap_bpm(t_q: int, dt_nxt: int | None, fallback_b: float) -> float:
+        b0 = _eff_bass_bpm(t_q, fallback_b)
+        if dt_nxt is not None and tick_to_bpm_fn is not None:
+            b1 = _eff_bass_bpm(max(t_q, t_q + int(dt_nxt) - GRID_16TH), fallback_b)
+            return max(b0, b1)
+        return b0
+
     for i, note in enumerate(events):
         t_cur = int(note["tick"])
         dur = int(note.get("raw_dur", TAP_GATE_TICKS))
-        loc_bpm = float(note.get("local_bpm", global_bpm))
+        loc_bpm = _eff_bass_bpm(t_cur, float(note.get("local_bpm", global_bpm)))
         dt_to_next = (int(events[i + 1]["tick"]) - t_cur) if (i + 1 < len(events)) else None
+        gap_bpm_b = _eff_bass_gap_bpm(t_cur, dt_to_next, loc_bpm)
+        if dt_to_next is not None and (i + 1 < len(events)):
+            gap_bpm_b = max(gap_bpm_b, float(events[i + 1].get("local_bpm", loc_bpm)))
 
         final_L, is_sustain, was_trip160 = compute_cat_sustain_duration(
             raw_dur=dur,
             dt_to_next=dt_to_next,
-            local_bpm=loc_bpm,
+            local_bpm=gap_bpm_b,
             difficulty="Expert",
         )
         if was_trip160:
@@ -4878,47 +4945,79 @@ def build_bass_5lane_track(
             protected_ranges=prot_r,
             ticks_per_measure=ticks_per_measure,
         )
-        max_cn_b = int(EXPERT_CHARTING_RULES["BASS"].get("max_chord_notes", 2))
-        prev_lns_b = None
-        hopo_count = 0
-        playable_gem_count = 0
-        chord_event_count = 0
-        sustain_count = 0
-        rebuilt_note_events: list[NoteEvent] = []
-        for r_ev in resolved_events:
-            lns_b = sorted(set(int(x) for x in r_ev.get("lanes", [0]) if 0 <= int(x) <= 4))[:max_cn_b]
-            if not lns_b:
-                lns_b = [0]
-            if len(lns_b) > 1 and not is_legal_5lane_chord("PART BASS", "EXPERT", lns_b):
-                lns_b = [lns_b[0]]
-            r_ev["lanes"] = lns_b
-            if prev_lns_b is not None and lns_b == prev_lns_b:
-                r_ev["is_hopo"] = False
-            t_r = int(r_ev["tick"])
-            L_r = int(r_ev["L"])
-            if len(lns_b) > 1:
-                chord_event_count += 1
-            if L_r > GRID_8TH:
-                sustain_count += 1
-            playable_gem_count += len(lns_b)
-            if r_ev.get("is_hopo"):
-                rebuilt_note_events.append(
-                    NoteEvent(t=t_r, n=PITCH_FORCE_HOPO, L=L_r, v=NOTE_VELOCITY, tk=tk, ch=ch)
+        bass_did_edit = (
+            int(bass_polish_log.get("locked_windows_count", 0)) > 0
+            or int(bass_polish_log.get("smoothed_notes_count", 0)) > 0
+            or int(bass_polish_log.get("riffs_locked", 0)) > 0
+            or int(bass_polish_log.get("stutters_smoothed", 0)) > 0
+        )
+        if bass_did_edit:
+            max_cn_b = int(EXPERT_CHARTING_RULES["BASS"].get("max_chord_notes", 2))
+            prev_lns_b = None
+            hopo_count = 0
+            playable_gem_count = 0
+            chord_event_count = 0
+            sustain_count = 0
+            rebuilt_note_events: list[NoteEvent] = []
+            sustain_event_count = 0
+            sustain_note_count = 0
+            for idx_rb, r_ev in enumerate(resolved_events):
+                lns_b = sorted(set(int(x) for x in r_ev.get("lanes", [0]) if 0 <= int(x) <= 4))[:max_cn_b]
+                if not lns_b:
+                    lns_b = [0]
+                if len(lns_b) > 1 and not is_legal_5lane_chord("PART BASS", "EXPERT", lns_b):
+                    lns_b = [lns_b[0]]
+                r_ev["lanes"] = lns_b
+                if (
+                    idx_rb == 0
+                    or len(lns_b) > 1
+                    or (prev_lns_b is not None and (len(prev_lns_b) > 1 or lns_b == prev_lns_b))
+                ):
+                    r_ev["is_hopo"] = False
+                t_r = int(r_ev["tick"])
+                dt_next_rb = (
+                    (int(resolved_events[idx_rb + 1]["tick"]) - t_r)
+                    if (idx_rb + 1 < len(resolved_events))
+                    else None
                 )
-                hopo_count += 1
-            for ln_b in lns_b:
-                rebuilt_note_events.append(
-                    NoteEvent(
-                        t=t_r,
-                        n=EXPERT_PITCHES[int(ln_b)],
-                        L=L_r,
-                        v=NOTE_VELOCITY,
-                        tk=tk,
-                        ch=ch,
+                raw_dur_rb = max(int(r_ev.get("L", TAP_GATE_TICKS)), int(r_ev.get("raw_dur", TAP_GATE_TICKS)))
+                loc_bpm_rb = _eff_bass_bpm(t_r, float(r_ev.get("local_bpm", global_bpm)))
+                gap_bpm_rb = _eff_bass_gap_bpm(t_r, dt_next_rb, loc_bpm_rb)
+                if dt_next_rb is not None and (idx_rb + 1 < len(resolved_events)):
+                    gap_bpm_rb = max(gap_bpm_rb, float(resolved_events[idx_rb + 1].get("local_bpm", loc_bpm_rb)))
+                L_r, is_sus_rb, _ = compute_cat_sustain_duration(
+                    raw_dur=raw_dur_rb,
+                    dt_to_next=dt_next_rb,
+                    local_bpm=gap_bpm_rb,
+                    difficulty="Expert",
+                )
+                r_ev["L"] = L_r
+                r_ev["local_bpm"] = loc_bpm_rb
+                if len(lns_b) > 1:
+                    chord_event_count += 1
+                if is_sus_rb:
+                    sustain_count += 1
+                    sustain_event_count += 1
+                    sustain_note_count += len(lns_b)
+                playable_gem_count += len(lns_b)
+                if r_ev.get("is_hopo"):
+                    rebuilt_note_events.append(
+                        NoteEvent(t=t_r, n=PITCH_FORCE_HOPO, L=L_r, v=NOTE_VELOCITY, tk=tk, ch=ch)
                     )
-                )
-            prev_lns_b = lns_b
-        note_events = rebuilt_note_events
+                    hopo_count += 1
+                for ln_b in lns_b:
+                    rebuilt_note_events.append(
+                        NoteEvent(
+                            t=t_r,
+                            n=EXPERT_PITCHES[int(ln_b)],
+                            L=L_r,
+                            v=NOTE_VELOCITY,
+                            tk=tk,
+                            ch=ch,
+                        )
+                    )
+                prev_lns_b = lns_b
+            note_events = rebuilt_note_events
 
     reduced_events, diff_counts = reduce_5lane_difficulties(
         resolved_events,
@@ -4931,13 +5030,21 @@ def build_bass_5lane_track(
         is_bass=True,
         dial=b_dial_clamped,
         emit_ld_range_shift=emit_ld_range_shift,
+        tick_to_bpm_fn=tick_to_bpm_fn,
+        ticks_per_measure=bar_t_b,
     )
     note_events.extend(reduced_events)
     if not bool(EXPERT_CHARTING_RULES["BASS"].get("allow_overlapping_gems", False)):
-        enforce_chord_alignment_and_zero_overlaps(note_events)
+        enforce_chord_alignment_and_zero_overlaps(
+            note_events, global_bpm=global_bpm, tick_to_bpm_fn=tick_to_bpm_fn
+        )
 
     od_events, od_count = generate_overdrive_phrases(
-        [ev["tick"] for ev in resolved_events], max_tick=max_tick, tk=tk, ch=ch
+        [ev["tick"] for ev in resolved_events],
+        max_tick=max_tick,
+        tk=tk,
+        ch=ch,
+        ticks_per_measure=bar_t_b,
     )
     note_events.extend(od_events)
     note_events.extend(freeform_evs)

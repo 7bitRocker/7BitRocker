@@ -25,8 +25,198 @@ Design Invariant:
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from typing import Any
+
+
+def hidden_subprocess_kwargs() -> dict[str, Any]:
+    """Return Windows `CREATE_NO_WINDOW` subprocess kwargs so consoleless GUI builds never flash console windows."""
+    if os.name == "nt":
+        flag = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+        return {"creationflags": flag}
+    return {}
+
+
+def _candidate_media_tool_paths(tool_base: str) -> list[str]:
+    """Build ordered search paths for `ffmpeg` or `ffprobe` across bundled `_internal/bin`, Conda, and system dirs."""
+    exe_name = f"{tool_base}.exe" if os.name == "nt" else tool_base
+    cands: list[str] = []
+    env_key = f"AUTOCHARTER_{tool_base.upper()}_EXE"
+    env_override = os.environ.get(env_key, "").strip()
+    if env_override:
+        cands.append(env_override)
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        cands.append(os.path.join(str(meipass), "bin", exe_name))
+        cands.append(os.path.join(str(meipass), exe_name))
+
+    py_dir = os.path.dirname(os.path.abspath(sys.executable))
+    cands.extend(
+        [
+            os.path.join(py_dir, "_internal", "bin", exe_name),
+            os.path.join(py_dir, "bin", exe_name),
+            os.path.join(py_dir, "Library", "bin", exe_name),
+            os.path.join(py_dir, exe_name),
+        ]
+    )
+    which_hit = shutil.which(tool_base)
+    if which_hit:
+        cands.append(which_hit)
+
+    home_dir = os.path.expanduser("~")
+    cands.extend(
+        [
+            os.path.join(home_dir, "miniconda3", "envs", "autocharter", "Library", "bin", exe_name),
+            os.path.join(home_dir, "miniconda3", "Library", "bin", exe_name),
+            os.path.join(home_dir, "anaconda3", "envs", "autocharter", "Library", "bin", exe_name),
+            os.path.join(home_dir, "anaconda3", "Library", "bin", exe_name),
+        ]
+    )
+    if os.name == "nt":
+        cands.extend(
+            [
+                rf"C:\ffmpeg\bin\{exe_name}",
+                rf"C:\Program Files\ffmpeg\bin\{exe_name}",
+            ]
+        )
+    return cands
+
+
+def find_ffprobe_executable() -> str | None:
+    """Locate `ffprobe` across bundled PyInstaller `_internal/bin`, PATH, Conda, and standard Windows paths."""
+    for cand in _candidate_media_tool_paths("ffprobe"):
+        if cand and os.path.isfile(cand):
+            return cand
+    return None
+
+
+def find_ffmpeg_executable() -> str | None:
+    """Locate `ffmpeg` across bundled PyInstaller `_internal/bin`, PATH, Conda, `imageio_ffmpeg`, and Windows paths."""
+    for cand in _candidate_media_tool_paths("ffmpeg"):
+        if cand and os.path.isfile(cand):
+            return cand
+    try:
+        import importlib
+
+        iio_ff = importlib.import_module("imageio_ffmpeg")
+        exe_iio = iio_ff.get_ffmpeg_exe()
+        if exe_iio and os.path.isfile(exe_iio):
+            return str(exe_iio)
+    except Exception:
+        pass
+    return None
+
+
+def probe_audio_ffprobe(audio_path: str, timeout: float = 15.0) -> dict[str, Any]:
+    """
+    Probe container + stream metadata via `ffprobe -show_format -show_streams` (`-nostdin`, `CREATE_NO_WINDOW`).
+    Merges lowercased `streams[*].tags` (needed for Ogg Vorbis / Opus metadata & `LYRICS`) with `format.tags`.
+    """
+    empty: dict[str, Any] = {
+        "ok": False,
+        "format": {},
+        "streams": [],
+        "tags": {},
+        "duration_sec": None,
+        "bit_rate_kbps": 0,
+    }
+    if not audio_path or not os.path.isfile(audio_path):
+        return empty
+    ffprobe_exe = find_ffprobe_executable()
+    if not ffprobe_exe:
+        return empty
+    try:
+        res = subprocess.run(
+            [
+                ffprobe_exe,
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                "-i",
+                str(audio_path),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=float(timeout),
+            check=False,
+            **hidden_subprocess_kwargs(),
+        )
+        if res.returncode != 0 or not res.stdout:
+            return empty
+        data = json.loads(res.stdout)
+        if not isinstance(data, dict):
+            return empty
+        fmt_obj = data.get("format") if isinstance(data.get("format"), dict) else {}
+        streams_list = data.get("streams") if isinstance(data.get("streams"), list) else []
+
+        merged_tags: dict[str, str] = {}
+        for st_obj in streams_list:
+            if isinstance(st_obj, dict) and isinstance(st_obj.get("tags"), dict):
+                for k, v in st_obj["tags"].items():
+                    if v is not None:
+                        vs = str(v).strip()
+                        kl = str(k).lower()
+                        if vs and kl not in merged_tags:
+                            merged_tags[kl] = vs
+        fmt_tags = fmt_obj.get("tags") if isinstance(fmt_obj.get("tags"), dict) else {}
+        for k, v in fmt_tags.items():
+            if v is not None:
+                vs = str(v).strip()
+                kl = str(k).lower()
+                if vs:
+                    merged_tags[kl] = vs
+
+        dur_sec: float | None = None
+        raw_dur = fmt_obj.get("duration")
+        if raw_dur is None:
+            for st_obj in streams_list:
+                if isinstance(st_obj, dict) and st_obj.get("duration") is not None:
+                    raw_dur = st_obj.get("duration")
+                    break
+        if raw_dur is not None:
+            try:
+                d_f = float(raw_dur)
+                if d_f > 0.0:
+                    dur_sec = d_f
+            except Exception:
+                dur_sec = None
+
+        kbps = 0
+        br_raw = None
+        for st_obj in streams_list:
+            if isinstance(st_obj, dict) and st_obj.get("codec_type") == "audio" and st_obj.get("bit_rate"):
+                br_raw = st_obj.get("bit_rate")
+                break
+        if br_raw is None:
+            br_raw = fmt_obj.get("bit_rate")
+        if br_raw is not None:
+            try:
+                kbps = max(0, int(int(br_raw) // 1000))
+            except Exception:
+                kbps = 0
+
+        return {
+            "ok": True,
+            "format": fmt_obj,
+            "streams": streams_list,
+            "tags": merged_tags,
+            "duration_sec": dur_sec,
+            "bit_rate_kbps": kbps,
+        }
+    except Exception:
+        return empty
 
 # ==============================================================================
 # 1. GLOBAL MIDI GRID & ENGINE BOUNDARY CONSTANTS (`TPQN = 480`)
@@ -1143,7 +1333,7 @@ class SongChartJob:
     genre: str = "auto"
     guitar_voice: str = "auto"
     drums: bool | str = "auto"
-    guitar: bool = True
+    guitar: bool | str = "auto"
     bass: bool | str = "auto"
     keys: bool | str = "auto"
     vocals: bool | str = "auto"
@@ -1202,7 +1392,7 @@ class SongChartJob:
             "genre": str(self.genre),
             "guitar_voice": str(self.guitar_voice),
             "drums": self.drums,
-            "guitar": bool(self.guitar),
+            "guitar": self.guitar,
             "bass": self.bass,
             "keys": self.keys,
             "vocals": self.vocals,
@@ -1240,18 +1430,30 @@ class SongChartJob:
         guitar_voice = normalize_guitar_voice(raw.get("guitar_voice", "auto"))
 
         drums_raw = raw.get("drums", "auto")
-        if isinstance(drums_raw, str) and drums_raw.strip().lower() in ("true", "false", "disabled"):
-            drums_val: bool | str = drums_raw.strip().lower() == "true"
+        if drums_raw is False or (
+            isinstance(drums_raw, str) and drums_raw.strip().lower() in ("false", "disabled", "off", "no")
+        ):
+            drums_val: bool | str = False
+        elif drums_raw is True or (isinstance(drums_raw, str) and drums_raw.strip().lower() in ("true", "on", "yes")):
+            drums_val = True
         else:
             drums_val = drums_raw
 
-        guitar_val = _coerce_bool_hint(raw.get("guitar"), True)
+        guitar_raw = raw.get("guitar", "auto")
+        if guitar_raw is False or (
+            isinstance(guitar_raw, str) and guitar_raw.strip().lower() in ("false", "disabled", "off", "no")
+        ):
+            guitar_val: bool | str = False
+        elif guitar_raw is True or (isinstance(guitar_raw, str) and guitar_raw.strip().lower() in ("true", "on", "yes")):
+            guitar_val = True
+        else:
+            guitar_val = "auto"
 
         bass_raw = raw.get("bass", "auto")
-        if bass_raw is True or (isinstance(bass_raw, str) and bass_raw.strip().lower() == "true"):
+        if bass_raw is True or (isinstance(bass_raw, str) and bass_raw.strip().lower() in ("true", "on", "yes")):
             bass_val: bool | str = "standard"
         elif bass_raw is False or (
-            isinstance(bass_raw, str) and bass_raw.strip().lower() in ("false", "disabled")
+            isinstance(bass_raw, str) and bass_raw.strip().lower() in ("false", "disabled", "off", "no")
         ):
             bass_val = False
         else:
@@ -1259,17 +1461,21 @@ class SongChartJob:
 
         keys_raw = raw.get("keys", "auto")
         if keys_raw is False or (
-            isinstance(keys_raw, str) and keys_raw.strip().lower() in ("false", "disabled")
+            isinstance(keys_raw, str) and keys_raw.strip().lower() in ("false", "disabled", "off", "no")
         ):
             keys_val: bool | str = "disabled"
-        elif keys_raw is True or (isinstance(keys_raw, str) and keys_raw.strip().lower() == "true"):
+        elif keys_raw is True or (isinstance(keys_raw, str) and keys_raw.strip().lower() in ("true", "on", "yes")):
             keys_val = "standard"
         else:
             keys_val = keys_raw
 
         vocals_raw = raw.get("vocals", "auto")
-        if isinstance(vocals_raw, str) and vocals_raw.strip().lower() in ("true", "false", "disabled"):
-            vocals_val: bool | str = vocals_raw.strip().lower() == "true"
+        if vocals_raw is False or (
+            isinstance(vocals_raw, str) and vocals_raw.strip().lower() in ("false", "disabled", "off", "no")
+        ):
+            vocals_val: bool | str = False
+        elif vocals_raw is True or (isinstance(vocals_raw, str) and vocals_raw.strip().lower() in ("true", "on", "yes")):
+            vocals_val = True
         else:
             vocals_val = vocals_raw
 
@@ -1290,7 +1496,8 @@ class SongChartJob:
             "KEYS_5LANE": "keys_dial",
             "PRO_KEYS_25": "pro_keys_dial",
         }
-        raw_exp_in = raw.get("explicit_dials") if isinstance(raw.get("explicit_dials"), dict) else {}
+        has_explicit_dials_dict = isinstance(raw.get("explicit_dials"), dict)
+        raw_exp_in = raw.get("explicit_dials") if has_explicit_dials_dict else {}
         dials: dict[str, int] = {}
         explicit_dials: dict[str, int] = {}
         for canon_k, aliases in dial_alias_map.items():
@@ -1305,7 +1512,7 @@ class SongChartJob:
                 for ak in aliases:
                     if ak in raw_dials_in and raw_dials_in[ak] is not None:
                         picked_val = raw_dials_in[ak]
-                        if not raw_exp_in and clamp_instrument_dial(picked_val) != DEFAULT_INSTRUMENT_DIAL:
+                        if (not has_explicit_dials_dict) and clamp_instrument_dial(picked_val) != DEFAULT_INSTRUMENT_DIAL:
                             from_explicit = True
                         break
             flat_k = flat_dial_keys[canon_k]
@@ -1354,18 +1561,27 @@ class SongChartJob:
         entry: dict[str, Any] = {
             "profile": str(self.profile or "auto"),
             "target": str(self.target or DEFAULT_OUTPUT_TARGET),
-            "guitar": bool(self.guitar),
             "guitar_merge_other": bool(self.guitar_merge_other),
             "synth_to_guitar": bool(self.synth_to_guitar),
             "lyrics_guard": str(self.lyrics_guard or "default"),
-            "guitar_dial": clamp_instrument_dial(self.dials.get("GUITAR", DEFAULT_INSTRUMENT_DIAL)),
-            "bass_dial": clamp_instrument_dial(self.dials.get("BASS", DEFAULT_INSTRUMENT_DIAL)),
-            "drums_dial": clamp_instrument_dial(self.dials.get("DRUMS", DEFAULT_INSTRUMENT_DIAL)),
-            "keys_dial": clamp_instrument_dial(self.dials.get("KEYS_5LANE", DEFAULT_INSTRUMENT_DIAL)),
-            "pro_keys_dial": clamp_instrument_dial(self.dials.get("PRO_KEYS_25", DEFAULT_INSTRUMENT_DIAL)),
             "auto_polish": bool(self.auto_polish),
             "auto_dial": bool(self.auto_dial),
         }
+        if self.guitar != "auto":
+            g_is_false = self.guitar in (False, "disabled") or (
+                isinstance(self.guitar, str) and self.guitar.strip().lower() in ("false", "disabled", "off", "no")
+            )
+            entry["guitar"] = False if g_is_false else True
+        exp_d = self.explicit_dials or {}
+        for canon_k, flat_k in (
+            ("GUITAR", "guitar_dial"),
+            ("BASS", "bass_dial"),
+            ("DRUMS", "drums_dial"),
+            ("KEYS_5LANE", "keys_dial"),
+            ("PRO_KEYS_25", "pro_keys_dial"),
+        ):
+            if canon_k in exp_d:
+                entry[flat_k] = clamp_instrument_dial(exp_d[canon_k])
         if self.genre != "auto":
             entry["genre"] = str(self.genre)
         if self.guitar_voice != "auto":
@@ -1390,6 +1606,10 @@ class SongChartJob:
                 isinstance(self.vocals, str) and self.vocals.strip().lower() in ("false", "disabled", "off", "no")
             )
             entry["vocals"] = False if v_is_false else bool(self.vocals)
+        if self.orchestral_drums:
+            entry["orchestral_drums"] = True
+        if self.choral_harmonies:
+            entry["choral_harmonies"] = True
         if self.split_stereo_stems:
             entry["split_stereo_stems"] = True
         return entry

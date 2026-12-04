@@ -136,13 +136,36 @@ def _ticks_to_ms(t1: int, t2: int, bpm_fn: Callable[[int], float], ev_bpm: float
 
 
 _AUDIO_CACHE_LOCK = threading.RLock()
-_AUDIO_CACHE_DEPTH = 0
-_AUDIO_CACHE_STORE: OrderedDict[tuple, tuple[np.ndarray, int]] = OrderedDict()
-_AUDIO_CACHE_AUX: OrderedDict[tuple, Any] = OrderedDict()
-_AUDIO_CACHE_BYTES = 0
+_AUDIO_CACHE_TLS = threading.local()
+_AUDIO_CACHE_ACTIVE_THREADS = 0
 _AUDIO_CACHE_MAX_BYTES = 512 * 1024 * 1024
-_AUDIO_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0, "aux_hits": 0, "aux_misses": 0}
 _AUDIO_CACHE_PREV_LOAD: Callable[..., Any] | None = None
+
+
+def _get_tls_audio_cache() -> dict[str, Any]:
+    state = getattr(_AUDIO_CACHE_TLS, "state", None)
+    if state is None:
+        state = {
+            "depth": 0,
+            "store": OrderedDict(),
+            "aux": OrderedDict(),
+            "bytes": 0,
+            "stats": {"hits": 0, "misses": 0, "aux_hits": 0, "aux_misses": 0},
+        }
+        _AUDIO_CACHE_TLS.state = state
+    return state
+
+
+def _copy_aux_value(val: Any) -> Any:
+    if isinstance(val, np.ndarray):
+        return val.copy()
+    if isinstance(val, tuple):
+        return tuple(_copy_aux_value(x) for x in val)
+    if isinstance(val, list):
+        return [_copy_aux_value(x) for x in val]
+    if isinstance(val, dict):
+        return {k: _copy_aux_value(v) for k, v in val.items()}
+    return copy.deepcopy(val)
 
 
 def _cached_librosa_load(
@@ -155,11 +178,15 @@ def _cached_librosa_load(
     dtype=np.float32,
     res_type="soxr_hq",
 ):
-    """Stat-validated, mutation-safe per-song cache wrapper around `librosa.load`."""
-    global _AUDIO_CACHE_BYTES
+    """Stat-validated, thread-local, mutation-safe per-song cache wrapper around `librosa.load`."""
     orig_load = _AUDIO_CACHE_PREV_LOAD
     if orig_load is None:
         return librosa.load(
+            path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
+        )
+    tls = _get_tls_audio_cache()
+    if tls["depth"] <= 0:
+        return orig_load(
             path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
         )
     if not isinstance(path, (str, os.PathLike)):
@@ -189,104 +216,106 @@ def _cached_librosa_load(
         np.dtype(dtype).str,
         str(res_type),
     )
-    with _AUDIO_CACHE_LOCK:
-        hit = _AUDIO_CACHE_STORE.get(cache_key)
-        if hit is not None:
-            _AUDIO_CACHE_STORE.move_to_end(cache_key)
-            _AUDIO_CACHE_STATS["hits"] += 1
-            return hit[0].copy(), int(hit[1])
-        _AUDIO_CACHE_STATS["misses"] += 1
+    store: OrderedDict[tuple, tuple[np.ndarray, int]] = tls["store"]
+    hit = store.get(cache_key)
+    if hit is not None:
+        store.move_to_end(cache_key)
+        tls["stats"]["hits"] += 1
+        return hit[0].copy(), int(hit[1])
+    tls["stats"]["misses"] += 1
 
     y_out, sr_out = orig_load(
         path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
     )
     if isinstance(y_out, np.ndarray):
         nbytes = int(y_out.nbytes)
-        if nbytes <= (_AUDIO_CACHE_MAX_BYTES // 2):
-            with _AUDIO_CACHE_LOCK:
-                if _AUDIO_CACHE_DEPTH > 0:
-                    if cache_key in _AUDIO_CACHE_STORE:
-                        old_arr, _ = _AUDIO_CACHE_STORE.pop(cache_key)
-                        _AUDIO_CACHE_BYTES -= int(old_arr.nbytes)
-                    _AUDIO_CACHE_STORE[cache_key] = (y_out.copy(), int(sr_out))
-                    _AUDIO_CACHE_BYTES += nbytes
-                    while _AUDIO_CACHE_BYTES > _AUDIO_CACHE_MAX_BYTES and _AUDIO_CACHE_STORE:
-                        _, (ev_arr, _) = _AUDIO_CACHE_STORE.popitem(last=False)
-                        _AUDIO_CACHE_BYTES -= int(ev_arr.nbytes)
+        if nbytes <= (_AUDIO_CACHE_MAX_BYTES // 2) and tls["depth"] > 0:
+            if cache_key in store:
+                old_arr, _ = store.pop(cache_key)
+                tls["bytes"] -= int(old_arr.nbytes)
+            store[cache_key] = (y_out.copy(), int(sr_out))
+            tls["bytes"] += nbytes
+            while tls["bytes"] > _AUDIO_CACHE_MAX_BYTES and store:
+                _, (ev_arr, _) = store.popitem(last=False)
+                tls["bytes"] -= int(ev_arr.nbytes)
     return y_out, sr_out
 
 
 def get_audio_cache_aux(key: tuple) -> tuple[bool, Any]:
-    """Fetch a per-song cached derived envelope/feature when inside `song_audio_cache_scope()`."""
-    with _AUDIO_CACHE_LOCK:
-        if _AUDIO_CACHE_DEPTH <= 0:
-            return False, None
-        if key in _AUDIO_CACHE_AUX:
-            _AUDIO_CACHE_AUX.move_to_end(key)
-            _AUDIO_CACHE_STATS["aux_hits"] += 1
-            return True, _AUDIO_CACHE_AUX[key]
-        _AUDIO_CACHE_STATS["aux_misses"] += 1
+    """Fetch a defensive copy of a per-song cached derived envelope/feature when inside `song_audio_cache_scope()`."""
+    tls = _get_tls_audio_cache()
+    if tls["depth"] <= 0:
         return False, None
+    aux: OrderedDict[tuple, Any] = tls["aux"]
+    if key in aux:
+        aux.move_to_end(key)
+        tls["stats"]["aux_hits"] += 1
+        return True, _copy_aux_value(aux[key])
+    tls["stats"]["aux_misses"] += 1
+    return False, None
 
 
 def set_audio_cache_aux(key: tuple, value: Any) -> None:
     """Store a per-song derived envelope/feature while `song_audio_cache_scope()` is active."""
-    with _AUDIO_CACHE_LOCK:
-        if _AUDIO_CACHE_DEPTH <= 0:
-            return
-        _AUDIO_CACHE_AUX[key] = value
-        _AUDIO_CACHE_AUX.move_to_end(key)
-        while len(_AUDIO_CACHE_AUX) > 64:
-            _AUDIO_CACHE_AUX.popitem(last=False)
+    tls = _get_tls_audio_cache()
+    if tls["depth"] <= 0:
+        return
+    aux: OrderedDict[tuple, Any] = tls["aux"]
+    aux[key] = _copy_aux_value(value)
+    aux.move_to_end(key)
+    while len(aux) > 64:
+        aux.popitem(last=False)
 
 
 def get_audio_cache_stats() -> dict[str, int | bool]:
-    """Return current per-song audio cache hit/miss counters and memory footprint."""
-    with _AUDIO_CACHE_LOCK:
-        return {
-            "active": _AUDIO_CACHE_DEPTH > 0,
-            "depth": _AUDIO_CACHE_DEPTH,
-            "entries": len(_AUDIO_CACHE_STORE),
-            "aux_entries": len(_AUDIO_CACHE_AUX),
-            "bytes": _AUDIO_CACHE_BYTES,
-            "hits": _AUDIO_CACHE_STATS["hits"],
-            "misses": _AUDIO_CACHE_STATS["misses"],
-            "aux_hits": _AUDIO_CACHE_STATS["aux_hits"],
-            "aux_misses": _AUDIO_CACHE_STATS["aux_misses"],
-        }
+    """Return current thread's per-song audio cache hit/miss counters and memory footprint."""
+    tls = _get_tls_audio_cache()
+    return {
+        "active": tls["depth"] > 0,
+        "depth": tls["depth"],
+        "entries": len(tls["store"]),
+        "aux_entries": len(tls["aux"]),
+        "bytes": tls["bytes"],
+        "hits": tls["stats"]["hits"],
+        "misses": tls["stats"]["misses"],
+        "aux_hits": tls["stats"]["aux_hits"],
+        "aux_misses": tls["stats"]["aux_misses"],
+    }
 
 
 @contextmanager
 def song_audio_cache_scope():
     """
-    Re-entrant, thread-safe per-song cache scope for `librosa.load()` and derived audio
+    Re-entrant, thread-isolated per-song cache scope for `librosa.load()` and derived audio
     envelopes. Guarantees bounded memory and automatic cleanup when the outermost song finishes.
     """
-    global _AUDIO_CACHE_DEPTH, _AUDIO_CACHE_BYTES, _AUDIO_CACHE_PREV_LOAD
-    with _AUDIO_CACHE_LOCK:
-        if _AUDIO_CACHE_DEPTH == 0:
-            _AUDIO_CACHE_STORE.clear()
-            _AUDIO_CACHE_AUX.clear()
-            _AUDIO_CACHE_BYTES = 0
-            _AUDIO_CACHE_STATS["hits"] = 0
-            _AUDIO_CACHE_STATS["misses"] = 0
-            _AUDIO_CACHE_STATS["aux_hits"] = 0
-            _AUDIO_CACHE_STATS["aux_misses"] = 0
-            _AUDIO_CACHE_PREV_LOAD = librosa.load
-            librosa.load = _cached_librosa_load
-        _AUDIO_CACHE_DEPTH += 1
+    global _AUDIO_CACHE_ACTIVE_THREADS, _AUDIO_CACHE_PREV_LOAD
+    tls = _get_tls_audio_cache()
+    entering_outermost = tls["depth"] == 0
+    if entering_outermost:
+        tls["store"].clear()
+        tls["aux"].clear()
+        tls["bytes"] = 0
+        tls["stats"] = {"hits": 0, "misses": 0, "aux_hits": 0, "aux_misses": 0}
+        with _AUDIO_CACHE_LOCK:
+            if _AUDIO_CACHE_ACTIVE_THREADS == 0:
+                _AUDIO_CACHE_PREV_LOAD = librosa.load
+                librosa.load = _cached_librosa_load
+            _AUDIO_CACHE_ACTIVE_THREADS += 1
+    tls["depth"] += 1
     try:
         yield
     finally:
-        with _AUDIO_CACHE_LOCK:
-            _AUDIO_CACHE_DEPTH = max(0, _AUDIO_CACHE_DEPTH - 1)
-            if _AUDIO_CACHE_DEPTH == 0:
-                if _AUDIO_CACHE_PREV_LOAD is not None:
+        tls["depth"] = max(0, tls["depth"] - 1)
+        if tls["depth"] == 0:
+            tls["store"].clear()
+            tls["aux"].clear()
+            tls["bytes"] = 0
+            with _AUDIO_CACHE_LOCK:
+                _AUDIO_CACHE_ACTIVE_THREADS = max(0, _AUDIO_CACHE_ACTIVE_THREADS - 1)
+                if _AUDIO_CACHE_ACTIVE_THREADS == 0 and _AUDIO_CACHE_PREV_LOAD is not None:
                     librosa.load = _AUDIO_CACHE_PREV_LOAD
                     _AUDIO_CACHE_PREV_LOAD = None
-                _AUDIO_CACHE_STORE.clear()
-                _AUDIO_CACHE_AUX.clear()
-                _AUDIO_CACHE_BYTES = 0
 
 
 def _cosine_similarity(vec_a: np.ndarray, vec_b: np.ndarray) -> float:
@@ -567,6 +596,8 @@ def compute_bar_synchronous_chroma(
     for bi in range(total_bars):
         f0 = int(round(float(eff_tick_to_sec(bi * bar_t)) * scale_fr))
         f1 = int(round(float(eff_tick_to_sec((bi + 1) * bar_t)) * scale_fr))
+        if f0 >= nf:
+            continue
         c0 = max(0, min(nf - 1, f0))
         c1 = max(c0 + 1, min(nf, f1))
         vec = np.mean(raw_ch[:, c0:c1], axis=1)
@@ -612,13 +643,17 @@ def _compute_pitch_or_chroma_similarity(
         n_frames = ch_time.shape[1]
         win_bars = max(1, int(round(float(win_ticks) / float(bar_t))))
         max_bar_est = max(1, (max(int(total_ticks), start_b + win_ticks) // bar_t) + 1)
-        if n_frames <= max_bar_est + 32:
+        # Bar-synchronous chroma matrices have <= ~2,500 columns (even on 70-min stitched albums),
+        # whereas frame-synchronous CQT chroma at ~43-86 fps exceeds max_bar_est by 10x+.
+        is_bar_chroma = (n_frames <= max_bar_est + 64) or (n_frames < max(256, max_bar_est * 4))
+        if is_bar_chroma:
             ba = int(start_a) // bar_t
             bb = int(start_b) // bar_t
             if ba >= 0 and bb >= 0 and (ba + win_bars) <= n_frames and (bb + win_bars) <= n_frames:
                 va = ch_time[:, ba : ba + win_bars].ravel()
                 vb = ch_time[:, bb : bb + win_bars].ravel()
-                chroma_sim = _cosine_similarity(va, vb)
+                if np.linalg.norm(va) > 1e-8 and np.linalg.norm(vb) > 1e-8:
+                    chroma_sim = _cosine_similarity(va, vb)
         else:
             max_t = max(int(total_ticks), start_a + win_ticks, start_b + win_ticks, 1)
             fa0 = int(np.clip(round((start_a / float(max_t)) * n_frames), 0, max(0, n_frames - 1)))

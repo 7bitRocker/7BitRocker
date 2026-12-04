@@ -31,6 +31,7 @@ from charting_rules_and_profiles import (
     DEFAULT_OUTPUT_TARGET,
     DIFFICULTY_REDUCTION_PROFILES,
     EXPERT_CHARTING_RULES,
+    HARD_MIN_FIRST_GEM_SEC,
     OUTPUT_TARGET_PROFILES,
     PIPELINE_VERSION,
     SongChartJob,
@@ -63,6 +64,7 @@ from tempo_and_drums import (
     extract_other_percussive_foldin,
     load_beat_grid_meter,
     load_cached_drums_from_npz,
+    make_track0_tick_to_bpm_fn,
     save_drums_to_grid_npz,
 )
 from guitar_charter import (
@@ -448,6 +450,7 @@ def resolve_song_chart_hints(
             if t.strip()
         ]
         part_names = ("drums", "guitar", "bass", "keys")
+        has_vox_only_tok = any(t in ("vocals", "vocals-only", "vocals_only") for t in tokens)
         if any(t in part_names for t in tokens):
             for p_nm in part_names:
                 if p_nm in tokens:
@@ -462,7 +465,13 @@ def resolve_song_chart_hints(
             else:
                 resolved["keys_enabled"] = False
             resolved["active_insts"] = [p_nm for p_nm in ("guitar", "bass", "drums", "keys") if resolved.get(p_nm) is not False and p_nm in tokens]
-        if "vocals" in tokens:
+        elif has_vox_only_tok:
+            for p_nm in part_names:
+                resolved[p_nm] = False
+            resolved["keys_enabled"] = False
+            resolved["fold_disabled_keys_into_guitar"] = False
+            resolved["active_insts"] = []
+        if has_vox_only_tok:
             resolved["vocals"] = True
         elif any(t in ("no_vocals", "no-vocals", "instrumental") for t in tokens):
             resolved["vocals"] = False
@@ -798,6 +807,10 @@ def detect_preflight_stem_routing(
         "guitar_voice": normalize_guitar_voice(hints.get("guitar_voice", "auto")),
         "genre": normalize_genre(hints.get("genre", "auto")),
         "split_stereo_stems": bool(hints.get("split_stereo_stems", False)),
+        "orchestral_drums": bool(orchestral_drums or hints.get("orchestral_drums", False)),
+        "choral_harmonies": bool(
+            hints.get("choral_harmonies", False) or orchestral_drums or hints.get("orchestral_drums", False)
+        ),
         "explicit_dials": list(hints.get("explicit_dials", [])),
         "vocals": hints.get("vocals"),
         "vocals_enabled": (True if hints.get("vocals") is None else bool(hints.get("vocals"))),
@@ -2025,6 +2038,16 @@ def parse_args(argv: list[str] | None = None):
         help="Explicitly disable PART KEYS without forcing guitar_merge_other",
     )
     parser.add_argument(
+        "--no-guitar",
+        action="store_true",
+        help="Explicitly disable PART GUITAR (including SynthMirror)",
+    )
+    parser.add_argument(
+        "--no-drums",
+        action="store_true",
+        help="Explicitly disable PART DRUMS and suppress kick ducking",
+    )
+    parser.add_argument(
         "--keys-mode",
         default="",
         choices=["", "standard", "two_handed_boost", "synth_lead", "disabled"],
@@ -2712,6 +2735,12 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
                 ticks_per_measure=bar_ticks_g,
             )
+        min_fg_gtr = (
+            int(np.ceil(float(np.interp(HARD_MIN_FIRST_GEM_SEC, beat_times, beat_ticks))))
+            if len(beat_times) >= 2 and float(beat_times[-1]) > HARD_MIN_FIRST_GEM_SEC
+            else 0
+        )
+        track0_bpm_fn_g = make_track0_tick_to_bpm_fn(beat_times, global_bpm)
         guitar_track, guitar_hopos, guitar_force_strums, guitar_stats = build_guitar_5lane_track(
             guitar_events,
             beat_ticks=beat_ticks,
@@ -2724,6 +2753,8 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
             emit_ld_range_shift=emit_yarg_ld,
             audio_chroma=guitar_bar_chroma,
             ticks_per_measure=bar_ticks_g,
+            tick_to_bpm_fn=track0_bpm_fn_g,
+            min_first_gem_tick=min_fg_gtr,
         )
         explicit_dials_set = set(routing.get("explicit_dials", []))
         if (
@@ -2815,6 +2846,9 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                     auto_polish=use_auto_polish,
                     emit_ld_range_shift=emit_yarg_ld,
                     audio_chroma=guitar_bar_chroma,
+                    ticks_per_measure=bar_ticks_g,
+                    tick_to_bpm_fn=track0_bpm_fn_g,
+                    min_first_gem_tick=min_fg_gtr,
                 )
         polish_summary_by_inst["guitar"] = dict(
             guitar_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
@@ -3211,6 +3245,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                     total_ticks=int(beat_ticks[-1]) if len(beat_ticks) > 0 else None,
                     ticks_per_measure=bar_ticks_b,
                 )
+            track0_bpm_fn_b = make_track0_tick_to_bpm_fn(beat_times, global_bpm)
             bass_track, bass_hopos, bass_force_strums, bass_stats = build_bass_5lane_track(
                 bass_events,
                 beat_ticks=beat_ticks,
@@ -3223,6 +3258,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                 emit_ld_range_shift=emit_yarg_ld,
                 audio_chroma=bass_bar_chroma,
                 ticks_per_measure=bar_ticks_b,
+                tick_to_bpm_fn=track0_bpm_fn_b,
             )
             explicit_dials_set_b = set(routing.get("explicit_dials", []))
             if (
@@ -3331,6 +3367,8 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                         auto_polish=use_auto_polish,
                         emit_ld_range_shift=emit_yarg_ld,
                         audio_chroma=bass_bar_chroma,
+                        ticks_per_measure=bar_ticks_b,
+                        tick_to_bpm_fn=track0_bpm_fn_b,
                     )
             polish_summary_by_inst["bass"] = dict(
                 bass_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
@@ -3862,6 +3900,14 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
         cli_genre=(None if getattr(args, "genre", "auto") == "auto" else getattr(args, "genre", None)),
     )
     # Apply explicit Stage 3 CLI overrides forwarded from SongChartJob / AI Song Advisor
+    if getattr(args, "no_guitar", False):
+        resolved_hints["guitar"] = False
+        if isinstance(resolved_hints.get("active_insts"), list):
+            resolved_hints["active_insts"] = [x for x in resolved_hints["active_insts"] if x != "guitar"]
+    if getattr(args, "no_drums", False):
+        resolved_hints["drums"] = False
+        if isinstance(resolved_hints.get("active_insts"), list):
+            resolved_hints["active_insts"] = [x for x in resolved_hints["active_insts"] if x != "drums"]
     if getattr(args, "no_keys", False):
         resolved_hints["keys"] = False
         resolved_hints["keys_enabled"] = False
@@ -3896,7 +3942,7 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
             f"  [InstrumentDials] guitar={g_dial}, bass={b_dial}, drums={d_dial}, keys={k_dial}, pro_keys={pk_dial}",
             flush=True,
         )
-    use_orch_drums = bool(getattr(args, "orchestral_drums", False))
+    use_orch_drums = bool(getattr(args, "orchestral_drums", False) or resolved_hints.get("orchestral_drums", False))
     routing = detect_preflight_stem_routing(
         args.stem_dir,
         mix_wav=args.mix_wav,
@@ -3983,11 +4029,16 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
     }
     auto_dial_adjustments: list[dict] = []
 
-    if args.refresh_drums:
+    if args.refresh_drums or not routing["drums_enabled"]:
         pre_drums_track, pre_drum_counts = None, None
     else:
         pre_drums_track, pre_drum_counts = load_cached_drums_from_npz(
-            args.grid_out, drums_dial=d_dial, auto_polish=use_auto_polish, orchestral_drums=use_orch_drums
+            args.grid_out,
+            drums_dial=d_dial,
+            auto_polish=use_auto_polish,
+            orchestral_drums=use_orch_drums,
+            stem_dir=args.stem_dir,
+            ai_mode=use_ai_mode,
         )
     drums_rms_val = float(stem_info.get("drums", {}).get("rms", 0.0))
     drums_gate_ok = bool(drums_rms_val >= 0.0035 and not is_acoustic_slap_drums)
@@ -4033,7 +4084,16 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
             ticks_per_measure=_bar_ticks_ctx,
         )
         save_drums_to_grid_npz(
-            args.grid_out, beat_times, beat_ticks, global_bpm, pre_drums_track, pre_drum_counts, drums_dial=d_dial, orchestral_drums=use_orch_drums
+            args.grid_out,
+            beat_times,
+            beat_ticks,
+            global_bpm,
+            pre_drums_track,
+            pre_drum_counts,
+            drums_dial=d_dial,
+            orchestral_drums=use_orch_drums,
+            stem_dir=args.stem_dir,
+            ai_mode=use_ai_mode,
         )
         kick_ticks_arr = list(pre_drum_counts.get("Kick_Ticks", []))
 
@@ -4149,8 +4209,10 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
             continue
         active_insts.append(inst)
 
-    if "drums" not in active_insts and drums_rms_val >= 0.0005:
-        routing["reclaim_drumless_transients"] = True
+    if "drums" not in active_insts:
+        kick_ticks_arr = None
+        if drums_rms_val >= 0.0005:
+            routing["reclaim_drumless_transients"] = True
 
     print(
         f"Loaded {len(beat_times)} beat anchors | Global BPM: {global_bpm:.2f} "
@@ -4324,7 +4386,10 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
     # Part 3.5: Master Band Unison & Overdrive Coordinator across active instruments (meter-aware)
     grid_meter_path = getattr(args, "grid_out", None) or getattr(args, "grid_in", None)
     ts_num, ts_den, beats_per_bar_dyn = load_beat_grid_meter(grid_meter_path)
-    bar_ticks_dyn = max(2 * TICKS_PER_BEAT, int(beats_per_bar_dyn) * TICKS_PER_BEAT)
+    bar_ticks_dyn = max(
+        2 * TICKS_PER_BEAT,
+        int(round(int(ts_num) * (4.0 * TICKS_PER_BEAT / float(max(1, int(ts_den)))))),
+    )
     active_insts = [ik for ik in active_insts if ik in built_tracks_by_inst]
     built_tracks_by_inst, od_coord_stats = coordinate_band_overdrive_and_unisons(
         built_tracks_by_inst=built_tracks_by_inst,
