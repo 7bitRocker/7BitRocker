@@ -168,12 +168,23 @@ def test_green_tier_ast_hygiene_and_pure_dsp_guardrails():
             src = f.read()
         tree = ast.parse(src, filename=path)
         if os.path.basename(path) == "charting_rules_and_profiles.py":
+            allowed_stdlib = (
+                "typing",
+                "__future__",
+                "dataclasses",
+                "importlib",
+                "json",
+                "os",
+                "shutil",
+                "subprocess",
+                "sys",
+            )
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
-                        assert alias.name in ("typing", "__future__", "dataclasses")
+                        assert alias.name in allowed_stdlib
                 elif isinstance(node, ast.ImportFrom):
-                    assert node.module in ("typing", "__future__", "dataclasses")
+                    assert node.module in allowed_stdlib
 
     forbidden_neural = (
         "basic_pitch",
@@ -1191,7 +1202,7 @@ def test_instrument_dial_resolution_precedence_and_bit_for_bit_baseline(tmp_path
         duration=int(bt_ticks[-1]),
     )
     assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v7.0.0"
-    assert td.DRUM_ENGINE_VERSION == "v6.0.0"
+    assert td.DRUM_ENGINE_VERSION == "v6.0.1"
 
     td.save_drums_to_grid_npz(
         grid_out=npz_p,

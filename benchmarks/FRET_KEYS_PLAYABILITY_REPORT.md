@@ -1,16 +1,16 @@
-# 7-Bit Rocker (v6.2.0) - Fret & Keys Playability Audit Report
-_Generated: 2026-12-01 22:24:56 | Difficulty: `Expert` | Scope: `Benchmarks`_
+# 7-Bit Rocker (v7.0.0) - Fret & Keys Playability Audit Report
+_Generated: 2026-12-04 00:06:02 | Difficulty: `Expert` | Scope: `Benchmarks`_
 
-> **Fret & Keys Library Health Banner:** **Songs Audited:** `20` | **Mean Guitar Flow %:** `100.0%` | **Mean Bass Flow %:** `100.0%` | **Mean 5L Keys %:** `99.9%` | **Mean Pro Keys %:** `99.3%` | **Expert Guitar Triads:** `173` | **IllC / Ovlp / ImpsPK:** `0 / 0 / 0`
+> **Fret & Keys Library Health Banner:** **Songs Audited:** `20` | **Mean Guitar Flow %:** `100.0%` | **Mean Bass Flow %:** `100.0%` | **Mean 5L Keys %:** `99.9%` | **Mean Pro Keys %:** `99.3%` | **Expert Guitar Triads:** `175` | **IllC / Ovlp / ImpsPK:** `0 / 0 / 0`
 
 ## 1. Songs Ranked by Lowest Instrument Flow %
 
 | Rank | Song | Guitar Flow % | Bass Flow % | 5L Keys % | Pro Keys % | Exp Triads | IllC/Ovlp/Imps | Top Friction |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | 1 | **B2.0 05 - Fun, Fun, Fun** | `100.0%` | `100.0%` | `100.0%` | `96.3%` | `7` | `0/0/0` | [Bar 105-108 | 03:18 | PART REAL_KEYS_X] Pro Keys friction (LEAP=5) |
-| 2 | **B2.0 07 - Go Tell It on the Mountain** | `100.0%` | `99.4%` | `99.9%` | `98.7%` | `13` | `0/0/0` | [Bar 1-4 | 00:04 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
+| 2 | **B2.0 07 - Go Tell It on the Mountain** | `100.0%` | `99.8%` | `99.9%` | `98.7%` | `14` | `0/0/0` | [Bar 1-4 | 00:04 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
 | 3 | **B2.0 10 - House Of The Rising Sun** | `100.0%` | `100.0%` | `99.2%` | `98.8%` | `15` | `0/0/0` | [Bar 45-48 | 00:46 | PART REAL_KEYS_X] Pro Keys friction (LEAP=3) |
-| 4 | **B2.0 11 - I Disappear** | `99.6%` | `100.0%` | `N/A` | `N/A` | `21` | `0/0/0` | [Bar 5-8 | 00:13 | PART GUITAR (Expert)] Playability friction (TELE=1) |
+| 4 | **B2.0 11 - I Disappear** | `99.6%` | `100.0%` | `N/A` | `N/A` | `22` | `0/0/0` | [Bar 5-8 | 00:13 | PART GUITAR (Expert)] Playability friction (TELE=1) |
 | 5 | **B2.0 19 - The Luckiest** | `N/A` | `N/A` | `100.0%` | `99.7%` | `0` | `0/0/0` | [Bar 101-104 | 03:14 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
 | 6 | **B2.0 17 - The Best Deceptions (MTV Unplugged)** | `100.0%` | `99.7%` | `N/A` | `N/A` | `0` | `0/0/0` | [Bar 161-164 | 03:55 | PART BASS (Expert)] Playability friction (TELE=1) |
 | 7 | **B2.0 16 - Superstition** | `100.0%` | `99.8%` | `100.0%` | `99.9%` | `27` | `0/0/0` | [Bar 61-64 | 01:16 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1) |
@@ -78,22 +78,6 @@ Bar 32  (00:35)  | 1   e   &   a   | 2   e   &   a   | 3   e   &   a   | 4   e  
   Strm/Box (S/H) | .   .   .   .   | .   .   S1  .   | S1  .   .   .   | .   .   .   S1  |
 ```
 
-### B2.0 07 - Go Tell It on the Mountain - PART BASS Bars 177-178 (Severity 4.5)
-```text
-PART BASS Bars 177-178
-Bar 177 (03:14)  | 1   e   &   a   | 2   e   &   a   | 3   e   &   a   | 4   e   &   a   | Flags
--------------------------------------------------------------------------------------------------------------
-  Gems (GRYBO)   | B   .   .   .   | .   .   .   .   | G   .   O   .   | .   .   G   .   | !TELE
-  Fing (1-5)     | 4   .   .   .   | .   .   .   .   | 1   .   4   .   | .   .   1   .   |
-  Strm/Box (S/H) | S0  .   .   .   | .   .   .   .   | S0  .   S0  .   | .   .   S0  .   |
-
-Bar 178 (03:15)  | 1   e   &   a   | 2   e   &   a   | 3   e   &   a   | 4   e   &   a   | Flags
--------------------------------------------------------------------------------------------------------------
-  Gems (GRYBO)   | .   .   .   .   | R   .   .   .   | G   .   .   .   | R   .   .   .   | ok
-  Fing (1-5)     | .   .   .   .   | 2   .   .   .   | 1   .   .   .   | 2   .   .   .   |
-  Strm/Box (S/H) | .   .   .   .   | S0  .   .   .   | S0  .   .   .   | S0  .   .   .   |
-```
-
 ### B2.0 07 - Go Tell It on the Mountain - PART KEYS Bars 131-132 (Severity 4.0)
 ```text
 PART KEYS Bars 131-132
@@ -124,4 +108,20 @@ Bar 4   (00:04)  | 1    e    &    a    | 2    e    &    a    | 3    e    &    a 
   Notes (C2-C4)  | .    .    .    .    | .    .    .    D#3  | F2   .    .    .    | G2   .    .    .    | !LEAP
   Fing (1-5)     | .    .    .    .    | .    .    .    4    | 1    .    .    .    | 2    .    .    .    |
   Viewport       | .    .    .    .    | .    .    .    F2A3 | F2A3 .    .    .    | F2A3 .    .    .    |
+```
+
+### B2.0 07 - Go Tell It on the Mountain - PART REAL_KEYS_X Bars 5-6 (Severity 5.0)
+```text
+PART REAL_KEYS_X Bars 5-6
+Bar 5   (00:04)  | 1    e    &    a    | 2    e    &    a    | 3    e    &    a    | 4    e    &    a    | Flags
+-----------------------------------------------------------------------------------------------------------------------------
+  Notes (C2-C4)  | 3n   .    .    .    | .    .    .    .    | 3n   .    .    .    | .    .    .    3n   | ok
+  Fing (1-5)     | 124  .    .    .    | .    .    .    .    | 135  .    .    .    | .    .    .    245  |
+  Viewport       | F2A3 .    .    .    | .    .    .    .    | F2A3 .    .    .    | .    .    .    F2A3 |
+
+Bar 6   (00:06)  | 1    e    &    a    | 2    e    &    a    | 3    e    &    a    | 4    e    &    a    | Flags
+-----------------------------------------------------------------------------------------------------------------------------
+  Notes (C2-C4)  | .    .    .    .    | .    .    .    D#3  | .    F2   .    .    | G2   .    .    .    | !LEAP
+  Fing (1-5)     | .    .    .    .    | .    .    .    4    | .    1    .    .    | 2    .    .    .    |
+  Viewport       | .    .    .    .    | .    .    .    F2A3 | .    F2A3 .    .    | F2A3 .    .    .    |
 ```
