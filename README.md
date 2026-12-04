@@ -1,8 +1,10 @@
 # 7-Bit Rocker (`AutoCharter v7.0.0`)
 
-**Playability-First Automated Rhythm-Game Charting Pipeline for Rock Band 3 Customs (Magma/CARV), YARG, and Clone Hero**
+**Playability-First Automated Rhythm-Game Charting Pipeline & Desktop App for Rock Band 3 Customs (Magma/CARV), YARG, and Clone Hero**
 
-7-Bit Rocker (`AutoCharter v7.0.0`) transforms full-mix songs or multi-stem folders into ergonomic, human-playable, 4-difficulty (`EMHX`) multi-instrument rhythm-game packages (`notes.mid` at `480` PPQN, multi-track `.ogg` Vorbis stems, cover art `album.png`, `CHARTER_NOTES.md`, and `song.ini`) with user-selectable output targets (`--target rb3|yarg|clonehero`, defaulting to strict Rock Band 3 / Magma / YARG compliance).
+7-Bit Rocker (`AutoCharter v7.0.0`) transforms full-mix songs or multi-stem folders into ergonomic, human-playable, 4-difficulty (`EMHX`) multi-instrument rhythm-game packages (`notes.mid` at `480` PPQN, synchronized Moonscraper `notes.chart`, single-file `.sng` archives, multi-track `.ogg` Vorbis stems, cover art `album.png`, `CHARTER_NOTES.md`, and `song.ini`) via either the retro 16-bit desktop GUI (`python 7br.py gui`) or the unified CLI (`--target rb3|yarg|clonehero`).
+
+> **How Charts Are Built:** 7-Bit Rocker generates notes directly from your song's audio transients, harmonic pitch contours, Viterbi fretboard pathing, and official RB3/RBN/CARV authoring rules — **it was not built by scraping or training on community-authored charts**. Optional audio helpers (such as `Demucs` stem separation or `MMS_FA` lyric alignment) operate strictly on audio waveforms and remain unbundled under their upstream licenses.
 
 Unlike naive 1-to-1 acoustic MIDI transcribers, 7-Bit Rocker enforces **Rock Band 3 / RBN 2.0 / C3 / CARV authoring invariants** end-to-end: causal transient-anchored beat grids with dynamic pure-DSP meter/downbeat detection (`4/4`, `3/4`, `6/8`, `2/4`, `5/8`, `7/8`) propagated dynamically across Track 0 `CONDUCTOR`, Stage 2–3 compilers, Coach, Packager, and Auditor (`BEAT_GRID_VERSION = "v5.7.0"`), tempo-coalesced Track 0 `CONDUCTOR` maps, universal `3.65s` first-gem clearance (`>= 3.50s` RB3 Audition / YARG / CH rule), beat-normalized stateful Viterbi 5-lane fretboard path planning, progression-aware spread triad voicings & harmonic chroma triad detection (`PART GUITAR`), bar-synchronous audio chroma verified 1-bar-strided repeating-riff locking, Stereo-Aware Vocal-Free Solo Isolation + Rolling Beat-Rate Arpeggio Rescue (`PART GUITAR`), Sparse-Bass Swell & Lower-Voice Bass-Walk Rescue (`PART BASS`), 3-Way Pro Cymbals + Pro Toms + `PART DRUMS_2X` (`DRUM_ENGINE_VERSION = "v6.0.0"` with optional `ADTOF-PyTorch` neural drum transcription & DSP audio gates), Hybrid Acoustic Piano + Tonal Synth Gap-Fill + Dynamic `synth_lead` Organ Recovery (`PART REAL_KEYS_X/H/M/E` & `PART KEYS`), offline `MMS_FA` CTC forced-aligned `PART VOCALS` + stem-verified `HARM1`/`HARM2`, energy- & groove-aware `[crowd_*]` choreography + neutral audio-segmented `[prc_*]` sections, dead ambient outro trimming (`[OutroTrim]`), automated Drum & Fret/Keys playability QA suites (`drum_qa/` & `fret_keys_qa/`), closed-loop Human-Feel Auto-Polish & Track-0 Auto-Dial calibration, full-album gapless stitching (`stitch_album.py`), optional decoupled `addons/ai_song_advisor` routing advisor (`--ai-advise`), resumable Colab GPU `BS-Roformer-SW` 6-stem batch separation (`AutoCharter_BS_Roformer_SW.ipynb`), and deterministic Hard/Medium/Easy CAT difficulty reductions derived from a single `DIFFICULTY_REDUCTION_PROFILES` source of truth.
 
@@ -68,6 +70,33 @@ For deep domain specifications and MIR design rationale, see [`research_report.m
 
 ---
 
+## Desktop App (`desktop_app/` / `python 7br.py gui`)
+
+Launch the retro 16-bit PySide6 desktop app directly from the repository:
+
+```powershell
+# Launch the full desktop GUI (Intro -> Start Screen -> Auto-Charter)
+python 7br.py gui
+
+# Useful launch flags
+python 7br.py gui --skip-intro
+python 7br.py gui --direct-charter --mute
+```
+
+**Selectable Export Formats (Step 2 & Settings):**
+* **YARG — Song Folder:** Ready-to-play `notes.mid` (`480` PPQN + `[ld_range_shift]`) + multi-track `.ogg` stems + `song.ini` + `album.png`.
+* **Clone Hero / Moonscraper — Folder (`.chart` + `.mid`):** Emits both `notes.mid` and a synchronized `480`-resolution `notes.chart` (with Pro Drum cymbals `66/67/68`, 2x Kick `32`, Star Power, and HOPO/Strum/Tap flags).
+* **Single-File `.sng` Package:** Bundles stems, metadata, album art, and chart into a single official `SNGPKG` v1 `.sng` file for YARG & Clone Hero v1.1+.
+* **Rock Band 3 — Authoring Pack:** Strict Magma/CARV-compliant `notes.mid` + stems + `CHARTER_NOTES.md` ready for REAPER, Magma, or Onyx.
+
+To package a standalone instant-boot Windows `onedir` release archive:
+```powershell
+.\desktop_app\build_release.ps1                    # Full GPLv3 community edition
+.\desktop_app\build_release.ps1 -Edition commercial # Clean-room pure-DSP OEM edition
+```
+
+---
+
 ## Unified CLI Usage (`7br.py`)
 
 `7br.py` provides a streamlined interface across all pipeline workflows:
@@ -117,6 +146,7 @@ pytest -q
 
 ## Repository Layout
 
+* [`desktop_app/`](desktop_app/) — Integrated PySide6 retro SNES desktop shell (`app_main.py`, `exporters.py`, `autochart_engine.py`, PyInstaller `onedir` spec, and UI/exporter test suite).
 * [`ARCHITECTURE_MAP.md`](ARCHITECTURE_MAP.md) — Auto-generated 17-module AST dependency & line-range map (`python 7br.py map`).
 * [`STATE.md`](STATE.md) — Current `v7.0.0` baseline state baton, architectural guardrails, graveyard rules, and benchmark/triage summary tables.
 * [`AutoCharter_BS_Roformer_SW.ipynb`](AutoCharter_BS_Roformer_SW.ipynb) — Resumable Colab T4 GPU `BS-Roformer-SW` 6-stem batch separator notebook (`MyDrive/AutoCharter_Bridge`).

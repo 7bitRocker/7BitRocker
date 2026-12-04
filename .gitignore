@@ -34,6 +34,7 @@ Campus/
 # Audio, MIDI, Beat Grids, Backups & Docs
 # ==========================================
 *.wav
+!desktop_app/assets/sfx/*.wav
 *.ogg
 *.mp3
 *.flac
@@ -44,6 +45,15 @@ Campus/
 *.bak
 *.bak*
 *.pdf
+
+# ==========================================
+# Desktop App Build Outputs & Working Scratch
+# ==========================================
+desktop_app/.venv/
+desktop_app/build/
+desktop_app/dist/
+desktop_app/release/
+desktop_app/Visual Elements/
 
 # ==========================================
 # Scratch Audit / Batch Logs (Root Only)
