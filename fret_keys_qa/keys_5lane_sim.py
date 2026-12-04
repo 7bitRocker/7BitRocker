@@ -87,10 +87,11 @@ def simulate_5lane_keys_playability(
             "recommendations": [],
         }
 
+    allow_cross_ovlp = diff_key in ("Expert", "Hard")
     max_ovlp = (
         int(EXPERT_CHARTING_RULES["KEYS_5LANE"].get("max_overlapping_sustains", 3))
-        if diff_key in ("Expert", "Hard")
-        else 1
+        if allow_cross_ovlp
+        else 0
     )
 
     illegal_marker_by_tick: dict[int, int] = {}
@@ -129,6 +130,7 @@ def simulate_5lane_keys_playability(
 
         # Expire finished holds (end_tick <= t0 is cleanly released)
         active_holds = {ln: te for ln, te in active_holds.items() if te > t0}
+        prev_active_count = len(active_holds)
 
         # Check same-lane overlap & broken-chord entanglement
         same_lane_ovlp = any(ln in active_holds for ln in lanes)
@@ -151,7 +153,11 @@ def simulate_5lane_keys_playability(
         for ln, dv in zip(lanes, durs):
             active_holds[ln] = max(active_holds.get(ln, 0), t0 + int(dv))
 
-        if len(active_holds) > max_ovlp:
+        cross_ovlp_violation = (
+            (not allow_cross_ovlp and prev_active_count > 0)
+            or (allow_cross_ovlp and prev_active_count > 0 and len(active_holds) > max(max_ovlp, len(lanes)))
+        )
+        if cross_ovlp_violation:
             if "OVLP" not in flags:
                 flags.append("OVLP")
                 overlap_count += 1

@@ -126,6 +126,7 @@ def build_tempo_and_meter(mf: mido.MidiFile) -> dict[str, Any]:
 
     seg_ticks: list[int] = []
     seg_secs: list[float] = []
+    seg_us_per_qn: list[float] = []
     seg_bpms: list[float] = []
     cur_t = 0
     cur_s = 0.0
@@ -137,20 +138,26 @@ def build_tempo_and_meter(mf: mido.MidiFile) -> dict[str, Any]:
         cur_us = max(1, us_ev)
         seg_ticks.append(cur_t)
         seg_secs.append(cur_s)
+        seg_us_per_qn.append(float(cur_us))
         seg_bpms.append(float(np.clip(60_000_000.0 / float(cur_us), 40.0, 300.0)))
 
     seg_ticks_arr = np.asarray(seg_ticks, dtype=np.float64)
     seg_secs_arr = np.asarray(seg_secs, dtype=np.float64)
-    seg_bpms_arr = np.asarray(seg_bpms, dtype=np.float64)
+    seg_us_arr = np.asarray(seg_us_per_qn, dtype=np.float64)
 
     def tick_to_sec(tick: int | float | np.ndarray) -> float | np.ndarray:
         if np.isscalar(tick):
             tv = float(tick)
             idx = max(0, bisect.bisect_right(seg_ticks, tv) - 1)
-            return float(seg_secs[idx] + ((tv - seg_ticks[idx]) / float(tpqn)) * (60.0 / seg_bpms[idx]))
+            return float(
+                seg_secs[idx]
+                + ((tv - seg_ticks[idx]) / float(tpqn)) * (seg_us_per_qn[idx] / 1_000_000.0)
+            )
         arr = np.asarray(tick, dtype=np.float64)
         idxs = np.clip(np.searchsorted(seg_ticks_arr, arr, side="right") - 1, 0, len(seg_ticks) - 1)
-        return seg_secs_arr[idxs] + ((arr - seg_ticks_arr[idxs]) / float(tpqn)) * (60.0 / seg_bpms_arr[idxs])
+        return seg_secs_arr[idxs] + ((arr - seg_ticks_arr[idxs]) / float(tpqn)) * (
+            seg_us_arr[idxs] / 1_000_000.0
+        )
 
     def tick_to_bpm(tick: int) -> float:
         idx = max(0, bisect.bisect_right(seg_ticks, int(tick)) - 1)
@@ -259,6 +266,8 @@ def parse_5lane_midi(
             elif p == 102:
                 if is_keys:
                     illegal_markers.append((t0, p, "Forbidden Force Strum (102) on PART KEYS"))
+                elif is_bass:
+                    illegal_markers.append((t0, p, "Forbidden Force Strum (102) on PART BASS"))
                 else:
                     force_strum_ticks["Expert"].add(t0)
                     markers_at_tick.setdefault(t0, set()).add(p)
@@ -271,6 +280,8 @@ def parse_5lane_midi(
             elif p == 90:
                 if is_keys:
                     illegal_markers.append((t0, p, "Forbidden Hard Force Strum (90) on PART KEYS"))
+                elif is_bass:
+                    illegal_markers.append((t0, p, "Forbidden Hard Force Strum (90) on PART BASS"))
                 else:
                     force_strum_ticks["Hard"].add(t0)
                     markers_at_tick.setdefault(t0, set()).add(p)

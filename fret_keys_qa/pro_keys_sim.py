@@ -408,6 +408,7 @@ def simulate_pro_keys_playability(
 
         # Expire released holds
         active_holds = {p: te for p, te in active_holds.items() if te > t0}
+        prev_active_count = len(active_holds)
 
         # Check same-pitch overlap & sustained-note finger traps
         if any(p in active_holds for p in pitches):
@@ -428,7 +429,16 @@ def simulate_pro_keys_playability(
         for p in pitches:
             active_holds[p] = max(active_holds.get(p, 0), t0 + int(durs[p]))
 
-        if len(active_holds) > max_concurrent:
+        eff_max_concurrent = (
+            max(max_concurrent, max_chord_n, len(pitches) if not impossible_mask[i] else max_concurrent)
+            if raw_max_ovlp > 0
+            else 0
+        )
+        cross_ovlp_violation = (
+            (raw_max_ovlp <= 0 and prev_active_count > 0)
+            or (raw_max_ovlp > 0 and prev_active_count > 0 and len(active_holds) > eff_max_concurrent)
+        )
+        if cross_ovlp_violation:
             if "OVLP" not in flags:
                 flags.append("OVLP")
                 overlap_count += 1

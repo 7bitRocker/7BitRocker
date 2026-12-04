@@ -164,14 +164,14 @@ def _find_track_idx(score: pt.EventList, trk_name: str) -> int:
 
 
 def audit_vocal_tracks(score: pt.EventList) -> list[str]:
-    """Verifies RB3 / YARG Magma compliance on PART VOCALS, HARM1, and HARM2."""
+    """Verifies RB3 / YARG Magma compliance on PART VOCALS, HARM1, HARM2, and HARM3."""
     errors = []
     ticks_to_sec, _ = _build_tick_to_sec_converter(score)
     phrases_by_trk: dict[str, list[pt.NoteEvent]] = {}
     notes_by_trk: dict[str, list[pt.NoteEvent]] = {}
     od_spans_by_trk: dict[str, list[tuple[int, int]]] = {}
 
-    for trk_name in ("PART VOCALS", "HARM1", "HARM2"):
+    for trk_name in ("PART VOCALS", "HARM1", "HARM2", "HARM3"):
         tk_idx = _find_track_idx(score, trk_name)
         if tk_idx < 0:
             continue
@@ -203,12 +203,27 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
         notes_by_trk[trk_name] = notes
         od_spans_by_trk[trk_name] = [(int(ev.t), int(ev.L)) for ev in od_evs]
 
+        if trk_name == "HARM3" and phrases:
+            errors.append(
+                f"HARM3: Illegal MIDI 105 phrase marker at tick {int(phrases[0].t)} (HARM3 uses HARM1/HARM2 phrases)"
+            )
+        if trk_name in ("HARM2", "HARM3") and od_evs:
+            errors.append(
+                f"{trk_name}: Illegal Vocal Overdrive (116) marker at tick {int(od_evs[0].t)} (allowed only on PART VOCALS and HARM1)"
+            )
+
         lyric_by_tick: dict[int, str] = {}
         for ev in trk_evs:
             if isinstance(ev, pt.MetaEvent) and getattr(ev, "mtype", None) == pt.M_LYRIC:
                 val = ev.value.decode("utf-8", "ignore") if isinstance(ev.value, bytes) else str(ev.value)
                 lyric_by_tick[int(ev.t)] = val
         lyric_ticks = set(lyric_by_tick.keys())
+        note_ticks = {int(n.t) for n in notes}
+        for t_lyr in sorted(lyric_ticks):
+            if t_lyr not in note_ticks:
+                errors.append(
+                    f"{trk_name}: Orphan M_LYRIC '{lyric_by_tick[t_lyr]}' at tick {t_lyr} without matching vocal note"
+                )
 
         # 1. Every vocal note (36-83) must have a matching M_LYRIC at the exact same tick and length >= 15 ticks
         for n in notes:
@@ -218,8 +233,10 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
                 errors.append(f"{trk_name}: Vocal note at tick {int(n.t)} shorter than 15 ticks (L={int(n.L)})")
             if int(n.t) not in lyric_ticks:
                 errors.append(f"{trk_name}: Vocal note at tick {int(n.t)} missing M_LYRIC MetaEvent")
-            # 2. Every vocal note must be covered by a MIDI 105 Phrase Marker
-            if not any(int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L)) for p in phrases):
+            # 2. Every vocal note on PART VOCALS / HARM1 / HARM2 must be covered by a MIDI 105 Phrase Marker
+            if trk_name != "HARM3" and not any(
+                int(p.t) <= int(n.t) and (int(n.t) + int(n.L)) <= (int(p.t) + int(p.L)) for p in phrases
+            ):
                 errors.append(f"{trk_name}: Orphan vocal note at tick {int(n.t)} outside MIDI 105 phrase")
 
         # 2b. Consecutive vocal notes on the same track must never overlap
@@ -295,7 +312,7 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
                                 )
 
     # 4. Cross-track Harmony ensemble checks:
-    #    - HARM1 phrases must cover every HARM2 note
+    #    - HARM1 phrases must cover every HARM2 & HARM3 note; HARM2 phrases must cover every HARM3 note
     #    - PART VOCALS and HARM1 Overdrive (116) must stay synchronized when both tracks exist
     if "HARM1" in phrases_by_trk and "HARM2" in notes_by_trk and notes_by_trk["HARM2"]:
         h1_phrases = phrases_by_trk["HARM1"]
@@ -304,6 +321,17 @@ def audit_vocal_tracks(score: pt.EventList) -> list[str]:
                 errors.append(
                     f"HARM1: HARM2 note at tick {int(hn.t)} is not covered by any HARM1 MIDI 105 phrase"
                 )
+    if "HARM3" in notes_by_trk and notes_by_trk["HARM3"]:
+        for cov_trk in ("HARM1", "HARM2"):
+            cov_phrases = phrases_by_trk.get(cov_trk, [])
+            for h3n in notes_by_trk["HARM3"]:
+                if not any(
+                    int(p.t) <= int(h3n.t) and (int(h3n.t) + int(h3n.L)) <= (int(p.t) + int(p.L))
+                    for p in cov_phrases
+                ):
+                    errors.append(
+                        f"{cov_trk}: HARM3 note at tick {int(h3n.t)} is not covered by any {cov_trk} MIDI 105 phrase"
+                    )
     if "PART VOCALS" in od_spans_by_trk and "HARM1" in od_spans_by_trk:
         pv_od = od_spans_by_trk["PART VOCALS"]
         h1_od = od_spans_by_trk["HARM1"]
@@ -939,6 +967,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
     inst_notes = {name: [] for name in AUDIT_INSTRUMENT_NAMES if name in track_map.values()}
     inst_od_starts = {name: [] for name in INSTRUMENT_NAMES if name in track_map.values()}
     drum_od_intervals = []
+    drum_solo_intervals = []
     drum_fill_intervals = set()
     forbidden_5lane_pitches = 0
     range_shift_events = 0
@@ -952,10 +981,13 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
 
         if end_tick is not None:
             if isinstance(ev, pt.NoteEvent):
-                if t_ev > end_tick or (t_ev + int(ev.L)) > end_tick:
+                if t_ev >= end_tick or (t_ev + int(ev.L)) > end_tick:
                     events_after_end += 1
             elif getattr(ev, "mtype", None) == pt.M_TEXT and t_ev > end_tick:
                 events_after_end += 1
+            elif getattr(ev, "mtype", None) in (pt.M_TEMPO, pt.M_TIMESIG, pt.M_LYRIC):
+                if (end_tick > 0 and t_ev >= end_tick) or t_ev > end_tick:
+                    events_after_end += 1
 
         if t_name == "EVENTS" and (getattr(ev, "mtype", None) == pt.M_TEXT or getattr(ev, "htype", None) == pt.M_TEXT):
             raw_v = getattr(ev, "value", "")
@@ -975,7 +1007,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
             if t_name == "BEAT" and p in (12, 13):
                 beat_ticks_list.append(t_ev)
                 beat_pitches_list.append((t_ev, p, vel))
-            elif t_name in ("PART VOCALS", "HARM1", "HARM2") and 36 <= p <= 83:
+            elif t_name in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and 36 <= p <= 83:
                 playable_gem_ticks.append(t_ev)
             elif t_name in PRO_KEYS_TRACKS and 48 <= p <= 72:
                 playable_gem_ticks.append(t_ev)
@@ -983,6 +1015,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
                 if t_name in ("PART GUITAR", "PART BASS"):
                     if (
                         p in (65, 66, 77, 78, 120, 121, 122, 123, 124)
+                        or (t_name == "PART BASS" and p in (90, 102))
                         or (p in (126, 127) and vel <= 40)
                         or (60 <= p <= 100 and vel <= 40)
                     ):
@@ -1011,7 +1044,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
                     if t_name in ("PART DRUMS", "PART DRUMS_2X"):
                         drum_od_intervals.append((t_name, t_ev, t_ev + dur))
                 elif t_name in ("PART DRUMS", "PART DRUMS_2X") and p == 103:
-                    drum_od_intervals.append((t_name, t_ev, t_ev + dur))
+                    drum_solo_intervals.append((t_name, t_ev, t_ev + dur))
                 elif t_name in ("PART DRUMS", "PART DRUMS_2X") and 120 <= p <= 124:
                     drum_fill_intervals.add((t_name, t_ev, t_ev + dur))
 
@@ -1020,8 +1053,9 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
             forbidden_5lane_pitches += 1
             inst_forbidden_5lane[m_tname] += 1
 
-    # Extract Track-0 time signature dynamically so 3/4, 6/8, 2/4, and 4/4 charts validate on true barlines
+    # Extract Track-0 time signature segments dynamically so 3/4, 6/8, 2/4, 4/4, and stitched multi-meter charts validate on true barlines
     ts_num_aud, ts_den_aud, bar_ticks_aud = 4, 4, TICKS_PER_MEASURE
+    raw_ts_list_aud: list[tuple[int, int, int, int]] = []
     for ev in score.stream():
         if getattr(ev, "mtype", None) == pt.M_TIMESIG:
             try:
@@ -1044,26 +1078,57 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
                             else (rd_ts if rd_ts in (2, 4, 8, 16) else (1 << max(0, min(5, rd_ts))))
                         )
                 if n_ts is not None and d_ts is not None and n_ts >= 2 and d_ts in (2, 4, 8, 16):
-                    ts_num_aud = n_ts
-                    ts_den_aud = d_ts
-                    bar_ticks_aud = max(2 * TICKS_PER_BEAT, int(round(n_ts * (4.0 * TICKS_PER_BEAT / float(d_ts)))))
-                    break
+                    bt_seg = max(2 * TICKS_PER_BEAT, int(round(n_ts * (4.0 * TICKS_PER_BEAT / float(d_ts)))))
+                    raw_ts_list_aud.append((max(0, int(getattr(ev, "t", 0))), n_ts, d_ts, bt_seg))
             except Exception:
                 pass
+    raw_ts_list_aud.sort(key=lambda x: x[0])
+    if raw_ts_list_aud:
+        ts_num_aud, ts_den_aud, bar_ticks_aud = raw_ts_list_aud[0][1], raw_ts_list_aud[0][2], raw_ts_list_aud[0][3]
+    dedup_ts_aud: list[tuple[int, int]] = []
+    for t_s, _n_s, _d_s, bt_s in raw_ts_list_aud:
+        if dedup_ts_aud and dedup_ts_aud[-1][0] == t_s:
+            dedup_ts_aud[-1] = (t_s, bt_s)
+        else:
+            dedup_ts_aud.append((t_s, bt_s))
+    if not dedup_ts_aud or dedup_ts_aud[0][0] > 0:
+        dedup_ts_aud.insert(0, (0, bar_ticks_aud))
+    ts_seg_ticks_aud: list[int] = []
+    ts_seg_bars_aud: list[int] = []
+    ts_seg_bt_aud: list[int] = []
+    acc_bar_aud = 0
+    for idx_ts_a, (t_s, bt_s) in enumerate(dedup_ts_aud):
+        if idx_ts_a > 0:
+            prev_t_s = ts_seg_ticks_aud[-1]
+            prev_bt_s = ts_seg_bt_aud[-1]
+            acc_bar_aud += max(0, (t_s - prev_t_s) // prev_bt_s)
+        ts_seg_ticks_aud.append(t_s)
+        ts_seg_bars_aud.append(acc_bar_aud)
+        ts_seg_bt_aud.append(bt_s)
+
+    def _aud_bar_idx_at_tick(t_val: int) -> int:
+        tv = max(0, int(t_val))
+        idx_b = max(0, bisect.bisect_right(ts_seg_ticks_aud, tv) - 1)
+        return ts_seg_bars_aud[idx_b] + ((tv - ts_seg_ticks_aud[idx_b]) // ts_seg_bt_aud[idx_b])
+
+    def _aud_bar_start_tick(bar_idx: int) -> int:
+        bi = max(0, int(bar_idx))
+        idx_b = max(0, bisect.bisect_right(ts_seg_bars_aud, bi) - 1)
+        return ts_seg_ticks_aud[idx_b] + (bi - ts_seg_bars_aud[idx_b]) * ts_seg_bt_aud[idx_b]
 
     endgame_od_violations = 0
-    if end_tick is not None and (end_tick // bar_ticks_aud) >= 20:
-        total_measures = end_tick // bar_ticks_aud
-        solo_od_cutoff = (total_measures - 8) * bar_ticks_aud
-        unison_od_cutoff = (total_measures - 12) * bar_ticks_aud
+    if end_tick is not None and _aud_bar_idx_at_tick(end_tick) >= 20:
+        total_measures = _aud_bar_idx_at_tick(end_tick)
+        solo_od_cutoff = _aud_bar_start_tick(total_measures - 8)
+        unison_od_cutoff = _aud_bar_start_tick(total_measures - 12)
         od_by_measure: dict[int, set[str]] = {}
         for i_name, od_ticks in inst_od_starts.items():
             for t_od in od_ticks:
                 if t_od >= solo_od_cutoff:
                     endgame_od_violations += 1
-                od_by_measure.setdefault(t_od // bar_ticks_aud, set()).add(i_name)
+                od_by_measure.setdefault(_aud_bar_idx_at_tick(t_od), set()).add(i_name)
         for m_idx, i_set in od_by_measure.items():
-            if len(i_set) >= 2 and (m_idx * bar_ticks_aud) >= unison_od_cutoff:
+            if len(i_set) >= 2 and _aud_bar_start_tick(m_idx) >= unison_od_cutoff:
                 endgame_od_violations += 1
 
     if playable_gem_ticks:
@@ -1140,11 +1205,14 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
                     f"EVENTS: {len(ch_events)} Clone Hero lyric/phrase event(s) (e.g. '{ch_events[0][1]}') disallowed in '{out_target}' target"
                 )
 
-    # Check Drum Fill / Overdrive / Solo overlaps per drum track (PART DRUMS and PART DRUMS_2X)
+    # Check Drum Fill / Overdrive (no overlap OR touching) & Solo (no overlap) per drum track
     drum_fill_od_by_track: dict[str, int] = {"PART DRUMS": 0, "PART DRUMS_2X": 0}
     for f_trk, f_start, f_end in sorted(drum_fill_intervals):
         for od_trk, od_start, od_end in drum_od_intervals:
-            if od_trk == f_trk and not (f_end <= od_start or f_start >= od_end):
+            if od_trk == f_trk and not (f_end < od_start or f_start > od_end):
+                drum_fill_od_by_track[f_trk] = drum_fill_od_by_track.get(f_trk, 0) + 1
+        for so_trk, so_start, so_end in drum_solo_intervals:
+            if so_trk == f_trk and not (f_end <= so_start or f_start >= so_end):
                 drum_fill_od_by_track[f_trk] = drum_fill_od_by_track.get(f_trk, 0) + 1
     drum_fill_od_overlaps = sum(drum_fill_od_by_track.values())
 
@@ -2028,6 +2096,13 @@ def compute_song_ini_difficulty_tiers(
 
     def _rate_vocals(trk_name: str) -> int:
         evs = by_track_evs.get(trk_name, [])
+        talkie_ticks_v: set[int] = set()
+        for ev in evs:
+            mt_v = getattr(ev, "mtype", None)
+            if mt_v in (pt.M_LYRIC, pt.M_TEXT):
+                lyr_s = str(getattr(ev, "value", "")).strip()
+                if lyr_s and not lyr_s.startswith("[") and lyr_s.endswith(("#", "^")):
+                    talkie_ticks_v.add(int(getattr(ev, "t", 0)))
         notes = sorted(
             [(int(ev.t), int(ev.n)) for ev in evs if isinstance(ev, pt.NoteEvent) and 36 <= int(ev.n) <= 83],
             key=lambda x: x[0],
@@ -2036,10 +2111,12 @@ def compute_song_ini_difficulty_tiers(
             return -1
         secs = [float(ticks_to_sec(t)) for t, _ in notes]
         nps_95 = _sliding_window_nps_95(secs)
+        pitched_notes = [(t, p) for t, p in notes if t not in talkie_ticks_v]
+        pitched_secs = [float(ticks_to_sec(t)) for t, _ in pitched_notes]
         pitch_jumps = [
-            abs(notes[i][1] - notes[i - 1][1])
-            for i in range(1, len(notes))
-            if (secs[i] - secs[i - 1]) <= 1.2
+            abs(pitched_notes[i][1] - pitched_notes[i - 1][1])
+            for i in range(1, len(pitched_notes))
+            if (pitched_secs[i] - pitched_secs[i - 1]) <= 1.2
         ]
         mean_jump = float(np.mean(pitch_jumps)) if pitch_jumps else 0.0
         raw_score = 0.75 * nps_95 + 0.35 * mean_jump
@@ -2229,6 +2306,8 @@ def audit_instrument_chart_and_difficulties(
                     _add_inst_err(gb_name, f"Velocity {vel} <= 40 on MIDI pitch {p} at tick {t_ev}")
                 if p in (65, 66, 77, 78):
                     _add_inst_err(gb_name, f"Illegal Medium/Easy Forced HOPO/Strum marker (MIDI {p}) at tick {t_ev}")
+                if is_bass and p in (90, 102):
+                    _add_inst_err(gb_name, f"Forbidden Force Strum marker (MIDI {p}) on PART BASS at tick {t_ev}")
                 if p in (89, 90, 101, 102):
                     markers_by_tick.setdefault(t_ev, set()).add(p)
                     if p == 101:
@@ -2239,13 +2318,40 @@ def audit_instrument_chart_and_difficulties(
                     if p_lo <= p <= p_hi:
                         notes_by_diff[d_name].append((t_ev, p - p_lo, dur))
 
-        for t_mk, m_set in markers_by_tick.items():
-            if (101 in m_set and 102 in m_set) or (89 in m_set and 90 in m_set):
-                _add_inst_err(gb_name, f"Conflicting Force HOPO and Force Strum markers at tick {t_mk}")
-
         exp_by_tick: dict[int, list[int]] = {}
         for t_ev, ln, _ in notes_by_diff["Expert"]:
             exp_by_tick.setdefault(t_ev, []).append(ln)
+        hard_by_tick: dict[int, list[int]] = {}
+        for t_ev, ln, _ in notes_by_diff["Hard"]:
+            hard_by_tick.setdefault(t_ev, []).append(ln)
+        open_exp_set = set(open_notes_exp)
+        hopo_89_ticks = {t_mk for t_mk, m_set in markers_by_tick.items() if 89 in m_set}
+
+        for t_mk, m_set in sorted(markers_by_tick.items()):
+            if (101 in m_set and 102 in m_set) or (89 in m_set and 90 in m_set):
+                _add_inst_err(gb_name, f"Conflicting Force HOPO and Force Strum markers at tick {t_mk}")
+            if (m_set & {101, 102}) and (t_mk not in exp_by_tick) and (t_mk not in open_exp_set):
+                _add_inst_err(
+                    gb_name,
+                    f"Orphaned Expert Force HOPO/Strum marker {sorted(m_set & {101, 102})} without Expert gem at tick {t_mk}",
+                )
+            if (m_set & {89, 90}) and (t_mk not in hard_by_tick):
+                _add_inst_err(
+                    gb_name,
+                    f"Orphaned Hard Force HOPO/Strum marker {sorted(m_set & {89, 90})} without Hard gem at tick {t_mk}",
+                )
+
+        # EMHX onset monotonicity check on PART GUITAR & PART BASS across populated difficulties
+        gb_onset_counts = {
+            d_nm: len({t_v for t_v, _, _ in notes_by_diff[d_nm]} | (open_exp_set if d_nm == "Expert" else set()))
+            for d_nm in ("Expert", "Hard", "Medium", "Easy")
+        }
+        for hi_d, lo_d in (("Expert", "Hard"), ("Hard", "Medium"), ("Medium", "Easy")):
+            if gb_onset_counts[hi_d] > 0 and gb_onset_counts[lo_d] > 0 and gb_onset_counts[hi_d] < gb_onset_counts[lo_d]:
+                _add_inst_err(
+                    gb_name,
+                    f"EMHX onset count inversion ({hi_d}={gb_onset_counts[hi_d]} < {lo_d}={gb_onset_counts[lo_d]})",
+                )
 
         if is_bass and open_notes_exp:
             for t_op in open_notes_exp:
@@ -2286,6 +2392,26 @@ def audit_instrument_chart_and_difficulties(
             for idx_t, t_cur in enumerate(s_ticks):
                 lanes = sorted(set(by_t[t_cur]))
                 durs = durs_t[t_cur]
+                if d_name == "Expert" and t_cur in hopo_101_ticks:
+                    has_earlier_open = any(t_op < t_cur for t_op in open_exp_set)
+                    if idx_t == 0 and not has_earlier_open:
+                        _add_inst_err(gb_name, f"Expert Force HOPO (101) placed on first gem at tick {t_cur}")
+                    elif idx_t > 0:
+                        t_prv = s_ticks[idx_t - 1]
+                        has_between_open = any(t_prv < t_op < t_cur for t_op in open_exp_set)
+                        if not has_between_open and lanes == sorted(set(by_t[t_prv])):
+                            _add_inst_err(
+                                gb_name,
+                                f"Expert Force HOPO (101) on consecutive identical lane(s) {lanes} at tick {t_cur}",
+                            )
+                elif d_name == "Hard" and t_cur in hopo_89_ticks:
+                    if idx_t == 0:
+                        _add_inst_err(gb_name, f"Hard Force HOPO (89) placed on first gem at tick {t_cur}")
+                    elif lanes == sorted(set(by_t[s_ticks[idx_t - 1]])):
+                        _add_inst_err(
+                            gb_name,
+                            f"Hard Force HOPO (89) on consecutive identical lane(s) {lanes} at tick {t_cur}",
+                        )
                 if len(lanes) > 1 and len(set(durs)) > 1:
                     _add_inst_err(gb_name, f"{d_name} chord at tick {t_cur} has mismatched member durations {durs}")
                 if idx_t + 1 < len(s_ticks):
@@ -2294,7 +2420,13 @@ def audit_instrument_chart_and_difficulties(
                     if t_cur + max_d > t_nxt:
                         _add_inst_err(gb_name, f"{d_name} overlapping gem across ticks {t_cur} -> {t_nxt}")
                     elif max_d > TICKS_8TH:
-                        loc_bpm_s = _bpm_at_tick(t_cur)
+                        gap_sec_gb = float(ticks_to_sec(t_nxt)) - float(ticks_to_sec(t_cur + max_d))
+                        if gap_sec_gb < 0.073:
+                            _add_inst_err(
+                                gb_name,
+                                f"{d_name} sustain at tick {t_cur} (L={max_d}) leaves {gap_sec_gb * 1000.0:.1f} ms (< 75 ms floor) before {t_nxt}",
+                            )
+                        loc_bpm_s = max(_bpm_at_tick(t_cur), _bpm_at_tick(max(t_cur, t_nxt - TICKS_16TH)))
                         req_gap_gb = get_guitar_sustain_gap_ticks(loc_bpm_s, d_name.upper())
                         if t_cur + max_d > t_nxt - req_gap_gb:
                             warnings.append(
@@ -2407,12 +2539,23 @@ def audit_instrument_chart_and_difficulties(
                             )
                         notes_by_diff[d_name].append((t_ev, p - p_lo, dur))
 
-        # Pro Tom marker hygiene: zero orphan markers & exact duration match against Expert gems
+        # Pro Tom marker hygiene: zero orphan markers & exact duration (or valid multi-gem span) match against gems
         diff_gem_durs: dict[str, dict[tuple[int, int], int]] = {}
+        lane_gem_ends: dict[int, set[int]] = {2: set(), 3: set(), 4: set()}
+        lane_gem_starts: dict[int, list[int]] = {2: [], 3: [], 4: []}
         for d_name, d_list in notes_by_diff.items():
             diff_gem_durs[d_name] = {(t_g, l_g): dur_g for t_g, l_g, dur_g in d_list}
+            for t_g, l_g, dur_g in d_list:
+                if l_g in lane_gem_ends:
+                    lane_gem_ends[l_g].add(t_g + dur_g)
+                    lane_gem_starts[l_g].append(t_g)
+        for l_k in lane_gem_starts:
+            lane_gem_starts[l_k] = sorted(set(lane_gem_starts[l_k]))
         for (t_tm, ln_tm), d_tm in sorted(tom_exact.items()):
-            has_any_gem = any((t_tm, ln_tm) in diff_gem_durs[df] for df in DIFF_RANGES)
+            covered_starts = [
+                ts for ts in lane_gem_starts.get(ln_tm, ()) if t_tm <= ts < (t_tm + max(d_tm, 1))
+            ]
+            has_any_gem = any((t_tm, ln_tm) in diff_gem_durs[df] for df in DIFF_RANGES) or bool(covered_starts)
             if not has_any_gem:
                 _add_inst_err(
                     drm_name,
@@ -2421,10 +2564,16 @@ def audit_instrument_chart_and_difficulties(
             elif (t_tm, ln_tm) in diff_gem_durs["Expert"]:
                 d_exp = diff_gem_durs["Expert"][(t_tm, ln_tm)]
                 if d_exp != d_tm:
-                    _add_inst_err(
-                        drm_name,
-                        f"Pro Tom marker ({108 + ln_tm}) duration {d_tm}t != Expert gem duration {d_exp}t at tick {t_tm}",
+                    is_valid_span = (
+                        d_tm > d_exp
+                        and len(covered_starts) >= 2
+                        and (t_tm + d_tm) in lane_gem_ends.get(ln_tm, set())
                     )
+                    if not is_valid_span:
+                        _add_inst_err(
+                            drm_name,
+                            f"Pro Tom marker ({108 + ln_tm}) duration {d_tm}t != Expert gem duration {d_exp}t at tick {t_tm}",
+                        )
 
         # Disco Flip [mix 3 drums0d] / [mix 3 drums0] pairing check
         mix_texts.sort(key=lambda x: x[0])
@@ -2470,7 +2619,7 @@ def audit_instrument_chart_and_difficulties(
             if len(fills_by_span[(f_start, f_end)]) != 5:
                 _add_inst_err(drm_name, f"Incomplete Drum Fill at [{f_start}, {f_end}): pitches {sorted(fills_by_span[(f_start, f_end)])}")
             for od_s, od_e in od_spans:
-                if not (f_end < od_s or f_start >= od_e):
+                if not (f_end < od_s or f_start > od_e):
                     _add_inst_err(drm_name, f"Drum Fill [{f_start}, {f_end}) overlaps/touches Overdrive [{od_s}, {od_e})")
             for so_s, so_e in solo_spans:
                 if not (f_end <= so_s or f_start >= so_e):
@@ -2685,18 +2834,44 @@ def audit_instrument_chart_and_difficulties(
                 )
                 if bar_ticks_inst <= 0:
                     bar_ticks_inst = TICKS_PER_MEASURE
+                ts_segs_d: list[tuple[int, int]] = []
                 for _ev_ts in score.stream():
                     if getattr(_ev_ts, "tk", 0) == 0 and getattr(_ev_ts, "mtype", None) == pt.M_TIMESIG:
                         if callable(getattr(_ev_ts, "numerator", None)) and callable(getattr(_ev_ts, "denominator", None)):
                             _n_ts = int(_ev_ts.numerator())
                             _d_ts = max(1, int(_ev_ts.denominator()))
-                            bar_ticks_inst = max(TICKS_QUARTER, int(round(_n_ts * (4.0 * TPQN / float(_d_ts)))))
-                            break
+                            ts_segs_d.append(
+                                (max(0, int(getattr(_ev_ts, "t", 0))), max(TICKS_QUARTER, int(round(_n_ts * (4.0 * TPQN / float(_d_ts))))))
+                            )
+                ts_segs_d.sort(key=lambda x: x[0])
+                dedup_d_ts: list[tuple[int, int]] = []
+                for _t_s, _bt_s in ts_segs_d:
+                    if dedup_d_ts and dedup_d_ts[-1][0] == _t_s:
+                        dedup_d_ts[-1] = (_t_s, _bt_s)
+                    else:
+                        dedup_d_ts.append((_t_s, _bt_s))
+                if not dedup_d_ts or dedup_d_ts[0][0] > 0:
+                    dedup_d_ts.insert(0, (0, bar_ticks_inst))
+                _d_seg_t: list[int] = []
+                _d_seg_b: list[int] = []
+                _d_seg_bt: list[int] = []
+                _acc_b = 0
+                for _i_s, (_t_s, _bt_s) in enumerate(dedup_d_ts):
+                    if _i_s > 0:
+                        _acc_b += max(0, (_t_s - _d_seg_t[-1]) // _d_seg_bt[-1])
+                    _d_seg_t.append(_t_s)
+                    _d_seg_b.append(_acc_b)
+                    _d_seg_bt.append(_bt_s)
+
+                def _drm_bar_at(t_q: int) -> int:
+                    _ix = max(0, bisect.bisect_right(_d_seg_t, max(0, int(t_q))) - 1)
+                    return _d_seg_b[_ix] + ((max(0, int(t_q)) - _d_seg_t[_ix]) // _d_seg_bt[_ix])
+
                 for t_cur in s_ticks:
                     lanes = set(by_t[t_cur])
                     if 0 in lanes and not _in_fill(t_cur):
                         loc_bpm = _bpm_at_tick(t_cur)
-                        m_idx = t_cur // bar_ticks_inst
+                        m_idx = _drm_bar_at(t_cur)
                         kicks_by_bar[m_idx] = kicks_by_bar.get(m_idx, 0) + 1
                         if loc_bpm > dr_med_q_kick_bpm and ((t_cur - quarter_phase) % TICKS_QUARTER) != 0:
                             _add_inst_err(
@@ -2717,19 +2892,45 @@ def audit_instrument_chart_and_difficulties(
                 )
                 if bar_ticks_easy <= 0:
                     bar_ticks_easy = TICKS_PER_MEASURE
+                ts_segs_e: list[tuple[int, int]] = []
                 for _ev_ts in score.stream():
                     if getattr(_ev_ts, "tk", 0) == 0 and getattr(_ev_ts, "mtype", None) == pt.M_TIMESIG:
                         if callable(getattr(_ev_ts, "numerator", None)) and callable(getattr(_ev_ts, "denominator", None)):
                             _n_ts = int(_ev_ts.numerator())
                             _d_ts = max(1, int(_ev_ts.denominator()))
-                            bar_ticks_easy = max(TICKS_QUARTER, int(round(_n_ts * (4.0 * TPQN / float(_d_ts)))))
-                            break
+                            ts_segs_e.append(
+                                (max(0, int(getattr(_ev_ts, "t", 0))), max(TICKS_QUARTER, int(round(_n_ts * (4.0 * TPQN / float(_d_ts))))))
+                            )
+                ts_segs_e.sort(key=lambda x: x[0])
+                dedup_e_ts: list[tuple[int, int]] = []
+                for _t_s, _bt_s in ts_segs_e:
+                    if dedup_e_ts and dedup_e_ts[-1][0] == _t_s:
+                        dedup_e_ts[-1] = (_t_s, _bt_s)
+                    else:
+                        dedup_e_ts.append((_t_s, _bt_s))
+                if not dedup_e_ts or dedup_e_ts[0][0] > 0:
+                    dedup_e_ts.insert(0, (0, bar_ticks_easy))
+                _e_seg_t: list[int] = []
+                _e_seg_b: list[int] = []
+                _e_seg_bt: list[int] = []
+                _acc_be = 0
+                for _i_s, (_t_s, _bt_s) in enumerate(dedup_e_ts):
+                    if _i_s > 0:
+                        _acc_be += max(0, (_t_s - _e_seg_t[-1]) // _e_seg_bt[-1])
+                    _e_seg_t.append(_t_s)
+                    _e_seg_b.append(_acc_be)
+                    _e_seg_bt.append(_bt_s)
+
+                def _drm_easy_bar_at(t_q: int) -> int:
+                    _ix = max(0, bisect.bisect_right(_e_seg_t, max(0, int(t_q))) - 1)
+                    return _e_seg_b[_ix] + ((max(0, int(t_q)) - _e_seg_t[_ix]) // _e_seg_bt[_ix])
+
                 kicks_by_bar_e: dict[int, int] = {}
                 bar_has_kick_e: set[int] = set()
                 bar_has_hat_ride_e: set[int] = set()
                 for t_cur in s_ticks:
                     lanes = sorted(set(by_t[t_cur]))
-                    m_idx = t_cur // bar_ticks_easy
+                    m_idx = _drm_easy_bar_at(t_cur)
                     if 0 in lanes and len(lanes) > 1:
                         _add_inst_err(drm_name, f"Easy pairs Kick with hand gem {lanes} at tick {t_cur}")
                     if 4 in lanes and _is_cym(t_cur, 4) and len(lanes) > 1:
@@ -2775,6 +2976,16 @@ def audit_instrument_chart_and_difficulties(
                         notes_by_diff_k[d_name].append((t_ev, p - p_lo, dur))
 
         exp_colors_k = sorted({ln for _, ln, _ in notes_by_diff_k["Expert"]})
+        k_onset_counts = {
+            d_nm: len({t_v for t_v, _, _ in notes_by_diff_k[d_nm]})
+            for d_nm in ("Expert", "Hard", "Medium", "Easy")
+        }
+        for hi_d, lo_d in (("Expert", "Hard"), ("Hard", "Medium"), ("Medium", "Easy")):
+            if k_onset_counts[hi_d] > 0 and k_onset_counts[lo_d] > 0 and k_onset_counts[hi_d] < k_onset_counts[lo_d]:
+                _add_inst_err(
+                    "PART KEYS",
+                    f"EMHX onset count inversion ({hi_d}={k_onset_counts[hi_d]} < {lo_d}={k_onset_counts[lo_d]})",
+                )
         for d_name, d_notes in notes_by_diff_k.items():
             if not d_notes:
                 continue
@@ -2934,6 +3145,41 @@ def audit_instrument_chart_and_difficulties(
                     )
 
     carv_rep = _precomputed_carv if _precomputed_carv is not None else compute_carv_scorecard(score, target=out_target)
+    for v_err in carv_rep.get("vocal_errors", []):
+        v_head = str(v_err).split(":", 1)[0].strip()
+        if v_head in ("PART VOCALS", "HARM1", "HARM2", "HARM3"):
+            instrument_errors.setdefault(v_head, [])
+            if v_err not in instrument_errors[v_head]:
+                instrument_errors[v_head].append(v_err)
+        elif v_err not in global_errors:
+            global_errors.append(v_err)
+    if "EVENTS" in by_track:
+        for ev_err in carv_rep.get("events_errors", []):
+            if ev_err not in global_errors:
+                global_errors.append(ev_err)
+        ev_after = int(carv_rep.get("tempo_stats", {}).get("events_after_end", 0))
+        if ev_after > 0:
+            after_msg = f"EVENTS: {ev_after} event(s) found at or after [end]"
+            if after_msg not in global_errors:
+                global_errors.append(after_msg)
+        eg_od = int(carv_rep.get("endgame_od_violations", 0))
+        if eg_od > 0:
+            eg_msg = f"OVERDRIVE: {eg_od} endgame Overdrive/Unison cutoff violation(s) near [end]"
+            if eg_msg not in global_errors:
+                global_errors.append(eg_msg)
+    if "BEAT" in by_track:
+        for bt_err in carv_rep.get("beat_measure_errors", []):
+            if bt_err not in global_errors:
+                global_errors.append(bt_err)
+        if (
+            "EVENTS" in by_track
+            and not bool(carv_rep.get("tempo_stats", {}).get("beat_end_aligned", True))
+            and int(carv_rep.get("tempo_stats", {}).get("events_after_end", 0)) == 0
+        ):
+            bt_align_msg = "BEAT: Final BEAT note must end >= 1 beat before [end]"
+            if bt_align_msg not in global_errors:
+                global_errors.append(bt_align_msg)
+
     tiers = compute_song_ini_difficulty_tiers(score, beat_times=beat_times, beat_ticks=beat_ticks)
     all_errors = list(global_errors)
     for trk_k in sorted(instrument_errors.keys()):

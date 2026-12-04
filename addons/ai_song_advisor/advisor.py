@@ -61,6 +61,23 @@ def _stem_fingerprint_signature(stem_fp: dict[str, Any]) -> str:
     return "|".join(vals)
 
 
+def _album_meta_signature(album_dir: str, input_dirs: list[str] | None = None) -> str:
+    cand_dirs: list[str] = []
+    if album_dir:
+        cand_dirs.append(album_dir)
+    if input_dirs:
+        cand_dirs.extend(str(d) for d in input_dirs if d)
+    for d in cand_dirs:
+        mp = os.path.join(d, "album_metadata.json")
+        if os.path.isfile(mp):
+            try:
+                st = os.stat(mp)
+                return f"ameta:{int(st.st_mtime_ns)}:{int(st.st_size)}"
+            except OSError:
+                pass
+    return ""
+
+
 def _make_cache_key(
     song_id: str,
     backend: str,
@@ -68,6 +85,7 @@ def _make_cache_key(
     offline: bool,
     stem_fp: dict[str, Any],
     thinking_level: str = "",
+    album_meta_sig: str = "",
 ) -> str:
     parts = [
         song_id.strip().lower(),
@@ -79,6 +97,8 @@ def _make_cache_key(
     clean_think = str(thinking_level or "").strip().lower()
     if clean_think:
         parts.append(f"think={clean_think}")
+    if album_meta_sig:
+        parts.append(album_meta_sig)
     return "::".join(parts)
 
 
@@ -124,7 +144,8 @@ def has_manual_chart_hint(
         if not isinstance(songs_map, dict):
             continue
         for pat, cfg in songs_map.items():
-            if str(pat).startswith("_") or not isinstance(cfg, dict):
+            pat_s = str(pat)
+            if pat_s.startswith("_") or pat_s.lower() in ("presets", "songs", "defaults") or not isinstance(cfg, dict):
                 continue
             if cfg.get("_source") == AI_SOURCE_TAG:
                 continue
@@ -178,7 +199,10 @@ def advise_song(
             if eff_stem_dir
             else {"stem_dir_exists": False}
         )
-        fast_key = _make_cache_key(song_id, backend, model, offline, local_stem_fp, thinking_level=thinking_level)
+        ameta_sig = _album_meta_signature(album_dir, input_dirs)
+        fast_key = _make_cache_key(
+            song_id, backend, model, offline, local_stem_fp, thinking_level=thinking_level, album_meta_sig=ameta_sig
+        )
         cand_cached = cache.get(fast_key)
         if isinstance(cand_cached, dict) and cand_cached.get("backend") and "raw_response" in cand_cached:
             cached = cand_cached
@@ -186,6 +210,7 @@ def advise_song(
             cache_key = fast_key
 
     if cached is None:
+        ameta_sig = _album_meta_signature(album_dir, input_dirs)
         gather_kwargs: dict[str, Any] = {
             "song_id": song_id,
             "stem_dir": stem_dir,
@@ -198,7 +223,9 @@ def advise_song(
             gather_kwargs["_precomputed_stem_fp"] = local_stem_fp
         song_ctx = gather_song_context(**gather_kwargs)
         stem_fp = dict(song_ctx.get("stem_fingerprint") or {})
-        cache_key = _make_cache_key(song_id, backend, model, offline, stem_fp, thinking_level=thinking_level)
+        cache_key = _make_cache_key(
+            song_id, backend, model, offline, stem_fp, thinking_level=thinking_level, album_meta_sig=ameta_sig
+        )
         cached = None if refresh else cache.get(cache_key)
 
     is_transient_fallback = False

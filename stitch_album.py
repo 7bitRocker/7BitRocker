@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from typing import Any
 
 import librosa
@@ -42,6 +43,7 @@ from charting_rules_and_profiles import (
     TICKS_QUARTER,
     TPQN,
     VALID_OUTPUT_TARGETS,
+    hidden_subprocess_kwargs,
     normalize_output_target,
 )
 from package_song import (
@@ -269,8 +271,31 @@ def stitch_audio_stems(
                 "6",
                 tmp_ogg,
             ]
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    **hidden_subprocess_kwargs(),
+                )
+            except TypeError:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
             assert proc.stdin is not None
+            stderr_chunks: list[bytes] = []
+
+            def _drain_stderr() -> None:
+                if proc.stderr is not None:
+                    try:
+                        stderr_chunks.append(proc.stderr.read())
+                    except Exception:
+                        pass
+
+            stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+            stderr_thread.start()
             try:
                 for idx_p, pkg in enumerate(package_dirs):
                     req_f = int(track_frames[idx_p])
@@ -296,9 +321,11 @@ def stitch_audio_stems(
                     pass
                 proc.kill()
                 proc.wait()
+                stderr_thread.join(timeout=2.0)
                 raise
-            stderr_bytes = proc.stderr.read() if proc.stderr is not None else b""
             rc = proc.wait()
+            stderr_thread.join(timeout=5.0)
+            stderr_bytes = b"".join(stderr_chunks)
             if rc != 0:
                 err_txt = stderr_bytes.decode("utf-8", errors="replace").strip()
                 raise RuntimeError(f"ffmpeg failed stitching '{st}.ogg' (rc={rc}): {err_txt}")
@@ -505,18 +532,85 @@ def _smooth_pro_keys_hard_seams(events: list, tk_num: int) -> list:
             first_mapped = sorted({p for p, _ in ph_mapped[ph_first_t]})
             if max(abs(c - p) for c in first_mapped for p in prev_p) > 11:
                 boundary_modified = True
-                adj_by_pitch: dict[int, int] = {}
-                for p, dur in ph_mapped[ph_first_t]:
-                    cands = [p + k * 12 for k in (-2, -1, 0, 1, 2) if 48 <= (p + k * 12) <= 72]
-                    cands_ok = [c for c in cands if all(abs(c - pp) <= 11 for pp in prev_p)]
-                    if cands_ok:
-                        new_p = cands_ok[0]
-                    else:
+                # Whole-phrase Viterbi octave-folding so smoothing the cross-phrase seam never creates an internal >11st jump
+                cand_voicings_per_step: list[list[list[int]]] = []
+                orig_durs_per_step: list[dict[int, int]] = []
+                for t_q in ph_ticks:
+                    step_pairs = ph_mapped[t_q]
+                    base_ps = sorted({p for p, _ in step_pairs})
+                    dur_map = {}
+                    for p_o, d_o in step_pairs:
+                        dur_map[p_o] = max(int(d_o), dur_map.get(p_o, 0))
+                    orig_durs_per_step.append(dur_map)
+                    step_cands: list[list[int]] = []
+                    for d_oct in (-24, -12, 0, 12, 24):
+                        raw_sh = [p + d_oct for p in base_ps]
+                        # Only accept octave shifts that preserve pitch classes (no boundary clipping distortion)
+                        if all(48 <= pr <= 72 for pr in raw_sh):
+                            shifted = sorted(set(raw_sh))
+                            if (shifted[-1] - shifted[0]) <= 11 and shifted not in step_cands:
+                                step_cands.append(shifted)
+                    # Add per-pitch octave-folded candidate around prev_p (or previous step) so chords like [60, 72] fold cleanly to [48]
+                    if t_q == ph_first_t:
                         lo_b = max(48, max(pp - 11 for pp in prev_p))
                         hi_b = min(72, min(pp + 11 for pp in prev_p))
-                        new_p = int(np.clip(p, lo_b, hi_b))
-                    adj_by_pitch[new_p] = max(int(dur), adj_by_pitch.get(new_p, 0))
-                ph_mapped[ph_first_t] = [(k_p, v_d) for k_p, v_d in sorted(adj_by_pitch.items())]
+                        if lo_b <= hi_b:
+                            oct_folded_0: list[int] = []
+                            for p in base_ps:
+                                pf = int(p)
+                                while pf > hi_b and (pf - 12) >= 48:
+                                    pf -= 12
+                                while pf < lo_b and (pf + 12) <= 72:
+                                    pf += 12
+                                oct_folded_0.append(int(np.clip(pf, lo_b, hi_b)))
+                            folded_u = sorted(set(oct_folded_0))
+                            if (folded_u[-1] - folded_u[0]) <= 11 and folded_u not in step_cands:
+                                step_cands.append(folded_u)
+                    if not step_cands:
+                        step_cands.append([int(np.clip(base_ps[0], 48, 72))])
+                    cand_voicings_per_step.append(step_cands)
+
+                base_pcs_per_step = [{p % 12 for p in sorted({pr for pr, _ in ph_mapped[t_q]})} for t_q in ph_ticks]
+                n_steps_v = len(ph_ticks)
+                dp_costs: list[list[float]] = []
+                dp_back: list[list[int]] = []
+                for s_i in range(n_steps_v):
+                    cands_i = cand_voicings_per_step[s_i]
+                    base_i = sorted({p for p, _ in ph_mapped[ph_ticks[s_i]]})
+                    orig_pcs = base_pcs_per_step[s_i]
+                    costs_i: list[float] = []
+                    back_i: list[int] = []
+                    for c_idx, c_v in enumerate(cands_i):
+                        pc_mismatch = sum(1 for c in c_v if (c % 12) not in orig_pcs)
+                        u_cost = float(abs(np.mean(c_v) - np.mean(base_i))) * 0.25 + float(pc_mismatch) * 25.0
+                        if s_i == 0:
+                            j0 = max(abs(c - pp) for c in c_v for pp in prev_p)
+                            t_cost = 0.0 if j0 <= 11 else (1000.0 + float(j0 - 11) * 50.0)
+                            costs_i.append(u_cost + t_cost)
+                            back_i.append(-1)
+                        else:
+                            best_prev_c = 1e18
+                            best_prev_k = 0
+                            for p_idx, p_v in enumerate(cand_voicings_per_step[s_i - 1]):
+                                js = max(abs(c - pp) for c in c_v for pp in p_v)
+                                pen = 0.0 if js <= 11 else (1000.0 + float(js - 11) * 50.0)
+                                tot_c = dp_costs[s_i - 1][p_idx] + u_cost + pen + 0.05 * float(js)
+                                if tot_c < best_prev_c:
+                                    best_prev_c = tot_c
+                                    best_prev_k = p_idx
+                            costs_i.append(best_prev_c)
+                            back_i.append(best_prev_k)
+                    dp_costs.append(costs_i)
+                    dp_back.append(back_i)
+
+                cur_k = int(np.argmin(dp_costs[-1]))
+                chosen_seq: list[list[int]] = [[]] * n_steps_v
+                for s_i in range(n_steps_v - 1, -1, -1):
+                    chosen_seq[s_i] = cand_voicings_per_step[s_i][cur_k]
+                    cur_k = dp_back[s_i][cur_k]
+                for s_i, t_q in enumerate(ph_ticks):
+                    max_d_step = max(orig_durs_per_step[s_i].values()) if orig_durs_per_step[s_i] else 60
+                    ph_mapped[t_q] = [(int(p_c), int(max_d_step)) for p_c in chosen_seq[s_i]]
 
         phrase_modified = (chosen_delta != 0) or boundary_modified
         if not phrase_modified:
@@ -1095,13 +1189,22 @@ def stitch_midi_tracks(
         target_next_sec = float(t_start_sec[idx_pkg]) + float(track_durations_sec[idx_pkg])
 
         if not is_last_song:
-            # Walk backward from raw_end_i toward min_content_bar picking largest barline fitting within target_next_sec
-            seam_local = candidate_cuts[0]
+            # Walk backward from raw_end_i toward min_content_bar, preferring >= 0.90s bridge headroom
+            # so a zero-count-in next song never forces a 4-5 beat 290-BPM bridge desync.
+            min_bridge_headroom_sec = 0.90
+            seam_local = None
             for cand_c in reversed(candidate_cuts):
                 sec_cand = song_start_actual_sec + (_integrate_tempo_segments(tempos_i, cand_c) - ci_dur_i)
-                if sec_cand <= target_next_sec:
+                if sec_cand <= target_next_sec - min_bridge_headroom_sec:
                     seam_local = cand_c
                     break
+            if seam_local is None:
+                seam_local = candidate_cuts[0]
+                for cand_c in reversed(candidate_cuts):
+                    sec_cand = song_start_actual_sec + (_integrate_tempo_segments(tempos_i, cand_c) - ci_dur_i)
+                    if sec_cand <= target_next_sec:
+                        seam_local = cand_c
+                        break
         else:
             seam_local = candidate_cuts[-1]
 
@@ -1269,6 +1372,20 @@ def stitch_midi_tracks(
                             MetaEvent(shifted_t, M_TEXT, txt_val, tk=tk_by_name["HARM1"])
                         )
 
+        # Prune any M_LYRIC whose vocal NoteEvent (36..83) was dropped by the `< 15t` seam clip
+        for v_nm_chk in ("PART VOCALS", "HARM1", "HARM2", "HARM3"):
+            if v_nm_chk in per_track_events:
+                valid_v_ticks = {
+                    int(e_v.t)
+                    for e_v in per_track_events[v_nm_chk]
+                    if isinstance(e_v, NoteEvent) and 36 <= int(e_v.n) <= 83
+                }
+                per_track_events[v_nm_chk] = [
+                    e_v
+                    for e_v in per_track_events[v_nm_chk]
+                    if getattr(e_v, "mtype", None) != M_LYRIC or int(e_v.t) in valid_v_ticks
+                ]
+
         # Carry over any active Pro Keys range shift from count-in onto music_base_tk
         for pk_nm, sh_v in pk_pre_ci_shift.items():
             if pk_nm not in pk_has_shift_at_ci and pk_nm in per_track_events:
@@ -1280,13 +1397,18 @@ def stitch_midi_tracks(
         if seam_local >= ci_end_i + TPQN:
             last_bt = max(song_beat_ticks) if song_beat_ticks else (ci_end_i - TPQN)
             ts_last = max((ts for ts in timesigs_i if ts[0] <= max(0, last_bt)), default=timesigs_i[0])
-            step_bt = (TPQN // 2) if (ts_last[2] == 8 and (ts_last[1] % 3) != 0) else TPQN
+            if ts_last[2] == 8 and (ts_last[1] % 3) == 0:
+                step_bt = (3 * TPQN) // 2
+            elif ts_last[2] == 8:
+                step_bt = TPQN // 2
+            else:
+                step_bt = TPQN
             for bt_fill in range(last_bt + step_bt, seam_local - step_bt + 1, step_bt):
                 ts_start, ts_num_f, ts_den_f = max(
                     (ts for ts in timesigs_i if ts[0] <= bt_fill),
                     default=timesigs_i[0],
                 )
-                bar_len_f = max(2 * step_bt, int(round(ts_num_f * (4.0 * TPQN / float(ts_den_f)))))
+                bar_len_f = max(2 * TPQN, int(round(ts_num_f * (4.0 * TPQN / float(ts_den_f)))))
                 bp_f = 12 if ((bt_fill - ts_start) % bar_len_f == 0) else 13
                 beat_tuples.append((music_base_tk + (bt_fill - ci_end_i), bp_f, DEFAULT_VELOCITY))
 
@@ -1318,7 +1440,13 @@ def stitch_midi_tracks(
             if album_end_tick < last_playable_global_end + TPQN:
                 prev_end_tk = album_end_tick
                 album_end_tick += last_bar_ticks
-                for b_t in range(prev_end_tk, album_end_tick - TPQN + 1, TPQN):
+                if last_ts_den == 8 and (last_ts_num % 3) == 0:
+                    last_step_bt = (3 * TPQN) // 2
+                elif last_ts_den == 8:
+                    last_step_bt = TPQN // 2
+                else:
+                    last_step_bt = TPQN
+                for b_t in range(prev_end_tk, album_end_tick - last_step_bt + 1, last_step_bt):
                     beat_tuples.append((b_t, 12 if ((b_t - prev_end_tk) % last_bar_ticks == 0) else 13, 96))
 
         seam_info.append({
@@ -1620,7 +1748,14 @@ def stitch_album(
     if os.path.isfile(ini_p):
         with open(ini_p, "r", encoding="utf-8") as rf:
             ini_txt = rf.read()
-        ini_txt = re.sub(r"^name\s*=.*$", f"name = {name}", ini_txt, count=1, flags=re.MULTILINE)
+        clean_album_name = re.sub(r"[\r\n]+", " ", str(name)).strip()
+        ini_txt = re.sub(
+            r"^name\s*=.*$",
+            lambda _m: f"name = {clean_album_name}",
+            ini_txt,
+            count=1,
+            flags=re.MULTILINE,
+        )
         with open(ini_p, "w", encoding="utf-8", newline="\n") as wf:
             wf.write(ini_txt)
 

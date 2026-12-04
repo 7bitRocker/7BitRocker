@@ -695,7 +695,7 @@ def _flush_audit_benchmark_rows(rows: list[dict]) -> None:
         pt_csv_path = os.path.join(b_dir, "playtest_history.csv")
         if not os.path.exists(pt_csv_path):
             _atomic_write_text(pt_csv_path, csv_header)
-        with open(pt_csv_path, "a", encoding="utf-8") as bf:
+        with open(pt_csv_path, "a", encoding="utf-8", newline="") as bf:
             for r in pt_rows:
                 bf.write(r["full_csv_row"])
         regenerate_playtest_md()
@@ -708,7 +708,7 @@ def _flush_audit_benchmark_rows(rows: list[dict]) -> None:
                 legacy_hist_path,
                 "timestamp,song,genre,bpm,gtr_exp,gtr_hard,gtr_med,gtr_easy,transition_familiarity\n",
             )
-        with open(legacy_hist_path, "a", encoding="utf-8") as lf:
+        with open(legacy_hist_path, "a", encoding="utf-8", newline="") as lf:
             for r in bench_rows:
                 lf.write(r["legacy_csv_row"])
 
@@ -750,7 +750,7 @@ def _flush_audit_benchmark_rows(rows: list[dict]) -> None:
             except Exception:
                 pass
 
-        with open(bench_csv_path, "a", encoding="utf-8") as bf:
+        with open(bench_csv_path, "a", encoding="utf-8", newline="") as bf:
             for r in bench_rows:
                 bf.write(r["full_csv_row"])
 
@@ -885,12 +885,22 @@ def format_charter_dashboard_card(out_dir: str, song_id: str = "") -> str:
         tiers[k_ini] = m_t.group(1) if m_t else "-"
 
     hints = manifest.get("chart_hints", {}) if isinstance(manifest.get("chart_hints"), dict) else {}
-    profile_str = str(hints.get("profile") or manifest.get("profile") or "full_band")
-    g_dial = manifest.get("guitar_dial", hints.get("guitar_dial", 5))
-    b_dial = manifest.get("bass_dial", hints.get("bass_dial", 5))
-    d_dial = manifest.get("drums_dial", hints.get("drums_dial", 5))
-    k_dial = manifest.get("keys_dial", hints.get("keys_dial", 5))
-    pk_dial = manifest.get("pro_keys_dial", hints.get("pro_keys_dial", 5))
+    resolved_hints_p = os.path.join(out_dir, "_resolved_chart_hints.json")
+    resolved_hints: dict[str, Any] = {}
+    if os.path.isfile(resolved_hints_p):
+        try:
+            with open(resolved_hints_p, "r", encoding="utf-8") as rhf:
+                loaded_rh = json.load(rhf)
+                if isinstance(loaded_rh, dict):
+                    resolved_hints = loaded_rh
+        except Exception:
+            resolved_hints = {}
+    profile_str = str(resolved_hints.get("profile") or hints.get("profile") or manifest.get("profile") or "full_band")
+    g_dial = resolved_hints.get("guitar_dial", manifest.get("guitar_dial", hints.get("guitar_dial", 5)))
+    b_dial = resolved_hints.get("bass_dial", manifest.get("bass_dial", hints.get("bass_dial", 5)))
+    d_dial = resolved_hints.get("drums_dial", manifest.get("drums_dial", hints.get("drums_dial", 5)))
+    k_dial = resolved_hints.get("keys_dial", manifest.get("keys_dial", hints.get("keys_dial", 5)))
+    pk_dial = resolved_hints.get("pro_keys_dial", manifest.get("pro_keys_dial", hints.get("pro_keys_dial", 5)))
 
     checkpoints_summary = "None (100% clean)"
     if os.path.isfile(notes_md_path):

@@ -374,6 +374,7 @@ def cmd_chart(args: argparse.Namespace) -> int:
                     title=str((adv.get("metadata") or {}).get("title") or ""),
                     artist=str((adv.get("metadata") or {}).get("artist") or ""),
                     input_dir=alb_dir,
+                    is_benchmark=bool(s.get("bench_idx")),
                 )
                 song_job, applied_adv = addon_mod.apply_advice_to_job(
                     job,
@@ -392,9 +393,14 @@ def cmd_chart(args: argparse.Namespace) -> int:
                     if "no_keys" not in explicit_cli_flags:
                         song_no_keys = None
                     new_prof_arg = "" if song_job.profile == "auto" else song_job.profile
-                    if s.get("raw_stems_dir") and (
-                        (prof_arg == "guitar_band_no_keys") != (new_prof_arg == "guitar_band_no_keys")
-                    ):
+                    need_restem_adv = (
+                        bool(s.get("raw_stems_dir"))
+                        and ((prof_arg == "guitar_band_no_keys") != (new_prof_arg == "guitar_band_no_keys"))
+                    ) or (
+                        bool(getattr(song_job, "split_stereo_stems", False))
+                        != bool(getattr(args, "split_stereo_stems", False))
+                    )
+                    if need_restem_adv:
                         stem_dir, mix_wav = ac.ensure_stems_and_mix(
                             s,
                             stem_mode="6s",
@@ -576,8 +582,9 @@ def cmd_queue(args: argparse.Namespace) -> int:
         ]
         if used_chart_queue:
             cmd.append("--chart-queue")
-        if getattr(args, "input_dir", ""):
-            cmd.extend(["--input-dir", str(args.input_dir)])
+        raw_in_dir = str(getattr(args, "input_dir", "") or "").strip()
+        if raw_in_dir and os.path.isdir(raw_in_dir):
+            cmd.extend(["--input-dir", raw_in_dir])
         if getattr(args, "no_cache", False):
             cmd.append("--no-cache")
         if getattr(args, "target", ""):
@@ -1487,6 +1494,40 @@ def cmd_fret_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gui(args: argparse.Namespace) -> int:
+    """Launch the 7-Bit Rocker PySide6 Desktop GUI (`desktop_app/app_main.py`)."""
+    import importlib.util
+
+    app_entry = os.path.join(ROOT_DIR, "desktop_app", "app_main.py")
+    if not os.path.isfile(app_entry):
+        print(f"[7br gui] Desktop app entrypoint not found at '{app_entry}'.", file=sys.stderr)
+        return 1
+
+    gui_python = PYTHON_EXE
+    if importlib.util.find_spec("PySide6") is None:
+        venv_candidates = [
+            os.path.join(ROOT_DIR, "desktop_app", ".venv", "Scripts", "python.exe"),
+            os.path.join(ROOT_DIR, "desktop_app", ".venv", "bin", "python"),
+        ]
+        for cand_py in venv_candidates:
+            if os.path.isfile(cand_py):
+                gui_python = cand_py
+                break
+
+    fwd: list[str] = []
+    if getattr(args, "skip_intro", False):
+        fwd.append("--skip-intro")
+    if getattr(args, "direct_charter", False):
+        fwd.append("--direct-charter")
+    if getattr(args, "no_update_check", False):
+        fwd.append("--no-update-check")
+    if getattr(args, "mute", False):
+        fwd.append("--mute")
+    cmd = [gui_python, app_entry, *fwd]
+    res = subprocess.run(cmd, check=False)
+    return int(res.returncode)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="7br.py",
@@ -1777,6 +1818,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_faud.add_argument("--two-hand-pro-keys", action="store_true", help="Allow 2-hand splits on 25-Key Pro Keys")
     p_faud.add_argument("--json", dest="as_json", action="store_true", help="Emit machine-readable JSON output")
     p_faud.set_defaults(func=cmd_fret_audit)
+
+    # 16. gui
+    p_gui = sub.add_parser("gui", help="Launch the 7-Bit Rocker retro SNES desktop GUI")
+    p_gui.add_argument("--skip-intro", action="store_true", help="Skip startup intro videos and open on Start Screen")
+    p_gui.add_argument("--direct-charter", action="store_true", help="Open directly into Tab 1 (Auto-Charter)")
+    p_gui.add_argument("--no-update-check", action="store_true", help="Disable startup GitHub version.json check")
+    p_gui.add_argument("--mute", action="store_true", help="Start with UI sound effects and intro audio muted")
+    p_gui.set_defaults(func=cmd_gui)
 
     return parser
 

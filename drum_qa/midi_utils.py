@@ -136,6 +136,7 @@ def _build_tempo_and_meter(mf: mido.MidiFile) -> dict[str, Any]:
 
     seg_ticks: list[int] = []
     seg_secs: list[float] = []
+    seg_us_per_qn: list[float] = []
     seg_bpms: list[float] = []
     cur_t = 0
     cur_s = 0.0
@@ -147,20 +148,26 @@ def _build_tempo_and_meter(mf: mido.MidiFile) -> dict[str, Any]:
         cur_us = max(1, us_ev)
         seg_ticks.append(cur_t)
         seg_secs.append(cur_s)
+        seg_us_per_qn.append(float(cur_us))
         seg_bpms.append(float(np.clip(60_000_000.0 / float(cur_us), 40.0, 300.0)))
 
     seg_ticks_arr = np.asarray(seg_ticks, dtype=np.float64)
     seg_secs_arr = np.asarray(seg_secs, dtype=np.float64)
-    seg_bpms_arr = np.asarray(seg_bpms, dtype=np.float64)
+    seg_us_arr = np.asarray(seg_us_per_qn, dtype=np.float64)
 
     def tick_to_sec(tick: int | float | np.ndarray) -> float | np.ndarray:
         if np.isscalar(tick):
             tv = float(tick)
             idx = max(0, bisect.bisect_right(seg_ticks, tv) - 1)
-            return float(seg_secs[idx] + ((tv - seg_ticks[idx]) / float(tpqn)) * (60.0 / seg_bpms[idx]))
+            return float(
+                seg_secs[idx]
+                + ((tv - seg_ticks[idx]) / float(tpqn)) * (seg_us_per_qn[idx] / 1_000_000.0)
+            )
         arr = np.asarray(tick, dtype=np.float64)
         idxs = np.clip(np.searchsorted(seg_ticks_arr, arr, side="right") - 1, 0, len(seg_ticks) - 1)
-        return seg_secs_arr[idxs] + ((arr - seg_ticks_arr[idxs]) / float(tpqn)) * (60.0 / seg_bpms_arr[idxs])
+        return seg_secs_arr[idxs] + ((arr - seg_ticks_arr[idxs]) / float(tpqn)) * (
+            seg_us_arr[idxs] / 1_000_000.0
+        )
 
     def tick_to_bpm(tick: int) -> float:
         idx = max(0, bisect.bisect_right(seg_ticks, int(tick)) - 1)
@@ -211,7 +218,8 @@ def decode_difficulty_pro_onsets(
 
     tom_spans = parsed_midi["tom_spans_by_lane"]
     tom_at_t = parsed_midi["tom_markers_at_tick"]
-    disco_spans = parsed_midi["disco_flip_spans"] if diff_key == "Expert" else []
+    all_disco_spans = parsed_midi["disco_flip_spans"]
+    disco_spans = all_disco_spans if diff_key == "Expert" else []
     roll_spans = parsed_midi["roll_126_spans"] + parsed_midi["roll_127_spans"]
     fill_spans = parsed_midi["fill_spans"]
     tick_to_sec: Callable[[int], float] = parsed_midi["tick_to_sec"]
@@ -253,7 +261,12 @@ def decode_difficulty_pro_onsets(
                 if ln == 1:
                     zones.append(ZONE_SNARE)
                 elif ln == 2:
-                    zones.append(ZONE_TOM_Y if _is_tom_at(t0, 2, tom_spans, tom_at_t) else ZONE_HAT_Y)
+                    is_disco_snare_110 = _in_spans(t0, all_disco_spans)
+                    zones.append(
+                        ZONE_TOM_Y
+                        if (not is_disco_snare_110 and _is_tom_at(t0, 2, tom_spans, tom_at_t))
+                        else ZONE_HAT_Y
+                    )
                 elif ln == 3:
                     zones.append(ZONE_TOM_B if _is_tom_at(t0, 3, tom_spans, tom_at_t) else ZONE_RIDE_B)
                 elif ln == 4:

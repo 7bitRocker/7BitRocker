@@ -511,9 +511,13 @@ def audit_drum_audio_fidelity(
     snare_secs = np.array([float(o["sec"]) for o in pro_onsets if ZONE_SNARE in o["hand_zones"]], dtype=np.float64)
     crash_secs = np.array([float(o["sec"]) for o in pro_onsets if ZONE_CRASH_G in o["hand_zones"]], dtype=np.float64)
 
-    # Kick precision & recall
-    if kick_secs.size > 0 and low_p85 > 1e-4:
-        k_ok = sum(1 for ts in kick_secs if _band_hit_verified(float(ts), env_low, low_p85, ratio=0.18))
+    # Kick precision & recall (enforce absolute floor even if low_p85 <= 1e-4 so silent bands score 0.0, not 1.0)
+    if kick_secs.size > 0:
+        k_ok = sum(
+            1
+            for ts in kick_secs
+            if _band_hit_verified(float(ts), env_low, max(low_p85, 1e-4), ratio=0.18)
+        )
         kick_prec = float(k_ok) / float(kick_secs.size)
     else:
         kick_prec = 1.0
@@ -521,8 +525,12 @@ def audit_drum_audio_fidelity(
     kick_rec = _match_rate_tol(low_pks, kick_secs, tol_sec=0.050) if low_pks.size >= 4 else 1.0
 
     # Snare precision & recall
-    if snare_secs.size > 0 and mid_p85 > 1e-4:
-        s_ok = sum(1 for ts in snare_secs if _band_hit_verified(float(ts), env_mid, mid_p85, ratio=0.18))
+    if snare_secs.size > 0:
+        s_ok = sum(
+            1
+            for ts in snare_secs
+            if _band_hit_verified(float(ts), env_mid, max(mid_p85, 1e-4), ratio=0.18)
+        )
         snare_prec = float(s_ok) / float(snare_secs.size)
     else:
         snare_prec = 1.0
@@ -541,7 +549,8 @@ def audit_drum_audio_fidelity(
     snare_rec = _match_rate_tol(mid_pks, snare_secs, tol_sec=0.050) if mid_pks.size >= 4 else 1.0
 
     # Crash acoustic validation (high-band attack + 60..280 ms shimmer tail)
-    if crash_secs.size > 0 and hi_p85 > 1e-4:
+    if crash_secs.size > 0:
+        eff_hi_p85 = max(hi_p85, 1e-4)
         c_ok = 0
         for ts in crash_secs:
             c = int(round(float(ts) / eff_hop_sec))
@@ -553,7 +562,7 @@ def audit_drum_audio_fidelity(
             t0_sh = min(len(env_hi), c + int(round(0.060 / eff_hop_sec)))
             t1_sh = min(len(env_hi), c + int(round(0.280 / eff_hop_sec)))
             tail_hi = float(np.mean(env_hi[t0_sh:t1_sh])) if t1_sh > t0_sh else atk_hi * 0.5
-            if atk_hi >= max(0.28 * hi_p85, 0.0012) and tail_hi >= 0.25 * atk_hi:
+            if atk_hi >= max(0.28 * eff_hi_p85, 0.0012) and tail_hi >= 0.25 * atk_hi:
                 c_ok += 1
         crash_prec = float(c_ok) / float(crash_secs.size)
     else:

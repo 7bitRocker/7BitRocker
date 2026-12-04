@@ -81,14 +81,21 @@ def _transition_cost(
     prev_act, prev_lh, prev_rh = prev_state
     cur_act, cur_lh, cur_rh = cur_state
 
-    # Non-striking hand must stay anchored at its previous zone
+    # Non-striking hand stays anchored during fast grooves, but can return/reset across >= 350 ms rests
+    idle_reposition_cost = 0.0
     if cur_act == "L" and cur_rh != prev_rh:
-        return 1e9
+        if dt_ms < 350.0:
+            return 1e9
+        dx_idle, _ = _zone_dist(prev_rh, cur_rh)
+        idle_reposition_cost += 0.4 * dx_idle
     if cur_act == "R" and cur_lh != prev_lh:
-        return 1e9
+        if dt_ms < 350.0:
+            return 1e9
+        dx_idle, _ = _zone_dist(prev_lh, cur_lh)
+        idle_reposition_cost += 0.4 * dx_idle
 
     dt_s = max(float(dt_ms), 25.0) / 1000.0
-    cost = 0.0
+    cost = idle_reposition_cost
 
     if cur_act in ("L", "B"):
         dx_l, dy_l = _zone_dist(prev_lh, cur_lh)
@@ -360,9 +367,14 @@ def simulate_drum_sticking(parsed_midi: dict[str, Any]) -> dict[str, Any]:
             if idx in illegal_3hand_indices:
                 flags.append("3HND")
 
-            # Check true arm crossover (when both hands are active simultaneously or within <= 240 ms)
+            # Check true arm crossover (simultaneous 2-hand hit or opposite-hand strike within <= 240 ms)
             both_active_near = act == "B"
-            if not both_active_near and prev_hand_pos is not None:
+            if (
+                not both_active_near
+                and prev_hand_pos is not None
+                and prev_hand_state is not None
+                and prev_hand_state[0] != act
+            ):
                 dt_near_ms = (float(o["sec"]) - float(pro_onsets[prev_hand_pos]["sec"])) * 1000.0
                 if dt_near_ms <= 240.0:
                     both_active_near = True

@@ -300,14 +300,39 @@ def synthesize_drum_preview(
     stems_used: list[str] = []
     if eff_mode == "replace":
         backing = np.zeros((n_samples, 2), dtype=np.float32)
-        for fn in ("song.ogg", "guitar.ogg", "bass.ogg", "keys.ogg", "vocals.ogg", "guitar.wav", "bass.wav", "keys.wav", "vocals.wav"):
+        drums_ogg_p = os.path.join(pkg_dir, "drums.ogg")
+        has_drums_ogg = os.path.isfile(drums_ogg_p) and os.path.getsize(drums_ogg_p) > 4096
+        if has_drums_ogg:
+            cand_stems = ("song.ogg", "guitar.ogg", "bass.ogg", "keys.ogg", "vocals.ogg")
+        else:
+            cand_stems = (
+                "guitar.ogg",
+                "bass.ogg",
+                "keys.ogg",
+                "vocals.ogg",
+                "guitar.wav",
+                "bass.wav",
+                "keys.wav",
+                "piano.wav",
+                "other.wav",
+                "vocals.wav",
+            )
+        for fn in cand_stems:
             if fn.endswith(".wav") and fn.replace(".wav", ".ogg") in stems_used:
+                continue
+            if fn == "piano.wav" and ("keys.ogg" in stems_used or "keys.wav" in stems_used):
                 continue
             p_st = os.path.join(pkg_dir, fn)
             st_arr = _load_stereo_audio_at_sr(p_st, sr)
             if st_arr is not None:
                 backing += _slice_stem(st_arr)
                 stems_used.append(fn)
+        if not stems_used and not has_drums_ogg:
+            p_song = os.path.join(pkg_dir, "song.ogg")
+            st_song = _load_stereo_audio_at_sr(p_song, sr)
+            if st_song is not None:
+                backing += _slice_stem(st_song)
+                stems_used.append("song.ogg")
         final_buf = (0.78 * backing) + (0.95 * synth_buf)
     elif eff_mode == "ab":
         drums_path = None

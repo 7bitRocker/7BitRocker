@@ -41,7 +41,7 @@ def _load_dotenv_map(dotenv_path: str | None = None) -> dict[str, str]:
         cache_key = None
     out: dict[str, str] = {}
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             for raw_line in f:
                 line = raw_line.strip()
                 if not line or line.startswith("#"):

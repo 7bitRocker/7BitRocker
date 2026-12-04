@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from charting_rules_and_profiles import PIPELINE_VERSION, TICKS_BAR_4_4
+from charting_rules_and_profiles import PIPELINE_VERSION, TICKS_BAR_4_4, has_benchmark_prefix
 from drum_qa.audio_fidelity import audit_drum_audio_fidelity, audit_drum_groove_coherence
 from drum_qa.highway_strip import render_drum_highway_strip
 from drum_qa.midi_utils import (
@@ -562,7 +562,7 @@ def run_drum_benchmark_suite(
             mid_p = os.path.join(full_d, "notes.mid")
             if not os.path.isdir(full_d) or not os.path.isfile(mid_p):
                 continue
-            if benchmark_only and not entry.startswith("B2.0 "):
+            if benchmark_only and not has_benchmark_prefix(entry):
                 continue
             if version_tag and f"({version_tag})" not in entry:
                 continue
