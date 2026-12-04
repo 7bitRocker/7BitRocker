@@ -1027,5 +1027,37 @@ def test_wave4_guitar_post_polish_chord_to_single_does_not_force_strum_102() -> 
     assert (3840 + 7680 + 160) not in strum_102_ticks
 
 
+def test_wave4_drum_reducer_hard_onsets_never_below_medium_when_thinning_kicks() -> None:
+    """Hard kick thinning + 3b monotonicity guard prevent Hard onsets < Medium onsets (e.g. 02 - Bird's Eye)."""
+    from difficulty_reducer import reduce_drum_difficulties
+
+    evs = []
+    # Mix multi-gem beats and off-beat solo kicks with 8th-note hi-hats on beats (130 BPM)
+    for bar in range(12):
+        base = 2880 + bar * 1920
+        for q in range(4):
+            tq = base + q * 480
+            evs.append(NoteEvent(tq, Pitch(98), 60, 96, tk=1, ch=10))  # HiHat Y
+            if q in (1, 3):
+                evs.append(NoteEvent(tq, Pitch(97), 60, 96, tk=1, ch=10))  # Snare
+            else:
+                evs.append(NoteEvent(tq, Pitch(96), 60, 96, tk=1, ch=10))  # Kick
+            # Add an off-beat 8th HiHat + Kick on the 'and' of 1 and 3, plus a solo kick on 'and' of 2
+            evs.append(NoteEvent(tq + 240, Pitch(98 if q in (0, 2) else 96), 60, 96, tk=1, ch=10))
+            if q == 0:
+                evs.append(NoteEvent(tq + 240, Pitch(96), 60, 96, tk=1, ch=10))
+
+    reduced, counts = reduce_drum_difficulties(
+        evs,
+        global_bpm=130.0,
+        tk=1,
+        ch=10,
+    )
+    assert reduced
+    assert counts["Hard"]["onsets"] >= counts["Medium"]["onsets"] >= counts["Easy"]["onsets"]
+    assert counts["Hard"]["gems"] >= counts["Medium"]["gems"] >= counts["Easy"]["gems"]
+
+
+
 
 

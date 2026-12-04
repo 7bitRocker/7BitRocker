@@ -3341,29 +3341,59 @@ def reduce_drum_difficulties(
         cur_hard_gems = sum(len(ol) for _, ol in hard_rows)
         cur_med_gems = sum(len(ol) for _, ol in med_rows)
         max_safe_drop = max(0, cur_hard_gems - cur_med_gems - 1)
+        max_solo_onset_drop = max(0, len(hard_rows) - len(med_rows))
         if len(cur_hard_kick_indices) > target_hard_kicks and max_safe_drop > 0:
             n_drop_k = min(len(cur_hard_kick_indices) - target_hard_kicks, max_safe_drop)
-            off_q = [idx for idx in cur_hard_kick_indices if (hard_rows[idx][0] - quarter_phase) % GRID_4TH != 0]
-            non_db = [
+            off_q_multi = [
+                idx for idx in cur_hard_kick_indices
+                if ((hard_rows[idx][0] - quarter_phase) % GRID_4TH != 0) and len(hard_rows[idx][1]) > 1
+            ]
+            non_db_multi = [
                 idx for idx in cur_hard_kick_indices
                 if ((hard_rows[idx][0] - quarter_phase) % GRID_4TH == 0)
                 and ((hard_rows[idx][0] - quarter_phase) % bar_t != 0)
+                and len(hard_rows[idx][1]) > 1
             ]
-            solo_db = [
+            db_multi = [
                 idx for idx in cur_hard_kick_indices
                 if ((hard_rows[idx][0] - quarter_phase) % bar_t == 0) and len(hard_rows[idx][1]) > 1
             ]
+            off_q_solo = [
+                idx for idx in cur_hard_kick_indices
+                if ((hard_rows[idx][0] - quarter_phase) % GRID_4TH != 0) and len(hard_rows[idx][1]) == 1
+            ]
+            non_db_solo = [
+                idx for idx in cur_hard_kick_indices
+                if ((hard_rows[idx][0] - quarter_phase) % GRID_4TH == 0)
+                and ((hard_rows[idx][0] - quarter_phase) % bar_t != 0)
+                and len(hard_rows[idx][1]) == 1
+            ]
             drop_k_set: set[int] = set()
-            for pool in (off_q, non_db, solo_db):
+            solo_drops_used = 0
+            for pool, is_solo_pool in (
+                (off_q_multi, False),
+                (non_db_multi, False),
+                (db_multi, False),
+                (off_q_solo, True),
+                (non_db_solo, True),
+            ):
                 rem = n_drop_k - len(drop_k_set)
+                if is_solo_pool:
+                    rem = min(rem, max(0, max_solo_onset_drop - solo_drops_used))
                 if rem <= 0 or not pool:
                     continue
                 if len(pool) <= rem:
                     drop_k_set.update(pool)
+                    if is_solo_pool:
+                        solo_drops_used += len(pool)
                 else:
                     picks = np.linspace(0, len(pool) - 1, rem, dtype=int)
                     for p in picks:
-                        drop_k_set.add(pool[int(p)])
+                        idx_p = pool[int(p)]
+                        if idx_p not in drop_k_set:
+                            drop_k_set.add(idx_p)
+                            if is_solo_pool:
+                                solo_drops_used += 1
             if drop_k_set:
                 new_hard_rows: list[tuple[int, list[int]]] = []
                 for idx, (t_h, ol_h) in enumerate(hard_rows):
@@ -3494,6 +3524,31 @@ def reduce_drum_difficulties(
         last_easy_t = t
 
     # ------------------------------------------
+    # 3b. HARD >= MEDIUM DRUM ONSET MONOTONICITY GUARD
+    # ------------------------------------------
+    if len(med_rows) > len(hard_rows) and hard_rows:
+        hard_tick_set = {t_h for t_h, _ in hard_rows}
+        drop_med_n = len(med_rows) - len(hard_rows)
+        med_drop_order = sorted(
+            range(len(med_rows)),
+            key=lambda i_m: (
+                0 if (med_rows[i_m][0] not in hard_tick_set) else 1,
+                0 if ((med_rows[i_m][0] - quarter_phase) % GRID_4TH != 0) else 1,
+                0 if ((med_rows[i_m][0] - quarter_phase) % bar_t != 0) else 1,
+                len(med_rows[i_m][1]),
+                -i_m,
+            ),
+        )
+        drop_m_idx = set(med_drop_order[:drop_med_n])
+        for i_d in drop_m_idx:
+            t_d, ol_d = med_rows[i_d]
+            if 0 in ol_d:
+                m_d = t_d // bar_t
+                if med_kicks_per_bar.get(m_d, 0) > 0:
+                    med_kicks_per_bar[m_d] -= 1
+        med_rows = [row for i_m, row in enumerate(med_rows) if i_m not in drop_m_idx]
+
+    # ------------------------------------------
     # 4. MEDIUM >= EASY DRUM MONOTONICITY GUARD (v5.5.5)
     # ------------------------------------------
     hard_gem_count = sum(len(ol) for _, ol in hard_rows)
@@ -3571,7 +3626,7 @@ def reduce_drum_difficulties(
                 if (t_h not in med_by_tick) and ((t_h - quarter_phase) % GRID_4TH != 0) and (t_h % GRID_16TH == 0)
             ]
             for t_h, ol_h in (on_beat_hard + shifted_quarter_hard):
-                if _med_target_ok() or med_gem_count >= max_med_cap:
+                if _med_target_ok() or med_gem_count >= max_med_cap or len(med_by_tick) >= len(hard_rows):
                     break
                 if any(abs(t_h - t_prev) < GRID_4TH for t_prev in med_by_tick):
                     continue
