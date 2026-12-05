@@ -12,7 +12,12 @@ from typing import Any
 
 import numpy as np
 
-from charting_rules_and_profiles import PIPELINE_VERSION, TICKS_BAR_4_4, has_benchmark_prefix
+from charting_rules_and_profiles import (
+    PIPELINE_VERSION,
+    TICKS_BAR_4_4,
+    has_benchmark_prefix,
+    iter_packaged_song_dirs,
+)
 from drum_qa.audio_fidelity import audit_drum_audio_fidelity, audit_drum_groove_coherence
 from drum_qa.highway_strip import render_drum_highway_strip
 from drum_qa.midi_utils import (
@@ -556,17 +561,19 @@ def run_drum_benchmark_suite(
     gold_standards = discover_drum_gold_standards()
 
     cand_dirs: list[str] = []
+    seen_entries: set[str] = set()
     if os.path.isdir(eff_root):
-        for entry in sorted(os.listdir(eff_root)):
-            full_d = os.path.join(eff_root, entry)
+        for entry, full_d in iter_packaged_song_dirs(eff_root):
             mid_p = os.path.join(full_d, "notes.mid")
-            if not os.path.isdir(full_d) or not os.path.isfile(mid_p):
+            if not os.path.isfile(mid_p):
                 continue
             if benchmark_only and not has_benchmark_prefix(entry):
                 continue
             if version_tag and f"({version_tag})" not in entry:
                 continue
-            cand_dirs.append(full_d)
+            if entry not in seen_entries:
+                seen_entries.add(entry)
+                cand_dirs.append(full_d)
 
     rows: list[dict[str, Any]] = []
     ref_comparisons: list[dict[str, Any]] = []

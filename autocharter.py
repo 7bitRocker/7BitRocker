@@ -12,6 +12,8 @@ if not hasattr(_sf, "SoundFileRuntimeError"):
     _sf.SoundFileRuntimeError = getattr(_sf, "LibsndfileError", RuntimeError)
 from charting_rules_and_profiles import (
     DEFAULT_OUTPUT_TARGET,
+    OUTPUT_CURRENT_SUBDIR,
+    OUTPUT_PREVIOUS_SUBDIR,
     OUTPUT_TARGET_PROFILES,
     PIPELINE_VERSION,
     SongChartJob,
@@ -20,10 +22,12 @@ from charting_rules_and_profiles import (
     VALID_OUTPUT_TARGETS,
     format_benchmark_prefix,
     hidden_subprocess_kwargs,
+    iter_packaged_song_dirs,
     normalize_genre,
     normalize_guitar_voice,
     normalize_output_target,
     probe_audio_ffprobe,
+    resolve_current_output_dir,
 )
 from guitar_and_bass import (
     GENRE_PRESETS,
@@ -1835,9 +1839,15 @@ def _read_donor_song_ini_metadata(base_out_folder: str, song_id: str) -> dict:
     for cand_name in (strip_version_and_build_tags(base_out_folder), strip_version_and_build_tags(song_id)):
         if not cand_name:
             continue
-        cp = os.path.join(OUTPUT_ROOT, cand_name, "song.ini")
-        if os.path.isfile(cp):
-            donor_p = cp
+        for cp in (
+            os.path.join(resolve_current_output_dir(OUTPUT_ROOT, cand_name), "song.ini"),
+            os.path.join(OUTPUT_ROOT, OUTPUT_PREVIOUS_SUBDIR, cand_name, "song.ini"),
+            os.path.join(OUTPUT_ROOT, cand_name, "song.ini"),
+        ):
+            if os.path.isfile(cp):
+                donor_p = cp
+                break
+        if donor_p:
             break
     if not donor_p:
         latest_dir = _find_latest_packaged_output_for_song(song_id, base_out_folder)
@@ -2244,7 +2254,7 @@ def _run_pipeline_for_song_impl(
     if eff_explicit_out:
         out_dir = os.path.abspath(eff_explicit_out)
     else:
-        out_dir = os.path.join(OUTPUT_ROOT, out_folder)
+        out_dir = resolve_current_output_dir(OUTPUT_ROOT, out_folder)
     os.makedirs(out_dir, exist_ok=True)
     midi_out = os.path.join(out_dir, "notes.mid")
 
@@ -2660,6 +2670,7 @@ def _run_pipeline_for_song_impl(
                             song_id=out_base_unversioned,
                             keep_versions=keep_n,
                             dry_run=False,
+                            organize_buckets=True,
                         )
                     except Exception:
                         pass
@@ -3051,6 +3062,7 @@ def _run_pipeline_for_song_impl(
                 song_id=out_base_unversioned,
                 keep_versions=keep_n,
                 dry_run=False,
+                organize_buckets=True,
             )
         except Exception:
             pass
@@ -3659,6 +3671,7 @@ def _execute_song_batch(
                             song_id=base_out_f,
                             keep_versions=keep_vers,
                             dry_run=False,
+                            organize_buckets=True,
                         )
                     except Exception:
                         pass
@@ -3707,7 +3720,9 @@ def _run_chart_playtester_for_songs(songs_list: list[dict]) -> bool:
         else:
             out_base = base_out_folder
         ver_folder = format_versioned_name(out_base, PIPELINE_VERSION)
-        cand_dir = os.path.join(OUTPUT_ROOT, ver_folder)
+        cand_dir = resolve_current_output_dir(OUTPUT_ROOT, ver_folder)
+        if not os.path.isfile(os.path.join(cand_dir, "notes.mid")):
+            cand_dir = os.path.join(OUTPUT_ROOT, ver_folder)
         if os.path.isfile(os.path.join(cand_dir, "notes.mid")):
             abs_c = os.path.abspath(cand_dir)
             if abs_c not in seen_dirs:
@@ -3715,14 +3730,14 @@ def _run_chart_playtester_for_songs(songs_list: list[dict]) -> bool:
                 target_dirs.append(abs_c)
         elif os.path.isdir(OUTPUT_ROOT):
             matches = sorted(
-                d
-                for d in os.listdir(OUTPUT_ROOT)
+                full_d
+                for d, full_d in iter_packaged_song_dirs(OUTPUT_ROOT)
                 if f"({PIPELINE_VERSION})" in d
                 and s_id.lower() in d.lower()
-                and os.path.isfile(os.path.join(OUTPUT_ROOT, d, "notes.mid"))
+                and os.path.isfile(os.path.join(full_d, "notes.mid"))
             )
             if matches:
-                abs_c = os.path.abspath(os.path.join(OUTPUT_ROOT, matches[-1]))
+                abs_c = os.path.abspath(matches[-1])
                 if abs_c not in seen_dirs:
                     seen_dirs.add(abs_c)
                     target_dirs.append(abs_c)

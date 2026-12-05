@@ -494,8 +494,13 @@ def test_highway_strips_unified_evaluator_and_acyclic_imports():
 
 def test_real_packaged_charts_smoke_if_present():
     """Smoke-test up to 3 real Output/*/notes.mid charts if present on disk."""
+    from charting_rules_and_profiles import OUTPUT_CURRENT_SUBDIR
+
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    cands = sorted(glob.glob(os.path.join(root, "Output", "*", "notes.mid")))
+    cands = sorted(
+        set(glob.glob(os.path.join(root, "Output", OUTPUT_CURRENT_SUBDIR, "*", "notes.mid")))
+        | set(glob.glob(os.path.join(root, "Output", "*", "notes.mid")))
+    )
     if not cands:
         return
 

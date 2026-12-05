@@ -35,6 +35,8 @@ from typing import Any
 
 from charting_rules_and_profiles import (
     DEFAULT_OUTPUT_TARGET,
+    OUTPUT_CURRENT_SUBDIR,
+    OUTPUT_PREVIOUS_SUBDIR,
     PIPELINE_VERSION,
     SongChartJob,
     VALID_GENRES,
@@ -42,9 +44,11 @@ from charting_rules_and_profiles import (
     VALID_OUTPUT_TARGETS,
     format_benchmark_prefix,
     has_benchmark_prefix,
+    iter_packaged_song_dirs,
     normalize_genre,
     normalize_guitar_voice,
     normalize_output_target,
+    resolve_current_output_dir,
     strip_benchmark_prefix,
 )
 from human_feel_coach import (
@@ -490,11 +494,16 @@ def cmd_chart(args: argparse.Namespace) -> int:
         if bench_prefix and not str(base_out).startswith(bench_prefix):
             base_out = f"{bench_prefix}{base_out}"
         eff_ver = ac._resolve_effective_version_label(song_job.version_suffix)
-        out_dir = os.path.join(ac.OUTPUT_ROOT, format_versioned_name(base_out, eff_ver))
+        ver_name = format_versioned_name(base_out, eff_ver)
+        out_dir = resolve_current_output_dir(ac.OUTPUT_ROOT, ver_name)
         if not os.path.isdir(out_dir):
-            cand = _find_latest_packaged_output_for_song(s["id"], base_out, output_root=ac.OUTPUT_ROOT)
-            if cand:
-                out_dir = cand
+            flat_dir = os.path.join(ac.OUTPUT_ROOT, ver_name)
+            if os.path.isdir(flat_dir):
+                out_dir = flat_dir
+            else:
+                cand = _find_latest_packaged_output_for_song(s["id"], base_out, output_root=ac.OUTPUT_ROOT)
+                if cand:
+                    out_dir = cand
         print(format_charter_dashboard_card(out_dir, song_id=s["id"]), flush=True)
 
     return 0 if all_ok else 1
@@ -612,11 +621,10 @@ def cmd_triage(args: argparse.Namespace) -> int:
             return (int(m_v.group(1)), int(m_v.group(2)), int(m_v.group(3)))
         return (0, 0, 0)
 
-    latest_by_song: dict[str, tuple[tuple[tuple[int, int, int], float, int, str], str]] = {}
-    for entry in sorted(os.listdir(output_root)):
-        full_dir = os.path.join(output_root, entry)
+    latest_by_song: dict[str, tuple[tuple[tuple[int, int, int], float, int, str], str, str]] = {}
+    for entry, full_dir in iter_packaged_song_dirs(output_root):
         mid_p = os.path.join(full_dir, "notes.mid")
-        if not os.path.isdir(full_dir) or not os.path.isfile(mid_p):
+        if not os.path.isfile(mid_p):
             continue
         song_id = strip_version_and_build_tags(entry)
         canon_key = strip_benchmark_prefix(song_id).lower()
@@ -629,10 +637,14 @@ def cmd_triage(args: argparse.Namespace) -> int:
         rank_t = (ver_t, mtime_val, is_bench, entry)
         prev = latest_by_song.get(canon_key)
         if prev is None or rank_t > prev[0]:
-            latest_by_song[canon_key] = (rank_t, entry)
+            latest_by_song[canon_key] = (rank_t, entry, full_dir)
 
-    cand_entries = sorted(latest_by_song[k][1] for k in latest_by_song)
-    cand_dirs = [os.path.join(output_root, e) for e in cand_entries]
+    ordered_items = sorted(
+        ((entry, full_dir) for _, entry, full_dir in latest_by_song.values()),
+        key=lambda x: x[0],
+    )
+    cand_entries = [entry for entry, _ in ordered_items]
+    cand_dirs = [full_dir for _, full_dir in ordered_items]
     if len(cand_dirs) > 1:
         with ProcessPoolExecutor(max_workers=min(4, len(cand_dirs))) as pool:
             triage_results = list(pool.map(_triage_worker, cand_dirs))
@@ -644,8 +656,7 @@ def cmd_triage(args: argparse.Namespace) -> int:
         write_playtest_triage_md(triage_results, triage_md_path)
 
     candidates: list[dict[str, Any]] = []
-    for entry, tr_res in zip(cand_entries, triage_results):
-        full_dir = os.path.join(output_root, entry)
+    for entry, full_dir, tr_res in zip(cand_entries, cand_dirs, triage_results):
         audit_p = os.path.join(full_dir, "audit_report.txt")
         song_id = str(tr_res.get("song_title") or strip_version_and_build_tags(entry))
         parsed: dict[str, Any] = {}
@@ -744,13 +755,20 @@ def cmd_clean(args: argparse.Namespace) -> int:
         song_id=getattr(args, "song", None),
         keep_versions=keep_n,
         dry_run=dry_run,
+        organize_buckets=True,
     )
     scratch_removed = clean_root_scratch_files(ROOT_DIR, dry_run=dry_run)
     mode_lbl = "DRY-RUN" if dry_run else "CLEANED"
+    moved_cnt = int(res.get("moved_count", 0))
+    moved_msg = (
+        f" | moved={moved_cnt} into {OUTPUT_CURRENT_SUBDIR}/{OUTPUT_PREVIOUS_SUBDIR}"
+        if moved_cnt > 0
+        else ""
+    )
     print(
         f"[{mode_lbl}] Output Retention (keep_versions={keep_n}): "
         f"scanned={res['songs_scanned']} songs | kept={res['kept_count']} folders | "
-        f"removed={res['removed_count']} older folders | forward-seeded={res['copied_assets_count']} assets | "
+        f"removed={res['removed_count']} older folders | forward-seeded={res['copied_assets_count']} assets{moved_msg} | "
         f"reclaimed={res['reclaimed_mb']:.2f} MB ({res['reclaimed_gb']:.3f} GB)",
         flush=True,
     )
@@ -1051,10 +1069,9 @@ def cmd_diff(args: argparse.Namespace) -> int:
             print(f"[7br diff] Output directory not found: '{out_root}'", file=sys.stderr)
             return 1
         matches: list[tuple[float, str]] = []
-        for entry in os.listdir(out_root):
-            full_d = os.path.join(out_root, entry)
+        for entry, full_d in iter_packaged_song_dirs(out_root):
             mid_p = os.path.join(full_d, "notes.mid")
-            if os.path.isdir(full_d) and os.path.isfile(mid_p) and q in entry.lower():
+            if os.path.isfile(mid_p) and q in entry.lower():
                 matches.append((os.path.getmtime(mid_p), full_d))
         matches.sort(key=lambda x: x[0])
         if len(matches) < 2:
@@ -1120,7 +1137,7 @@ def cmd_stitch_album(args: argparse.Namespace) -> int:
     out_dir = str(getattr(args, "out_dir", "") or "").strip()
     if not out_dir:
         folder_base = format_versioned_name(f"{args.artist} - {args.name}", PIPELINE_VERSION)
-        out_dir = os.path.join(out_root, folder_base)
+        out_dir = resolve_current_output_dir(out_root, folder_base)
 
     _, ok = sa.stitch_album(
         package_dirs=pkg_dirs,
@@ -1162,19 +1179,19 @@ def _resolve_packaged_song_dir(query: str, output_root: str = DEFAULT_OUTPUT_ROO
     if not os.path.isdir(output_root):
         return None
     q_low = q.lower()
-    matches: list[tuple[int, float, str]] = []
-    for entry in os.listdir(output_root):
-        full_d = os.path.join(output_root, entry)
+    matches: list[tuple[int, float, int, str]] = []
+    for entry, full_d in iter_packaged_song_dirs(output_root):
         mid_p = os.path.join(full_d, "notes.mid")
-        if not os.path.isdir(full_d) or not os.path.isfile(mid_p):
+        if not os.path.isfile(mid_p):
             continue
         if q_low in entry.lower():
             ver_prio = 1 if f"({PIPELINE_VERSION})" in entry else 0
-            matches.append((ver_prio, os.path.getmtime(mid_p), full_d))
+            cur_prio = 1 if os.path.basename(os.path.dirname(full_d)).lower() == OUTPUT_CURRENT_SUBDIR.lower() else 0
+            matches.append((ver_prio, os.path.getmtime(mid_p), cur_prio, full_d))
     if not matches:
         return None
-    matches.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    return matches[0][2]
+    matches.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    return matches[0][3]
 
 
 def _parse_bar_range(spec: str | None) -> tuple[int, int] | None:

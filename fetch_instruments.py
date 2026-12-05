@@ -44,6 +44,7 @@ import soundfile as sf
 from charting_rules_and_profiles import (
     PIPELINE_VERSION,
     find_ffprobe_executable,
+    iter_packaged_song_dirs,
     probe_audio_ffprobe,
 )
 
@@ -181,10 +182,10 @@ def extract_local_audio_metadata(song_id: str, input_dirs: list[str] | None = No
     # 2. Fallback to Output/<song_id>*/song.ini if artist is still unknown
     if not meta["artist"] and os.path.isdir(DEFAULT_OUTPUT_DIR):
         try:
-            for d_name in sorted(os.listdir(DEFAULT_OUTPUT_DIR)):
+            for d_name, full_d in iter_packaged_song_dirs(DEFAULT_OUTPUT_DIR):
                 if not d_name.lower().startswith(song_id.lower()):
                     continue
-                ini_p = os.path.join(DEFAULT_OUTPUT_DIR, d_name, "song.ini")
+                ini_p = os.path.join(full_d, "song.ini")
                 if os.path.isfile(ini_p):
                     with open(ini_p, "r", encoding="utf-8", errors="ignore") as f:
                         for line in f:

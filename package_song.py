@@ -14,6 +14,9 @@ import pytakt as pt
 from pytakt import Pitch, NoteEvent, MetaEvent, EventList, M_TRACKNAME, M_TEXT, M_COPYRIGHT, M_LYRIC
 from charting_rules_and_profiles import (
     DEFAULT_OUTPUT_TARGET,
+    OUTPUT_BUCKET_NAMES,
+    OUTPUT_CURRENT_SUBDIR,
+    OUTPUT_PREVIOUS_SUBDIR,
     OUTPUT_TARGET_PROFILES,
     PIPELINE_VERSION,
     VALID_OUTPUT_TARGETS,
@@ -21,6 +24,8 @@ from charting_rules_and_profiles import (
     find_ffprobe_executable as _crp_find_ffprobe,
     format_benchmark_prefix,
     hidden_subprocess_kwargs,
+    is_output_bucket_dir,
+    iter_packaged_song_dirs,
     normalize_output_target,
     probe_audio_ffprobe,
     strip_benchmark_prefix,
@@ -591,17 +596,22 @@ def prune_old_song_outputs(
     song_id: str | None = None,
     keep_versions: int = 2,
     dry_run: bool = False,
+    organize_buckets: bool | None = None,
 ) -> dict:
     """
     Rolling N-Version `Output/` Retention (`keep_versions=2` by default):
-      - Groups folders in `output_root` by canonical base `song_id` (stripping trailing `(vX.Y.Z)`
-        version tags and `[YYYYMMDD_HHMM_...]` build tags).
+      - Groups folders across `output_root/Current`, `output_root/Previous`, and legacy flat
+        `output_root` by canonical base `song_id` (stripping trailing `(vX.Y.Z)` version tags
+        and `[YYYYMMDD_HHMM_...]` build tags).
       - Ranks each song's folders from newest to oldest by parsed semantic version `(major, minor, patch)`
         (with un-suffixed folders treated as older `(0, 0, 0)`), breaking ties by `notes.mid` mtime.
       - Keeps the top `keep_versions` (`2`) most recent folders per song.
       - Before deleting any `3rd+` older folder, checks every `.ogg` (`> 10 KB`) and `album.png` in the
         older folder and copies any missing asset forward into ALL kept folders so donor seeding is
         100% preserved (Hard Guardrail #1).
+      - When bucket organization is active (`organize_buckets=True`, or when
+        `Current Charts/`/`Previous Charts/` already exists under `output_root`),
+        places `kept[0]` in `Output/Current Charts/` and `kept[1:]` in `Output/Previous Charts/`.
       - Removes the `3rd+` older folders and reports reclaimed disk space in bytes/MB/GB.
     """
     keep_n = max(1, int(keep_versions))
@@ -616,10 +626,21 @@ def prune_old_song_outputs(
             "removed_folders": [],
             "copied_assets_count": 0,
             "copied_assets": [],
+            "moved_count": 0,
+            "moved_folders": [],
             "reclaimed_bytes": 0,
             "reclaimed_mb": 0.0,
             "reclaimed_gb": 0.0,
         }
+
+    eff_organize = (
+        bool(organize_buckets)
+        if organize_buckets is not None
+        else (
+            os.path.isdir(os.path.join(output_root, OUTPUT_CURRENT_SUBDIR))
+            or os.path.isdir(os.path.join(output_root, OUTPUT_PREVIOUS_SUBDIR))
+        )
+    )
 
     target_base_low: set[str] = set()
     if song_id and str(song_id).strip():
@@ -630,10 +651,7 @@ def prune_old_song_outputs(
                 target_base_low.add(t.lower())
 
     groups: dict[str, list[tuple[str, str]]] = {}
-    for entry in os.listdir(output_root):
-        full_p = os.path.join(output_root, entry)
-        if not os.path.isdir(full_p):
-            continue
+    for entry, full_p in iter_packaged_song_dirs(output_root):
         base_id = strip_version_and_build_tags(entry)
         if not base_id:
             continue
@@ -646,6 +664,7 @@ def prune_old_song_outputs(
     total_kept = 0
     removed_folders: list[str] = []
     copied_assets: list[str] = []
+    moved_folders: list[str] = []
     total_reclaimed_bytes = 0
 
     for base_id in sorted(groups.keys()):
@@ -662,12 +681,12 @@ def prune_old_song_outputs(
         total_kept += len(kept)
         # Also clean any stale disabled `.ogg` stems already sitting inside kept folders
         kept_disabled_map = {
-            kept_name: _disabled_ogg_stems_for_kept_dir(kept_dir)
-            for kept_name, kept_dir in kept
+            kept_dir: _disabled_ogg_stems_for_kept_dir(kept_dir)
+            for _kept_name, kept_dir in kept
         }
         if not dry_run:
-            for kept_name, kept_dir in kept:
-                for dis_ogg in kept_disabled_map.get(kept_name, set()):
+            for _kept_name, kept_dir in kept:
+                for dis_ogg in kept_disabled_map.get(kept_dir, set()):
                     stale_p = os.path.join(kept_dir, dis_ogg)
                     if os.path.isfile(stale_p):
                         try:
@@ -675,76 +694,91 @@ def prune_old_song_outputs(
                         except Exception:
                             pass
 
-        if not older:
-            continue
-
         # Hard Guardrail #1: Forward-copy any missing active .ogg (> 10 KB) or album.png from older folders
         # into kept folders (skipping parts explicitly disabled in kept_dir/song.ini) before deleting older folders.
-        seeded_targets: set[tuple[str, str]] = set()
-        for old_name, old_dir in older:
-            donor_assets: list[tuple[str, str, int]] = []
-            try:
-                for fn in sorted(os.listdir(old_dir)):
-                    src_fp = os.path.join(old_dir, fn)
-                    if not os.path.isfile(src_fp):
-                        continue
-                    fn_low = fn.lower()
-                    sz = os.path.getsize(src_fp)
-                    if fn_low.endswith(".ogg") and sz > 10240:
-                        donor_assets.append((fn, src_fp, 10240))
-                    elif fn_low == "album.png" and sz > 0:
-                        donor_assets.append((fn, src_fp, 1))
-            except Exception:
-                continue
-
-            all_verified = True
-            for fn, src_fp, min_sz in donor_assets:
-                fn_low = fn.lower()
-                for kept_name, kept_dir in kept:
-                    if fn_low in kept_disabled_map.get(kept_name, set()):
-                        continue
-                    # Never overwrite or forward-copy an unfolded/folded song.ogg across mismatched stem parity
-                    if fn_low == "song.ogg":
-                        parity_mismatch = False
-                        for st_ogg in ("keys.ogg", "drums.ogg", "bass.ogg", "guitar.ogg", "vocals.ogg"):
-                            old_has_st = os.path.isfile(os.path.join(old_dir, st_ogg))
-                            kept_wants_st = st_ogg not in kept_disabled_map.get(kept_name, set())
-                            if old_has_st != kept_wants_st:
-                                parity_mismatch = True
-                                break
-                        if parity_mismatch:
-                            continue
-                    dst_fp = os.path.join(kept_dir, fn)
-                    has_valid = (
-                        (kept_name, fn.lower()) in seeded_targets
-                        or (os.path.isfile(dst_fp) and os.path.getsize(dst_fp) >= min_sz)
-                    )
-                    if not has_valid:
-                        if not dry_run:
-                            try:
-                                shutil.copy2(src_fp, dst_fp)
-                            except Exception:
-                                all_verified = False
-                                break
-                            if not (os.path.isfile(dst_fp) and os.path.getsize(dst_fp) >= min_sz):
-                                all_verified = False
-                                break
-                        seeded_targets.add((kept_name, fn.lower()))
-                        copied_assets.append(f"{old_name}/{fn} -> {kept_name}/{fn}")
-                if not all_verified:
-                    break
-
-            if not all_verified:
-                continue
-
-            folder_bytes = _dir_size_bytes(old_dir)
-            if not dry_run:
+        if older:
+            seeded_targets: set[tuple[str, str]] = set()
+            for old_name, old_dir in older:
+                donor_assets: list[tuple[str, str, int]] = []
                 try:
-                    shutil.rmtree(old_dir)
+                    for fn in sorted(os.listdir(old_dir)):
+                        src_fp = os.path.join(old_dir, fn)
+                        if not os.path.isfile(src_fp):
+                            continue
+                        fn_low = fn.lower()
+                        sz = os.path.getsize(src_fp)
+                        if fn_low.endswith(".ogg") and sz > 10240:
+                            donor_assets.append((fn, src_fp, 10240))
+                        elif fn_low == "album.png" and sz > 0:
+                            donor_assets.append((fn, src_fp, 1))
                 except Exception:
                     continue
-            removed_folders.append(old_name)
-            total_reclaimed_bytes += folder_bytes
+
+                all_verified = True
+                for fn, src_fp, min_sz in donor_assets:
+                    fn_low = fn.lower()
+                    for kept_name, kept_dir in kept:
+                        if fn_low in kept_disabled_map.get(kept_dir, set()):
+                            continue
+                        # Never overwrite or forward-copy an unfolded/folded song.ogg across mismatched stem parity
+                        if fn_low == "song.ogg":
+                            parity_mismatch = False
+                            for st_ogg in ("keys.ogg", "drums.ogg", "bass.ogg", "guitar.ogg", "vocals.ogg"):
+                                old_has_st = os.path.isfile(os.path.join(old_dir, st_ogg))
+                                kept_wants_st = st_ogg not in kept_disabled_map.get(kept_dir, set())
+                                if old_has_st != kept_wants_st:
+                                    parity_mismatch = True
+                                    break
+                            if parity_mismatch:
+                                continue
+                        dst_fp = os.path.join(kept_dir, fn)
+                        has_valid = (
+                            (kept_dir, fn.lower()) in seeded_targets
+                            or (os.path.isfile(dst_fp) and os.path.getsize(dst_fp) >= min_sz)
+                        )
+                        if not has_valid:
+                            if not dry_run:
+                                try:
+                                    shutil.copy2(src_fp, dst_fp)
+                                except Exception:
+                                    all_verified = False
+                                    break
+                                if not (os.path.isfile(dst_fp) and os.path.getsize(dst_fp) >= min_sz):
+                                    all_verified = False
+                                    break
+                            seeded_targets.add((kept_dir, fn.lower()))
+                            copied_assets.append(f"{old_name}/{fn} -> {kept_name}/{fn}")
+                    if not all_verified:
+                        break
+
+                if not all_verified:
+                    continue
+
+                folder_bytes = _dir_size_bytes(old_dir)
+                if not dry_run:
+                    try:
+                        shutil.rmtree(old_dir)
+                    except Exception:
+                        continue
+                removed_folders.append(old_name)
+                total_reclaimed_bytes += folder_bytes
+
+        if eff_organize and kept:
+            for k_idx, (kept_name, kept_dir) in enumerate(kept):
+                target_bucket = OUTPUT_CURRENT_SUBDIR if k_idx == 0 else OUTPUT_PREVIOUS_SUBDIR
+                target_parent = os.path.join(output_root, target_bucket)
+                target_dir = os.path.join(target_parent, kept_name)
+                if os.path.abspath(kept_dir) == os.path.abspath(target_dir):
+                    continue
+                if os.path.exists(target_dir):
+                    continue
+                if not dry_run:
+                    try:
+                        os.makedirs(target_parent, exist_ok=True)
+                        shutil.move(kept_dir, target_dir)
+                    except Exception:
+                        continue
+                moved_folders.append(f"{target_bucket}/{kept_name}")
 
     return {
         "output_root": output_root,
@@ -756,6 +790,8 @@ def prune_old_song_outputs(
         "removed_folders": removed_folders,
         "copied_assets_count": len(copied_assets),
         "copied_assets": copied_assets,
+        "moved_count": len(moved_folders),
+        "moved_folders": moved_folders,
         "reclaimed_bytes": total_reclaimed_bytes,
         "reclaimed_mb": round(total_reclaimed_bytes / (1024.0 * 1024.0), 2),
         "reclaimed_gb": round(total_reclaimed_bytes / (1024.0 * 1024.0 * 1024.0), 3),
@@ -765,11 +801,13 @@ def prune_old_song_outputs(
 def find_donor_output_dirs(out_dir: str, song_id: str = "") -> list[str]:
     """
     Locate existing un-suffixed `Output/<song_id>` (preferred first) and prior versioned/timestamped
-    sibling `Output/<song_id> ...` folders for instant `.ogg` and `album.png` seeding.
+    sibling folders across `Output/Current Charts/`, `Output/Previous Charts/`, and legacy flat `Output/`
+    for instant `.ogg` and `album.png` seeding.
     """
     abs_out = os.path.abspath(out_dir)
     parent_dir = os.path.dirname(abs_out)
-    if not os.path.isdir(parent_dir):
+    search_root = os.path.dirname(parent_dir) if is_output_bucket_dir(os.path.basename(parent_dir)) else parent_dir
+    if not os.path.isdir(search_root):
         return []
 
     raw_folder = os.path.basename(abs_out)
@@ -786,9 +824,8 @@ def find_donor_output_dirs(out_dir: str, song_id: str = "") -> list[str]:
 
     exact_unsuffixed: list[str] = []
     other_matches: list[tuple[float, str]] = []
-    for entry in os.listdir(parent_dir):
-        cand_d = os.path.join(parent_dir, entry)
-        if not os.path.isdir(cand_d) or os.path.abspath(cand_d) == abs_out:
+    for entry, cand_d in iter_packaged_song_dirs(search_root):
+        if os.path.abspath(cand_d) == abs_out:
             continue
         entry_low = entry.strip().lower()
         if entry_low in exact_targets_low:

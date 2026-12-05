@@ -61,6 +61,7 @@ from charting_rules_and_profiles import (
     TPQN,
     clamp_instrument_dial,
     is_legal_5lane_chord,
+    iter_packaged_song_dirs,
 )
 from drum_qa import evaluate_drum_playability
 from fret_keys_qa import evaluate_fret_and_keys_playability, evaluate_triad_candidate
@@ -3195,15 +3196,17 @@ def main() -> None:
         return
 
     cand_dirs: list[str] = []
-    for d in sorted(os.listdir(out_root)):
-        full_d = os.path.join(out_root, d)
-        if not os.path.isdir(full_d) or not os.path.isfile(os.path.join(full_d, "notes.mid")):
+    seen_dirs: set[str] = set()
+    for d, full_d in iter_packaged_song_dirs(out_root):
+        if not os.path.isfile(os.path.join(full_d, "notes.mid")):
             continue
         if args.tag and f"({args.tag})" not in d:
             continue
         if args.song and args.song.lower() not in d.lower():
             continue
-        cand_dirs.append(full_d)
+        if d not in seen_dirs:
+            seen_dirs.add(d)
+            cand_dirs.append(full_d)
 
     if not cand_dirs:
         print(f"No matching packaged folders found in '{out_root}' for tag='{args.tag}'.")

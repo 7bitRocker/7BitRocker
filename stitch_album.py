@@ -44,7 +44,9 @@ from charting_rules_and_profiles import (
     TPQN,
     VALID_OUTPUT_TARGETS,
     hidden_subprocess_kwargs,
+    iter_packaged_song_dirs,
     normalize_output_target,
+    resolve_current_output_dir,
 )
 from package_song import (
     find_ffmpeg_executable,
@@ -136,13 +138,12 @@ def discover_album_packages(
         raise FileNotFoundError(f"No audio tracks found in '{album_dir}'")
 
     ver_suffix = f"({PIPELINE_VERSION})"
-    out_entries = [e for e in os.listdir(output_root) if os.path.isdir(os.path.join(output_root, e))]
+    out_entries = iter_packaged_song_dirs(output_root)
     resolved_dirs: list[str] = []
     for sid in song_ids:
         cands: list[tuple[float, str]] = []
         exact_ver = f"{sid} {ver_suffix}"
-        for ent in out_entries:
-            ent_full = os.path.join(output_root, ent)
+        for ent, ent_full in out_entries:
             if not os.path.isfile(os.path.join(ent_full, "notes.mid")):
                 continue
             if not os.path.isfile(os.path.join(ent_full, "song.ogg")):
@@ -1820,7 +1821,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = args.out_dir
     if not out_dir:
         folder_base = format_versioned_name(f"{args.artist} - {args.name}", PIPELINE_VERSION)
-        out_dir = os.path.join(args.output_root, folder_base)
+        out_dir = resolve_current_output_dir(args.output_root, folder_base)
     _, ok = stitch_album(
         package_dirs=pkgs,
         out_dir=out_dir,

@@ -228,6 +228,62 @@ PIPELINE_VERSION: str = "v7.0.0"
 BENCHMARK_SERIES_PREFIX: str = "B2.0"
 """Active benchmark series label emitted on benchmark `song.ini` names and `Output/` folders."""
 
+OUTPUT_CURRENT_SUBDIR: str = "Current Charts"
+"""Subdirectory inside `Output/` holding the newest compiled build per song."""
+
+OUTPUT_PREVIOUS_SUBDIR: str = "Previous Charts"
+"""Subdirectory inside `Output/` holding the prior replaced build(s) per song."""
+
+OUTPUT_BUCKET_NAMES: tuple[str, str] = (OUTPUT_CURRENT_SUBDIR, OUTPUT_PREVIOUS_SUBDIR)
+"""Ordered bucket subdirectories inside `Output/`."""
+
+
+def is_output_bucket_dir(entry_name: str | None) -> bool:
+    """Return True if `entry_name` is a reserved `Output/` bucket directory (`Current Charts` / `Previous Charts`)."""
+    return str(entry_name or "").strip().lower() in {b.lower() for b in OUTPUT_BUCKET_NAMES}
+
+
+def resolve_current_output_dir(output_root: str, folder_name: str) -> str:
+    """Return `output_root/Current Charts/folder_name` for newly packaged song builds."""
+    return os.path.join(output_root, OUTPUT_CURRENT_SUBDIR, folder_name)
+
+
+def iter_packaged_song_dirs(output_root: str) -> list[tuple[str, str]]:
+    """
+    Enumerate packaged song directories inside `output_root` in bucket priority order:
+      1. `output_root/Current Charts/<entry>`
+      2. `output_root/Previous Charts/<entry>`
+      3. Legacy flat `output_root/<entry>` (skipping reserved bucket names)
+    Returns deduplicated `(entry_name, full_dir_path)` pairs.
+    """
+    if not output_root or not os.path.isdir(output_root):
+        return []
+    out: list[tuple[str, str]] = []
+    seen_paths: set[str] = set()
+    for bucket_name in OUTPUT_BUCKET_NAMES:
+        bucket_dir = os.path.join(output_root, bucket_name)
+        if not os.path.isdir(bucket_dir):
+            continue
+        for entry in sorted(os.listdir(bucket_dir)):
+            full_d = os.path.join(bucket_dir, entry)
+            if not os.path.isdir(full_d):
+                continue
+            norm_p = os.path.normcase(os.path.abspath(full_d))
+            if norm_p not in seen_paths:
+                seen_paths.add(norm_p)
+                out.append((entry, full_d))
+    for entry in sorted(os.listdir(output_root)):
+        if is_output_bucket_dir(entry):
+            continue
+        full_d = os.path.join(output_root, entry)
+        if not os.path.isdir(full_d):
+            continue
+        norm_p = os.path.normcase(os.path.abspath(full_d))
+        if norm_p not in seen_paths:
+            seen_paths.add(norm_p)
+            out.append((entry, full_d))
+    return out
+
 
 def _split_benchmark_prefix(text: str | None) -> tuple[str, str]:
     """Split a leading active (`B2.0 01 - `) or legacy (`B01- `) benchmark prefix from `text`."""

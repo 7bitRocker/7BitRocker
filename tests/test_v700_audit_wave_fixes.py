@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import builtins
 import importlib
+import os
 import sys
 from pathlib import Path
 
@@ -1056,6 +1057,91 @@ def test_wave4_drum_reducer_hard_onsets_never_below_medium_when_thinning_kicks()
     assert reduced
     assert counts["Hard"]["onsets"] >= counts["Medium"]["onsets"] >= counts["Easy"]["onsets"]
     assert counts["Hard"]["gems"] >= counts["Medium"]["gems"] >= counts["Easy"]["gems"]
+
+
+def test_output_buckets_prune_dry_run_and_donor_discovery(tmp_path: Path) -> None:
+    """prune_old_song_outputs(organize_buckets=True) splits Current Charts/Previous Charts, forward-seeds donors, and respects dry_run."""
+    from charting_rules_and_profiles import OUTPUT_CURRENT_SUBDIR, OUTPUT_PREVIOUS_SUBDIR
+    from package_song import find_donor_output_dirs, prune_old_song_outputs
+
+    out_root = tmp_path / "Output"
+    d_60 = out_root / "Alpha Song (v6.0.0)"
+    d_62 = out_root / "Alpha Song (v6.2.0)"
+    d_70 = out_root / "Alpha Song (v7.0.0)"
+    for idx, d in enumerate((d_60, d_62, d_70)):
+        d.mkdir(parents=True)
+        (d / "notes.mid").write_bytes(b"MThd" + b"\x00" * 32)
+        (d / "song.ini").write_text(f"[song]\nname = Alpha Song\ndiff_guitar = {idx + 1}\n", encoding="utf-8")
+        (d / "song.ogg").write_bytes(b"OggS" + b"\x01" * 15000)
+    (d_60 / "guitar.ogg").write_bytes(b"OggS" + b"\x02" * 15000)
+    (d_60 / "album.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 128)
+
+    # Dry-run must report removals & moves cleanly with zero filesystem mutations
+    dry_res = prune_old_song_outputs(str(out_root), keep_versions=2, dry_run=True, organize_buckets=True)
+    assert dry_res["removed_folders"] == ["Alpha Song (v6.0.0)"]
+    assert dry_res["moved_count"] == 2
+    assert d_60.is_dir() and d_62.is_dir() and d_70.is_dir()
+    assert not (out_root / OUTPUT_CURRENT_SUBDIR).exists()
+    assert not (out_root / OUTPUT_PREVIOUS_SUBDIR).exists()
+
+    # Live prune moves v7.0.0 -> Current Charts/, v6.2.0 -> Previous Charts/, seeds guitar.ogg/album.png, and removes v6.0.0
+    res = prune_old_song_outputs(str(out_root), keep_versions=2, dry_run=False, organize_buckets=True)
+    assert res["songs_scanned"] == 1
+    assert res["kept_count"] == 2
+    assert res["removed_folders"] == ["Alpha Song (v6.0.0)"]
+    assert res["moved_count"] == 2
+    assert not d_60.exists() and not d_62.exists() and not d_70.exists()
+    cur_dir = out_root / OUTPUT_CURRENT_SUBDIR / "Alpha Song (v7.0.0)"
+    prev_dir = out_root / OUTPUT_PREVIOUS_SUBDIR / "Alpha Song (v6.2.0)"
+    assert cur_dir.is_dir() and prev_dir.is_dir()
+    assert (cur_dir / "guitar.ogg").is_file() and (cur_dir / "album.png").is_file()
+    assert (prev_dir / "guitar.ogg").is_file() and (prev_dir / "album.png").is_file()
+
+    # Donor lookup from a new Current Charts/<song> build finds Previous Charts/ & Current Charts/ siblings
+    new_cur_dir = out_root / OUTPUT_CURRENT_SUBDIR / "Alpha Song (v7.1.0)"
+    donors = find_donor_output_dirs(str(new_cur_dir), song_id="Alpha Song")
+    donor_abs = {os.path.abspath(p) for p in donors}
+    assert os.path.abspath(str(cur_dir)) in donor_abs
+    assert os.path.abspath(str(prev_dir)) in donor_abs
+
+
+def test_output_buckets_reporter_and_cli_diff_resolution(tmp_path: Path, capsys) -> None:
+    """_find_latest_packaged_output_for_song, _resolve_packaged_song_dir, and cmd_diff span Current Charts/ & Previous Charts/."""
+    import importlib
+    import time
+    from charting_rules_and_profiles import OUTPUT_CURRENT_SUBDIR, OUTPUT_PREVIOUS_SUBDIR
+    from scoreboard_reporter import _find_latest_packaged_output_for_song
+
+    cli = importlib.import_module("7br")
+    out_root = tmp_path / "Output"
+    prev_d = out_root / OUTPUT_PREVIOUS_SUBDIR / "Beta Track (v6.2.0)"
+    cur_d = out_root / OUTPUT_CURRENT_SUBDIR / "Beta Track (v7.0.0)"
+    prev_d.mkdir(parents=True)
+    cur_d.mkdir(parents=True)
+
+    sc_prev = EventList([TempoEvent(0, 120.0, tk=0), MetaEvent(0, pt.M_TRACKNAME, "PART GUITAR", tk=1), NoteEvent(2880, Pitch(96), 60, 96, tk=1, ch=1)], duration=3840)
+    sc_cur = EventList([TempoEvent(0, 120.0, tk=0), MetaEvent(0, pt.M_TRACKNAME, "PART GUITAR", tk=1), NoteEvent(2880, Pitch(96), 60, 96, tk=1, ch=1), NoteEvent(3360, Pitch(97), 60, 96, tk=1, ch=1)], duration=3840)
+    sc_prev.writesmf(str(prev_d / "notes.mid"))
+    sc_cur.writesmf(str(cur_d / "notes.mid"))
+    now_t = time.time()
+    os.utime(prev_d / "notes.mid", (now_t - 60, now_t - 60))
+    os.utime(cur_d / "notes.mid", (now_t, now_t))
+    (prev_d / "song.ini").write_text("[song]\nname = Beta Track\ndiff_guitar = 1\n", encoding="utf-8")
+    (cur_d / "song.ini").write_text("[song]\nname = Beta Track\ndiff_guitar = 2\n", encoding="utf-8")
+
+    latest = _find_latest_packaged_output_for_song("Beta Track", "Beta Track", output_root=str(out_root))
+    assert latest is not None and os.path.abspath(latest) == os.path.abspath(str(cur_d))
+
+    resolved = cli._resolve_packaged_song_dir("Beta Track", output_root=str(out_root))
+    assert resolved is not None and os.path.abspath(resolved) == os.path.abspath(str(cur_d))
+
+    parser = cli.build_parser()
+    rc = cli.cmd_diff(parser.parse_args(["diff", "Beta Track", "--output-root", str(out_root)]))
+    assert rc == 0
+    out_txt = capsys.readouterr().out
+    assert "A (Older): Beta Track (v6.2.0)" in out_txt
+    assert "B (Newer): Beta Track (v7.0.0)" in out_txt
+
 
 
 

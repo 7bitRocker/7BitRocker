@@ -15,7 +15,7 @@ from typing import Any
 import mido
 import numpy as np
 
-from charting_rules_and_profiles import PIPELINE_VERSION, TICKS_BAR_4_4
+from charting_rules_and_profiles import PIPELINE_VERSION, TICKS_BAR_4_4, iter_packaged_song_dirs
 from fret_keys_qa.guitar_sim import simulate_guitar_playability
 from fret_keys_qa.highway_strip import render_5lane_highway_strip, render_pro_keys_strip
 from fret_keys_qa.keys_5lane_sim import simulate_5lane_keys_playability
@@ -268,17 +268,19 @@ def run_fret_keys_benchmark_suite(
     os.makedirs(os.path.dirname(os.path.abspath(eff_md)), exist_ok=True)
 
     cand_dirs: list[str] = []
+    seen_entries: set[str] = set()
     if os.path.isdir(eff_root):
-        for entry in sorted(os.listdir(eff_root)):
-            full_d = os.path.join(eff_root, entry)
+        for entry, full_d in iter_packaged_song_dirs(eff_root):
             mid_p = os.path.join(full_d, "notes.mid")
-            if not os.path.isdir(full_d) or not os.path.isfile(mid_p):
+            if not os.path.isfile(mid_p):
                 continue
             if benchmark_only and not entry.startswith("B2.0 "):
                 continue
             if version_tag and f"({version_tag})" not in entry:
                 continue
-            cand_dirs.append(full_d)
+            if entry not in seen_entries:
+                seen_entries.add(entry)
+                cand_dirs.append(full_d)
 
     rows: list[dict[str, Any]] = []
     for pkg_d in cand_dirs:

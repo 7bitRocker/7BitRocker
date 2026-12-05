@@ -492,13 +492,23 @@ def test_tom_sawyer_harmonix_gold_standard_and_stfs_reader():
         assert con_rep["status"] == "ok"
         assert math.isclose(con_rep["drum_flow_score"], ref_rep["drum_flow_score"], abs_tol=1e-6)
 
-    from charting_rules_and_profiles import PIPELINE_VERSION
+    from charting_rules_and_profiles import OUTPUT_CURRENT_SUBDIR, PIPELINE_VERSION
 
     out_root = ROOT_DIR / "Output"
-    gen_p = out_root / f"B2.0 20 - Tom Sawyer ({PIPELINE_VERSION})" / "notes.mid"
+    gen_p = out_root / OUTPUT_CURRENT_SUBDIR / f"B2.0 20 - Tom Sawyer ({PIPELINE_VERSION})" / "notes.mid"
+    if not gen_p.is_file():
+        gen_p = out_root / f"B2.0 20 - Tom Sawyer ({PIPELINE_VERSION})" / "notes.mid"
     if not gen_p.is_file() and out_root.is_dir():
         cand_mids = sorted(
-            (p for p in out_root.glob("B2.0 20 - Tom Sawyer (*)/notes.mid") if p.is_file()),
+            (
+                p
+                for pat in (
+                    f"{OUTPUT_CURRENT_SUBDIR}/B2.0 20 - Tom Sawyer (*)/notes.mid",
+                    "B2.0 20 - Tom Sawyer (*)/notes.mid",
+                )
+                for p in out_root.glob(pat)
+                if p.is_file()
+            ),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )

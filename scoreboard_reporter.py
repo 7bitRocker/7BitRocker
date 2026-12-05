@@ -20,7 +20,11 @@ import sys
 import urllib.parse
 from typing import Any
 
-from charting_rules_and_profiles import strip_benchmark_prefix
+from charting_rules_and_profiles import (
+    OUTPUT_CURRENT_SUBDIR,
+    iter_packaged_song_dirs,
+    strip_benchmark_prefix,
+)
 from package_song import (
     KNOWN_METADATA,
     PIPELINE_VERSION,
@@ -113,10 +117,7 @@ def _find_latest_packaged_output_for_song(
         alias_set = {a for a in (km_low, km_clean, km_out, km_out_clean) if a}
         if prefixes & alias_set:
             prefixes |= alias_set
-    for entry in os.listdir(out_root):
-        full_d = os.path.join(out_root, entry)
-        if not os.path.isdir(full_d):
-            continue
+    for entry, full_d in iter_packaged_song_dirs(out_root):
         notes_p = os.path.join(full_d, "notes.mid")
         if not os.path.isfile(notes_p):
             continue
@@ -129,11 +130,12 @@ def _find_latest_packaged_output_for_song(
             or clean_e.startswith(f"{p} [")
             for p in prefixes
         ):
-            candidates.append((os.path.getmtime(notes_p), full_d))
+            is_cur = 1 if os.path.basename(os.path.dirname(full_d)).lower() == OUTPUT_CURRENT_SUBDIR.lower() else 0
+            candidates.append((os.path.getmtime(notes_p), is_cur, full_d))
     if not candidates:
         return None
-    candidates.sort(key=lambda x: x[0], reverse=True)
-    return candidates[0][1]
+    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return candidates[0][2]
 
 
 def _parse_scorecard_text(text: str, fallback_song_id: str = "") -> dict[str, Any]:
