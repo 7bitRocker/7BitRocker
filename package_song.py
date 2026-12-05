@@ -480,11 +480,12 @@ def match_songs_query(
 
 
 def strip_version_and_build_tags(folder_name: str) -> str:
-    """Strip trailing `(vX.Y.Z)` version tags and/or `[YYYYMMDD_HHMM_...]` build tags without touching song subtitles."""
+    """Strip leading `VX.Y` prefixes and trailing `(vX.Y.Z)` / `[YYYYMMDD_HHMM_...]` build tags without touching song subtitles."""
     s = str(folder_name or "").strip()
     while True:
         s_next = re.sub(r"\s+\[\d{8}_\d{4}[^\]]*\]\s*$", "", s)
         s_next = re.sub(r"\s+\(v\d+(?:\.\d+)*[a-zA-Z0-9_.-]*\)\s*$", "", s_next, flags=re.IGNORECASE)
+        s_next = re.sub(r"^v\d+\.\d+(?:\.\d+)?(?:-[a-zA-Z0-9_.-]+)?\s+", "", s_next, flags=re.IGNORECASE)
         if s_next == s:
             break
         s = s_next
@@ -492,7 +493,7 @@ def strip_version_and_build_tags(folder_name: str) -> str:
 
 
 def format_versioned_name(raw_name: str, version: str = PIPELINE_VERSION) -> str:
-    """Append ` (<version>)` to a folder or `song.ini` title unless already present."""
+    """Append ` (<version>)` to a packaged folder name unless already present."""
     clean = str(raw_name or "").strip()
     ver_tag = f"({version})"
     if not clean:
@@ -500,6 +501,25 @@ def format_versioned_name(raw_name: str, version: str = PIPELINE_VERSION) -> str
     if ver_tag.lower() in clean.lower():
         return clean
     return f"{clean} {ver_tag}"
+
+
+def format_song_ini_version_prefix(version: str = PIPELINE_VERSION) -> str:
+    """Format a version string like `v7.0.0` into an in-game `song.ini` prefix such as `V7.0` or `V6.0.1-lr`."""
+    raw = str(version or PIPELINE_VERSION).strip() or PIPELINE_VERSION
+    m = re.match(r"^v?(\d+)\.(\d+)(?:\.(\d+))?(.*)$", raw, flags=re.IGNORECASE)
+    if m:
+        major, minor, patch, rest = m.group(1), m.group(2), m.group(3), m.group(4) or ""
+        if patch is not None and patch != "0":
+            return f"V{major}.{minor}.{patch}{rest}"
+        return f"V{major}.{minor}{rest}"
+    return raw.upper() if raw.lower().startswith("v") else f"V{raw}"
+
+
+def format_song_ini_title(raw_name: str, version: str = PIPELINE_VERSION) -> str:
+    """Format an in-game `song.ini` title as `V<major>.<minor> Song Name` idempotently."""
+    clean = strip_version_and_build_tags(raw_name)
+    prefix = format_song_ini_version_prefix(version)
+    return f"{prefix} {clean}" if clean else prefix
 
 
 def _parse_folder_version_key(folder_name: str, folder_path: str = "") -> tuple[tuple[int, int, int], int, float, str]:
@@ -3159,7 +3179,7 @@ def write_song_ini(
     clean_year = _clean_ini_val(year)
     clean_tag = _clean_ini_val(tag)
     clean_ts = _clean_ini_val(timestamp)
-    full_name = _clean_ini_val(format_versioned_name(clean_name_in, eff_ver))
+    full_name = _clean_ini_val(format_song_ini_title(clean_name_in, eff_ver))
     charter = f"AutoCharter ({eff_ver})"
     loading_phrase = f"AutoCharter {eff_ver} Generated Chart"
 

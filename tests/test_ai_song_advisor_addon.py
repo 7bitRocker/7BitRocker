@@ -670,8 +670,8 @@ def test_version_suffix_creates_separate_song_folder_and_ini_title(tmp_path: Pat
     )
     base_ini = (base_dir / "song.ini").read_text(encoding="utf-8")
     ai_ini = (ai_dir / "song.ini").read_text(encoding="utf-8")
-    assert f"name = Sleigh Ride ({PIPELINE_VERSION})" in base_ini
-    assert "name = Sleigh Ride (v6.0.0-ai)" in ai_ini
+    assert f"name = {ps.format_song_ini_title('Sleigh Ride', PIPELINE_VERSION)}" in base_ini
+    assert "name = V6.0-ai Sleigh Ride" in ai_ini
     assert "charter = AutoCharter (v6.0.0-ai | classic_rock | 2026-11-25 12:00)" in ai_ini
 
     job = SongChartJob(song_id="18 Sleigh Ride", version_suffix="ai-neon")

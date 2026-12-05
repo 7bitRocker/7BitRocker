@@ -1830,7 +1830,7 @@ def test_master_unification_cache_and_benchmark_discovery(tmp_path):
     assert has_benchmark_prefix("B01- Agape")
 
     # 3b. Verify write_song_ini emits playlist and playlist_track
-    from package_song import write_song_ini
+    from package_song import PIPELINE_VERSION, format_song_ini_title, write_song_ini
     ini_path, _ = write_song_ini(
         out_dir=str(tmp_path),
         song_length_ms=180000,
@@ -1843,7 +1843,7 @@ def test_master_unification_cache_and_benchmark_discovery(tmp_path):
         playlist_track=1,
     )
     ini_txt = open(ini_path, "r", encoding="utf-8").read()
-    assert "name = B01- Agape" in ini_txt
+    assert f"name = {format_song_ini_title('B01- Agape', PIPELINE_VERSION)}" in ini_txt
     assert "playlist = 7-Bit Rocker Benchmark" in ini_txt
     assert "playlist_track = 1" in ini_txt
 
@@ -6101,7 +6101,14 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
         tag="keys_indie",
     )
     ini_txt = open(ini_p, "r", encoding="utf-8").read()
-    assert "name = Cry (v7.0.0)\n" in ini_txt
+    assert f"name = {pkg.format_song_ini_title('Cry', pkg.PIPELINE_VERSION)}\n" in ini_txt
+    assert "name = V7.0 Cry\n" in ini_txt
+    assert pkg.format_song_ini_title("Cry", "v7.0.0") == "V7.0 Cry"
+    assert pkg.format_song_ini_title("Cry (v6.2.0)", "v6.2.0") == "V6.2 Cry"
+    assert pkg.format_song_ini_title("V7.0 Cry", "v7.0.0") == "V7.0 Cry"
+    assert pkg.format_song_ini_title("Sleigh Ride", "v6.0.1-lr") == "V6.0.1-lr Sleigh Ride"
+    assert pkg.strip_version_and_build_tags("V7.0 Cry") == "Cry"
+    assert pkg.strip_version_and_build_tags("V2 Schneider") == "V2 Schneider"
 
     # 3. Verify `Hard > Medium >= int(1.15 * Easy)` Drum Monotonicity Guard on mixed-phase loud-chorus drums (~65% mod 240 == 120)
     mixed_exp: list[pt.NoteEvent] = []
