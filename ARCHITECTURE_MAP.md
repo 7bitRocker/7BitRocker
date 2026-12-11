@@ -2,7 +2,7 @@
 
 Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_architecture_map_md()` / `python 7br.py map`).
 - **Active Root Modules:** `17` (Topological Leaf -> Orchestrator -> CLI Order)
-- **Total Pipeline Source Lines:** `63,443` lines
+- **Total Pipeline Source Lines:** `65,021` lines
 - **Internal Import Graph Verification:** **`0` import cycles (`100%` Strictly Acyclic DAG)**
 
 ---
@@ -20,18 +20,18 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L1197-L1343`** `resolve_instrument_dial_params(instrument, dial)` — Deterministically map per-instrument difficulty `dial` (`1..10`, where `5`
 - **`L1378-L1671`** `class SongChartJob` — Canonical UI-ready and CLI-ready configuration object for a single song charting job. (methods: `to_dict, from_chart_hints, to_chart_hints_entry`)
 
-## 2. [`human_feel_coach.py`](human_feel_coach.py) (`3,228` lines) — Internal Imports: `charting_rules_and_profiles` *(showing `11/37` top-level defs)*
-- **`L288-L319`** `song_audio_cache_scope()` — Re-entrant, thread-isolated per-song cache scope for `librosa.load()` and derived audio
-- **`L500-L608`** `compute_bar_synchronous_chroma(audio_or_path, beat_times, beat_ticks, total_ticks, sr, tick_to_sec_fn, ...)` — Compute L2-normalized 12-bin bar-synchronous chroma `(12, total_bars)` aligned to the
-- **`L752-L1286`** `lock_repeating_riffs(events, tempo_bpm, total_ticks, instrument, audio_chroma, protected_ranges, ...)` — Identify repeating 4-bar (`7680`t) and 2-bar (`3840`t) phrases using 1-bar-strided
-- **`L1319-L1667`** `smooth_biomechanical_micro_stutters(events, tempo_map_or_bpm, instrument, protected_ranges)` — Smooth biomechanical micro-stutters and isolated anchor whiplash on Expert events
-- **`L1670-L1717`** `apply_auto_polish_pass(events, tempo_bpm, total_ticks, instrument, audio_chroma, protected_ranges, ...)` — Execute pre-reducer Closed-Loop Auto-Polish (`lock_repeating_riffs` +
-- **`L1720-L1732`** `class _DialCalibrationResult` — Int subclass that also supports tuple unpacking `(new_dial, reason)` for callers expecting a reason string.
-- **`L1882-L2095`** `calibrate_instrument_dial_closed_loop(stem_rms_env, other_rms_env, compiled_events, current_dial, instrument, duration_sec, ...)` — Closed-loop `--auto-dial` perceptual calibrator (`4..7`):
-- **`L2161-L2850`** `evaluate_human_feel_and_triage(midi_path, out_dir, polish_metadata)` — Evaluate `notes.mid` (and optional `.ogg` stems + `.polish_summary.json` in `out_dir`)
-- **`L2853-L3095`** `write_charter_notes_md(out_dir, song_title, polish_summary, feel_report, song_ini_tiers)` — Persist `.polish_summary.json` and write `CHARTER_NOTES.md` inside `out_dir`.
-- **`L3155-L3179`** `write_playtest_triage_md(results, out_md_path)` — Write `benchmarks/PLAYTEST_TRIAGE.md` ranked by friction priority (real friction & lowest score first).
-- **`L3182-L3224`** `main()` — Top-level function `main`.
+## 2. [`human_feel_coach.py`](human_feel_coach.py) (`3,343` lines) — Internal Imports: `charting_rules_and_profiles` *(showing `11/40` top-level defs)*
+- **`L324-L352`** `load_cached_audio_2d(path)` — Return `(y_2d, sr)` matching `soundfile.read(path, dtype='float32', always_2d=True)` bit-for-bit,
+- **`L398-L434`** `song_audio_cache_scope()` — Re-entrant, thread-isolated per-song cache scope for `librosa.load()` and derived audio
+- **`L615-L723`** `compute_bar_synchronous_chroma(audio_or_path, beat_times, beat_ticks, total_ticks, sr, tick_to_sec_fn, ...)` — Compute L2-normalized 12-bin bar-synchronous chroma `(12, total_bars)` aligned to the
+- **`L867-L1401`** `lock_repeating_riffs(events, tempo_bpm, total_ticks, instrument, audio_chroma, protected_ranges, ...)` — Identify repeating 4-bar (`7680`t) and 2-bar (`3840`t) phrases using 1-bar-strided
+- **`L1434-L1782`** `smooth_biomechanical_micro_stutters(events, tempo_map_or_bpm, instrument, protected_ranges)` — Smooth biomechanical micro-stutters and isolated anchor whiplash on Expert events
+- **`L1785-L1832`** `apply_auto_polish_pass(events, tempo_bpm, total_ticks, instrument, audio_chroma, protected_ranges, ...)` — Execute pre-reducer Closed-Loop Auto-Polish (`lock_repeating_riffs` +
+- **`L1835-L1847`** `class _DialCalibrationResult` — Int subclass that also supports tuple unpacking `(new_dial, reason)` for callers expecting a reason string.
+- **`L1997-L2210`** `calibrate_instrument_dial_closed_loop(stem_rms_env, other_rms_env, compiled_events, current_dial, instrument, duration_sec, ...)` — Closed-loop `--auto-dial` perceptual calibrator (`4..7`):
+- **`L2276-L2965`** `evaluate_human_feel_and_triage(midi_path, out_dir, polish_metadata)` — Evaluate `notes.mid` (and optional `.ogg` stems + `.polish_summary.json` in `out_dir`)
+- **`L2968-L3210`** `write_charter_notes_md(out_dir, song_title, polish_summary, feel_report, song_ini_tiers)` — Persist `.polish_summary.json` and write `CHARTER_NOTES.md` inside `out_dir`.
+- **`L3297-L3339`** `main()` — Top-level function `main`.
 
 ## 3. [`difficulty_reducer.py`](difficulty_reducer.py) (`4,564` lines) — Internal Imports: `charting_rules_and_profiles` *(showing `7/14` top-level defs)*
 - **`L52-L112`** `compute_cat_sustain_duration(raw_dur, dt_to_next, local_bpm, difficulty)` — v5.5.0 CAT / RBN 2.0 Sustain Eligibility, 75 ms-Floored Sustain Gap & <= 120-Tick Unsustained Clamp:
@@ -42,20 +42,20 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L2822-L3824`** `reduce_drum_difficulties(expert_note_events, tk, ch, global_bpm, dial, tick_to_bpm_fn, ...)` — RBN / C3 Multi-Difficulty Reducer for PART DRUMS:
 - **`L3827-L4564`** `reduce_pro_keys_difficulties(work_evs, shifts_x, max_tick, global_bpm, tick_to_bpm_fn, ch, ...)` — RBN / C3 25-Key Pro Keys Multi-Difficulty Reducer (`PRO_KEYS_25` -> `PART REAL_KEYS_H/M/E`):
 
-## 4. [`tempo_and_drums.py`](tempo_and_drums.py) (`6,867` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach` *(showing `11/53` top-level defs)*
+## 4. [`tempo_and_drums.py`](tempo_and_drums.py) (`6,881` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach` *(showing `11/53` top-level defs)*
 - **`L484-L730`** `detect_meter_and_downbeats(y_track, sr, core_beats, global_bpm, stem_dir, mix_wav)` — Pure-DSP Dynamic Meter & Downbeat Phase Estimator (v5.7.0):
 - **`L753-L1220`** `extract_beat_grid(y, sr, grid_out, stem_dir, mix_wav, y_fallback)` — Extract beat grid with start_bpm=148.0, verify half-time via snare backbeat phase + native 2x
 - **`L1563-L1830`** `classify_3way_cymbals(cym_candidates, tom_tick_set, kick_tick_set, snare_by_tick, ticks_per_measure, drums_dial)` — 3-Way Pro Cymbal Classifier (`Hi-Hat 98` vs `Ride 99` vs `Crash 100`) +
 - **`L1966-L2172`** `pace_single_pedal_kicks(raw_kick_ticks, tom_tick_set, global_bpm, drums_dial, ticks_per_measure)` — v5.5.5 Balanced Single-Pedal (1x) Kick Pacing & No Kicks in Fast Tom Fills:
 - **`L2175-L2399`** `apply_expert_drum_playability_vetoes(snare_ticks, hihat_ticks, ride_ticks, crash_ticks, tom_assignments, global_bpm, ...)` — Enforce Deterministic STRUM / RBN 2.0 Expert Drum Playability Rules (v5.5):
 - **`L2484-L2628`** `apply_disco_flip_to_expert_drums(expert_note_events, tk, ch, ticks_per_measure, max_tick)` — Enforce `EXPERT_CHARTING_RULES["DRUMS"]["disco_flip_16th_hats"]`:
-- **`L3342-L3558`** `classify_orchestral_hit(seg, sr, state, onset_sec, ioi_sec, has_snare_backbeat)` — Pure-DSP spectral + pitch-salience + temporal classifier for `--orchestral-drums` (DED-80 Pro Drums).
-- **`L4132-L4772`** `detect_multiband_drums(y, sr, beat_times, beat_ticks, mix_wav, ai_mode, ...)` — Stage 2 Drum Compiler (v5.5.5):
-- **`L5962-L6340`** `build_hybrid_drums_from_midi(midi_path, y, sr, beat_times, beat_ticks, mix_wav, ...)` — Hybrid (`MIDI Framework + DSP Audio Gate + RBN/C3 Rules`) `PART DRUMS` Compiler:
-- **`L6481-L6660`** `load_cached_drums_from_npz(grid_out, tk, ch, required_version, drums_dial, auto_polish, ...)` — Load cached Stage 2 drum NoteEvents and counts from `<song>_beat_grid.npz` if versions, stem/MIDI signatures, `AI_Mode`, `Auto_Pol`...
-- **`L6737-L6863`** `main(argv)` — Top-level function `main`.
+- **`L3356-L3572`** `classify_orchestral_hit(seg, sr, state, onset_sec, ioi_sec, has_snare_backbeat)` — Pure-DSP spectral + pitch-salience + temporal classifier for `--orchestral-drums` (DED-80 Pro Drums).
+- **`L4146-L4786`** `detect_multiband_drums(y, sr, beat_times, beat_ticks, mix_wav, ai_mode, ...)` — Stage 2 Drum Compiler (v5.5.5):
+- **`L5976-L6354`** `build_hybrid_drums_from_midi(midi_path, y, sr, beat_times, beat_ticks, mix_wav, ...)` — Hybrid (`MIDI Framework + DSP Audio Gate + RBN/C3 Rules`) `PART DRUMS` Compiler:
+- **`L6495-L6674`** `load_cached_drums_from_npz(grid_out, tk, ch, required_version, drums_dial, auto_polish, ...)` — Load cached Stage 2 drum NoteEvents and counts from `<song>_beat_grid.npz` if versions, stem/MIDI signatures, `AI_Mode`, `Auto_Pol`...
+- **`L6751-L6877`** `main(argv)` — Top-level function `main`.
 
-## 5. [`guitar_charter.py`](guitar_charter.py) (`9,942` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach`, `tempo_and_drums` *(showing `11/63` top-level defs)*
+## 5. [`guitar_charter.py`](guitar_charter.py) (`9,992` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach`, `tempo_and_drums` *(showing `11/63` top-level defs)*
 - **`L869-L1016`** `mask_vocal_guitar_bleed(notes, y_vocals, guitar_onset_env, sr, hop_length, section_bounds_sec, ...)` — Pure-DSP CQT Hygiene — Vocal-Guitar Bleed Masking:
 - **`L1483-L1758`** `auto_calibrate_onsets(onset_env, sr, hop_length, beat_times, role, intensity, ...)` — 100% offline, local CPU Auto-Calibrating Stem Profiler:
 - **`L2061-L2272`** `rescue_windowed_other_guitar_and_strums(y_guitar, y_other, y_piano, sr, hop_length, win_sec, ...)` — Upgrade 5.2 (v5.4.4): Windowed `other.wav` Guitar Rescue & Periodic Acoustic Strum Detector.
@@ -65,21 +65,21 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L3221-L3373`** `detect_macro_crescendo_arc(bar_rms, beat_times)` — Long-Horizon Macro-Crescendo & 3-Stage Climax Detector (v4.7):
 - **`L3376-L3645`** `apply_macro_crescendo_subdivision(events, arc_info, cqt_mag, cqt_ghost_piano, midi_min, sr, ...)` — 3-Stage Macro-Crescendo & Climax Subdivision Engine (v4.7):
 - **`L4329-L4575`** `build_stereo_spotlight_guitar_signal(wav_path, sr, win_sec, guitar_voice, out_stereo_channels)` — Stereo Left/Right Riff Spotlight Selector for Dual-Guitar Mixes:
-- **`L8213-L8332`** `extract_guitar_cqt_notes(wav_path, midi_min, midi_max, delta, wait, polyphonic_chords, ...)` — Extract CQT note events with:
-- **`L8811-L9940`** `build_guitar_5lane_track(events, beat_ticks, global_bpm, tk, ch, medium_mode, ...)` — Build 5-lane PART GUITAR / PART BASS track with upgraded playability:
+- **`L8256-L8382`** `extract_guitar_cqt_notes(wav_path, midi_min, midi_max, delta, wait, polyphonic_chords, ...)` — Extract CQT note events with:
+- **`L8861-L9990`** `build_guitar_5lane_track(events, beat_ticks, global_bpm, tk, ch, medium_mode, ...)` — Build 5-lane PART GUITAR / PART BASS track with upgraded playability:
 
-## 6. [`bass_charter.py`](bass_charter.py) (`5,094` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `guitar_charter`, `human_feel_coach`, `tempo_and_drums` *(showing `11/20` top-level defs)*
+## 6. [`bass_charter.py`](bass_charter.py) (`5,139` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `guitar_charter`, `human_feel_coach`, `tempo_and_drums` *(showing `11/20` top-level defs)*
 - **`L191-L394`** `compute_dual_band_bass_envelopes(y_raw, sr, stem_floor)` — Sub-180 Hz Fundamental-Gated Dual-Band Bass Envelope Extractor (v5.4.2):
 - **`L756-L980`** `apply_bass_pocket_and_crescendo_subdivision(events, arc_info, kick_ticks, rms_sub, pluck_valley_ratio, cqt_mag, ...)` — Authentic Pocket Sustain Re-Plucking Engine (v5.4.2):
 - **`L1076-L1352`** `route_bass_secondary_guitar(bass_events, guitar_events, ticks_per_beat, beat_times, beat_ticks, guitar_wav, ...)` — Optional Secondary Guitar-2 Crossover Utility (Disabled by default in v5.4.2 live charting
 - **`L1355-L1627`** `recover_low_synth_bass_notes(bass_events, beat_times, beat_ticks, piano_wav, other_wav, mix_wav, ...)` — Restricted Sub-150 Hz Synth-Bass Recovery (v5.4.2):
 - **`L1630-L1901`** `recover_upper_neck_bass_notes(bass_events, beat_times, beat_ticks, bass_wav, guitar_wav, mix_wav, ...)` — Stage 1b -- Upper-Neck Post-Rock Melodic Bass Recovery (`150-320 Hz`, `MIDI 50..64` in `bass.wav`):
 - **`L1904-L2446`** `integrate_long_drought_bass_companion(bass_events, guitar_events, beat_times, beat_ticks, bass_wav, guitar_wav, ...)` — v5.4.3 4-Stage "True Bass First + Long-Drought Companion + Velvet Handoff":
-- **`L2449-L3082`** `extract_bass_f0_notes(wav_path, midi_min, midi_max, delta, wait, beat_times, ...)` — Dedicated Authentic Bass Fundamental (`f0`) Extractor (v5.4.2):
-- **`L3103-L3301`** `enrich_bass_long_sustain_chords(events, cqt_mag, midi_min, sr, beat_times, beat_ticks, ...)` — Upgrade 3 (v5.4.4): Long-Sustain Double-Stop Enricher for Expert `PART BASS`
-- **`L3430-L3986`** `extract_dual_guitar_rhythm_split(guitar_wav, other_wav, drums_wav, mix_wav, y_guitar, y_other, ...)` — Upgrade 2 (v5.4.4): Dual-Guitar Voice Split for Drumless/Bassless Acoustic Duos (`bass_mode == "rhythm_split"`).
-- **`L3989-L4257`** `extract_full_band_low_register_bass(guitar_wav, bass_wav, other_wav, mix_wav, y_guitar, y_bass, ...)` — Full-Band Low-Register Walking-Bass Fallback (45-240 Hz):
-- **`L4326-L5094`** `build_bass_5lane_track(events, beat_ticks, global_bpm, tk, ch, medium_mode, ...)` — Monophonic Pocket-Locked 5-Lane PART BASS Compiler (v5.4.2+):
+- **`L2449-L3127`** `extract_bass_f0_notes(wav_path, midi_min, midi_max, delta, wait, beat_times, ...)` — Dedicated Authentic Bass Fundamental (`f0`) Extractor (v5.4.2):
+- **`L3148-L3346`** `enrich_bass_long_sustain_chords(events, cqt_mag, midi_min, sr, beat_times, beat_ticks, ...)` — Upgrade 3 (v5.4.4): Long-Sustain Double-Stop Enricher for Expert `PART BASS`
+- **`L3475-L4031`** `extract_dual_guitar_rhythm_split(guitar_wav, other_wav, drums_wav, mix_wav, y_guitar, y_other, ...)` — Upgrade 2 (v5.4.4): Dual-Guitar Voice Split for Drumless/Bassless Acoustic Duos (`bass_mode == "rhythm_split"`).
+- **`L4034-L4302`** `extract_full_band_low_register_bass(guitar_wav, bass_wav, other_wav, mix_wav, y_guitar, y_bass, ...)` — Full-Band Low-Register Walking-Bass Fallback (45-240 Hz):
+- **`L4371-L5139`** `build_bass_5lane_track(events, beat_ticks, global_bpm, tk, ch, medium_mode, ...)` — Monophonic Pocket-Locked 5-Lane PART BASS Compiler (v5.4.2+):
 
 ## 7. [`keys_and_synths.py`](keys_and_synths.py) (`4,780` lines) — Internal Imports: `charting_rules_and_profiles`, `difficulty_reducer`, `human_feel_coach` *(showing `11/29` top-level defs)*
 - **`L99-L118`** `class KeyEvent` — Class definition.
@@ -94,7 +94,7 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L3748-L4300`** `load_transkun_midi_events(midi_path, time_to_tick_fn, tick_to_bpm_fn, pad_sec, y_piano, sr, ...)` — v5.5.2 Expert-Faithful Transkun Polyphonic Piano MIDI Compiler:
 - **`L4490-L4780`** `transcribe_and_build_keys_track(piano_wav, beat_times, beat_ticks, global_bpm, tk, ch, ...)` — End-to-end Stage 3 Harmonix Pro-Keys-First Keyboard & Synth Pipeline (v5.5.0):
 
-## 8. [`guitar_and_bass.py`](guitar_and_bass.py) (`4,558` lines) — Internal Imports: `bass_charter`, `charting_rules_and_profiles`, `guitar_charter`, `human_feel_coach`, `keys_and_synths`, `tempo_and_drums` *(showing `11/25` top-level defs)*
+## 8. [`guitar_and_bass.py`](guitar_and_bass.py) (`4,570` lines) — Internal Imports: `bass_charter`, `charting_rules_and_profiles`, `guitar_charter`, `human_feel_coach`, `keys_and_synths`, `tempo_and_drums` *(showing `11/25` top-level defs)*
 - **`L232-L320`** `load_chart_hints(root_dir, input_dir, extra_hints_path)` — Upgrade 1.1 (`chart_hints.json` Loader):
 - **`L335-L517`** `resolve_song_chart_hints(song_id, title, hints_map, cli_profile, cli_parts, artist, ...)` — Upgrade 1.1:
 - **`L520-L825`** `detect_preflight_stem_routing(stem_dir, mix_wav, stem_info, resolved_hints, orchestral_drums)` — Upgrade 1.2 & 1.3 (Pre-Flight Stem Ratio Detection & Disabled-Part Energy Re-Routing):
@@ -103,9 +103,9 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L1311-L1575`** `detect_acoustic_guitar_percussion_and_bass_bleed(stem_dir, stem_info, y_guitar, y_drums, y_bass, sr)` — General Acoustic Guitar Body-Slap & Low-String Bleed Gate (v5.2):
 - **`L1579-L1695`** `detect_ai_music_profile(stem_dir, stem_info, ai_mode_arg)` — Auto-Detect AI / Vocal-Ducked Tracks in `[PreAnalysis]`:
 - **`L1698-L1761`** `auto_detect_genre(stem_dir, stem_info, ai_mode_arg, verbose)` — Preliminary Acoustic Song Analyzer:
-- **`L1766-L1865`** `extract_cqt_notes(wav_path, midi_min, midi_max, delta, wait, polyphonic_chords, ...)` — Backward-compatible CQT dispatcher:
-- **`L1953-L2187`** `parse_args(argv)` — Top-level function `parse_args`.
-- **`L2200-L2487`** `coordinate_band_overdrive_and_unisons(built_tracks_by_inst, beat_ticks, pro_keys_tracks, ticks_per_measure)` — Part 3.5 — Master Band Unison & Overdrive Coordinator (v5.7.0, Meter-Aware):
+- **`L1766-L1868`** `extract_cqt_notes(wav_path, midi_min, midi_max, delta, wait, polyphonic_chords, ...)` — Backward-compatible CQT dispatcher:
+- **`L1956-L2190`** `parse_args(argv)` — Top-level function `parse_args`.
+- **`L2203-L2490`** `coordinate_band_overdrive_and_unisons(built_tracks_by_inst, beat_ticks, pro_keys_tracks, ticks_per_measure)` — Part 3.5 — Master Band Unison & Overdrive Coordinator (v5.7.0, Meter-Aware):
 
 ## 9. [`fetch_lyrics.py`](fetch_lyrics.py) (`611` lines) — Internal Imports: `charting_rules_and_profiles`, `package_song`, `vocals_and_harmonies` *(showing `8/10` top-level defs)*
 - **`L53-L66`** `_tokens_match(query_str, candidate_str)` — Verify normalized substring containment or >= 50% alphanumeric token overlap.
@@ -130,7 +130,7 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L774-L786`** `parse_args(argv)` — Top-level function `parse_args`.
 - **`L789-L848`** `main(argv)` — Top-level function `main`.
 
-## 11. [`vocals_and_harmonies.py`](vocals_and_harmonies.py) (`5,668` lines) — Internal Imports: *(None — Pure Leaf)* *(showing `11/47` top-level defs)*
+## 11. [`vocals_and_harmonies.py`](vocals_and_harmonies.py) (`5,690` lines) — Internal Imports: *(None — Pure Leaf)* *(showing `11/47` top-level defs)*
 - **`L143-L148`** `class TimedWord` — Class definition.
 - **`L152-L160`** `class VocalNoteTube` — Class definition.
 - **`L164-L171`** `class VocalPhraseSpan` — Class definition.
@@ -138,23 +138,23 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L194-L394`** `evaluate_vocal_activity_gate(vocal_wav_path, stem_dir, force_instrumental, is_backing_stem, _companion_cache)` — 4-Stage Instrumental / Vocal-Activity Gate ("Fresh Snow" & "Great Fairy" Guard).
 - **`L400-L596`** `class LyricFormatter` — Applies Rock Band 3 / YARG / Clone Hero hyphenation, contraction, and talkie rules. (methods: `normalize_lyric_line, capitalize_lyric_token, clean_and_syllabify_word, _split_single_token, _regex_vowel_syllabify`)
 - **`L602-L974`** `class MelodicPitchExtractor` — Extracts F0 via pYIN, applies Delta-F0 Subharmonic Correction (SHC), and resolves notes. (methods: `extract_clean_f0, subharmonic_correction, resolve_word_to_tubes`)
-- **`L2494-L2931`** `parse_and_align_lyrics_file(lyrics_path, y_formant, phrase_spans, formatter, sr, hop_length, ...)` — Loads a synced .lrc or plain .txt lyric file and aligns every word and syllable using
-- **`L3782-L4275`** `build_phrase_markers_and_overdrive(tubes, extra_harmony_tubes, max_end_tick, global_bpm, beat_times, beat_ticks)` — Constructs MIDI 105 Phrase Markers and MIDI 116 Overdrive markers (v5.5.0):
-- **`L5026-L5243`** `transcribe_stem_to_tubes(wav_path, y_vox, y_formant, stem_dir, song_title, beat_times, ...)` — Full stem-to-quantized-VocalNoteTubes pipeline for Lead or Backing vocal audio.
-- **`L5249-L5668`** `build_vocals_and_harmonies_tracks(stem_dir, beat_times, beat_ticks, global_bpm, song_title, start_track_num, ...)` — Evaluates Lead and Backing vocal stems in `stem_dir` using the 4-Tier Lyric Ingestion Cascade:
+- **`L2516-L2953`** `parse_and_align_lyrics_file(lyrics_path, y_formant, phrase_spans, formatter, sr, hop_length, ...)` — Loads a synced .lrc or plain .txt lyric file and aligns every word and syllable using
+- **`L3804-L4297`** `build_phrase_markers_and_overdrive(tubes, extra_harmony_tubes, max_end_tick, global_bpm, beat_times, beat_ticks)` — Constructs MIDI 105 Phrase Markers and MIDI 116 Overdrive markers (v5.5.0):
+- **`L5048-L5265`** `transcribe_stem_to_tubes(wav_path, y_vox, y_formant, stem_dir, song_title, beat_times, ...)` — Full stem-to-quantized-VocalNoteTubes pipeline for Lead or Backing vocal audio.
+- **`L5271-L5690`** `build_vocals_and_harmonies_tracks(stem_dir, beat_times, beat_ticks, global_bpm, song_title, start_track_num, ...)` — Evaluates Lead and Backing vocal stems in `stem_dir` using the 4-Tier Lyric Ingestion Cascade:
 
-## 12. [`package_song.py`](package_song.py) (`3,499` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `vocals_and_harmonies` *(showing `11/27` top-level defs)*
-- **`L188-L393`** `discover_songs(test_songs_dir, demucs_6s_dir, only_in_test_dir, benchmark_mode, benchmark_songs_dir)` — Discover all songs in `test_songs_dir` (including Multi-Stem folders and nested Artist/Album subfolders)
-- **`L396-L479`** `match_songs_query(songs, query, album_mode)` — Match `--song` or `--album` against an Artist/Album subfolder name or semicolon-separated song queries.
-- **`L594-L798`** `prune_old_song_outputs(output_root, song_id, keep_versions, dry_run, organize_buckets)` — Rolling N-Version `Output/` Retention (`keep_versions=2` by default):
-- **`L944-L1031`** `extract_audio_metadata(audio_path, fallback_id, artist_hint, album_hint)` — Extract ID3 / container metadata (`name`, `artist`, `album`, `genre`, `year`, `album_track`)
-- **`L1034-L1116`** `export_album_art(audio_path, out_dir, album_dir, song_id)` — Copy or extract album cover art into `<out_dir>/album.png` from either:
-- **`L1156-L1635`** `build_musical_crowd_and_sections(beat_times, beat_ticks, total_measures, first_measure_idx, last_active_measure_idx, ticks_per_measure, ...)` — v5.7.0 Energy- & Groove-Aware Crowd Choreography Director + Audio-Segmented `[prc_*]` Sections:
-- **`L1786-L2452`** `build_drum_fills_events_and_beat(base_score, beat_times, beat_ticks, stem_dir, global_bpm, song_title, ...)` — Dynamically detect meter (`M_TIMESIG`) and active instrument tracks (PART GUITAR, PART BASS,
-- **`L2455-L3031`** `convert_stems_to_ogg(stem_dir, out_dir, song_id, include_keys, include_vocals, fold_skipped_piano_into_song, ...)` — Upgrade 7.1 & 7.2:
-- **`L3034-L3244`** `write_song_ini(out_dir, song_length_ms, name, artist, album, genre, ...)` — Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks.
-- **`L3247-L3324`** `parse_args(argv)` — Top-level function `parse_args`.
-- **`L3327-L3495`** `main(argv)` — Top-level function `main`.
+## 12. [`package_song.py`](package_song.py) (`3,639` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `human_feel_coach`, `vocals_and_harmonies` *(showing `11/34` top-level defs)*
+- **`L292-L497`** `discover_songs(test_songs_dir, demucs_6s_dir, only_in_test_dir, benchmark_mode, benchmark_songs_dir)` — Discover all songs in `test_songs_dir` (including Multi-Stem folders and nested Artist/Album subfolders)
+- **`L500-L583`** `match_songs_query(songs, query, album_mode)` — Match `--song` or `--album` against an Artist/Album subfolder name or semicolon-separated song queries.
+- **`L718-L922`** `prune_old_song_outputs(output_root, song_id, keep_versions, dry_run, organize_buckets)` — Rolling N-Version `Output/` Retention (`keep_versions=2` by default):
+- **`L1068-L1155`** `extract_audio_metadata(audio_path, fallback_id, artist_hint, album_hint)` — Extract ID3 / container metadata (`name`, `artist`, `album`, `genre`, `year`, `album_track`)
+- **`L1158-L1240`** `export_album_art(audio_path, out_dir, album_dir, song_id)` — Copy or extract album cover art into `<out_dir>/album.png` from either:
+- **`L1280-L1759`** `build_musical_crowd_and_sections(beat_times, beat_ticks, total_measures, first_measure_idx, last_active_measure_idx, ticks_per_measure, ...)` — v5.7.0 Energy- & Groove-Aware Crowd Choreography Director + Audio-Segmented `[prc_*]` Sections:
+- **`L1910-L2590`** `build_drum_fills_events_and_beat(base_score, beat_times, beat_ticks, stem_dir, global_bpm, song_title, ...)` — Dynamically detect meter (`M_TIMESIG`) and active instrument tracks (PART GUITAR, PART BASS,
+- **`L2593-L3171`** `convert_stems_to_ogg(stem_dir, out_dir, song_id, include_keys, include_vocals, fold_skipped_piano_into_song, ...)` — Upgrade 7.1 & 7.2:
+- **`L3174-L3384`** `write_song_ini(out_dir, song_length_ms, name, artist, album, genre, ...)` — Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks.
+- **`L3387-L3464`** `parse_args(argv)` — Top-level function `parse_args`.
+- **`L3467-L3635`** `main(argv)` — Top-level function `main`.
 
 ## 13. [`scoreboard_reporter.py`](scoreboard_reporter.py) (`1,153` lines) — Internal Imports: `charting_rules_and_profiles`, `package_song` *(showing `9/18` top-level defs)*
 - **`L141-L287`** `_parse_scorecard_text(text, fallback_song_id)` — Parse key metrics from a combined Stage 3 + Stage 4 + Stage 5 scorecard text file.
@@ -180,38 +180,38 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L2170-L3321`** `audit_instrument_chart_and_difficulties(score_or_path, beat_times, beat_ticks, rbn_strict_pro_keys, allow_yarg_ld_range_shift, drums_dial, ...)` — Comprehensive per-instrument & EMHX difficulty validator checking generated charts against
 - **`L3324-L3340`** `main(argv)` — Top-level function `main`.
 
-## 15. [`autocharter.py`](autocharter.py) (`3,913` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `fetch_lyrics`, `guitar_and_bass`, `human_feel_coach`, `package_song`, `scoreboard_reporter`, `tempo_and_drums`, `vocals_and_harmonies` *(showing `11/30` top-level defs)*
-- **`L106-L107`** `class PipelineCancelledError` — Raised when an external caller (such as the Desktop GUI) cancels an active pipeline run.
-- **`L208-L548`** `ingest_multistem_folder(raw_stems_dir, stem_dir, mix_wav, fold_keys_and_other_into_guitar)` — Decode a multi-stem export folder (e.g., Suno 12-stem MP3/WAV or UVR5/Colab folder) via `ffmpeg`
-- **`L552-L601`** `fuse_hybrid_demucs_stems(ft_dir, s6_dir, out_dir)` — Fuse `htdemucs_ft` (clean 4-stem drums, bass, vocals, other) with `htdemucs_6s`
-- **`L757-L977`** `ensure_universal_lead_in_pad(stem_dir, mix_wav, target_start_sec, reseparate, grid_npz)` — Universal Multiplatform Lead-In Normalizer (RB3 Xbox 360 / Magma / YARG / Clone Hero):
-- **`L1023-L1105`** `separate_split_stereo_stems(src_wav, stem_dir, demucs_exe, threads)` — Split a stereo audio file into independent Left and Right dual-mono WAVs, run
-- **`L1162-L1537`** `ensure_stems_and_mix(song_entry, stem_mode, reseparate, fold_keys_and_other_into_guitar, no_keys, profile, ...)` — Ensure 44.1kHz stereo mix WAV and Demucs stem separation (`hybrid`, `6s`, or `split_stereo_ft`) exist for `song_entry`.
-- **`L1540-L1699`** `batch_preseparate_stems(songs, stem_mode, reseparate, split_stereo_stems)` — When running a multi-song batch in 6-stem Demucs mode, stage each pending track under an
-- **`L1889-L2027`** `run_pipeline_for_job(job, song_entry, genre_key, instruments, auto_skip_empty, intensity, ...)` — Execute the AutoCharter Stage 2-4 pipeline directly from a canonical `SongChartJob`
-- **`L3125-L3228`** `interactive_menu()` — Interactive terminal wizard for selecting Song, Genre preset, and Instruments.
-- **`L3231-L3502`** `parse_args()` — Top-level function `parse_args`.
-- **`L3762-L3909`** `main()` — Top-level function `main`.
+## 15. [`autocharter.py`](autocharter.py) (`4,550` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `fetch_lyrics`, `guitar_and_bass`, `human_feel_coach`, `package_song`, `scoreboard_reporter`, `tempo_and_drums`, `vocals_and_harmonies` *(showing `11/42` top-level defs)*
+- **`L107-L108`** `class PipelineCancelledError` — Raised when an external caller (such as the Desktop GUI) cancels an active pipeline run.
+- **`L333-L687`** `ingest_multistem_folder(raw_stems_dir, stem_dir, mix_wav, fold_keys_and_other_into_guitar)` — Decode a multi-stem export folder (e.g., Suno 12-stem MP3/WAV or UVR5/Colab folder) via `ffmpeg`
+- **`L896-L1116`** `ensure_universal_lead_in_pad(stem_dir, mix_wav, target_start_sec, reseparate, grid_npz)` — Universal Multiplatform Lead-In Normalizer (RB3 Xbox 360 / Magma / YARG / Clone Hero):
+- **`L1319-L1416`** `separate_remote_gpu_stems(src_audio, stem_dir, endpoint_url, auth_token, model_key, timeout_seconds)` — Separate `src_audio` on the user's opt-in BYO Modal / LAN GPU stemmer endpoint, unpack
+- **`L1569-L1973`** `ensure_stems_and_mix(song_entry, stem_mode, reseparate, fold_keys_and_other_into_guitar, no_keys, profile, ...)` — Ensure 44.1kHz stereo mix WAV and 6-stem separation (`auto`, `bs_roformer_sw`, `6s`, `hybrid`, or `split_stereo_ft`) exist for `so`...
+- **`L1976-L2142`** `batch_preseparate_stems(songs, stem_mode, reseparate, split_stereo_stems)` — When running a multi-song batch in 6-stem Demucs mode, stage each pending track under an
+- **`L2198-L2230`** `class _ThreadScopedStream` — Thread-aware stream proxy so concurrent stage/vocal worker threads capture isolated stdout/stderr. (methods: `push, pop, _active, write, writelines`)
+- **`L2402-L2540`** `run_pipeline_for_job(job, song_entry, genre_key, instruments, auto_skip_empty, intensity, ...)` — Execute the AutoCharter Stage 2-4 pipeline directly from a canonical `SongChartJob`
+- **`L3755-L3858`** `interactive_menu()` — Interactive terminal wizard for selecting Song, Genre preset, and Instruments.
+- **`L3861-L4136`** `parse_args()` — Top-level function `parse_args`.
+- **`L4399-L4546`** `main()` — Top-level function `main`.
 
-## 16. [`stitch_album.py`](stitch_album.py) (`1,841` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `package_song` *(showing `8/17` top-level defs)*
+## 16. [`stitch_album.py`](stitch_album.py) (`2,334` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `package_song` *(showing `8/19` top-level defs)*
 - **`L102-L158`** `discover_album_packages(album_dir, output_root, packages)` — Resolve ordered compiled song package folders (`notes.mid` + `song.ogg`):
-- **`L181-L371`** `stitch_audio_stems(package_dirs, out_dir, target_sr, reuse_audio)` — Sample-accurately concatenate compiled `.ogg` stems across `package_dirs`, inserting
-- **`L458-L699`** `_smooth_pro_keys_hard_seams(events, tk_num)` — Preserve in-song Pro Keys Hard melodies while folding cross-song/rest phrases (`>= 960` ticks)
-- **`L702-L868`** `_repair_stitched_pro_keys_medium_easy(events, trk_name, tk_num, fixed_shift)` — Enforce RB3 Magma/CARV single fixed white-key viewport shift in `{0, 5, 9}` at tick 0
-- **`L968-L1667`** `stitch_midi_tracks(package_dirs, t_start_sec, track_durations_sec, album_title, out_target)` — Merge compiled Format-1 SMFs from `package_dirs` onto one sample-locked `480` TPQN
-- **`L1670-L1766`** `stitch_album(package_dirs, out_dir, name, artist, album, genre, ...)` — End-to-end stitcher: merges compiled audio `.ogg` stems and `notes.mid`, writes `song.ini`
-- **`L1769-L1811`** `parse_args(argv)` — Top-level function `parse_args`.
-- **`L1814-L1837`** `main(argv)` — Top-level function `main`.
+- **`L278-L494`** `stitch_audio_stems(package_dirs, out_dir, target_sr, reuse_audio, trim_lead_in)` — Sample-accurately concatenate compiled `.ogg` stems across `package_dirs`, trimming artificial
+- **`L581-L822`** `_smooth_pro_keys_hard_seams(events, tk_num)` — Preserve in-song Pro Keys Hard melodies while folding cross-song/rest phrases (`>= 960` ticks)
+- **`L825-L991`** `_repair_stitched_pro_keys_medium_easy(events, trk_name, tk_num, fixed_shift)` — Enforce RB3 Magma/CARV single fixed white-key viewport shift in `{0, 5, 9}` at tick 0
+- **`L1091-L2142`** `stitch_midi_tracks(package_dirs, t_start_sec, track_durations_sec, album_title, out_target, trim_sec)` — Merge compiled Format-1 SMFs from `package_dirs` onto one sample-locked `480` TPQN
+- **`L2145-L2253`** `stitch_album(package_dirs, out_dir, name, artist, album, genre, ...)` — End-to-end stitcher: merges compiled audio `.ogg` stems and `notes.mid`, writes `song.ini`
+- **`L2256-L2303`** `parse_args(argv)` — Top-level function `parse_args`.
+- **`L2306-L2330`** `main(argv)` — Top-level function `main`.
 
-## 17. [`7br.py`](7br.py) (`1,857` lines) — Internal Imports: `autocharter`, `charting_rules_and_profiles`, `human_feel_coach`, `package_song`, `scoreboard_reporter`, `stitch_album` *(showing `11/26` top-level defs)*
-- **`L243-L509`** `cmd_chart(args)` — Compile & audit a single song (or substring match) and print the 10-line Charter's Dashboard Summary Card.
-- **`L545-L604`** `cmd_queue(args)` — Run the playtest queue in safe chunked waves (`15–21` songs/wave).
-- **`L607-L717`** `cmd_triage(args)` — Scan the compiled library, refresh `benchmarks/PLAYTEST_TRIAGE.md`, and print top YARG playtest priorities.
-- **`L746-L780`** `cmd_clean(args)` — Run `prune_old_song_outputs()` and clean temporary root scratch files.
-- **`L795-L978`** `cmd_doctor(args)` — Verify Python dependencies, FFmpeg/FFprobe/Demucs binaries, optional sidecars, and 16-module acyclic AST topology.
-- **`L1057-L1118`** `cmd_diff(args)` — Compare two `Output/` builds (either `--a` vs `--b` or the 2 newest folders matching `<song>`).
-- **`L1121-L1154`** `cmd_stitch_album(args)` — Merge compiled packages into a single playable, zero-drift Full Album folder and run CARV audit.
-- **`L1210-L1330`** `cmd_drum_audit(args)` — Run the Virtual Drummer, Groove Coherence & Audio-Fidelity Drum Playability Audit.
-- **`L1333-L1372`** `cmd_drum_preview(args)` — Render an offline headphones drum playtest WAV (`replace`, `ab`, or `solo`).
-- **`L1375-L1511`** `cmd_fret_audit(args)` — Run the Virtual Guitarist & Keyboardist Playability Audit.
-- **`L1548-L1847`** `build_parser()` — Top-level function `build_parser`.
+## 17. [`7br.py`](7br.py) (`1,907` lines) — Internal Imports: `autocharter`, `charting_rules_and_profiles`, `human_feel_coach`, `package_song`, `scoreboard_reporter`, `stitch_album` *(showing `11/26` top-level defs)*
+- **`L243-L515`** `cmd_chart(args)` — Compile & audit a single song (or substring match) and print the 10-line Charter's Dashboard Summary Card.
+- **`L551-L610`** `cmd_queue(args)` — Run the playtest queue in safe chunked waves (`15–21` songs/wave).
+- **`L613-L723`** `cmd_triage(args)` — Scan the compiled library, refresh `benchmarks/PLAYTEST_TRIAGE.md`, and print top YARG playtest priorities.
+- **`L752-L786`** `cmd_clean(args)` — Run `prune_old_song_outputs()` and clean temporary root scratch files.
+- **`L801-L1012`** `cmd_doctor(args)` — Verify Python dependencies, FFmpeg/FFprobe/Demucs binaries, optional sidecars, and 16-module acyclic AST topology.
+- **`L1091-L1152`** `cmd_diff(args)` — Compare two `Output/` builds (either `--a` vs `--b` or the 2 newest folders matching `<song>`).
+- **`L1155-L1189`** `cmd_stitch_album(args)` — Merge compiled packages into a single playable, zero-drift Full Album folder and run CARV audit.
+- **`L1245-L1365`** `cmd_drum_audit(args)` — Run the Virtual Drummer, Groove Coherence & Audio-Fidelity Drum Playability Audit.
+- **`L1368-L1407`** `cmd_drum_preview(args)` — Render an offline headphones drum playtest WAV (`replace`, `ab`, or `solo`).
+- **`L1410-L1546`** `cmd_fret_audit(args)` — Run the Virtual Guitarist & Keyboardist Playability Audit.
+- **`L1583-L1897`** `build_parser()` — Top-level function `build_parser`.
