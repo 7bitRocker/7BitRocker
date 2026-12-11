@@ -1,0 +1,300 @@
+"""Opt-in BYO Remote / Cloud GPU stem-separation client and safe Stem-Pack (.zip) extractor."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import zipfile
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from ..runtime.paths import SUPPORTED_AUDIO_EXTENSIONS, autocharter_repo_root
+from .interface import CancelCheck, ChartCancelledError
+
+COLAB_STEMMER_GITHUB_URL = (
+    "https://colab.research.google.com/github/aeburger30/7BitRocker/"
+    "blob/main/cloud_worker/7Bit_Rocker_Colab_GPU_Stemmer.ipynb"
+)
+REMOTE_STEM_MODELS: tuple[tuple[str, str], ...] = (
+    ("bs_roformer_sw", "BS-Roformer-SW (Studio 6-Stem Quality — Recommended)"),
+    ("htdemucs_6s", "HTDemucs 6-Stem (Fastest GPU Turnaround)"),
+)
+VALID_REMOTE_STEM_MODEL_KEYS: frozenset[str] = frozenset(k for k, _ in REMOTE_STEM_MODELS)
+
+
+def local_colab_notebook_path() -> Path:
+    """Return path to the bundled local Colab GPU Stemmer notebook if present."""
+    return autocharter_repo_root() / "cloud_worker" / "7Bit_Rocker_Colab_GPU_Stemmer.ipynb"
+
+
+def local_cloud_setup_guide_path() -> Path:
+    """Return path to the local Modal / Colab GPU setup guide (`cloud_worker/README.md`)."""
+    return autocharter_repo_root() / "cloud_worker" / "README.md"
+
+
+def validate_remote_endpoint_url(raw_url: str) -> str:
+    """Validate and normalize an HTTP(S) remote stemmer endpoint URL."""
+    url = (raw_url or "").strip()
+    if not url:
+        raise ValueError("Remote GPU endpoint URL is empty.")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        raise ValueError(
+            "Invalid endpoint URL. Expected an https:// (Modal) or http:// (home LAN) URL."
+        )
+    return url
+
+
+def build_remote_stem_auth_headers(auth_token: str) -> dict[str, str]:
+    """
+    Build authentication headers from `auth_token`:
+      - Modal Proxy Auth format `wk-...:ws-...` or `wk-....ws-...` -> `Modal-Key` + `Modal-Secret` headers.
+      - Generic token `<secret>` -> `Authorization: Bearer <secret>` header.
+    """
+    tok = (auth_token or "").strip()
+    if not tok:
+        return {}
+    if tok.lower().startswith("bearer "):
+        tok = tok[7:].strip()
+    for sep in (":", "."):
+        if sep in tok:
+            left, right = tok.split(sep, 1)
+            left_s, right_s = left.strip(), right.strip()
+            if left_s.startswith("wk-") and right_s.startswith("ws-"):
+                return {
+                    "Modal-Key": left_s,
+                    "Modal-Secret": right_s,
+                }
+    return {"Authorization": f"Bearer {tok}"} if tok else {}
+
+
+def derive_health_url(separate_url: str) -> str:
+    """Derive the companion `/health` or `-health.modal.run` probe URL from a `/separate` URL."""
+    clean = validate_remote_endpoint_url(separate_url)
+    parsed = urlparse(clean)
+    host_low = parsed.netloc.lower()
+    if host_low.endswith(".modal.run") and "-separate." in host_low:
+        rebuilt_host = re.sub(
+            r"-separate(?=(?:\.[a-z0-9-]+)*\.modal\.run$)",
+            "-health",
+            parsed.netloc,
+            flags=re.IGNORECASE,
+        )
+        return parsed._replace(netloc=rebuilt_host, path=parsed.path or "/").geturl()
+    if parsed.path.rstrip("/").endswith("/separate"):
+        new_path = parsed.path.rstrip("/")[: -len("/separate")] + "/health"
+        return parsed._replace(path=new_path).geturl()
+    base_path = parsed.path.rstrip("/")
+    return parsed._replace(path=f"{base_path}/health").geturl()
+
+
+def probe_remote_stem_endpoint(
+    endpoint_url: str,
+    auth_token: str,
+    timeout: float = 35.0,
+) -> dict[str, Any]:
+    """Probe the remote GPU stemmer's health endpoint and return status details."""
+    import requests
+
+    health_url = derive_health_url(endpoint_url)
+    headers = build_remote_stem_auth_headers(auth_token)
+    resp = requests.get(health_url, headers=headers, timeout=timeout)
+    if resp.status_code in (401, 403):
+        raise RuntimeError(
+            f"Authentication rejected (HTTP {resp.status_code}). Check your Modal Proxy Token (wk-...:ws-...) or Bearer token."
+        )
+    resp.raise_for_status()
+    payload = resp.json() if resp.content else {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return {
+        "ok": bool(payload.get("ok", True)),
+        "device": str(payload.get("device") or "Remote GPU"),
+        "service": str(payload.get("service") or "Remote Stem Worker"),
+        "protocol": str(payload.get("protocol") or ""),
+        "health_url": health_url,
+    }
+
+
+def extract_stem_pack_zip_safely(
+    zip_source: Path | bytes,
+    dest_dir: Path,
+) -> list[Path]:
+    """
+    Safely unpack a 7-Bit Rocker Stem Pack `.zip` (from Colab or Remote GPU) into `dest_dir`,
+    preventing path traversal (`..`), ignoring `__MACOSX`, and flattening single-subfolder zips.
+    Returns sorted list of extracted audio stem files.
+    """
+    import io
+
+    tmp_dir = dest_dir.parent / f".{dest_dir.name}.tmp_{os.getpid()}"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    resolved_tmp = tmp_dir.resolve()
+
+    allowed_exts = set(SUPPORTED_AUDIO_EXTENSIONS) | {".json", ".lrc", ".txt", ".mid"}
+    zf_ctx = (
+        zipfile.ZipFile(io.BytesIO(zip_source), "r")
+        if isinstance(zip_source, (bytes, bytearray))
+        else zipfile.ZipFile(zip_source, "r")
+    )
+    extracted_audio: list[Path] = []
+    try:
+        with zf_ctx as zf:
+            infos = [zi for zi in zf.infolist() if not zi.is_dir()]
+            for zi in infos:
+                norm_parts = [
+                    pt
+                    for pt in zi.filename.replace("\\", "/").split("/")
+                    if pt and pt not in (".", "..")
+                ]
+                if not norm_parts or norm_parts[0].startswith("__MACOSX"):
+                    continue
+                leaf_name = norm_parts[-1]
+                if leaf_name.startswith("."):
+                    continue
+                ext_low = Path(leaf_name).suffix.lower()
+                if ext_low not in allowed_exts:
+                    continue
+                out_file = (resolved_tmp / leaf_name).resolve()
+                if out_file.parent != resolved_tmp:
+                    raise ValueError(f"Unsafe archive entry rejected: {zi.filename}")
+                with zf.open(zi, "r") as src_f, open(out_file, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+                if ext_low in SUPPORTED_AUDIO_EXTENSIONS:
+                    extracted_audio.append(out_file)
+
+        if not extracted_audio:
+            raise ValueError("ZIP archive does not contain any supported audio stem files.")
+
+        dest_dir.parent.mkdir(parents=True, exist_ok=True)
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir, ignore_errors=True)
+        tmp_dir.rename(dest_dir)
+    finally:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    return sorted(
+        p for p in dest_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
+    )
+
+
+def _file_sha256_short(file_path: Path) -> str:
+    h = hashlib.sha256()
+    with open(file_path, "rb") as fh:
+        while True:
+            chunk = fh.read(131072)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def fetch_remote_stems_for_audio(
+    audio_path: Path,
+    dest_dir: Path,
+    endpoint_url: str,
+    auth_token: str = "",
+    model_key: str = "bs_roformer_sw",
+    timeout_seconds: float = 480.0,
+    is_cancelled: CancelCheck | None = None,
+) -> dict[str, Any]:
+    """
+    Upload `audio_path` to the user's authenticated BYO Modal / LAN GPU stem endpoint,
+    cache the returned lossless FLAC/WAV stems inside `dest_dir`, and reuse cached stems
+    on repeat runs of the same audio + model without re-uploading.
+    """
+    import requests
+
+    if is_cancelled is not None and is_cancelled():
+        raise ChartCancelledError("Charting cancelled by user.")
+
+    clean_url = validate_remote_endpoint_url(endpoint_url)
+    resolved_audio = audio_path.resolve()
+    if not resolved_audio.is_file():
+        raise FileNotFoundError(f"Input audio file not found: {resolved_audio}")
+
+    eff_model = model_key if model_key in VALID_REMOTE_STEM_MODEL_KEYS else "bs_roformer_sw"
+    src_stat = resolved_audio.stat()
+    expected_fp = {
+        "source_name": resolved_audio.name,
+        "source_size": int(src_stat.st_size),
+        "source_sha256": _file_sha256_short(resolved_audio),
+        "model": eff_model,
+    }
+    manifest_file = dest_dir / ".remote_stem_cache.json"
+    if dest_dir.is_dir() and manifest_file.is_file():
+        try:
+            cached_meta = json.loads(manifest_file.read_text(encoding="utf-8"))
+            cached_audio = [
+                p for p in dest_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
+            ]
+            if (
+                isinstance(cached_meta, dict)
+                and cached_meta.get("fingerprint") == expected_fp
+                and len(cached_audio) >= 4
+            ):
+                return {
+                    "cached": True,
+                    "stem_dir": dest_dir,
+                    "stems": [p.name for p in sorted(cached_audio)],
+                    "device": str(cached_meta.get("device") or "Cached Cloud GPU"),
+                    "elapsed_seconds": 0.0,
+                }
+        except Exception:
+            pass
+
+    headers = build_remote_stem_auth_headers(auth_token)
+    with open(resolved_audio, "rb") as audio_fh:
+        resp = requests.post(
+            clean_url,
+            headers=headers,
+            files={"file": (resolved_audio.name, audio_fh, "application/octet-stream")},
+            data={"model": eff_model, "stem_format": "flac"},
+            timeout=(15.0, float(timeout_seconds)),
+        )
+
+    if is_cancelled is not None and is_cancelled():
+        raise ChartCancelledError("Charting cancelled by user.")
+
+    if resp.status_code in (401, 403):
+        raise RuntimeError(
+            f"Remote GPU endpoint rejected authentication (HTTP {resp.status_code}). "
+            "Verify your Modal Proxy Token (wk-...:ws-...) or Bearer token in Settings."
+        )
+    if resp.status_code >= 400:
+        detail = resp.text[:240].strip() if resp.text else f"HTTP {resp.status_code}"
+        raise RuntimeError(f"Remote GPU stem endpoint error ({resp.status_code}): {detail}")
+
+    audio_stems = extract_stem_pack_zip_safely(resp.content, dest_dir)
+    if len(audio_stems) < 4:
+        raise RuntimeError(
+            f"Remote GPU endpoint returned only {len(audio_stems)} stem(s); expected 6 separated stems."
+        )
+
+    device_hdr = str(resp.headers.get("X-7BR-Device") or "Remote GPU")
+    try:
+        elapsed_hdr = float(resp.headers.get("X-7BR-Elapsed") or 0.0)
+    except ValueError:
+        elapsed_hdr = 0.0
+
+    cache_record = {
+        "fingerprint": expected_fp,
+        "device": device_hdr,
+        "elapsed_seconds": elapsed_hdr,
+        "stems": [p.name for p in audio_stems],
+    }
+    manifest_file.write_text(json.dumps(cache_record, indent=2), encoding="utf-8")
+    return {
+        "cached": False,
+        "stem_dir": dest_dir,
+        "stems": [p.name for p in audio_stems],
+        "device": device_hdr,
+        "elapsed_seconds": elapsed_hdr,
+    }

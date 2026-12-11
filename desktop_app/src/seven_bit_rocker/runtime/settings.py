@@ -31,10 +31,21 @@ class AppSettings:
     default_auto_dial: bool = True
     default_difficulty: int = 5
     auto_open_output_on_complete: bool = False
+    local_stem_mode: str = "auto"
+    use_cloud_stem_endpoint: bool = False
+    cloud_stem_endpoint_url: str = ""
+    cloud_stem_auth_token: str = ""
+    cloud_stem_model: str = "bs_roformer_sw"
 
     def clamp(self) -> None:
         self.default_difficulty = max(1, min(10, int(self.default_difficulty)))
         self.default_export_format = normalize_export_format(self.default_export_format).key
+        if self.local_stem_mode not in ("auto", "roformer", "6s"):
+            self.local_stem_mode = "auto"
+        self.cloud_stem_endpoint_url = str(self.cloud_stem_endpoint_url or "").strip()
+        self.cloud_stem_auth_token = str(self.cloud_stem_auth_token or "").strip()
+        if self.cloud_stem_model not in ("bs_roformer_sw", "htdemucs_6s"):
+            self.cloud_stem_model = "bs_roformer_sw"
 
     def save(self, path: Path | None = None) -> Path:
         self.clamp()
@@ -64,6 +75,11 @@ class AppSettings:
                 default_auto_dial=bool(raw.get("default_auto_dial", True)),
                 default_difficulty=int(raw.get("default_difficulty", 5)),
                 auto_open_output_on_complete=bool(raw.get("auto_open_output_on_complete", False)),
+                local_stem_mode=str(raw.get("local_stem_mode", "auto") or "auto"),
+                use_cloud_stem_endpoint=bool(raw.get("use_cloud_stem_endpoint", False)),
+                cloud_stem_endpoint_url=str(raw.get("cloud_stem_endpoint_url", "") or ""),
+                cloud_stem_auth_token=str(raw.get("cloud_stem_auth_token", "") or ""),
+                cloud_stem_model=str(raw.get("cloud_stem_model", "bs_roformer_sw") or "bs_roformer_sw"),
             )
             cfg.clamp()
             return cfg

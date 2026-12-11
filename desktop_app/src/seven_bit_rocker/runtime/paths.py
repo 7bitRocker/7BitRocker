@@ -109,6 +109,7 @@ class InputSourceInfo:
     detected_stems: dict[str, Path] = field(default_factory=dict)
     extra_audio_files: list[Path] = field(default_factory=list)
     detected_lyrics: Path | None = None
+    origin_path: Path | None = None
 
     @property
     def is_stems(self) -> bool:
@@ -121,17 +122,99 @@ class InputSourceInfo:
         return len(self.detected_stems) + len(self.extra_audio_files)
 
 
+def _unpack_stem_pack_zip_to_cache(zip_path: Path) -> tuple[Path, str]:
+    """Unpack a `<Song>_7BR_Stems.zip` archive into local cache and return `(extracted_dir, clean_title)`."""
+    import hashlib
+    import shutil
+    import zipfile
+
+    st = zip_path.stat()
+    key_raw = f"{str(zip_path).lower()}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")
+    digest = hashlib.sha256(key_raw).hexdigest()[:10]
+    raw_stem = re.sub(r"(?i)[_-]?7br[_-]?stems$", "", zip_path.stem).strip(" _-") or zip_path.stem
+    safe_folder = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_stem)[:40].strip("_") or "stem_pack"
+    dest_dir = local_appdata_root() / "cache" / "stem_packs" / f"{safe_folder}_{digest}"
+
+    existing_audio = (
+        [p for p in dest_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS]
+        if dest_dir.is_dir()
+        else []
+    )
+    if not existing_audio:
+        tmp_dir = dest_dir.parent / f".{dest_dir.name}.tmp_{os.getpid()}"
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        resolved_tmp = tmp_dir.resolve()
+        allowed_exts = set(SUPPORTED_AUDIO_EXTENSIONS) | {".json", ".lrc", ".txt", ".mid"}
+        found_audio = 0
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for zi in zf.infolist():
+                    if zi.is_dir():
+                        continue
+                    parts = [
+                        pt
+                        for pt in zi.filename.replace("\\", "/").split("/")
+                        if pt and pt not in (".", "..")
+                    ]
+                    if not parts or parts[0].startswith("__MACOSX"):
+                        continue
+                    leaf = parts[-1]
+                    if leaf.startswith("."):
+                        continue
+                    ext_low = Path(leaf).suffix.lower()
+                    if ext_low not in allowed_exts:
+                        continue
+                    out_p = (resolved_tmp / leaf).resolve()
+                    if out_p.parent != resolved_tmp:
+                        raise ValueError(f"Unsafe archive entry rejected: {zi.filename}")
+                    with zf.open(zi, "r") as src_f, open(out_p, "wb") as dst_f:
+                        shutil.copyfileobj(src_f, dst_f)
+                    if ext_low in SUPPORTED_AUDIO_EXTENSIONS:
+                        found_audio += 1
+        except zipfile.BadZipFile as exc:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise ValueError(f"Corrupt or unreadable ZIP stem pack: {zip_path.name}") from exc
+
+        if found_audio == 0:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            supported = ", ".join(sorted(SUPPORTED_AUDIO_EXTENSIONS))
+            raise ValueError(
+                f"No audio stems found inside '{zip_path.name}'. Expected a Stem Pack ZIP containing {supported}."
+            )
+        dest_dir.parent.mkdir(parents=True, exist_ok=True)
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir, ignore_errors=True)
+        tmp_dir.rename(dest_dir)
+
+    return dest_dir, raw_stem
+
+
 def inspect_input_path(raw_path: str | Path) -> InputSourceInfo:
-    """Validate and classify a dropped or browsed audio file or stems folder."""
+    """Validate and classify a dropped or browsed audio file, stems folder, or `.zip` stem pack."""
     path = Path(raw_path).expanduser().resolve()
     if not path.exists():
         raise ValueError(f"Path does not exist: {path}")
 
     if path.is_file():
+        if path.suffix.lower() == ".zip":
+            unpacked_dir, clean_title = _unpack_stem_pack_zip_to_cache(path)
+            dir_info = inspect_input_path(unpacked_dir)
+            sidecar_lyr = dir_info.detected_lyrics or _discover_sidecar_lyrics(path)
+            return InputSourceInfo(
+                path=dir_info.path,
+                mode="stems_folder",
+                display_name=f"{clean_title} (Stem Pack ZIP)",
+                detected_stems=dir_info.detected_stems,
+                extra_audio_files=dir_info.extra_audio_files,
+                detected_lyrics=sidecar_lyr,
+                origin_path=path,
+            )
         if path.suffix.lower() not in SUPPORTED_AUDIO_EXTENSIONS:
             supported = ", ".join(sorted(SUPPORTED_AUDIO_EXTENSIONS))
             raise ValueError(
-                f"Unsupported file format '{path.suffix or '(none)'}'. Supported: {supported}"
+                f"Unsupported file format '{path.suffix or '(none)'}'. Supported: {supported} (or Stem Pack .zip)"
             )
         return InputSourceInfo(
             path=path,
@@ -207,6 +290,8 @@ def default_output_dir_for_input(raw_path: str | Path) -> Path:
         parent = path.parent
     else:
         base_name = path.stem
+        if path.suffix.lower() == ".zip":
+            base_name = re.sub(r"(?i)[_-]?7br[_-]?stems$", "", base_name).strip(" _-") or base_name
         parent = path.parent
 
     safe_name = re.sub(r'[<>:"/\\|?*]+', "_", base_name).strip(" .") or "7br_track"

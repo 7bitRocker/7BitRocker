@@ -313,3 +313,47 @@ def test_wave3_retire_running_worker_safe_exit(qapp: QApplication) -> None:
         time.sleep(0.02)
     assert w not in _EXITING_WORKERS
 
+
+def test_opt_in_cloud_gpu_settings_and_privacy_badge_sync(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    from seven_bit_rocker.runtime.settings import AppSettings
+
+    cfg_path = tmp_path / "cloud_settings.json"
+    win = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(sfx_enabled=False),
+        settings_path=cfg_path,
+        start_on_menu=False,
+        check_updates=False,
+    )
+    # Strictly offline by default
+    assert "100% LOCAL & OFFLINE" in win._offline_badge.text()
+    assert win.settings_tab._cloud_enable_cb.isChecked() is False
+
+    # Enable opt-in BYO Modal GPU endpoint in Settings -> badge & job config update transparently
+    win.settings_tab._cloud_url_edit.setText("https://me--7br-separate.modal.run")
+    win.settings_tab._cloud_token_edit.setText("wk-demo:ws-demo")
+    win.settings_tab._cloud_enable_cb.setChecked(True)
+
+    saved = AppSettings.load(cfg_path)
+    assert saved.use_cloud_stem_endpoint is True
+    assert saved.cloud_stem_endpoint_url == "https://me--7br-separate.modal.run"
+    assert "OPT-IN BYO GPU" in win._offline_badge.text()
+
+    song = tmp_path / "demo_track.mp3"
+    song.write_bytes(b"ID3")
+    assert win.auto_charter_tab.load_audio_path(song) is True
+    assert "Remote GPU Stemmer" in win.auto_charter_tab._ready_hint.text()
+    job_cfg = win.auto_charter_tab.build_job_config()
+    assert job_cfg is not None
+    assert job_cfg.use_cloud_stem_endpoint is True
+    assert job_cfg.cloud_stem_endpoint_url == "https://me--7br-separate.modal.run"
+
+    # Resetting defaults restores 100% Local & Offline immediately
+    win.settings_tab._reset_defaults()
+    assert "100% LOCAL & OFFLINE" in win._offline_badge.text()
+    win.close()
+
+

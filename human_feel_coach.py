@@ -139,7 +139,10 @@ def _ticks_to_ms(t1: int, t2: int, bpm_fn: Callable[[int], float], ev_bpm: float
 _AUDIO_CACHE_LOCK = threading.RLock()
 _AUDIO_CACHE_TLS = threading.local()
 _AUDIO_CACHE_ACTIVE_THREADS = 0
-_AUDIO_CACHE_MAX_BYTES = 512 * 1024 * 1024
+_AUDIO_CACHE_MAX_BYTES = 1024 * 1024 * 1024
+_SHARED_NATIVE_MAX_BYTES = 768 * 1024 * 1024
+_SHARED_NATIVE_STORE: OrderedDict[tuple, tuple[np.ndarray, int]] = OrderedDict()
+_SHARED_NATIVE_BYTES = 0
 _AUDIO_CACHE_PREV_LOAD: Callable[..., Any] | None = None
 
 
@@ -167,6 +170,37 @@ def _copy_aux_value(val: Any) -> Any:
     if isinstance(val, dict):
         return {k: _copy_aux_value(v) for k, v in val.items()}
     return copy.deepcopy(val)
+
+
+def _store_shared_native_waveform(native_key: tuple, y_nat: np.ndarray, sr_nat: int) -> None:
+    global _SHARED_NATIVE_BYTES
+    if not isinstance(y_nat, np.ndarray):
+        return
+    nbytes = int(y_nat.nbytes)
+    if nbytes > (_SHARED_NATIVE_MAX_BYTES // 2):
+        return
+    with _AUDIO_CACHE_LOCK:
+        if _AUDIO_CACHE_ACTIVE_THREADS <= 0:
+            return
+        if native_key in _SHARED_NATIVE_STORE:
+            old_arr, _ = _SHARED_NATIVE_STORE.pop(native_key)
+            _SHARED_NATIVE_BYTES -= int(old_arr.nbytes)
+        _SHARED_NATIVE_STORE[native_key] = (y_nat.copy(), int(sr_nat))
+        _SHARED_NATIVE_BYTES += nbytes
+        while _SHARED_NATIVE_BYTES > _SHARED_NATIVE_MAX_BYTES and _SHARED_NATIVE_STORE:
+            _, (ev_arr, _) = _SHARED_NATIVE_STORE.popitem(last=False)
+            _SHARED_NATIVE_BYTES -= int(ev_arr.nbytes)
+
+
+def _get_shared_native_waveform(native_key: tuple) -> tuple[np.ndarray, int] | None:
+    with _AUDIO_CACHE_LOCK:
+        if _AUDIO_CACHE_ACTIVE_THREADS <= 0:
+            return None
+        hit = _SHARED_NATIVE_STORE.get(native_key)
+        if hit is None:
+            return None
+        _SHARED_NATIVE_STORE.move_to_end(native_key)
+        return hit[0], int(hit[1])
 
 
 def _cached_librosa_load(
@@ -206,15 +240,17 @@ def _cached_librosa_load(
             path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
         )
 
+    norm_abs = os.path.normcase(os.path.abspath(fspath))
+    dtype_str = np.dtype(dtype).str
     cache_key = (
-        os.path.normcase(os.path.abspath(fspath)),
+        norm_abs,
         int(st.st_mtime_ns),
         int(st.st_size),
         sr,
         bool(mono),
         float(offset),
         None if duration is None else float(duration),
-        np.dtype(dtype).str,
+        dtype_str,
         str(res_type),
     )
     store: OrderedDict[tuple, tuple[np.ndarray, int]] = tls["store"]
@@ -223,11 +259,54 @@ def _cached_librosa_load(
         store.move_to_end(cache_key)
         tls["stats"]["hits"] += 1
         return hit[0].copy(), int(hit[1])
-    tls["stats"]["misses"] += 1
 
-    y_out, sr_out = orig_load(
-        path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
-    )
+    y_out: np.ndarray | None = None
+    sr_out: int | float = 0
+    if float(offset) == 0.0 and duration is None:
+        native_key = (norm_abs, int(st.st_mtime_ns), int(st.st_size), dtype_str)
+        nat_hit = _get_shared_native_waveform(native_key)
+        if nat_hit is not None:
+            tls["stats"]["hits"] += 1
+            y_nat_ref, sr_nat = nat_hit
+        else:
+            tls["stats"]["misses"] += 1
+            try:
+                y_loaded_nat, sr_loaded_nat = orig_load(
+                    path,
+                    sr=None,
+                    mono=False,
+                    offset=0.0,
+                    duration=None,
+                    dtype=dtype,
+                    res_type=res_type,
+                )
+                if isinstance(y_loaded_nat, np.ndarray) and sr_loaded_nat:
+                    _store_shared_native_waveform(native_key, y_loaded_nat, int(sr_loaded_nat))
+                    y_nat_ref, sr_nat = y_loaded_nat, int(sr_loaded_nat)
+                else:
+                    y_nat_ref, sr_nat = None, 0
+            except TypeError:
+                y_nat_ref, sr_nat = None, 0
+
+        if y_nat_ref is not None and sr_nat > 0:
+            y_work = librosa.to_mono(y_nat_ref) if mono else y_nat_ref
+            if sr is not None:
+                y_res = librosa.resample(y_work, orig_sr=sr_nat, target_sr=sr, res_type=res_type)
+                sr_out = sr
+            else:
+                y_res = y_work
+                sr_out = sr_nat
+            y_out = y_res.copy() if (y_res is y_nat_ref or y_res is y_work) else y_res
+        else:
+            y_out, sr_out = orig_load(
+                path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
+            )
+    else:
+        tls["stats"]["misses"] += 1
+        y_out, sr_out = orig_load(
+            path, sr=sr, mono=mono, offset=offset, duration=duration, dtype=dtype, res_type=res_type
+        )
+
     if isinstance(y_out, np.ndarray):
         nbytes = int(y_out.nbytes)
         if nbytes <= (_AUDIO_CACHE_MAX_BYTES // 2) and tls["depth"] > 0:
@@ -240,6 +319,37 @@ def _cached_librosa_load(
                 _, (ev_arr, _) = store.popitem(last=False)
                 tls["bytes"] -= int(ev_arr.nbytes)
     return y_out, sr_out
+
+
+def load_cached_audio_2d(path: str | os.PathLike) -> tuple[np.ndarray, int]:
+    """
+    Return `(y_2d, sr)` matching `soundfile.read(path, dtype='float32', always_2d=True)` bit-for-bit,
+    reusing the active `song_audio_cache_scope()` native waveform store to avoid duplicate disk reads.
+    """
+    import soundfile as sf
+
+    tls = _get_tls_audio_cache()
+    if tls["depth"] > 0 and isinstance(path, (str, os.PathLike)):
+        fspath = os.fspath(path)
+        try:
+            st = os.stat(fspath)
+            if os.path.isfile(fspath):
+                norm_abs = os.path.normcase(os.path.abspath(fspath))
+                dtype_str = np.dtype(np.float32).str
+                native_key = (norm_abs, int(st.st_mtime_ns), int(st.st_size), dtype_str)
+                nat_hit = _get_shared_native_waveform(native_key)
+                if nat_hit is not None:
+                    tls["stats"]["hits"] += 1
+                    y_nat, sr_nat = nat_hit
+                    y_2d = (y_nat.T if y_nat.ndim == 2 else y_nat[:, None]).copy()
+                    return y_2d, int(sr_nat)
+                y_nat_new, sr_nat_new = librosa.load(fspath, sr=None, mono=False, dtype=np.float32)
+                y_2d_new = (y_nat_new.T if y_nat_new.ndim == 2 else y_nat_new[:, None]).copy()
+                return y_2d_new, int(sr_nat_new)
+        except Exception:
+            pass
+    y_sf, sr_sf = sf.read(os.fspath(path), dtype="float32", always_2d=True)
+    return y_sf, int(sr_sf)
 
 
 def get_audio_cache_aux(key: tuple) -> tuple[bool, Any]:
@@ -290,7 +400,7 @@ def song_audio_cache_scope():
     Re-entrant, thread-isolated per-song cache scope for `librosa.load()` and derived audio
     envelopes. Guarantees bounded memory and automatic cleanup when the outermost song finishes.
     """
-    global _AUDIO_CACHE_ACTIVE_THREADS, _AUDIO_CACHE_PREV_LOAD
+    global _AUDIO_CACHE_ACTIVE_THREADS, _AUDIO_CACHE_PREV_LOAD, _SHARED_NATIVE_BYTES
     tls = _get_tls_audio_cache()
     entering_outermost = tls["depth"] == 0
     if entering_outermost:
@@ -300,6 +410,8 @@ def song_audio_cache_scope():
         tls["stats"] = {"hits": 0, "misses": 0, "aux_hits": 0, "aux_misses": 0}
         with _AUDIO_CACHE_LOCK:
             if _AUDIO_CACHE_ACTIVE_THREADS == 0:
+                _SHARED_NATIVE_STORE.clear()
+                _SHARED_NATIVE_BYTES = 0
                 _AUDIO_CACHE_PREV_LOAD = librosa.load
                 librosa.load = _cached_librosa_load
             _AUDIO_CACHE_ACTIVE_THREADS += 1
@@ -314,9 +426,12 @@ def song_audio_cache_scope():
             tls["bytes"] = 0
             with _AUDIO_CACHE_LOCK:
                 _AUDIO_CACHE_ACTIVE_THREADS = max(0, _AUDIO_CACHE_ACTIVE_THREADS - 1)
-                if _AUDIO_CACHE_ACTIVE_THREADS == 0 and _AUDIO_CACHE_PREV_LOAD is not None:
-                    librosa.load = _AUDIO_CACHE_PREV_LOAD
-                    _AUDIO_CACHE_PREV_LOAD = None
+                if _AUDIO_CACHE_ACTIVE_THREADS == 0:
+                    _SHARED_NATIVE_STORE.clear()
+                    _SHARED_NATIVE_BYTES = 0
+                    if _AUDIO_CACHE_PREV_LOAD is not None:
+                        librosa.load = _AUDIO_CACHE_PREV_LOAD
+                        _AUDIO_CACHE_PREV_LOAD = None
 
 
 def _cosine_similarity(vec_a: np.ndarray, vec_b: np.ndarray) -> float:

@@ -199,6 +199,7 @@ def test_app_settings_local_persistence(tmp_path: Path) -> None:
     assert default_cfg.default_export_format == "yarg_folder"
     assert default_cfg.default_auto_dial is True
     assert default_cfg.default_difficulty == 5
+    assert default_cfg.local_stem_mode == "auto"
 
     custom = AppSettings(
         play_intro_on_startup=False,
@@ -210,6 +211,7 @@ def test_app_settings_local_persistence(tmp_path: Path) -> None:
         default_auto_dial=False,
         default_difficulty=8,
         auto_open_output_on_complete=True,
+        local_stem_mode="roformer",
     )
     custom.save(cfg_file)
     loaded = AppSettings.load(cfg_file)
@@ -319,4 +321,131 @@ def test_wave3_commercial_demucs_guard_and_vocals_only_routing(
     assert captured_kwargs["parts_override"] == "vocals"
     assert captured_kwargs["no_vocals"] is False
     assert getattr(captured_kwargs["job"], "vocals", None) is True
+
+
+def test_colab_zip_stem_pack_ingest_and_remote_gpu_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import zipfile
+    from seven_bit_rocker.backend.autochart_engine import AutoCharterEngine
+    from seven_bit_rocker.backend.cloud_stem_client import (
+        build_remote_stem_auth_headers,
+        derive_health_url,
+        fetch_remote_stems_for_audio,
+    )
+    from seven_bit_rocker.runtime import paths as runtime_paths
+
+    monkeypatch.setattr(runtime_paths, "local_appdata_root", lambda: tmp_path / "appdata")
+
+    # 1. Colab `<Song>_7BR_Stems.zip` unpacks cleanly and defaults output next to the .zip
+    zip_p = tmp_path / "downloads" / "Neon Highway_7BR_Stems.zip"
+    zip_p.parent.mkdir(parents=True, exist_ok=True)
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_STORED) as zf:
+        for role in ("drums", "bass", "guitar", "piano", "vocals", "other"):
+            zf.writestr(f"nested/{role}.flac", b"fLaC0000")
+    zip_bytes = zbuf.getvalue()
+    zip_p.write_bytes(zip_bytes)
+
+    z_info = inspect_input_path(zip_p)
+    assert z_info.is_stems is True
+    assert z_info.origin_path == zip_p.resolve()
+    assert set(z_info.detected_stems.keys()) == {"drums", "bass", "guitar", "keys", "vocals"}
+    assert default_output_dir_for_input(z_info.origin_path) == zip_p.parent / "Neon Highway [7BR]"
+
+    # 2. Modal Proxy Auth (`wk-...:ws-...` or `wk-....ws-...`) vs LAN Bearer headers & health URL derivation
+    assert build_remote_stem_auth_headers("wk-abc123:ws-sec999") == {
+        "Modal-Key": "wk-abc123",
+        "Modal-Secret": "ws-sec999",
+    }
+    assert build_remote_stem_auth_headers("wk-abc123.ws-sec999") == {
+        "Modal-Key": "wk-abc123",
+        "Modal-Secret": "ws-sec999",
+    }
+    assert build_remote_stem_auth_headers("my-lan-secret") == {
+        "Authorization": "Bearer my-lan-secret"
+    }
+    assert (
+        derive_health_url("https://user--7br-stemmer-separate.modal.run")
+        == "https://user--7br-stemmer-health.modal.run/"
+    )
+    assert (
+        derive_health_url("https://user--7br-stem-separate.us-east.modal.run")
+        == "https://user--7br-stem-health.us-east.modal.run/"
+    )
+    assert derive_health_url("http://192.168.1.50:8765/separate") == "http://192.168.1.50:8765/health"
+
+    # 3. Remote GPU stem client caches returned stems so repeat runs do not re-upload
+    import requests
+
+    post_calls = {"n": 0}
+
+    class _FakeResp:
+        status_code = 200
+        content = zip_bytes
+        text = ""
+        headers = {"X-7BR-Device": "CUDA (NVIDIA L4)", "X-7BR-Elapsed": "21.4"}
+
+    def _fake_post(url, **kwargs):
+        post_calls["n"] += 1
+        assert kwargs["headers"]["Modal-Key"] == "wk-test"
+        return _FakeResp()
+
+    monkeypatch.setattr(requests, "post", _fake_post)
+    song_mp3 = tmp_path / "track.mp3"
+    song_mp3.write_bytes(b"ID3_PAYLOAD_DATA")
+    remote_cache_dir = tmp_path / "remote_cache"
+
+    r1 = fetch_remote_stems_for_audio(
+        audio_path=song_mp3,
+        dest_dir=remote_cache_dir,
+        endpoint_url="https://user--7br-separate.modal.run",
+        auth_token="wk-test:ws-secret",
+    )
+    assert r1["cached"] is False
+    assert r1["device"] == "CUDA (NVIDIA L4)"
+    assert post_calls["n"] == 1
+
+    r2 = fetch_remote_stems_for_audio(
+        audio_path=song_mp3,
+        dest_dir=remote_cache_dir,
+        endpoint_url="https://user--7br-separate.modal.run",
+        auth_token="wk-test:ws-secret",
+    )
+    assert r2["cached"] is True
+    assert post_calls["n"] == 1  # Zero duplicate upload!
+
+    # 4. Commercial Edition allows full-mix charting when opt-in Remote GPU Stem Endpoint is enabled
+    if str(ROOT.parent) not in sys.path:
+        sys.path.insert(0, str(ROOT.parent))
+    import autocharter as ac
+
+    seen_song_entry: dict[str, object] = {}
+
+    def _fake_ac_run(**kwargs):
+        seen_song_entry.update(kwargs["song_entry"])
+        out_p = Path(str(kwargs["explicit_out_dir"]))
+        out_p.mkdir(parents=True, exist_ok=True)
+        (out_p / "notes.mid").write_bytes(b"MThd\x00\x00\x00\x06\x00\x01\x00\x01\x01\xe0MTrk\x00\x00\x00\x04\x00\xff/\x00")
+        (out_p / "song.ini").write_text("[song]\nname = CloudSong\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setenv("SEVENBR_EDITION", "commercial")
+    monkeypatch.setattr(ac, "run_pipeline_for_job", _fake_ac_run)
+    eng = AutoCharterEngine(cache_root=tmp_path / "eng_cache")
+    cfg_cloud = ChartJobConfig(
+        input_path=song_mp3,
+        output_dir=tmp_path / "cloud_out",
+        input_mode="full_mix",
+        instruments=("guitar", "drums"),
+        use_cloud_stem_endpoint=True,
+        cloud_stem_endpoint_url="https://user--7br-separate.modal.run",
+        cloud_stem_auth_token="wk-test:ws-secret",
+    )
+    res_cloud = eng.run(cfg_cloud, on_progress=lambda _: None, is_cancelled=lambda: False)
+    assert res_cloud.output_dir == tmp_path / "cloud_out"
+    assert seen_song_entry["raw_stems_dir"] is not None
+    assert Path(str(seen_song_entry["raw_stems_dir"])).is_dir()
+
 

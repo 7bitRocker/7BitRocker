@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -23,12 +24,37 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...backend.cloud_stem_client import (
+    COLAB_STEMMER_GITHUB_URL,
+    REMOTE_STEM_MODELS,
+    local_cloud_setup_guide_path,
+    probe_remote_stem_endpoint,
+)
 from ...backend.exporters import EXPORT_FORMATS, normalize_export_format
 from ...runtime.paths import local_appdata_root
 from ...runtime.settings import AppSettings
 from ...runtime.sfx import SoundEffects
 from ...version import ENGINE_VERSION
 from ..theme import Colors
+
+
+class _RemoteEndpointProbeWorker(QThread):
+    """Background health check for the user's BYO Modal / LAN GPU endpoint."""
+
+    succeeded = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, endpoint_url: str, auth_token: str, parent=None) -> None:
+        super().__init__(parent)
+        self._url = endpoint_url
+        self._token = auth_token
+
+    def run(self) -> None:
+        try:
+            info = probe_remote_stem_endpoint(self._url, self._token, timeout=35.0)
+            self.succeeded.emit(info)
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class SettingsTab(QWidget):
@@ -48,6 +74,7 @@ class SettingsTab(QWidget):
         self._sfx = sfx
         self._settings_path = settings_path
         self._loading = True
+        self._probe_worker: _RemoteEndpointProbeWorker | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -143,6 +170,30 @@ class SettingsTab(QWidget):
         fmt_row.addWidget(self._default_fmt_combo, stretch=1)
         s2_lay.addLayout(fmt_row)
 
+        stem_row = QHBoxLayout()
+        stem_row.setSpacing(12)
+        stem_lbl = QLabel("Local Stem Separator:")
+        stem_lbl.setProperty("role", "bodyLarge")
+        stem_row.addWidget(stem_lbl)
+
+        self._local_stem_combo = QComboBox()
+        self._local_stem_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._local_stem_combo.addItem(
+            "Hardware-Smart Auto (Local GPU: BS-Roformer-SW · CPU: HTDemucs 6s)",
+            "auto",
+        )
+        self._local_stem_combo.addItem(
+            "Always BS-Roformer-SW (Best 6-Stem Isolation — Very Slow on CPU)",
+            "roformer",
+        )
+        self._local_stem_combo.addItem(
+            "Always HTDemucs 6-Stem (Fastest Local CPU Separation)",
+            "6s",
+        )
+        self._local_stem_combo.currentIndexChanged.connect(self._on_control_changed)
+        stem_row.addWidget(self._local_stem_combo, stretch=1)
+        s2_lay.addLayout(stem_row)
+
         out_lbl = QLabel("Default Export Destination:")
         out_lbl.setProperty("role", "bodyLarge")
         s2_lay.addWidget(out_lbl)
@@ -210,6 +261,114 @@ class SettingsTab(QWidget):
 
         layout.addWidget(s2)
 
+        # ==================== SECTION 2B: OPT-IN CLOUD & REMOTE GPU STEMMER ====================
+        s_cloud = QFrame()
+        s_cloud.setProperty("panelStyle", "cartridge")
+        sc_lay = QVBoxLayout(s_cloud)
+        sc_lay.setContentsMargins(16, 12, 16, 12)
+        sc_lay.setSpacing(8)
+
+        sc_hdr = QLabel("CLOUD & REMOTE GPU STEMMER (STRICTLY OPT-IN)")
+        sc_hdr.setProperty("role", "sectionTitle")
+        sc_lay.addWidget(sc_hdr)
+
+        sc_note = QLabel(
+            "7BR runs 100% offline by default. No local NVIDIA GPU? Either use the free Google Colab "
+            "T4 GPU Stemmer ($0, no card), or connect your own Modal ($30/mo free GPU credits) / home LAN gaming PC endpoint."
+        )
+        sc_note.setProperty("role", "muted")
+        sc_note.setWordWrap(True)
+        sc_lay.addWidget(sc_note)
+
+        self._cloud_enable_cb = QCheckBox(
+            "USE CUSTOM REMOTE GPU STEM ENDPOINT FOR FULL-MIX SONGS (BYO MODAL / HOME LAN)"
+        )
+        self._cloud_enable_cb.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cloud_enable_cb.toggled.connect(self._on_control_changed)
+        sc_lay.addWidget(self._cloud_enable_cb)
+
+        url_row = QHBoxLayout()
+        url_row.setSpacing(10)
+        url_lbl = QLabel("Endpoint URL:")
+        url_lbl.setMinimumWidth(116)
+        url_row.addWidget(url_lbl)
+
+        self._cloud_url_edit = QLineEdit()
+        self._cloud_url_edit.setPlaceholderText(
+            "https://<your-workspace>--7-bit-rocker-gpu-stemmer-sevenbitrockerstemmer-separate.modal.run"
+        )
+        self._cloud_url_edit.editingFinished.connect(self._on_control_changed)
+        url_row.addWidget(self._cloud_url_edit, stretch=1)
+        sc_lay.addLayout(url_row)
+
+        tok_row = QHBoxLayout()
+        tok_row.setSpacing(10)
+        tok_lbl = QLabel("Auth Token:")
+        tok_lbl.setMinimumWidth(116)
+        tok_row.addWidget(tok_lbl)
+
+        self._cloud_token_edit = QLineEdit()
+        self._cloud_token_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self._cloud_token_edit.setPlaceholderText(
+            "Modal Proxy Auth (wk-...:ws-...) or LAN Bearer Secret"
+        )
+        self._cloud_token_edit.editingFinished.connect(self._on_control_changed)
+        tok_row.addWidget(self._cloud_token_edit, stretch=1)
+
+        self._show_tok_btn = QPushButton("SHOW")
+        self._show_tok_btn.setProperty("btnVariant", "compact")
+        self._show_tok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._show_tok_btn.clicked.connect(self._toggle_token_visibility)
+        tok_row.addWidget(self._show_tok_btn)
+        sc_lay.addLayout(tok_row)
+
+        mdl_row = QHBoxLayout()
+        mdl_row.setSpacing(10)
+        mdl_lbl = QLabel("Remote Model:")
+        mdl_lbl.setMinimumWidth(116)
+        mdl_row.addWidget(mdl_lbl)
+
+        self._cloud_model_combo = QComboBox()
+        self._cloud_model_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        for m_key, m_label in REMOTE_STEM_MODELS:
+            self._cloud_model_combo.addItem(m_label, m_key)
+        self._cloud_model_combo.currentIndexChanged.connect(self._on_control_changed)
+        mdl_row.addWidget(self._cloud_model_combo, stretch=1)
+        sc_lay.addLayout(mdl_row)
+
+        cloud_btns = QHBoxLayout()
+        cloud_btns.setSpacing(10)
+
+        self._test_cloud_btn = QPushButton("TEST CONNECTION")
+        self._test_cloud_btn.setProperty("btnVariant", "compact")
+        self._test_cloud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._test_cloud_btn.clicked.connect(self._test_remote_endpoint)
+        cloud_btns.addWidget(self._test_cloud_btn)
+
+        self._open_colab_btn = QPushButton("FREE COLAB GPU STEMMER")
+        self._open_colab_btn.setProperty("btnVariant", "compact")
+        self._open_colab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._open_colab_btn.clicked.connect(self._open_colab_notebook)
+        cloud_btns.addWidget(self._open_colab_btn)
+
+        self._open_guide_btn = QPushButton("MODAL / LAN SETUP GUIDE")
+        self._open_guide_btn.setProperty("btnVariant", "compact")
+        self._open_guide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._open_guide_btn.clicked.connect(self._open_cloud_setup_guide)
+        cloud_btns.addWidget(self._open_guide_btn)
+
+        cloud_btns.addStretch(1)
+        sc_lay.addLayout(cloud_btns)
+
+        self._cloud_status_lbl = QLabel(
+            "Status: Disabled (100% local offline processing active)."
+        )
+        self._cloud_status_lbl.setProperty("role", "muted")
+        self._cloud_status_lbl.setWordWrap(True)
+        sc_lay.addWidget(self._cloud_status_lbl)
+
+        layout.addWidget(s_cloud)
+
         # ==================== SECTION 3: AUTOCHARTER ENGINE & LOCAL CACHE ====================
         s3 = QFrame()
         s3.setProperty("panelStyle", "sunken")
@@ -266,6 +425,10 @@ class SettingsTab(QWidget):
         if fmt_idx >= 0:
             self._default_fmt_combo.setCurrentIndex(fmt_idx)
 
+        stem_idx = self._local_stem_combo.findData(settings.local_stem_mode)
+        if stem_idx >= 0:
+            self._local_stem_combo.setCurrentIndex(stem_idx)
+
         if settings.use_custom_default_output:
             self._out_custom_radio.setChecked(True)
         else:
@@ -280,6 +443,14 @@ class SettingsTab(QWidget):
         self._default_diff_slider.setValue(settings.default_difficulty)
         self._default_diff_val.setText(f"{settings.default_difficulty} / 10")
         self._auto_open_cb.setChecked(settings.auto_open_output_on_complete)
+
+        self._cloud_enable_cb.setChecked(settings.use_cloud_stem_endpoint)
+        self._cloud_url_edit.setText(settings.cloud_stem_endpoint_url)
+        self._cloud_token_edit.setText(settings.cloud_stem_auth_token)
+        mdl_idx = self._cloud_model_combo.findData(settings.cloud_stem_model)
+        if mdl_idx >= 0:
+            self._cloud_model_combo.setCurrentIndex(mdl_idx)
+        self._sync_cloud_controls_enabled()
 
         self._loading = prev
 
@@ -306,6 +477,95 @@ class SettingsTab(QWidget):
                 pass
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(root)))
 
+    def _sync_cloud_controls_enabled(self) -> None:
+        enabled = self._cloud_enable_cb.isChecked()
+        self._cloud_url_edit.setEnabled(enabled)
+        self._cloud_token_edit.setEnabled(enabled)
+        self._show_tok_btn.setEnabled(enabled)
+        self._cloud_model_combo.setEnabled(enabled)
+        self._test_cloud_btn.setEnabled(enabled)
+        if not enabled:
+            self._cloud_status_lbl.setStyleSheet("")
+            self._cloud_status_lbl.setText(
+                "Status: Disabled (100% local offline processing active)."
+            )
+        elif not self._cloud_url_edit.text().strip():
+            self._cloud_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_GOLD};")
+            self._cloud_status_lbl.setText(
+                "Status: Paste your Modal (-separate.modal.run) or LAN (/separate) URL above, then click TEST CONNECTION."
+            )
+        else:
+            self._cloud_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_CYAN};")
+            self._cloud_status_lbl.setText(
+                "Status: Opt-in Remote GPU Stemmer armed for full-mix tracks (Stages 2-5 DSP stay 100% local)."
+            )
+
+    def _toggle_token_visibility(self) -> None:
+        self._sfx.play("button_blip")
+        if self._cloud_token_edit.echoMode() == QLineEdit.EchoMode.Password:
+            self._cloud_token_edit.setEchoMode(QLineEdit.EchoMode.Normal)
+            self._show_tok_btn.setText("HIDE")
+        else:
+            self._cloud_token_edit.setEchoMode(QLineEdit.EchoMode.Password)
+            self._show_tok_btn.setText("SHOW")
+
+    def _test_remote_endpoint(self) -> None:
+        self._sfx.play("button_blip")
+        url = self._cloud_url_edit.text().strip()
+        tok = self._cloud_token_edit.text().strip()
+        if not url:
+            self._cloud_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_RED};")
+            self._cloud_status_lbl.setText("[!] Enter an Endpoint URL first.")
+            return
+        if self._probe_worker is not None and self._probe_worker.isRunning():
+            return
+        self._on_control_changed()
+        self._test_cloud_btn.setEnabled(False)
+        self._cloud_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_GOLD};")
+        self._cloud_status_lbl.setText("Probing remote GPU health endpoint…")
+        worker = _RemoteEndpointProbeWorker(url, tok, parent=self)
+        worker.succeeded.connect(self._on_probe_succeeded)
+        worker.failed.connect(self._on_probe_failed)
+        worker.finished.connect(self._on_probe_finished)
+        self._probe_worker = worker
+        worker.start()
+
+    def _on_probe_succeeded(self, info: dict) -> None:
+        dev = info.get("device") or "Remote GPU"
+        svc = info.get("service") or "Worker"
+        self._cloud_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_GREEN};")
+        self._cloud_status_lbl.setText(f"[PASS] Connected to {svc} · Accelerator: {dev}")
+
+    def _on_probe_failed(self, err: str) -> None:
+        self._cloud_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_RED};")
+        self._cloud_status_lbl.setText(f"[FAIL] {err}")
+
+    def _on_probe_finished(self) -> None:
+        self._test_cloud_btn.setEnabled(self._cloud_enable_cb.isChecked())
+        if self._probe_worker is not None:
+            self._probe_worker.deleteLater()
+            self._probe_worker = None
+
+    def _open_colab_notebook(self) -> None:
+        self._sfx.play("button_blip")
+        QDesktopServices.openUrl(QUrl(COLAB_STEMMER_GITHUB_URL))
+
+    def _open_cloud_setup_guide(self) -> None:
+        self._sfx.play("button_blip")
+        guide = local_cloud_setup_guide_path()
+        if guide.is_file():
+            if sys.platform == "win32":
+                try:
+                    os.startfile(str(guide))
+                    return
+                except OSError:
+                    pass
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(guide)))
+        else:
+            QDesktopServices.openUrl(
+                QUrl("https://github.com/aeburger30/7BitRocker/tree/main/cloud_worker")
+            )
+
     def _on_control_changed(self, *_args) -> None:
         if self._loading:
             return
@@ -315,12 +575,22 @@ class SettingsTab(QWidget):
         self._settings.default_export_format = str(
             self._default_fmt_combo.currentData() or self._settings.default_export_format
         )
+        self._settings.local_stem_mode = str(
+            self._local_stem_combo.currentData() or self._settings.local_stem_mode
+        )
         self._settings.use_custom_default_output = self._out_custom_radio.isChecked()
         self._browse_dir_btn.setEnabled(self._settings.use_custom_default_output)
         self._settings.default_auto_dial = self._default_auto_dial_cb.isChecked()
         self._settings.default_difficulty = self._default_diff_slider.value()
         self._default_diff_val.setText(f"{self._settings.default_difficulty} / 10")
         self._settings.auto_open_output_on_complete = self._auto_open_cb.isChecked()
+        self._settings.use_cloud_stem_endpoint = self._cloud_enable_cb.isChecked()
+        self._settings.cloud_stem_endpoint_url = self._cloud_url_edit.text().strip()
+        self._settings.cloud_stem_auth_token = self._cloud_token_edit.text().strip()
+        self._settings.cloud_stem_model = str(
+            self._cloud_model_combo.currentData() or self._settings.cloud_stem_model
+        )
+        self._sync_cloud_controls_enabled()
 
         try:
             self._settings.save(self._settings_path)

@@ -186,9 +186,10 @@ class MainWindow(QMainWindow):
         f_layout.setContentsMargins(12, 6, 12, 6)
         f_layout.setSpacing(10)
 
-        offline_badge = QLabel("★ 100% LOCAL & OFFLINE")
-        offline_badge.setObjectName("FooterBadge")
-        f_layout.addWidget(offline_badge)
+        self._offline_badge = QLabel("★ 100% LOCAL & OFFLINE")
+        self._offline_badge.setObjectName("FooterBadge")
+        f_layout.addWidget(self._offline_badge)
+        self._refresh_privacy_footer_badge()
 
         if getattr(self._engine, "is_mock", False):
             preview_badge = QLabel("UI PREVIEW SIMULATOR")
@@ -299,10 +300,24 @@ class MainWindow(QMainWindow):
         if self._sfx.enabled:
             self._sfx.play("button_blip")
 
+    def _refresh_privacy_footer_badge(self) -> None:
+        if (
+            self._settings.use_cloud_stem_endpoint
+            and str(self._settings.cloud_stem_endpoint_url or "").strip()
+        ):
+            self._offline_badge.setText("☁ OPT-IN BYO GPU + LOCAL DSP")
+            self._offline_badge.setToolTip(
+                "Full-mix Stage 1 stems use your configured Remote GPU Endpoint; Stages 2-5 DSP & dial tweaks run 100% locally."
+            )
+        else:
+            self._offline_badge.setText("★ 100% LOCAL & OFFLINE")
+            self._offline_badge.setToolTip("All audio separation and DSP charting run strictly on this machine.")
+
     def _on_settings_updated(self, updated: AppSettings) -> None:
         self._settings = updated
         self._sfx.enabled = updated.sfx_enabled
         self._sfx_btn.setText("SFX: ON" if updated.sfx_enabled else "SFX: OFF")
+        self._refresh_privacy_footer_badge()
         self.auto_charter_tab.apply_settings(updated)
 
     def open_credits_dialog(self) -> None:

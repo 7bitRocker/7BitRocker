@@ -1802,6 +1802,7 @@ def extract_cqt_notes(
     beats_per_bar: int = 4,
     allow_ghost_autodetect: bool = True,
     suppress_other_rescue: bool = False,
+    _pre_dial_cache: dict | None = None,
 ) -> list[dict]:
     """
     Backward-compatible CQT dispatcher:
@@ -1824,6 +1825,7 @@ def extract_cqt_notes(
             kick_ticks=kick_ticks,
             guitar_target_nps=guitar_target_nps,
             bass_dial=bass_dial,
+            _pre_dial_cache=_pre_dial_cache,
         )
     return extract_guitar_cqt_notes(
         wav_path=wav_path,
@@ -1862,6 +1864,7 @@ def extract_cqt_notes(
         guitar_voice=guitar_voice,
         beats_per_bar=beats_per_bar,
         suppress_other_rescue=suppress_other_rescue,
+        _pre_dial_cache=_pre_dial_cache,
     )
 
 
@@ -2685,10 +2688,12 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 "beats_per_bar": int(ctx.get("beats_per_bar", 4)),
                 "allow_ghost_autodetect": (not bool(args.force_keys or (routing["keys_enabled"] is True))),
                 "suppress_other_rescue": suppress_other_for_synth_keys,
+                "_pre_dial_cache": {},
             }
             guitar_events = extract_cqt_notes(**guitar_cqt_kwargs)
+            ai_pocket_anchors_cached = None
             if use_ai_mode and os.path.exists(bass_wav):
-                ai_pocket_anchors = extract_ai_guitar_pocket_anchors(
+                ai_pocket_anchors_cached = extract_ai_guitar_pocket_anchors(
                     bass_wav=bass_wav,
                     delta=preset["bass_delta"],
                     wait=preset["bass_wait"],
@@ -2701,7 +2706,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 )
                 guitar_events, pocket_cnt, pocket_bars = synthesize_ai_rhythm_pocket(
                     guitar_events,
-                    ai_pocket_anchors,
+                    ai_pocket_anchors_cached,
                     ticks_per_beat=TICKS_PER_BEAT,
                     beat_times=beat_times,
                     kick_ticks=kick_ticks_arr,
@@ -2805,16 +2810,20 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                     guitar_cqt_kwargs["guitar_dial"] = g_dial
                     guitar_events = extract_cqt_notes(**guitar_cqt_kwargs)
                     if use_ai_mode and os.path.exists(bass_wav):
-                        ai_pocket_anchors_re = extract_ai_guitar_pocket_anchors(
-                            bass_wav=bass_wav,
-                            delta=preset["bass_delta"],
-                            wait=preset["bass_wait"],
-                            beat_times=beat_times,
-                            beat_ticks=beat_ticks,
-                            mix_wav=args.mix_wav,
-                            intensity=args.intensity,
-                            kick_ticks=kick_ticks_arr,
-                            reclaim_ghost_piano=is_ghost_piano,
+                        ai_pocket_anchors_re = (
+                            ai_pocket_anchors_cached
+                            if ai_pocket_anchors_cached is not None
+                            else extract_ai_guitar_pocket_anchors(
+                                bass_wav=bass_wav,
+                                delta=preset["bass_delta"],
+                                wait=preset["bass_wait"],
+                                beat_times=beat_times,
+                                beat_ticks=beat_ticks,
+                                mix_wav=args.mix_wav,
+                                intensity=args.intensity,
+                                kick_ticks=kick_ticks_arr,
+                                reclaim_ghost_piano=is_ghost_piano,
+                            )
                         )
                         guitar_events, pocket_cnt_re, pocket_bars_re = synthesize_ai_rhythm_pocket(
                             guitar_events,
@@ -3011,6 +3020,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                 f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | Sub-200Hz Phase-Locked Gate, Intensity={args.intensity})...",
                 flush=True,
             )
+            bass_pre_dial_cache: dict = {}
             bass_events = extract_bass_f0_notes(
                 wav_path=bass_wav,
                 midi_min=28,
@@ -3026,6 +3036,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                 guitar_target_nps=guitar_ref_target_nps,
                 out_context=bass_ctx,
                 bass_dial=b_dial,
+                _pre_dial_cache=bass_pre_dial_cache,
             )
             # v5.4.3/v5.4.4: True Bass First + Upper-Neck Recovery + Long-Drought Companion (with rescued guitar+other composite)
             if not getattr(args, "no_bass_drought_companion", False) and not getattr(args, "allow_bass_guitar_crossover", False):
@@ -3316,6 +3327,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                             guitar_target_nps=guitar_ref_target_nps,
                             out_context=bass_ctx,
                             bass_dial=b_dial,
+                            _pre_dial_cache=bass_pre_dial_cache,
                         )
                         if not getattr(args, "no_bass_drought_companion", False) and not getattr(args, "allow_bass_guitar_crossover", False):
                             bass_events, drought_stats_re = integrate_long_drought_bass_companion(

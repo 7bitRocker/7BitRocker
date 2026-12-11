@@ -336,10 +336,13 @@ def cmd_chart(args: argparse.Namespace) -> int:
         explicit_cli_flags.add("dial")
 
     all_ok = True
+    req_stem_mode = str(getattr(args, "stem_mode", "auto") or "auto").strip().lower()
+    req_stem_explicit = req_stem_mode != "auto"
     for s in matched:
         stem_dir, mix_wav = ac.ensure_stems_and_mix(
             s,
-            stem_mode="6s",
+            stem_mode=req_stem_mode,
+            stem_mode_explicit=req_stem_explicit,
             reseparate=resep_flag,
             no_keys=bool(getattr(args, "no_keys", False)),
             profile=prof_arg,
@@ -407,7 +410,8 @@ def cmd_chart(args: argparse.Namespace) -> int:
                     if need_restem_adv:
                         stem_dir, mix_wav = ac.ensure_stems_and_mix(
                             s,
-                            stem_mode="6s",
+                            stem_mode=req_stem_mode,
+                            stem_mode_explicit=req_stem_explicit,
                             reseparate=resep_flag,
                             no_keys=bool(song_no_keys),
                             profile=new_prof_arg,
@@ -453,6 +457,8 @@ def cmd_chart(args: argparse.Namespace) -> int:
             genre_key=g_key,
             instruments=song_insts,
             auto_skip_empty=True,
+            stem_mode=req_stem_mode,
+            stem_mode_explicit=req_stem_explicit,
             reseparate=False,
             force_keys=song_force_keys,
             no_vocals=song_no_vocals,
@@ -854,6 +860,34 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         print(f"[WARN] Demucs CLI           : '{demucs_cands[0]}' (or on PATH) not found (required for fresh Demucs separation)")
 
+    from autocharter import (
+        detect_local_torch_accelerator,
+        has_local_audio_separator,
+        resolve_configured_remote_gpu_stemmer,
+        resolve_effective_local_stem_mode,
+    )
+
+    acc_key, acc_label = detect_local_torch_accelerator()
+    if acc_key == "cuda":
+        print(f"[PASS] Local GPU Accelerator : {acc_label} (BS-Roformer-SW, Demucs, ADTOF & MMS_FA GPU-accelerated)")
+    else:
+        print(f"[INFO] Local GPU Accelerator : {acc_label} (install CUDA PyTorch or use Cloud GPU for fast 6-stem separation)")
+    eff_default_stem, _ = resolve_effective_local_stem_mode("auto")
+    roformer_pkg_ok = has_local_audio_separator()
+    rem_gpu_cfg = resolve_configured_remote_gpu_stemmer()
+    print(
+        f"[{'PASS' if eff_default_stem == 'bs_roformer_sw' else 'INFO'}] Hardware-Smart Stem   : "
+        f"Default='{eff_default_stem}' "
+        f"({'BS-Roformer-SW on local CUDA GPU' if eff_default_stem == 'bs_roformer_sw' else 'htdemucs_6s on local CPU'} | "
+        f"audio-separator={'installed' if roformer_pkg_ok else 'not installed'})"
+    )
+    if rem_gpu_cfg is not None:
+        print(
+            f"[PASS] Opt-In Cloud GPU Stem : Active -> {rem_gpu_cfg['url']} (model={rem_gpu_cfg['model']})"
+        )
+    else:
+        print("[INFO] Opt-In Cloud GPU Stem : Disabled (100% local offline stem separation)")
+
     for opt_mod, opt_label, opt_note in (
         ("pyphen", "Optional Pyphen", "heuristic hyphenator fallback active"),
         ("faster_whisper", "Optional Whisper", "Tier 4 acoustic vowel fallback active"),
@@ -874,7 +908,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         _adtof_ok = False
     print(
         f"[{'PASS' if _adtof_ok else 'INFO'}] Optional ADTOF-PyTorch : "
-        f"{'Available (CPU neural drum transcriber active)' if _adtof_ok else 'Not installed (DrumScript / pure-DSP fallback active)'}"
+        f"{f'Available ({acc_key.upper()} neural drum transcriber active)' if _adtof_ok else 'Not installed (DrumScript / pure-DSP fallback active)'}"
     )
 
     drumscript_cands = [
@@ -1150,6 +1184,7 @@ def cmd_stitch_album(args: argparse.Namespace) -> int:
         target=normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET)),
         run_audit=not bool(getattr(args, "no_audit", False)),
         reuse_audio=bool(getattr(args, "reuse_audio", False)),
+        trim_lead_in=not bool(getattr(args, "no_trim_lead_in", False)),
     )
     return 0 if ok else 1
 
@@ -1584,6 +1619,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_chart.add_argument("--instrumental", "--no-vocals", dest="instrumental", action="store_true", help="Skip PART VOCALS/HARM and vocals.ogg")
     p_chart.add_argument("--lyrics", default="", help="Explicit path to synced .lrc or plain .txt lyrics file")
     p_chart.add_argument("--whisper", action="store_true", help="Enable Whisper transcription fallback when no lyrics exist")
+    p_chart.add_argument(
+        "--stem-mode",
+        default="auto",
+        choices=["auto", "roformer", "bs_roformer_sw", "6s", "hybrid", "split_stereo_ft"],
+        help=(
+            "Hardware-smart stem separation mode: 'auto' (default: BS-Roformer-SW on local CUDA GPU, "
+            "htdemucs_6s on CPU), 'roformer' (force BS-Roformer-SW), '6s' (force htdemucs_6s), "
+            "'hybrid', or 'split_stereo_ft'"
+        ),
+    )
     p_chart.add_argument("--reseparate", action="store_true", help="Force fresh stem separation")
     p_chart.add_argument("--reencode-audio", action="store_true", help="Force fresh .wav -> .ogg Vorbis encoding")
     p_chart.add_argument("--no-auto-dial", dest="auto_dial", action="store_false", default=True, help="Disable closed-loop auto-dial")
@@ -1751,6 +1796,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--reuse-audio",
         action="store_true",
         help="Reuse matching-duration stitched .ogg stems in destination folder without re-encoding",
+    )
+    p_stitch.add_argument(
+        "--no-trim-lead-in",
+        action="store_true",
+        help="Keep each track's full lead-in padding instead of trimming inter-track pauses",
     )
     p_stitch.set_defaults(func=cmd_stitch_album)
 

@@ -118,7 +118,7 @@ class AutoCharterTab(QWidget):
         s1_title.setProperty("role", "sectionTitle")
         s1_hdr.addWidget(s1_title)
         s1_hdr.addStretch(1)
-        s1_formats = QLabel("MP3 · WAV · OGG · FLAC · M4A · STEMS FOLDER")
+        s1_formats = QLabel("MP3 · WAV · OGG · FLAC · M4A · STEMS FOLDER / .ZIP")
         s1_formats.setProperty("role", "muted")
         s1_hdr.addWidget(s1_formats)
         s1_layout.addLayout(s1_hdr)
@@ -523,9 +523,13 @@ class AutoCharterTab(QWidget):
             self._set_selected_format_key(settings.default_export_format)
             self._auto_dial_cb.setChecked(settings.default_auto_dial)
             self._global_diff_slider.setValue(settings.default_difficulty)
-        elif not self.is_running and self._source is not None and not self._custom_output_dir:
-            self._output_dir = self._compute_default_output_dir(self._source.path)
-            self._output_path_label.setText(str(self._output_dir))
+        elif not self.is_running and self._source is not None:
+            if not self._custom_output_dir:
+                self._output_dir = self._compute_default_output_dir(
+                    self._source.origin_path or self._source.path
+                )
+                self._output_path_label.setText(str(self._output_dir))
+            self._update_rock_button_state()
 
     def _compute_default_output_dir(self, input_path: Path) -> Path:
         base = default_output_dir_for_input(input_path)
@@ -558,6 +562,10 @@ class AutoCharterTab(QWidget):
         per_inst: dict[str, int] = {}
         if not auto_dial and self._per_inst_toggle.isChecked():
             per_inst = {k: self._per_inst_sliders[k].value() for k in selected}
+        use_remote = bool(
+            self._settings.use_cloud_stem_endpoint
+            and str(self._settings.cloud_stem_endpoint_url or "").strip()
+        )
         return ChartJobConfig(
             input_path=self._source.path,
             output_dir=self._output_dir,
@@ -569,6 +577,11 @@ class AutoCharterTab(QWidget):
             global_difficulty=global_diff,
             per_instrument_difficulty=per_inst,
             lyrics_path=self._lyrics_path,
+            local_stem_mode=self._settings.local_stem_mode,
+            use_cloud_stem_endpoint=use_remote,
+            cloud_stem_endpoint_url=self._settings.cloud_stem_endpoint_url if use_remote else "",
+            cloud_stem_auth_token=self._settings.cloud_stem_auth_token if use_remote else "",
+            cloud_stem_model=self._settings.cloud_stem_model,
         )
 
     def shutdown_worker(self) -> None:
@@ -637,7 +650,7 @@ class AutoCharterTab(QWidget):
 
         self._sfx.play("cart_load")
         if not self._custom_output_dir:
-            self._output_dir = self._compute_default_output_dir(info.path)
+            self._output_dir = self._compute_default_output_dir(info.origin_path or info.path)
             self._output_path_label.setText(str(self._output_dir))
             if (
                 self._settings.use_custom_default_output
@@ -797,7 +810,15 @@ class AutoCharterTab(QWidget):
             )
         else:
             self._rock_btn.setEnabled(True)
-            mode_str = "stems pack" if self._source.is_stems else "full mix"
+            if self._source.is_stems:
+                mode_str = "stems pack"
+            elif (
+                self._settings.use_cloud_stem_endpoint
+                and str(self._settings.cloud_stem_endpoint_url or "").strip()
+            ):
+                mode_str = "full mix · Remote GPU Stemmer"
+            else:
+                mode_str = "full mix · Local Offline"
             self._ready_hint.setText(
                 f"Ready to chart '{self._source.display_name}' ({mode_str}) -> {fmt_spec.short_label}!"
             )

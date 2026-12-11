@@ -28,6 +28,11 @@ class ChartJobConfig:
     global_difficulty: int = 5  # 1..10 (used when auto_dial is False)
     per_instrument_difficulty: dict[str, int] = field(default_factory=dict)
     lyrics_path: Path | None = None
+    local_stem_mode: str = "auto"  # "auto" (GPU->BS-Roformer-SW, CPU->htdemucs_6s) | "roformer" | "6s"
+    use_cloud_stem_endpoint: bool = False
+    cloud_stem_endpoint_url: str = ""
+    cloud_stem_auth_token: str = ""
+    cloud_stem_model: str = "bs_roformer_sw"
 
     def difficulty_for(self, instrument: str) -> int:
         """Return effective 1..10 difficulty for a specific instrument."""

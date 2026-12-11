@@ -6158,6 +6158,7 @@ def _extract_guitar_cqt_and_onsets(
     _legacy_ai_bass_ref: bool,
     guitar_dial: int,
     solo_stereo_mode: str | None = None,
+    _pre_dial_cache: dict | None = None,
 ) -> dict:
     """Apply kick-bleed suppression, calibrated onset extraction, build/vocal gating, and banjo priority."""
     n_bins = audio_ctx["n_bins"]
@@ -6179,218 +6180,98 @@ def _extract_guitar_cqt_and_onsets(
     rms = audio_ctx["rms"]
     onset_env = audio_ctx["onset_env"]
     is_panned_lead_iso = bool(audio_ctx.get("panned_lead_isolated", False))
-    # 3. Bass Kick-Bleed Suppression (40 - 110 Hz kick envelope from drums.wav + +/-1 frame sub-bass CQT de-bleed)
-    kick_env_norm = None
-    if bass_emphasis:
-        if (
-            kick_ticks is not None
-            and len(kick_ticks) > 0
-            and beat_times is not None
-            and beat_ticks is not None
-            and len(beat_times) >= 2
-            and len(beat_ticks) == len(beat_times)
-            and cqt_mag.shape[1] > 0
-        ):
-            kick_arr = np.asarray(kick_ticks, dtype=np.float64)
-            kick_secs = np.interp(kick_arr, beat_ticks, beat_times)
-            kick_frames = librosa.time_to_frames(kick_secs, sr=sr, hop_length=HOP_LENGTH)
-            kick_frame_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
-            for kf in kick_frames:
-                kf_i = int(kf)
-                f_lo = max(0, kf_i - 1)
-                f_hi = min(cqt_mag.shape[1], kf_i + 2)
-                if f_lo < f_hi:
-                    kick_frame_mask[f_lo:f_hi] = True
-            if np.any(kick_frame_mask):
-                kf_indices = np.where(kick_frame_mask)[0]
-                max_debleed_bin = min(11, cqt_mag.shape[0])  # Fundamental bins 0..10 (E1..D2, 41-73 Hz)
-                for b_sub in range(max_debleed_bin):
-                    c_fund = cqt_mag[b_sub, kf_indices]
-                    if b_sub + 12 < cqt_mag.shape[0]:
-                        c_h2 = cqt_mag[b_sub + 12, kf_indices]
-                        att_mask = c_h2 < (0.35 * c_fund)
-                    else:
-                        att_mask = np.ones_like(c_fund, dtype=bool)
-                    if np.any(att_mask):
-                        cqt_mag[b_sub, kf_indices[att_mask]] *= 0.65
 
-        drums_path = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "drums.wav")
-        if os.path.exists(drums_path):
-            yd_raw, _ = librosa.load(drums_path, sr=sr, mono=True)
-            yd_kick = bandpass_filter(yd_raw[: len(y_raw)], sr, 40.0, 110.0)
-            k_env = librosa.onset.onset_strength(
-                y=librosa.util.normalize(yd_kick), sr=sr, hop_length=HOP_LENGTH
-            )
-            if len(k_env) < len(onset_env):
-                k_env = np.pad(k_env, (0, len(onset_env) - len(k_env)))
-            else:
-                k_env = k_env[: len(onset_env)]
-            k_max = float(np.max(k_env)) if len(k_env) > 0 else 1.0
-            kick_env_norm = k_env / max(k_max, 1e-8)
+    cached_pre = _pre_dial_cache.get("pre_onset") if isinstance(_pre_dial_cache, dict) else None
+    if isinstance(cached_pre, dict):
+        y_raw = cached_pre["y_raw"].copy()
+        cqt_mag = cached_pre["cqt_mag"].copy()
+        rms = cached_pre["rms"].copy()
+        onset_env = cached_pre["onset_env"].copy()
+        onset_env_raw = cached_pre["onset_env_raw"].copy()
+        rms_g_raw = cached_pre["rms_g_raw"].copy()
+        audio_ctx["y_raw"] = y_raw
+        audio_ctx["cqt_mag"] = cqt_mag
+        audio_ctx["rms"] = rms
+        audio_ctx["onset_env"] = onset_env
+        rms_v_mid = cached_pre["rms_v_mid"]
+        ai_boosted_mask = cached_pre["ai_boosted_mask"]
+        st_solo_mask = cached_pre["st_solo_mask"]
+        long_solo_mask = cached_pre["long_solo_mask"]
+        solo_lead_oenv = cached_pre["solo_lead_oenv"]
+        cqt_ghost_piano = cached_pre["cqt_ghost_piano"]
+        ghost_p90 = cached_pre["ghost_p90"]
+        arc_info = cached_pre["arc_info"]
+        crescendo_plateau_climax_mask = cached_pre["crescendo_plateau_climax_mask"]
+    else:
+        # 3. Bass Kick-Bleed Suppression (40 - 110 Hz kick envelope from drums.wav + +/-1 frame sub-bass CQT de-bleed)
+        kick_env_norm = None
+        if bass_emphasis:
+            if (
+                kick_ticks is not None
+                and len(kick_ticks) > 0
+                and beat_times is not None
+                and beat_ticks is not None
+                and len(beat_times) >= 2
+                and len(beat_ticks) == len(beat_times)
+                and cqt_mag.shape[1] > 0
+            ):
+                kick_arr = np.asarray(kick_ticks, dtype=np.float64)
+                kick_secs = np.interp(kick_arr, beat_ticks, beat_times)
+                kick_frames = librosa.time_to_frames(kick_secs, sr=sr, hop_length=HOP_LENGTH)
+                kick_frame_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
+                for kf in kick_frames:
+                    kf_i = int(kf)
+                    f_lo = max(0, kf_i - 1)
+                    f_hi = min(cqt_mag.shape[1], kf_i + 2)
+                    if f_lo < f_hi:
+                        kick_frame_mask[f_lo:f_hi] = True
+                if np.any(kick_frame_mask):
+                    kf_indices = np.where(kick_frame_mask)[0]
+                    max_debleed_bin = min(11, cqt_mag.shape[0])  # Fundamental bins 0..10 (E1..D2, 41-73 Hz)
+                    for b_sub in range(max_debleed_bin):
+                        c_fund = cqt_mag[b_sub, kf_indices]
+                        if b_sub + 12 < cqt_mag.shape[0]:
+                            c_h2 = cqt_mag[b_sub + 12, kf_indices]
+                            att_mask = c_h2 < (0.35 * c_fund)
+                        else:
+                            att_mask = np.ones_like(c_fund, dtype=bool)
+                        if np.any(att_mask):
+                            cqt_mag[b_sub, kf_indices[att_mask]] *= 0.65
 
-            # Upper bass harmonic flux (80-280 Hz, bins 12..34): genuine plucked bass notes have upper harmonics,
-            # whereas pure kick drum thumps only have sub-100 Hz energy
-            if cqt_mag.shape[0] > 14:
-                upper_band = np.mean(cqt_mag[12 : min(35, cqt_mag.shape[0]), :], axis=0)
-                upper_flux = np.zeros_like(upper_band)
-                upper_flux[1:] = np.maximum(0.0, upper_band[1:] - 0.85 * upper_band[:-1])
-                u_p85 = float(np.percentile(upper_flux[upper_flux > 0], 85)) if np.any(upper_flux > 0) else 1.0
-                n_min_f = min(len(onset_env), len(kick_env_norm), len(upper_flux))
-                for f_k in range(n_min_f):
-                    if kick_env_norm[f_k] >= 0.30 and upper_flux[f_k] < 0.55 * u_p85:
-                        onset_env[f_k] *= max(0.30, 1.0 - 0.65 * float(kick_env_norm[f_k]))
-
-    # 3a. v4.7 Ghost Piano CQT & Long-Horizon Macro-Crescendo Analysis for PART GUITAR
-    cqt_ghost_piano = None
-    ghost_p90 = 0.0
-    if role_name == "guitar" and y_ghost_piano_raw is not None and y_ghost_piano_raw.size > 512:
-        y_gp_hp = librosa.util.normalize(highpass_filter(y_ghost_piano_raw, sr, 180.0))
-        cqt_ghost_piano = np.abs(
-            librosa.cqt(
-                y=y_gp_hp,
-                sr=sr,
-                hop_length=HOP_LENGTH,
-                fmin=fmin,
-                n_bins=n_bins,
-                bins_per_octave=BINS_PER_OCTAVE,
-            )
-        )
-        pos_gp = cqt_ghost_piano[cqt_ghost_piano > 1e-6]
-        if pos_gp.size > 0:
-            ghost_p90 = float(np.percentile(pos_gp, 90))
-
-    arc_info = {
-        "has_macro_arc": False,
-        "build_bars": [],
-        "plateau_bars": [],
-        "climax_bars": [],
-    }
-    crescendo_plateau_climax_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
-    if role_name == "guitar" and beat_times is not None and len(beat_times) >= 33:
-        drums_path_arc = os.path.join(stem_dir_abs, "drums.wav")
-        yd_arc = None
-        if os.path.exists(drums_path_arc):
-            yd_arc, _ = librosa.load(drums_path_arc, sr=sr, mono=True)
-        macro_bar_rms = compute_macro_bar_rms(y_raw, sr, beat_times, yd_arc)
-        arc_info = detect_macro_crescendo_arc(macro_bar_rms, beat_times)
-        if arc_info.get("has_macro_arc", False):
-            n_cqt_f = cqt_mag.shape[1]
-            for b_pc in list(arc_info.get("plateau_bars", [])) + list(arc_info.get("climax_bars", [])):
-                if b_pc * 4 < len(beat_times):
-                    t0_pc = float(beat_times[b_pc * 4])
-                    t1_pc = float(beat_times[min((b_pc + 1) * 4, len(beat_times) - 1)])
-                    f0_pc = max(0, min(n_cqt_f - 1, int(librosa.time_to_frames(t0_pc, sr=sr, hop_length=HOP_LENGTH))))
-                    f1_pc = max(f0_pc + 1, min(n_cqt_f, int(librosa.time_to_frames(t1_pc, sr=sr, hop_length=HOP_LENGTH))))
-                    crescendo_plateau_climax_mask[f0_pc:f1_pc] = True
-
-    # 3b. AI-Mode Strategy 1 & 2: Anti-Ducking Verse Envelope Compensation + Vocal-Bleed Cross-Gate
-    onset_env_raw = onset_env.copy()
-    rms_g_raw = librosa.feature.rms(
-        y=bandpass_filter(y_raw, sr, 200.0, 3200.0), hop_length=HOP_LENGTH
-    )[0] if (ai_mode and role_name == "guitar") else rms
-    rms_v_mid = None
-    ai_boosted_mask = np.zeros(len(onset_env), dtype=bool)
-    if ai_mode and role_name == "guitar":
-        if yv_hygiene is not None and yv_hygiene.size > 0:
-            yv_raw = yv_hygiene
-            yv_mid = bandpass_filter(yv_raw[: len(y_raw)], sr, 200.0, 3200.0)
-            rms_v_mid = librosa.feature.rms(y=yv_mid, hop_length=HOP_LENGTH)[0]
-            if len(rms_v_mid) < len(onset_env):
-                rms_v_mid = np.pad(rms_v_mid, (0, len(onset_env) - len(rms_v_mid)))
-            else:
-                rms_v_mid = rms_v_mid[: len(onset_env)]
-
-            g_energy = np.square(rms)
-            v_energy = np.square(rms_v_mid)
-            n_f = len(onset_env)
-            meas_ranges = []
-            if beat_times is not None and len(beat_times) >= 5:
-                for m_idx in range(0, len(beat_times) - 1, 4):
-                    t0 = float(beat_times[m_idx])
-                    t1 = float(beat_times[min(m_idx + 4, len(beat_times) - 1)])
-                    f0 = max(0, min(n_f - 1, int(librosa.time_to_frames(t0, sr=sr, hop_length=HOP_LENGTH))))
-                    f1 = max(f0 + 1, min(n_f, int(librosa.time_to_frames(t1, sr=sr, hop_length=HOP_LENGTH))))
-                    meas_ranges.append((f0, f1))
-            else:
-                step_f = max(1, int(2.0 * sr / HOP_LENGTH))
-                for f0 in range(0, n_f, step_f):
-                    meas_ranges.append((f0, min(n_f, f0 + step_f)))
-
-            g_meas_e = [float(np.mean(g_energy[f0:f1])) for f0, f1 in meas_ranges]
-            v_meas_e = [float(np.mean(v_energy[f0:f1])) for f0, f1 in meas_ranges]
-            g_pos_e = [e for e in g_meas_e if e > 1e-10]
-            v_pos_e = [e for e in v_meas_e if e > 1e-10]
-            g_p90_e = float(np.percentile(g_pos_e, 90)) if g_pos_e else 1.0
-            v_p90_e = float(np.percentile(v_pos_e, 90)) if v_pos_e else 1.0
-
-            for (f0, f1), ge, ve in zip(meas_ranges, g_meas_e, v_meas_e):
-                if ve >= 0.12 * v_p90_e and (0.02 * g_p90_e <= ge <= 0.42 * g_p90_e):
-                    boost = min(1.65, max(1.25, float(np.sqrt((0.42 * g_p90_e) / max(ge, 1e-10)))))
-                    onset_env[f0:f1] *= boost
-                    rms[f0:f1] *= boost
-                    ai_boosted_mask[f0:f1] = True
-
-    st_solo_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
-    long_solo_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
-    solo_lead_oenv: np.ndarray | None = None
-    eff_solo_mode = (
-        str(solo_stereo_mode).strip().lower()
-        if solo_stereo_mode is not None
-        else os.environ.get("AUTOCHARTER_SOLO_STEREO_MODE", "adaptive").strip().lower()
-    )
-    if (
-        role_name == "guitar"
-        and not banjo_mode
-        and not is_panned_lead_iso
-        and str(audio_ctx.get("guitar_voice", "auto")).strip().lower() != "rhythm_pocket"
-    ):
-        stereo_solo_info = _detect_and_isolate_stereo_solo_bars(
-            y_L=audio_ctx.get("y_stereo_L"),
-            y_R=audio_ctx.get("y_stereo_R"),
-            y_spot=y_raw,
-            yv_hygiene=yv_hygiene,
-            beat_times=beat_times,
-            crescendo_plateau_climax_mask=crescendo_plateau_climax_mask,
-            piano_muted_mask=piano_muted_mask,
-            sr=sr,
-            hop_length=HOP_LENGTH,
-            beats_per_bar=int(audio_ctx.get("beats_per_bar", 4)),
-            solo_stereo_mode=eff_solo_mode,
-        )
-        if stereo_solo_info.get("active", False):
-            y_solo_iso = stereo_solo_info["y_solo_iso"]
-            raw_st_mask = stereo_solo_info["solo_bar_mask"]
-            raw_lg_mask = stereo_solo_info["long_solo_mask"]
-            n_m_st = min(len(st_solo_mask), len(raw_st_mask))
-            st_solo_mask[:n_m_st] = raw_st_mask[:n_m_st]
-            n_m_lg = min(len(long_solo_mask), len(raw_lg_mask))
-            long_solo_mask[:n_m_lg] = raw_lg_mask[:n_m_lg]
-
-            audio_ctx["y_raw"] = y_solo_iso
-            y_raw = y_solo_iso
-
-            y_lead_bp = bandpass_filter(y_solo_iso, sr, 420.0, 3800.0)
-            if float(np.max(np.abs(y_lead_bp))) > 1e-6:
-                oenv_sl_raw = librosa.onset.onset_strength(
-                    y=librosa.util.normalize(y_lead_bp), sr=sr, hop_length=HOP_LENGTH
+            drums_path = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "drums.wav")
+            if os.path.exists(drums_path):
+                yd_raw, _ = librosa.load(drums_path, sr=sr, mono=True)
+                yd_kick = bandpass_filter(yd_raw[: len(y_raw)], sr, 40.0, 110.0)
+                k_env = librosa.onset.onset_strength(
+                    y=librosa.util.normalize(yd_kick), sr=sr, hop_length=HOP_LENGTH
                 )
-                o_p90_cur = float(np.percentile(onset_env[onset_env > 0], 90)) if np.any(onset_env > 0) else 1.0
-                sl_p90 = float(np.percentile(oenv_sl_raw[oenv_sl_raw > 0], 90)) if np.any(oenv_sl_raw > 0) else 1.0
-                oenv_sl_scaled = (o_p90_cur / max(sl_p90, 1e-6)) * oenv_sl_raw
-                n_oe_sl = min(len(onset_env), len(oenv_sl_scaled), len(st_solo_mask))
-                sl_idx = np.where(st_solo_mask[:n_oe_sl])[0]
-                if sl_idx.size > 0:
-                    onset_env[sl_idx] = (
-                        0.85 * oenv_sl_scaled[sl_idx] + 0.15 * onset_env[sl_idx]
-                    ).astype(onset_env.dtype)
-                    if len(onset_env_raw) >= n_oe_sl:
-                        onset_env_raw[sl_idx] = onset_env[sl_idx]
-                solo_lead_oenv = oenv_sl_scaled
+                if len(k_env) < len(onset_env):
+                    k_env = np.pad(k_env, (0, len(onset_env) - len(k_env)))
+                else:
+                    k_env = k_env[: len(onset_env)]
+                k_max = float(np.max(k_env)) if len(k_env) > 0 else 1.0
+                kick_env_norm = k_env / max(k_max, 1e-8)
 
-            y_solo_hp = librosa.util.normalize(highpass_filter(y_solo_iso, sr, 78.0))
-            cqt_solo = np.abs(
+                # Upper bass harmonic flux (80-280 Hz, bins 12..34): genuine plucked bass notes have upper harmonics,
+                # whereas pure kick drum thumps only have sub-100 Hz energy
+                if cqt_mag.shape[0] > 14:
+                    upper_band = np.mean(cqt_mag[12 : min(35, cqt_mag.shape[0]), :], axis=0)
+                    upper_flux = np.zeros_like(upper_band)
+                    upper_flux[1:] = np.maximum(0.0, upper_band[1:] - 0.85 * upper_band[:-1])
+                    u_p85 = float(np.percentile(upper_flux[upper_flux > 0], 85)) if np.any(upper_flux > 0) else 1.0
+                    n_min_f = min(len(onset_env), len(kick_env_norm), len(upper_flux))
+                    for f_k in range(n_min_f):
+                        if kick_env_norm[f_k] >= 0.30 and upper_flux[f_k] < 0.55 * u_p85:
+                            onset_env[f_k] *= max(0.30, 1.0 - 0.65 * float(kick_env_norm[f_k]))
+
+        # 3a. v4.7 Ghost Piano CQT & Long-Horizon Macro-Crescendo Analysis for PART GUITAR
+        cqt_ghost_piano = None
+        ghost_p90 = 0.0
+        if role_name == "guitar" and y_ghost_piano_raw is not None and y_ghost_piano_raw.size > 512:
+            y_gp_hp = librosa.util.normalize(highpass_filter(y_ghost_piano_raw, sr, 180.0))
+            cqt_ghost_piano = np.abs(
                 librosa.cqt(
-                    y=y_solo_hp,
+                    y=y_gp_hp,
                     sr=sr,
                     hop_length=HOP_LENGTH,
                     fmin=fmin,
@@ -6398,35 +6279,197 @@ def _extract_guitar_cqt_and_onsets(
                     bins_per_octave=BINS_PER_OCTAVE,
                 )
             )
-            rms_solo = librosa.feature.rms(y=y_solo_hp, hop_length=HOP_LENGTH)[0]
-            midi_min_c = int(audio_ctx["midi_min"])
-            shelf = np.ones(n_bins, dtype=cqt_mag.dtype)
-            for b_sh in range(n_bins):
-                mp_sh = midi_min_c + b_sh
-                if mp_sh <= 51:
-                    shelf[b_sh] = 0.35
-                elif mp_sh <= 57:
-                    shelf[b_sh] = 0.35 + 0.65 * (float(mp_sh - 51) / 7.0)
-            n_cqt_sl = min(cqt_mag.shape[1], cqt_solo.shape[1], len(st_solo_mask))
-            sl_cqt_idx = np.where(st_solo_mask[:n_cqt_sl])[0]
-            if sl_cqt_idx.size > 0:
-                cqt_mag[:, sl_cqt_idx] = cqt_solo[:, sl_cqt_idx] * shelf[:, None]
-            n_rms_sl = min(len(rms), len(rms_solo), len(st_solo_mask))
-            sl_rms_idx = np.where(st_solo_mask[:n_rms_sl])[0]
-            if sl_rms_idx.size > 0:
-                rms[sl_rms_idx] = rms_solo[sl_rms_idx]
+            pos_gp = cqt_ghost_piano[cqt_ghost_piano > 1e-6]
+            if pos_gp.size > 0:
+                ghost_p90 = float(np.percentile(pos_gp, 90))
 
-            tot_sides = {"L": 0, "R": 0, "M": 0}
-            for sp_m in stereo_solo_info.get("spans", []):
-                for k_s in ("L", "R", "M"):
-                    tot_sides[k_s] += int(sp_m.get("bar_sides", {}).get(k_s, 0))
-            print(
-                f"  [StereoSoloIso] PART GUITAR (mode={stereo_solo_info['mode']}): isolated "
-                f"{len(stereo_solo_info['solo_bars'])} solo bar(s) across {len(stereo_solo_info['spans'])} span(s) "
-                f"(base_corr_hi={stereo_solo_info['base_corr_hi']:.3f}, "
-                f"L={tot_sides['L']}, R={tot_sides['R']}, M={tot_sides['M']})",
-                flush=True,
+        arc_info = {
+            "has_macro_arc": False,
+            "build_bars": [],
+            "plateau_bars": [],
+            "climax_bars": [],
+        }
+        crescendo_plateau_climax_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
+        if role_name == "guitar" and beat_times is not None and len(beat_times) >= 33:
+            drums_path_arc = os.path.join(stem_dir_abs, "drums.wav")
+            yd_arc = None
+            if os.path.exists(drums_path_arc):
+                yd_arc, _ = librosa.load(drums_path_arc, sr=sr, mono=True)
+            macro_bar_rms = compute_macro_bar_rms(y_raw, sr, beat_times, yd_arc)
+            arc_info = detect_macro_crescendo_arc(macro_bar_rms, beat_times)
+            if arc_info.get("has_macro_arc", False):
+                n_cqt_f = cqt_mag.shape[1]
+                for b_pc in list(arc_info.get("plateau_bars", [])) + list(arc_info.get("climax_bars", [])):
+                    if b_pc * 4 < len(beat_times):
+                        t0_pc = float(beat_times[b_pc * 4])
+                        t1_pc = float(beat_times[min((b_pc + 1) * 4, len(beat_times) - 1)])
+                        f0_pc = max(0, min(n_cqt_f - 1, int(librosa.time_to_frames(t0_pc, sr=sr, hop_length=HOP_LENGTH))))
+                        f1_pc = max(f0_pc + 1, min(n_cqt_f, int(librosa.time_to_frames(t1_pc, sr=sr, hop_length=HOP_LENGTH))))
+                        crescendo_plateau_climax_mask[f0_pc:f1_pc] = True
+
+        # 3b. AI-Mode Strategy 1 & 2: Anti-Ducking Verse Envelope Compensation + Vocal-Bleed Cross-Gate
+        onset_env_raw = onset_env.copy()
+        rms_g_raw = librosa.feature.rms(
+            y=bandpass_filter(y_raw, sr, 200.0, 3200.0), hop_length=HOP_LENGTH
+        )[0] if (ai_mode and role_name == "guitar") else rms
+        rms_v_mid = None
+        ai_boosted_mask = np.zeros(len(onset_env), dtype=bool)
+        if ai_mode and role_name == "guitar":
+            if yv_hygiene is not None and yv_hygiene.size > 0:
+                yv_raw = yv_hygiene
+                yv_mid = bandpass_filter(yv_raw[: len(y_raw)], sr, 200.0, 3200.0)
+                rms_v_mid = librosa.feature.rms(y=yv_mid, hop_length=HOP_LENGTH)[0]
+                if len(rms_v_mid) < len(onset_env):
+                    rms_v_mid = np.pad(rms_v_mid, (0, len(onset_env) - len(rms_v_mid)))
+                else:
+                    rms_v_mid = rms_v_mid[: len(onset_env)]
+
+                g_energy = np.square(rms)
+                v_energy = np.square(rms_v_mid)
+                n_f = len(onset_env)
+                meas_ranges = []
+                if beat_times is not None and len(beat_times) >= 5:
+                    for m_idx in range(0, len(beat_times) - 1, 4):
+                        t0 = float(beat_times[m_idx])
+                        t1 = float(beat_times[min(m_idx + 4, len(beat_times) - 1)])
+                        f0 = max(0, min(n_f - 1, int(librosa.time_to_frames(t0, sr=sr, hop_length=HOP_LENGTH))))
+                        f1 = max(f0 + 1, min(n_f, int(librosa.time_to_frames(t1, sr=sr, hop_length=HOP_LENGTH))))
+                        meas_ranges.append((f0, f1))
+                else:
+                    step_f = max(1, int(2.0 * sr / HOP_LENGTH))
+                    for f0 in range(0, n_f, step_f):
+                        meas_ranges.append((f0, min(n_f, f0 + step_f)))
+
+                g_meas_e = [float(np.mean(g_energy[f0:f1])) for f0, f1 in meas_ranges]
+                v_meas_e = [float(np.mean(v_energy[f0:f1])) for f0, f1 in meas_ranges]
+                g_pos_e = [e for e in g_meas_e if e > 1e-10]
+                v_pos_e = [e for e in v_meas_e if e > 1e-10]
+                g_p90_e = float(np.percentile(g_pos_e, 90)) if g_pos_e else 1.0
+                v_p90_e = float(np.percentile(v_pos_e, 90)) if v_pos_e else 1.0
+
+                for (f0, f1), ge, ve in zip(meas_ranges, g_meas_e, v_meas_e):
+                    if ve >= 0.12 * v_p90_e and (0.02 * g_p90_e <= ge <= 0.42 * g_p90_e):
+                        boost = min(1.65, max(1.25, float(np.sqrt((0.42 * g_p90_e) / max(ge, 1e-10)))))
+                        onset_env[f0:f1] *= boost
+                        rms[f0:f1] *= boost
+                        ai_boosted_mask[f0:f1] = True
+
+        st_solo_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
+        long_solo_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
+        solo_lead_oenv: np.ndarray | None = None
+        eff_solo_mode = (
+            str(solo_stereo_mode).strip().lower()
+            if solo_stereo_mode is not None
+            else os.environ.get("AUTOCHARTER_SOLO_STEREO_MODE", "adaptive").strip().lower()
+        )
+        if (
+            role_name == "guitar"
+            and not banjo_mode
+            and not is_panned_lead_iso
+            and str(audio_ctx.get("guitar_voice", "auto")).strip().lower() != "rhythm_pocket"
+        ):
+            stereo_solo_info = _detect_and_isolate_stereo_solo_bars(
+                y_L=audio_ctx.get("y_stereo_L"),
+                y_R=audio_ctx.get("y_stereo_R"),
+                y_spot=y_raw,
+                yv_hygiene=yv_hygiene,
+                beat_times=beat_times,
+                crescendo_plateau_climax_mask=crescendo_plateau_climax_mask,
+                piano_muted_mask=piano_muted_mask,
+                sr=sr,
+                hop_length=HOP_LENGTH,
+                beats_per_bar=int(audio_ctx.get("beats_per_bar", 4)),
+                solo_stereo_mode=eff_solo_mode,
             )
+            if stereo_solo_info.get("active", False):
+                y_solo_iso = stereo_solo_info["y_solo_iso"]
+                raw_st_mask = stereo_solo_info["solo_bar_mask"]
+                raw_lg_mask = stereo_solo_info["long_solo_mask"]
+                n_m_st = min(len(st_solo_mask), len(raw_st_mask))
+                st_solo_mask[:n_m_st] = raw_st_mask[:n_m_st]
+                n_m_lg = min(len(long_solo_mask), len(raw_lg_mask))
+                long_solo_mask[:n_m_lg] = raw_lg_mask[:n_m_lg]
+
+                audio_ctx["y_raw"] = y_solo_iso
+                y_raw = y_solo_iso
+
+                y_lead_bp = bandpass_filter(y_solo_iso, sr, 420.0, 3800.0)
+                if float(np.max(np.abs(y_lead_bp))) > 1e-6:
+                    oenv_sl_raw = librosa.onset.onset_strength(
+                        y=librosa.util.normalize(y_lead_bp), sr=sr, hop_length=HOP_LENGTH
+                    )
+                    o_p90_cur = float(np.percentile(onset_env[onset_env > 0], 90)) if np.any(onset_env > 0) else 1.0
+                    sl_p90 = float(np.percentile(oenv_sl_raw[oenv_sl_raw > 0], 90)) if np.any(oenv_sl_raw > 0) else 1.0
+                    oenv_sl_scaled = (o_p90_cur / max(sl_p90, 1e-6)) * oenv_sl_raw
+                    n_oe_sl = min(len(onset_env), len(oenv_sl_scaled), len(st_solo_mask))
+                    sl_idx = np.where(st_solo_mask[:n_oe_sl])[0]
+                    if sl_idx.size > 0:
+                        onset_env[sl_idx] = (
+                            0.85 * oenv_sl_scaled[sl_idx] + 0.15 * onset_env[sl_idx]
+                        ).astype(onset_env.dtype)
+                        if len(onset_env_raw) >= n_oe_sl:
+                            onset_env_raw[sl_idx] = onset_env[sl_idx]
+                    solo_lead_oenv = oenv_sl_scaled
+
+                y_solo_hp = librosa.util.normalize(highpass_filter(y_solo_iso, sr, 78.0))
+                cqt_solo = np.abs(
+                    librosa.cqt(
+                        y=y_solo_hp,
+                        sr=sr,
+                        hop_length=HOP_LENGTH,
+                        fmin=fmin,
+                        n_bins=n_bins,
+                        bins_per_octave=BINS_PER_OCTAVE,
+                    )
+                )
+                rms_solo = librosa.feature.rms(y=y_solo_hp, hop_length=HOP_LENGTH)[0]
+                midi_min_c = int(audio_ctx["midi_min"])
+                shelf = np.ones(n_bins, dtype=cqt_mag.dtype)
+                for b_sh in range(n_bins):
+                    mp_sh = midi_min_c + b_sh
+                    if mp_sh <= 51:
+                        shelf[b_sh] = 0.35
+                    elif mp_sh <= 57:
+                        shelf[b_sh] = 0.35 + 0.65 * (float(mp_sh - 51) / 7.0)
+                n_cqt_sl = min(cqt_mag.shape[1], cqt_solo.shape[1], len(st_solo_mask))
+                sl_cqt_idx = np.where(st_solo_mask[:n_cqt_sl])[0]
+                if sl_cqt_idx.size > 0:
+                    cqt_mag[:, sl_cqt_idx] = cqt_solo[:, sl_cqt_idx] * shelf[:, None]
+                n_rms_sl = min(len(rms), len(rms_solo), len(st_solo_mask))
+                sl_rms_idx = np.where(st_solo_mask[:n_rms_sl])[0]
+                if sl_rms_idx.size > 0:
+                    rms[sl_rms_idx] = rms_solo[sl_rms_idx]
+
+                tot_sides = {"L": 0, "R": 0, "M": 0}
+                for sp_m in stereo_solo_info.get("spans", []):
+                    for k_s in ("L", "R", "M"):
+                        tot_sides[k_s] += int(sp_m.get("bar_sides", {}).get(k_s, 0))
+                print(
+                    f"  [StereoSoloIso] PART GUITAR (mode={stereo_solo_info['mode']}): isolated "
+                    f"{len(stereo_solo_info['solo_bars'])} solo bar(s) across {len(stereo_solo_info['spans'])} span(s) "
+                    f"(base_corr_hi={stereo_solo_info['base_corr_hi']:.3f}, "
+                    f"L={tot_sides['L']}, R={tot_sides['R']}, M={tot_sides['M']})",
+                    flush=True,
+                )
+
+        if isinstance(_pre_dial_cache, dict):
+            _pre_dial_cache["pre_onset"] = {
+                "y_raw": y_raw.copy(),
+                "cqt_mag": cqt_mag.copy(),
+                "rms": rms.copy(),
+                "onset_env": onset_env.copy(),
+                "onset_env_raw": onset_env_raw.copy(),
+                "rms_g_raw": rms_g_raw.copy(),
+                "rms_v_mid": None if rms_v_mid is None else rms_v_mid.copy(),
+                "ai_boosted_mask": ai_boosted_mask.copy(),
+                "st_solo_mask": st_solo_mask.copy(),
+                "long_solo_mask": long_solo_mask.copy(),
+                "solo_lead_oenv": None if solo_lead_oenv is None else solo_lead_oenv.copy(),
+                "cqt_ghost_piano": None if cqt_ghost_piano is None else cqt_ghost_piano.copy(),
+                "ghost_p90": float(ghost_p90),
+                "arc_info": dict(arc_info),
+                "crescendo_plateau_climax_mask": crescendo_plateau_climax_mask.copy(),
+            }
 
     g_dial_clamped = clamp_instrument_dial(guitar_dial)
     g_dial_params = resolve_instrument_dial_params("GUITAR", g_dial_clamped)
@@ -8249,6 +8292,7 @@ def extract_guitar_cqt_notes(
     beats_per_bar: int = 4,
     solo_stereo_mode: str | None = None,
     suppress_other_rescue: bool = False,
+    _pre_dial_cache: dict | None = None,
 ) -> list[dict]:
     """
     Extract CQT note events with:
@@ -8261,33 +8305,38 @@ def extract_guitar_cqt_notes(
       - Dual-Band Guitar + Banjo/High-Lead extraction (`600-5000 Hz` rolling AGC pluck tracker)
       - Dedicated Trill / Alternating Note Detector (`detect_and_tag_trill_sequences` + `detect_cqt_pitch_trills`)
     """
-    audio_ctx = _prepare_guitar_composite_audio(
-        wav_path=wav_path,
-        midi_min=midi_min,
-        midi_max=midi_max,
-        polyphonic_chords=polyphonic_chords,
-        bass_emphasis=bass_emphasis,
-        beat_times=beat_times,
-        blend_piano_path=blend_piano_path,
-        keys_other_blend_path=keys_other_blend_path,
-        banjo_other_path=banjo_other_path,
-        fmin_note=fmin_note,
-        n_bins=n_bins,
-        mix_wav=mix_wav,
-        other_hook_path=other_hook_path,
-        reclaim_ghost_piano=reclaim_ghost_piano,
-        reclaim_thumb_bass=reclaim_thumb_bass,
-        ghost_detector_fn=ghost_detector_fn,
-        acoustic_bleed_detector_fn=acoustic_bleed_detector_fn,
-        guitar_merge_other=guitar_merge_other,
-        fold_disabled_keys=fold_disabled_keys,
-        reclaim_drumless_transients=reclaim_drumless_transients,
-        piano_dominance_gate=piano_dominance_gate,
-        out_rescued_audio=out_rescued_audio,
-        guitar_voice=guitar_voice,
-        beats_per_bar=beats_per_bar,
-        suppress_other_rescue=suppress_other_rescue,
-    )
+    if isinstance(_pre_dial_cache, dict) and "audio_ctx" in _pre_dial_cache:
+        audio_ctx = _pre_dial_cache["audio_ctx"]
+    else:
+        audio_ctx = _prepare_guitar_composite_audio(
+            wav_path=wav_path,
+            midi_min=midi_min,
+            midi_max=midi_max,
+            polyphonic_chords=polyphonic_chords,
+            bass_emphasis=bass_emphasis,
+            beat_times=beat_times,
+            blend_piano_path=blend_piano_path,
+            keys_other_blend_path=keys_other_blend_path,
+            banjo_other_path=banjo_other_path,
+            fmin_note=fmin_note,
+            n_bins=n_bins,
+            mix_wav=mix_wav,
+            other_hook_path=other_hook_path,
+            reclaim_ghost_piano=reclaim_ghost_piano,
+            reclaim_thumb_bass=reclaim_thumb_bass,
+            ghost_detector_fn=ghost_detector_fn,
+            acoustic_bleed_detector_fn=acoustic_bleed_detector_fn,
+            guitar_merge_other=guitar_merge_other,
+            fold_disabled_keys=fold_disabled_keys,
+            reclaim_drumless_transients=reclaim_drumless_transients,
+            piano_dominance_gate=piano_dominance_gate,
+            out_rescued_audio=out_rescued_audio,
+            guitar_voice=guitar_voice,
+            beats_per_bar=beats_per_bar,
+            suppress_other_rescue=suppress_other_rescue,
+        )
+        if isinstance(_pre_dial_cache, dict):
+            _pre_dial_cache["audio_ctx"] = audio_ctx
     if audio_ctx is None:
         return []
     onset_ctx = _extract_guitar_cqt_and_onsets(
@@ -8307,6 +8356,7 @@ def extract_guitar_cqt_notes(
         _legacy_ai_bass_ref=_legacy_ai_bass_ref,
         guitar_dial=guitar_dial,
         solo_stereo_mode=solo_stereo_mode,
+        _pre_dial_cache=_pre_dial_cache,
     )
     return _assemble_and_hygiene_guitar_events(
         audio_ctx=audio_ctx,

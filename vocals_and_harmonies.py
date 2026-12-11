@@ -1538,6 +1538,19 @@ def _get_or_compute_ctc_emissions(
             y_16k_pad = y_16k
 
         em_chunks: List[np.ndarray] = []
+        req_dev = os.environ.get("AUTOCHARTER_DEVICE", "auto").strip().lower()
+        use_cuda_mms = bool(
+            req_dev not in ("cpu", "0", "false")
+            and hasattr(torch, "cuda")
+            and torch.cuda.is_available()
+            and hasattr(model, "to")
+        )
+        run_device = "cuda" if use_cuda_mms else "cpu"
+        if use_cuda_mms:
+            try:
+                model = model.to("cuda")  # type: ignore[attr-defined]
+            except Exception:
+                run_device = "cpu"
         with torch.inference_mode():
             for s0 in range(0, expected_frames * CTC_HOP_SAMPLES, chunk_samples):
                 s1 = min(len(y_16k_pad), s0 + chunk_samples + conv_lookahead)
@@ -1545,7 +1558,16 @@ def _get_or_compute_ctc_emissions(
                 if len(seg) < 400:
                     seg = np.pad(seg, (0, 400 - len(seg)), mode="constant")
                 wav_t = torch.from_numpy(np.ascontiguousarray(seg, dtype=np.float32)).unsqueeze(0)
-                em_t, _ = model(wav_t)  # type: ignore
+                if run_device == "cuda":
+                    try:
+                        em_t, _ = model(wav_t.to("cuda"))  # type: ignore
+                    except Exception:
+                        run_device = "cpu"
+                        if hasattr(model, "to"):
+                            model = model.to("cpu")  # type: ignore[attr-defined]
+                        em_t, _ = model(wav_t)  # type: ignore
+                else:
+                    em_t, _ = model(wav_t)  # type: ignore
                 em_chunks.append(em_t[0].cpu().numpy().astype(np.float32))
 
         if not em_chunks:

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent, QPixmap
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDragLeaveEvent, QDropEvent, QPixmap
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...backend.cloud_stem_client import COLAB_STEMMER_GITHUB_URL
 from ...runtime.paths import (
     INSTRUMENT_KEYS,
     INSTRUMENT_LABELS,
@@ -80,7 +81,7 @@ class CartridgeDropZone(QFrame):
         text_col.addWidget(self._mode_badge)
 
         self._headline_label = QLabel(
-            "Drag & drop a song (.mp3, .wav, .ogg, .flac, .m4a) or a pre-split stems folder here"
+            "Drag & drop a song (.mp3, .wav, .ogg, .flac, .m4a), stems folder, or Colab Stem Pack (.zip) here"
         )
         self._headline_label.setProperty("role", "bodyLarge")
         self._headline_label.setWordWrap(True)
@@ -119,6 +120,16 @@ class CartridgeDropZone(QFrame):
         self._browse_folder_btn.clicked.connect(self._browse_folder)
         btn_row.addWidget(self._browse_folder_btn)
 
+        self._colab_btn = QPushButton("FREE COLAB GPU STEMMER")
+        self._colab_btn.setProperty("btnVariant", "compact")
+        self._colab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._colab_btn.setToolTip(
+            "No gaming GPU? Open our free Google Colab T4 GPU notebook in your browser to split "
+            "6 lossless stems in ~45s ($0, no credit card), then drop the downloaded .zip right here!"
+        )
+        self._colab_btn.clicked.connect(self._open_colab_stemmer)
+        btn_row.addWidget(self._colab_btn)
+
         btn_row.addStretch(1)
 
         self._eject_btn = QPushButton("EJECT")
@@ -139,6 +150,7 @@ class CartridgeDropZone(QFrame):
         self.setAcceptDrops(enabled)
         self._browse_file_btn.setEnabled(enabled)
         self._browse_folder_btn.setEnabled(enabled)
+        self._colab_btn.setEnabled(enabled)
         self._eject_btn.setEnabled(enabled)
 
     def _set_drop_state(self, state: str) -> None:
@@ -185,7 +197,7 @@ class CartridgeDropZone(QFrame):
         self._mode_badge.setText("INSERT AUDIO CARTRIDGE")
         self._mode_badge.setStyleSheet("")
         self._headline_label.setText(
-            "Drag & drop a song (.mp3, .wav, .ogg, .flac, .m4a) or a pre-split stems folder here"
+            "Drag & drop a song (.mp3, .wav, .ogg, .flac, .m4a), stems folder, or Colab Stem Pack (.zip) here"
         )
         self._sub_label.setText("100% local DSP processing — files stay strictly on your machine.")
         self._stems_bar.hide()
@@ -222,12 +234,15 @@ class CartridgeDropZone(QFrame):
     def _browse_file(self) -> None:
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Audio File for 7-Bit Rocker",
+            "Select Audio File or Stem Pack (.zip) for 7-Bit Rocker",
             "",
-            "Audio Files (*.mp3 *.wav *.ogg *.flac *.m4a);;All Files (*.*)",
+            "Audio & Stem Packs (*.mp3 *.wav *.ogg *.flac *.m4a *.zip);;All Files (*.*)",
         )
         if file_path:
             self.load_path(file_path)
+
+    def _open_colab_stemmer(self) -> None:
+        QDesktopServices.openUrl(QUrl(COLAB_STEMMER_GITHUB_URL))
 
     def _browse_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(

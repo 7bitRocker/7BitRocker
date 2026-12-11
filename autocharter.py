@@ -5,6 +5,7 @@ import io
 import contextlib
 import functools
 import subprocess
+import threading
 import argparse
 from typing import Any, Callable
 import soundfile as _sf
@@ -119,6 +120,130 @@ def get_demucs_cmd_prefix(demucs_exe: str = DEMUCS_EXE) -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, "--internal-demucs"]
     return [sys.executable, "-m", "demucs.separate"]
+
+
+def detect_local_torch_accelerator() -> tuple[str, str]:
+    """
+    Detect whether a local CUDA GPU accelerator is available for PyTorch workloads
+    (`Demucs`, `ADTOF-PyTorch`, `MMS_FA`), honoring `AUTOCHARTER_DEVICE=auto|cuda|cpu`.
+    Returns `(device_key, human_label)` where `device_key` is `'cuda'` or `'cpu'`.
+    """
+    req_dev = os.environ.get("AUTOCHARTER_DEVICE", "auto").strip().lower()
+    if req_dev in ("cpu", "0", "false", "off"):
+        return "cpu", "CPU (forced via AUTOCHARTER_DEVICE)"
+    try:
+        from vocals_and_harmonies import _import_torch_and_torchaudio
+
+        torch_mod, _ = _import_torch_and_torchaudio(need_torchaudio=False)
+        if hasattr(torch_mod, "cuda") and torch_mod.cuda.is_available():
+            try:
+                dev_name = str(torch_mod.cuda.get_device_name(0) or "CUDA GPU")
+            except Exception:
+                dev_name = "CUDA GPU"
+            return "cuda", f"CUDA ({dev_name})"
+    except Exception:
+        pass
+    return "cpu", "CPU"
+
+
+def _demucs_device_args() -> list[str]:
+    """Return `['-d', 'cuda']` when a local CUDA GPU is active, else `[]`."""
+    dev_key, _ = detect_local_torch_accelerator()
+    return ["-d", "cuda"] if dev_key == "cuda" else []
+
+
+VALID_LOCAL_STEM_MODES = (
+    "auto",
+    "roformer",
+    "bs_roformer_sw",
+    "6s",
+    "hybrid",
+    "split_stereo_ft",
+)
+
+
+def has_local_audio_separator() -> bool:
+    """Return True when `audio_separator` is installed and Commercial Edition mode is inactive."""
+    import importlib.util
+
+    if os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial":
+        return False
+    return importlib.util.find_spec("audio_separator") is not None
+
+
+def resolve_effective_local_stem_mode(
+    requested_mode: str = "auto",
+    explicit: bool = False,
+) -> tuple[str, bool]:
+    """
+    Hardware-Smart Local Stem Separator Router:
+      - `'auto'` (default): Selects `'bs_roformer_sw'` whenever a local CUDA GPU accelerator
+        is active AND `audio-separator` is installed (non-Commercial Edition); otherwise
+        selects `'6s'` (`htdemucs_6s`) so CPU-only machines avoid a 45-minute Roformer stall.
+      - `'roformer'` / `'bs_roformer_sw'`: Explicitly selects `'bs_roformer_sw'` (`explicit=True`).
+      - `'6s'` / `'hybrid'` / `'split_stereo_ft'`: Preserves the requested Demucs mode and `explicit` flag.
+    """
+    m = str(requested_mode or "auto").strip().lower()
+    if m in ("roformer", "bs_roformer_sw"):
+        return "bs_roformer_sw", True
+    if m in ("6s", "hybrid", "split_stereo_ft"):
+        return m, bool(explicit)
+    if os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial":
+        return "6s", False
+    dev_key, _ = detect_local_torch_accelerator()
+    if dev_key == "cuda" and has_local_audio_separator():
+        return "bs_roformer_sw", False
+    return "6s", False
+
+
+def resolve_uvr_model_cache_dir() -> str:
+    """
+    Locate or choose the local directory for `audio-separator` checkpoints (`BS-Roformer-SW.ckpt`),
+    preferring any directory that already contains `BS-Roformer-SW.ckpt` to avoid a 667 MB re-download.
+    """
+    explicit_dir = os.environ.get("AUTOCHARTER_UVR_MODEL_DIR", "").strip()
+    if explicit_dir:
+        return explicit_dir
+
+    bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
+    torch_home = os.environ.get("TORCH_HOME", "").strip()
+    candidates = [
+        os.path.join(bridge_root, "UVR_Models") if bridge_root else "",
+        os.path.join(torch_home, "uvr_models") if torch_home else "",
+        os.path.join(DEMUCS_OUT_ROOT, "uvr_models"),
+    ]
+    for cand in candidates:
+        if cand and os.path.isfile(os.path.join(cand, "BS-Roformer-SW.ckpt")):
+            return cand
+    if torch_home:
+        return os.path.join(torch_home, "uvr_models")
+    return os.path.join(DEMUCS_OUT_ROOT, "uvr_models")
+
+
+def _infer_raw_stems_mode(raw_stems_dir: str) -> str:
+    """
+    Inspect `raw_stems_dir` for a `7br_stem_pack.json` manifest (produced by the Colab GPU Stemmer
+    or BYO Modal/LAN GPU Stemmer). Returns `'bs_roformer_sw'` or `'6s'` when separated from a full
+    mix so downstream bleed guards remain active, or `'multistem'` for genuine studio multitracks.
+    """
+    import json as _pk_json
+
+    if not raw_stems_dir or not os.path.isdir(raw_stems_dir):
+        return "multistem"
+    manifest_p = os.path.join(raw_stems_dir, "7br_stem_pack.json")
+    if not os.path.isfile(manifest_p):
+        return "multistem"
+    try:
+        with open(manifest_p, "r", encoding="utf-8") as mf:
+            data = _pk_json.load(mf)
+        mdl = str((data or {}).get("model") or "").strip().lower()
+        if "roformer" in mdl:
+            return "bs_roformer_sw"
+        if "demucs" in mdl or "6s" in mdl:
+            return "6s"
+    except Exception:
+        pass
+    return "bs_roformer_sw"
 
 def discover_songs(
     test_songs_dir: str | None = None,
@@ -293,6 +418,18 @@ def ingest_multistem_folder(
                 f"but raw frames match {target_sr}Hz consensus ({inf.frames / float(target_sr):.2f}s) -> reading raw {target_sr}Hz PCM",
                 flush=True,
             )
+            stereo, _ = sf.read(p, dtype="float32", always_2d=True)
+            if stereo.shape[1] == 1:
+                stereo = np.repeat(stereo, 2, axis=1)
+            elif stereo.shape[1] > 2:
+                stereo = stereo[:, :2]
+            stereo = np.ascontiguousarray(stereo, dtype=np.float32)
+            n_frames = len(stereo)
+        elif (
+            inf is not None
+            and int(inf.samplerate) == target_sr
+            and fname.lower().endswith((".wav", ".flac", ".ogg"))
+        ):
             stereo, _ = sf.read(p, dtype="float32", always_2d=True)
             if stereo.shape[1] == 1:
                 stereo = np.repeat(stereo, 2, axis=1)
@@ -501,27 +638,29 @@ def ingest_multistem_folder(
         sub_t = "FLOAT" if s_name == "vocals.wav" else "PCM_16"
         sf.write(os.path.join(stem_dir, s_name), s_arr, target_sr, subtype=sub_t)
 
-    # Synthesize balanced full mix WAV for full-mix audibility gating and song.ogg packaging
-    full_mix = (
-        buckets["drums"]
-        + 0.75 * buckets["percussion"]
-        + buckets["bass"]
-        + buckets["guitar"]
-        + buckets["keyboard"]
-        + buckets["synth"]
-        + buckets["lead_vocals"]
-        + 0.80 * buckets["backing_vocals"]
-        + buckets["vocals"]
-        + buckets["other"]
-        + buckets["brass"]
-        + buckets["strings"]
-        + buckets["woodwinds"]
-    )
-    mix_pk = float(np.max(np.abs(full_mix))) if full_mix.size > 0 else 0.0
-    if mix_pk > 1e-6:
-        full_mix = (full_mix * (0.92 / mix_pk)).astype(np.float32)
-    os.makedirs(os.path.dirname(os.path.abspath(mix_wav)), exist_ok=True)
-    sf.write(mix_wav, full_mix, target_sr, subtype="PCM_16")
+    inferred_raw_mode = _infer_raw_stems_mode(raw_stems_dir)
+    if inferred_raw_mode == "multistem" or not os.path.isfile(mix_wav):
+        # Synthesize balanced full mix WAV for full-mix audibility gating and song.ogg packaging
+        full_mix = (
+            buckets["drums"]
+            + 0.75 * buckets["percussion"]
+            + buckets["bass"]
+            + buckets["guitar"]
+            + buckets["keyboard"]
+            + buckets["synth"]
+            + buckets["lead_vocals"]
+            + 0.80 * buckets["backing_vocals"]
+            + buckets["vocals"]
+            + buckets["other"]
+            + buckets["brass"]
+            + buckets["strings"]
+            + buckets["woodwinds"]
+        )
+        mix_pk = float(np.max(np.abs(full_mix))) if full_mix.size > 0 else 0.0
+        if mix_pk > 1e-6:
+            full_mix = (full_mix * (0.92 / mix_pk)).astype(np.float32)
+        os.makedirs(os.path.dirname(os.path.abspath(mix_wav)), exist_ok=True)
+        sf.write(mix_wav, full_mix, target_sr, subtype="PCM_16")
 
     # Copy any sidecar .lrc or .txt lyric files from raw_stems_dir into stem_dir for Stage 5
     import shutil
@@ -533,7 +672,7 @@ def ingest_multistem_folder(
                 shutil.copy2(src_lyric, dst_lyric)
 
     with open(os.path.join(stem_dir, ".stem_mode"), "w", encoding="utf-8") as f:
-        f.write("multistem")
+        f.write(inferred_raw_mode)
     try:
         import json as _ms_json
 
@@ -1063,8 +1202,9 @@ def separate_split_stereo_stems(
         _sf.write(wav_l, left_stereo, int(sr), subtype="PCM_16")
         _sf.write(wav_r, right_stereo, int(sr), subtype="PCM_16")
 
+        dm_dev_flags = _demucs_device_args()
         subprocess.run(
-            [*get_demucs_cmd_prefix(demucs_exe), "-n", "htdemucs_ft", "-j", str(n_jobs), "-o", out_dir, wav_l, wav_r],
+            [*get_demucs_cmd_prefix(demucs_exe), "-n", "htdemucs_ft", *dm_dev_flags, "-j", str(n_jobs), "-o", out_dir, wav_l, wav_r],
             check=True,
             timeout=1800,
         )
@@ -1101,6 +1241,273 @@ def separate_split_stereo_stems(
             tmp_s = f"{dst_s}.{os.getpid()}.tmp.wav"
             _sf.write(tmp_s, silence, sr_out, subtype="PCM_16")
             os.replace(tmp_s, dst_s)
+
+    return True
+
+
+def resolve_configured_remote_gpu_stemmer(settings_path: str = "") -> dict[str, str] | None:
+    """
+    Resolve an opt-in BYO Remote / Modal GPU stemmer endpoint configured either via environment
+    variables (`AUTOCHARTER_REMOTE_STEM_URL` + `AUTOCHARTER_REMOTE_STEM_TOKEN`) or via the user's
+    local 7-Bit Rocker `settings.json` (`use_cloud_stem_endpoint=True`).
+    Disabled automatically during `pytest` runs unless `settings_path` or `AUTOCHARTER_REMOTE_STEM_URL` is explicit.
+    """
+    import json as _rm_json
+
+    if os.environ.get("AUTOCHARTER_DISABLE_REMOTE_GPU", "").strip().lower() in ("1", "true", "yes"):
+        return None
+
+    env_url = os.environ.get("AUTOCHARTER_REMOTE_STEM_URL", "").strip()
+    if env_url:
+        mdl = os.environ.get("AUTOCHARTER_REMOTE_STEM_MODEL", "bs_roformer_sw").strip().lower() or "bs_roformer_sw"
+        if mdl not in ("bs_roformer_sw", "htdemucs_6s"):
+            mdl = "bs_roformer_sw"
+        return {
+            "url": env_url,
+            "token": os.environ.get("AUTOCHARTER_REMOTE_STEM_TOKEN", "").strip(),
+            "model": mdl,
+        }
+
+    if os.environ.get("PYTEST_CURRENT_TEST") and not settings_path:
+        return None
+
+    cand_path = settings_path.strip()
+    if not cand_path:
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            cand_path = os.path.join(appdata, "7-Bit Rocker", "settings.json")
+        else:
+            cand_path = os.path.join(os.path.expanduser("~"), ".config", "7-Bit Rocker", "settings.json")
+
+    if not cand_path or not os.path.isfile(cand_path):
+        return None
+    try:
+        with open(cand_path, "r", encoding="utf-8") as fh:
+            raw = _rm_json.load(fh)
+        if not isinstance(raw, dict) or not bool(raw.get("use_cloud_stem_endpoint", False)):
+            return None
+        url = str(raw.get("cloud_stem_endpoint_url") or "").strip()
+        if not url:
+            return None
+        mdl = str(raw.get("cloud_stem_model") or "bs_roformer_sw").strip().lower()
+        if mdl not in ("bs_roformer_sw", "htdemucs_6s"):
+            mdl = "bs_roformer_sw"
+        return {
+            "url": url,
+            "token": str(raw.get("cloud_stem_auth_token") or "").strip(),
+            "model": mdl,
+        }
+    except Exception:
+        return None
+
+
+def _build_remote_gpu_auth_headers(auth_token: str) -> dict[str, str]:
+    tok = (auth_token or "").strip()
+    if not tok:
+        return {}
+    if tok.lower().startswith("bearer "):
+        tok = tok[7:].strip()
+    for sep in (":", "."):
+        if sep in tok:
+            left, right = tok.split(sep, 1)
+            ls, rs = left.strip(), right.strip()
+            if ls.startswith("wk-") and rs.startswith("ws-"):
+                return {"Modal-Key": ls, "Modal-Secret": rs}
+    return {"Authorization": f"Bearer {tok}"} if tok else {}
+
+
+def separate_remote_gpu_stems(
+    src_audio: str,
+    stem_dir: str,
+    endpoint_url: str,
+    auth_token: str = "",
+    model_key: str = "bs_roformer_sw",
+    timeout_seconds: float = 540.0,
+) -> str:
+    """
+    Separate `src_audio` on the user's opt-in BYO Modal / LAN GPU stemmer endpoint, unpack
+    the returned lossless FLAC/WAV stem archive into canonical `44100 Hz` `PCM_16` WAVs inside
+    `stem_dir`, and return the canonical `.stem_mode` tag (`'bs_roformer_sw'` or `'6s'`).
+    """
+    import librosa
+    import numpy as np
+    import requests
+    import zipfile
+
+    if not src_audio or not os.path.isfile(src_audio):
+        raise FileNotFoundError(f"Audio source not found for Remote GPU separation: '{src_audio}'")
+
+    eff_model = "htdemucs_6s" if str(model_key or "").strip().lower() == "htdemucs_6s" else "bs_roformer_sw"
+    headers = _build_remote_gpu_auth_headers(auth_token)
+    print(
+        f"Running Remote GPU 6-stem separation (model='{eff_model}', endpoint='{endpoint_url}') on '{src_audio}'...",
+        flush=True,
+    )
+    with open(src_audio, "rb") as audio_fh:
+        resp = requests.post(
+            endpoint_url.strip(),
+            headers=headers,
+            files={"file": (os.path.basename(src_audio), audio_fh, "application/octet-stream")},
+            data={"model": eff_model, "stem_format": "flac"},
+            timeout=(15.0, float(timeout_seconds)),
+        )
+    if resp.status_code in (401, 403):
+        raise RuntimeError(
+            f"Remote GPU stem endpoint rejected authentication (HTTP {resp.status_code}). "
+            "Check your Modal Proxy Auth token (wk-...:ws-...) in 7-Bit Rocker Settings."
+        )
+    if resp.status_code >= 400:
+        detail = resp.text[:240].strip() if resp.text else f"HTTP {resp.status_code}"
+        raise RuntimeError(f"Remote GPU stem endpoint error ({resp.status_code}): {detail}")
+
+    os.makedirs(stem_dir, exist_ok=True)
+    canon_roles = ("vocals", "drums", "bass", "guitar", "piano", "other")
+    saved_roles: set[str] = set()
+    ref_frames = 0
+
+    with zipfile.ZipFile(io.BytesIO(resp.content), "r") as zf:
+        for zi in zf.infolist():
+            if zi.is_dir():
+                continue
+            leaf = os.path.basename(zi.filename.replace("\\", "/"))
+            stem_base, stem_ext = os.path.splitext(leaf)
+            role_low = stem_base.strip().lower()
+            if role_low not in canon_roles or stem_ext.lower() not in (".flac", ".wav", ".ogg"):
+                continue
+            raw_bytes = zf.read(zi)
+            data, sr_in = _sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=True)
+            if int(sr_in) != 44100:
+                chs = [
+                    librosa.resample(data[:, c], orig_sr=int(sr_in), target_sr=44100)
+                    for c in range(data.shape[1])
+                ]
+                n_min = min(len(c_arr) for c_arr in chs)
+                data = np.column_stack([c_arr[:n_min] for c_arr in chs]).astype(np.float32)
+            if data.shape[1] == 1:
+                data = np.column_stack([data[:, 0], data[:, 0]])
+            elif data.shape[1] > 2:
+                data = data[:, :2]
+            ref_frames = max(ref_frames, int(data.shape[0]))
+            dst_wav = os.path.join(stem_dir, f"{role_low}.wav")
+            tmp_wav = f"{dst_wav}.{os.getpid()}.tmp.wav"
+            _sf.write(tmp_wav, data, 44100, subtype="PCM_16")
+            os.replace(tmp_wav, dst_wav)
+            saved_roles.add(role_low)
+
+    if len(saved_roles) < 4 or "drums" not in saved_roles:
+        raise RuntimeError(
+            f"Remote GPU stem endpoint returned incomplete stems: {sorted(saved_roles)}"
+        )
+    if ref_frames > 0 and len(saved_roles) < 6:
+        silence = np.zeros((ref_frames, 2), dtype=np.float32)
+        for role in canon_roles:
+            if role not in saved_roles:
+                dst_s = os.path.join(stem_dir, f"{role}.wav")
+                tmp_s = f"{dst_s}.{os.getpid()}.tmp.wav"
+                _sf.write(tmp_s, silence, 44100, subtype="PCM_16")
+                os.replace(tmp_s, dst_s)
+
+    dev_hdr = resp.headers.get("X-7BR-Device", "Remote GPU")
+    el_hdr = resp.headers.get("X-7BR-Elapsed", "?")
+    print(
+        f"  [RemoteGPU] Imported {len(saved_roles)}/6 lossless stems from {dev_hdr} ({el_hdr}s GPU) -> '{stem_dir}'",
+        flush=True,
+    )
+    return "6s" if eff_model == "htdemucs_6s" else "bs_roformer_sw"
+
+
+def separate_bs_roformer_sw_stems(
+    src_audio: str,
+    stem_dir: str,
+) -> bool:
+    """
+    Separate `src_audio` into 6 canonical WAV stems (`vocals.wav`, `drums.wav`, `bass.wav`,
+    `guitar.wav`, `piano.wav`, `other.wav`) in `stem_dir` using `audio-separator` with
+    `BS-Roformer-SW.ckpt`. Honors `SEVENBR_EDITION=commercial` and `AUTOCHARTER_DEVICE`.
+    """
+    import shutil
+    import tempfile
+    import numpy as np
+
+    if os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial":
+        raise RuntimeError(
+            "BS-Roformer-SW has non-commercial weight provenance and cannot be executed locally in Commercial Edition."
+        )
+    if not src_audio or not os.path.isfile(src_audio):
+        raise FileNotFoundError(f"Audio source not found for BS-Roformer-SW separation: '{src_audio}'")
+
+    from audio_separator.separator import Separator
+
+    dev_key, dev_label = detect_local_torch_accelerator()
+    is_cuda = dev_key == "cuda"
+    model_dir = resolve_uvr_model_cache_dir()
+    os.makedirs(model_dir, exist_ok=True)
+    os.makedirs(stem_dir, exist_ok=True)
+    os.makedirs(DEMUCS_OUT_ROOT, exist_ok=True)
+
+    print(
+        f"Running BS-Roformer-SW 6-stem separation ({dev_label}, model_dir='{model_dir}') on '{src_audio}'...",
+        flush=True,
+    )
+    stem_tag_map = {
+        "_(vocals)_": "vocals.wav",
+        "_(drums)_": "drums.wav",
+        "_(bass)_": "bass.wav",
+        "_(guitar)_": "guitar.wav",
+        "_(piano)_": "piano.wav",
+        "_(other)_": "other.wav",
+    }
+    with tempfile.TemporaryDirectory(prefix=".bs_roformer_sw_", dir=DEMUCS_OUT_ROOT) as tmp_out:
+        sep = Separator(
+            model_file_dir=model_dir,
+            output_dir=tmp_out,
+            output_format="WAV",
+            sample_rate=44100,
+            use_soundfile=True,
+            use_autocast=is_cuda,
+            mdxc_params={
+                "segment_size": 256,
+                "override_model_segment_size": False,
+                "batch_size": 4 if is_cuda else 1,
+                "overlap": 2,
+            },
+        )
+        sep.load_model(model_filename="BS-Roformer-SW.ckpt")
+        out_files = sep.separate(src_audio)
+
+        saved_roles: set[str] = set()
+        ref_frames = 0
+        ref_sr = 44100
+        for out_p in out_files:
+            abs_p = out_p if os.path.isabs(out_p) else os.path.join(tmp_out, os.path.basename(out_p))
+            bn_low = os.path.basename(abs_p).lower()
+            dst_fn = next((role_fn for tag, role_fn in stem_tag_map.items() if tag in bn_low), None)
+            if dst_fn and os.path.isfile(abs_p):
+                if ref_frames <= 0:
+                    try:
+                        inf = _sf.info(abs_p)
+                        ref_frames = int(inf.frames)
+                        ref_sr = int(inf.samplerate)
+                    except Exception:
+                        pass
+                dst_path = os.path.join(stem_dir, dst_fn)
+                tmp_dst = f"{dst_path}.{os.getpid()}.tmp.wav"
+                shutil.move(abs_p, tmp_dst)
+                os.replace(tmp_dst, dst_path)
+                saved_roles.add(dst_fn)
+
+        if len(saved_roles) < 4 or "drums.wav" not in saved_roles:
+            raise RuntimeError(
+                f"BS-Roformer-SW failed to produce expected 6-stem WAVs (got {sorted(saved_roles)})."
+            )
+        if ref_frames > 0 and len(saved_roles) < 6:
+            silence = np.zeros((ref_frames, 2), dtype=np.float32)
+            for req_fn in stem_tag_map.values():
+                if req_fn not in saved_roles:
+                    dst_s = os.path.join(stem_dir, req_fn)
+                    tmp_s = f"{dst_s}.{os.getpid()}.tmp.wav"
+                    _sf.write(tmp_s, silence, ref_sr, subtype="PCM_16")
+                    os.replace(tmp_s, dst_s)
 
     return True
 
@@ -1161,7 +1568,7 @@ def _find_bridge_roformer_sw_dir(
 
 def ensure_stems_and_mix(
     song_entry: dict,
-    stem_mode: str = "6s",
+    stem_mode: str = "auto",
     reseparate: bool = False,
     fold_keys_and_other_into_guitar: bool | None = None,
     no_keys: bool = False,
@@ -1171,7 +1578,10 @@ def ensure_stems_and_mix(
     is_benchmark: bool = False,
     split_stereo_stems: bool | None = None,
 ) -> tuple[str, str]:
-    """Ensure 44.1kHz stereo mix WAV and Demucs stem separation (`hybrid`, `6s`, or `split_stereo_ft`) exist for `song_entry`."""
+    """Ensure 44.1kHz stereo mix WAV and 6-stem separation (`auto`, `bs_roformer_sw`, `6s`, `hybrid`, or `split_stereo_ft`) exist for `song_entry`."""
+    stem_mode, stem_mode_explicit = resolve_effective_local_stem_mode(
+        stem_mode, explicit=stem_mode_explicit
+    )
     song_id = song_entry["id"]
     stem_dir = song_entry["stem_dir"]
     meta = KNOWN_METADATA.get(song_id, {})
@@ -1253,7 +1663,7 @@ def ensure_stems_and_mix(
     if (
         not (raw_stems_dir and os.path.isdir(raw_stems_dir))
         and split_stereo_stems is not True
-        and not (stem_mode_explicit and stem_mode in ("hybrid", "split_stereo_ft"))
+        and not (stem_mode_explicit and stem_mode in ("6s", "hybrid", "split_stereo_ft"))
     ):
         roformer_dir = _find_bridge_roformer_sw_dir(
             bridge_root, song_id, src_audio_hint, stem_dir=stem_dir
@@ -1328,9 +1738,10 @@ def ensure_stems_and_mix(
             except Exception:
                 ms_manifest_matches = False
 
+        expected_raw_mode = _infer_raw_stems_mode(raw_stems_dir)
         if (
             reseparate
-            or prev_mode != "multistem"
+            or prev_mode != expected_raw_mode
             or not ms_manifest_matches
             or not os.path.exists(os.path.join(stem_dir, "drums.wav"))
             or not os.path.exists(mix_wav)
@@ -1428,17 +1839,38 @@ def ensure_stems_and_mix(
                 demucs_src = precond_demucs_wav
             except Exception:
                 demucs_src = src_audio
+        remote_cfg = resolve_configured_remote_gpu_stemmer()
+        use_remote_for_job = bool(
+            remote_cfg is not None
+            and stem_mode not in ("hybrid", "split_stereo_ft")
+            and not (stem_mode_explicit and stem_mode == "6s")
+            and detect_local_torch_accelerator()[0] != "cuda"
+        )
         try:
-            dm_cmd = get_demucs_cmd_prefix(DEMUCS_EXE)
-            if stem_mode == "hybrid":
+            if use_remote_for_job and remote_cfg is not None:
+                remote_in = src_audio if os.path.isfile(src_audio) else demucs_src
+                req_rem_model = "bs_roformer_sw" if stem_mode == "bs_roformer_sw" else remote_cfg["model"]
+                stem_mode = separate_remote_gpu_stems(
+                    remote_in,
+                    stem_dir,
+                    endpoint_url=remote_cfg["url"],
+                    auth_token=remote_cfg["token"],
+                    model_key=req_rem_model,
+                )
+            elif stem_mode == "bs_roformer_sw":
+                roformer_in = src_audio if os.path.isfile(src_audio) else demucs_src
+                separate_bs_roformer_sw_stems(roformer_in, stem_dir)
+            elif stem_mode == "hybrid":
+                dm_cmd = get_demucs_cmd_prefix(DEMUCS_EXE)
+                dm_dev_flags = _demucs_device_args()
                 print(f"Running Hybrid Demucs separation (htdemucs_ft + htdemucs_6s spectral mask) on '{demucs_src}'...", flush=True)
                 subprocess.run(
-                    [*dm_cmd, "-n", "htdemucs_ft", "-j", "8", "-o", eff_demucs_root, demucs_src],
+                    [*dm_cmd, "-n", "htdemucs_ft", *dm_dev_flags, "-j", "8", "-o", eff_demucs_root, demucs_src],
                     check=True,
                     timeout=1800,
                 )
                 subprocess.run(
-                    [*dm_cmd, "-n", "htdemucs_6s", "-j", "8", "-o", eff_demucs_root, demucs_src],
+                    [*dm_cmd, "-n", "htdemucs_6s", *dm_dev_flags, "-j", "8", "-o", eff_demucs_root, demucs_src],
                     check=True,
                     timeout=1800,
                 )
@@ -1447,20 +1879,24 @@ def ensure_stems_and_mix(
                 s6_dir = os.path.join(eff_demucs_root, "htdemucs_6s", src_base)
                 fuse_hybrid_demucs_stems(ft_dir, s6_dir, stem_dir)
             elif stem_mode == "split_stereo_ft":
+                dm_cmd = get_demucs_cmd_prefix(DEMUCS_EXE)
+                dm_dev_flags = _demucs_device_args()
                 split_in = mix_wav if os.path.isfile(mix_wav) else demucs_src
                 did_split = separate_split_stereo_stems(split_in, stem_dir, demucs_exe=DEMUCS_EXE)
                 if not did_split:
                     stem_mode = "6s"
                     print(f"Input '{split_in}' is mono; falling back to htdemucs_6s separation...", flush=True)
                     subprocess.run(
-                        [*dm_cmd, "-n", "htdemucs_6s", "-j", "8", "-o", eff_demucs_root, demucs_src],
+                        [*dm_cmd, "-n", "htdemucs_6s", *dm_dev_flags, "-j", "8", "-o", eff_demucs_root, demucs_src],
                         check=True,
                         timeout=1800,
                     )
             else:
+                dm_cmd = get_demucs_cmd_prefix(DEMUCS_EXE)
+                dm_dev_flags = _demucs_device_args()
                 print(f"Running Demucs 6-stem separation (-n htdemucs_6s -j 8) on '{demucs_src}'...", flush=True)
                 subprocess.run(
-                    [*dm_cmd, "-n", "htdemucs_6s", "-j", "8", "-o", eff_demucs_root, demucs_src],
+                    [*dm_cmd, "-n", "htdemucs_6s", *dm_dev_flags, "-j", "8", "-o", eff_demucs_root, demucs_src],
                     check=True,
                     timeout=1800,
                 )
@@ -1539,7 +1975,7 @@ def ensure_stems_and_mix(
 
 def batch_preseparate_stems(
     songs: list[dict],
-    stem_mode: str = "6s",
+    stem_mode: str = "auto",
     reseparate: bool = False,
     split_stereo_stems: bool = False,
 ) -> None:
@@ -1553,7 +1989,14 @@ def batch_preseparate_stems(
     import shutil
     import tempfile
 
-    if stem_mode != "6s" or split_stereo_stems or len(songs) < 2 or not os.path.isfile(DEMUCS_EXE):
+    eff_stem_mode, _ = resolve_effective_local_stem_mode(stem_mode)
+    if (
+        resolve_configured_remote_gpu_stemmer() is not None
+        and detect_local_torch_accelerator()[0] != "cuda"
+        and str(stem_mode or "auto").strip().lower() != "6s"
+    ):
+        return
+    if eff_stem_mode != "6s" or split_stereo_stems or len(songs) < 2 or not os.path.isfile(DEMUCS_EXE):
         return
 
     bridge_root_pre = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
@@ -1631,7 +2074,7 @@ def batch_preseparate_stems(
             entry_tokens.append((s, stage_token))
 
         subprocess.run(
-            [DEMUCS_EXE, "-n", "htdemucs_6s", "-j", str(n_jobs), "-o", stage_out_dir, *staged_srcs],
+            [DEMUCS_EXE, "-n", "htdemucs_6s", *_demucs_device_args(), "-j", str(n_jobs), "-o", stage_out_dir, *staged_srcs],
             check=True,
             timeout=1800,
         )
@@ -1747,6 +2190,76 @@ def _find_latest_packaged_output_for_song(song_id: str, base_out_folder: str) ->
     return _sr_find_latest_packaged_output_for_song(song_id, base_out_folder, output_root=OUTPUT_ROOT)
 
 
+_STREAM_ROUTER_LOCK = threading.RLock()
+_ACTIVE_STDOUT_ROUTER: "_ThreadScopedStream | None" = None
+_ACTIVE_STDERR_ROUTER: "_ThreadScopedStream | None" = None
+
+
+class _ThreadScopedStream:
+    """Thread-aware stream proxy so concurrent stage/vocal worker threads capture isolated stdout/stderr."""
+
+    def __init__(self, fallback_stream: Any) -> None:
+        self._fallback = fallback_stream
+        self._targets: dict[int, list[Any]] = {}
+
+    def push(self, tid: int, buf: Any) -> None:
+        self._targets.setdefault(tid, []).append(buf)
+
+    def pop(self, tid: int) -> int:
+        stack = self._targets.get(tid)
+        if stack:
+            stack.pop()
+            if not stack:
+                self._targets.pop(tid, None)
+        return len(self._targets)
+
+    def _active(self) -> Any:
+        stack = self._targets.get(threading.get_ident())
+        return stack[-1] if stack else self._fallback
+
+    def write(self, s: str) -> int:
+        return self._active().write(s)
+
+    def writelines(self, lines: Any) -> None:
+        self._active().writelines(lines)
+
+    def flush(self) -> None:
+        self._active().flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._active(), name)
+
+
+@contextlib.contextmanager
+def _capture_thread_streams(out_buf: io.StringIO, err_buf: io.StringIO):
+    """Redirect `sys.stdout` and `sys.stderr` strictly for the calling thread."""
+    global _ACTIVE_STDOUT_ROUTER, _ACTIVE_STDERR_ROUTER
+    tid = threading.get_ident()
+    with _STREAM_ROUTER_LOCK:
+        if _ACTIVE_STDOUT_ROUTER is None:
+            _ACTIVE_STDOUT_ROUTER = _ThreadScopedStream(sys.stdout)
+            sys.stdout = _ACTIVE_STDOUT_ROUTER  # type: ignore[assignment]
+        if _ACTIVE_STDERR_ROUTER is None:
+            _ACTIVE_STDERR_ROUTER = _ThreadScopedStream(sys.stderr)
+            sys.stderr = _ACTIVE_STDERR_ROUTER  # type: ignore[assignment]
+        _ACTIVE_STDOUT_ROUTER.push(tid, out_buf)
+        _ACTIVE_STDERR_ROUTER.push(tid, err_buf)
+    try:
+        yield
+    finally:
+        with _STREAM_ROUTER_LOCK:
+            if _ACTIVE_STDOUT_ROUTER is not None:
+                rem_out = _ACTIVE_STDOUT_ROUTER.pop(tid)
+                if rem_out == 0:
+                    sys.stdout = _ACTIVE_STDOUT_ROUTER._fallback
+                    _ACTIVE_STDOUT_ROUTER = None
+            if _ACTIVE_STDERR_ROUTER is not None:
+                rem_err = _ACTIVE_STDERR_ROUTER.pop(tid)
+                if rem_err == 0:
+                    sys.stderr = _ACTIVE_STDERR_ROUTER._fallback
+                    _ACTIVE_STDERR_ROUTER = None
+
+
 def _run_stage_in_process(
     stage_main: Callable[[list[str]], Any],
     argv: list[str],
@@ -1754,13 +2267,13 @@ def _run_stage_in_process(
     check: bool = True,
     stage_label: str = "",
 ) -> tuple[int, str, str]:
-    """Execute a stage `main(argv)` entrypoint in-process with stdout/stderr capture and clean `SystemExit` handling."""
+    """Execute a stage `main(argv)` entrypoint in-process with thread-scoped stdout/stderr capture and clean `SystemExit` handling."""
     out_buf = io.StringIO()
     err_buf = io.StringIO()
     rc = 0
     try:
         if capture:
-            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            with _capture_thread_streams(out_buf, err_buf):
                 ret = stage_main(list(argv))
         else:
             ret = stage_main(list(argv))
@@ -1894,7 +2407,7 @@ def run_pipeline_for_job(
     instruments: list[str] | None = None,
     auto_skip_empty: bool = True,
     intensity: str = "standard",
-    stem_mode: str = "6s",
+    stem_mode: str = "auto",
     reseparate: bool = False,
     ai_mode: str = "auto",
     force_keys: bool | None = None,
@@ -2035,7 +2548,7 @@ def _run_pipeline_for_song_impl(
     tag: str = "",
     keep_versions: int | bool = 2,
     intensity: str = "standard",
-    stem_mode: str = "6s",
+    stem_mode: str = "auto",
     reseparate: bool = False,
     ai_mode: str = "auto",
     force_keys: bool = False,
@@ -2136,6 +2649,9 @@ def _run_pipeline_for_song_impl(
         out_target = normalize_output_target(target)
     song_id = song_entry["id"]
     bench_idx = song_entry.get("bench_idx")
+    stem_mode, stem_mode_explicit = resolve_effective_local_stem_mode(
+        stem_mode, explicit=bool(stem_mode_explicit)
+    )
     mode_file_check = os.path.join(song_entry["stem_dir"], ".stem_mode")
     mode_switched = False
     if os.path.exists(mode_file_check):
@@ -2159,6 +2675,12 @@ def _run_pipeline_for_song_impl(
             _emit_stage(12, "Ingesting Stems Folder…", f"Normalizing multi-stem audio for '{song_id}'")
         elif has_cached_drums and not reseparate and not mode_switched:
             _emit_stage(14, "Loading Cached Stems…", f"Reusing separated 6-stem audio for '{song_id}'")
+        elif stem_mode == "bs_roformer_sw":
+            _emit_stage(
+                10,
+                "Separating 6-Stem Audio (BS-Roformer-SW)…",
+                f"Running BS-Roformer-SW 6-stem separation on '{song_id}'",
+            )
         else:
             _emit_stage(
                 10,
@@ -2775,6 +3297,53 @@ def _run_pipeline_for_song_impl(
     gem_counts = {}
     stage3_stdout_str = ""
 
+    eff_lyrics_guard = str(
+        resolved_song_hints.get("lyrics_guard")
+        or (
+            getattr(job, "lyrics_guard", "")
+            if (job is not None and str(getattr(job, "lyrics_guard", "default") or "default").lower() != "default")
+            else ""
+        )
+        or ""
+    ).strip()
+
+    if not effective_no_vocals and not lyrics_path:
+        try:
+            existing_lyr = _discovered_lyr_path
+            if not _discovered_lyr_checked:
+                from vocals_and_harmonies import discover_lyrics_file_or_tags
+
+                existing_lyr, _ = discover_lyrics_file_or_tags(
+                    stem_dir=stem_dir,
+                    song_title=str(song_title),
+                    song_id=song_id,
+                    audio_path=song_entry.get("audio_path"),
+                    album_dir=song_entry.get("album_dir"),
+                )
+                _discovered_lyr_checked = True
+                _discovered_lyr_path = existing_lyr
+            lrclib_marker = os.path.join(stem_dir, ".lrclib_checked")
+            if not existing_lyr and not os.path.exists(lrclib_marker):
+                from fetch_lyrics import fetch_and_save_for_song
+
+                lr_res = fetch_and_save_for_song(song_entry, overwrite=False, known_metadata=known)
+                if not (isinstance(lr_res, dict) and lr_res.get("network_error")):
+                    with open(lrclib_marker, "w", encoding="utf-8") as f:
+                        f.write("1\n")
+                from vocals_and_harmonies import discover_lyrics_file_or_tags as _disc_after
+
+                post_lyr, _ = _disc_after(
+                    stem_dir=stem_dir,
+                    song_title=str(song_title),
+                    song_id=song_id,
+                    audio_path=song_entry.get("audio_path"),
+                    album_dir=song_entry.get("album_dir"),
+                )
+                if post_lyr and os.path.isfile(post_lyr):
+                    cur_build_opts["lyrics_hash"] = _file_sha256_short(post_lyr)
+        except Exception:
+            pass
+
     if prev_pkg_dir and os.path.isfile(os.path.join(prev_pkg_dir, "notes.mid")):
         prev_mid = os.path.join(prev_pkg_dir, "notes.mid")
         if os.path.abspath(prev_mid) != os.path.abspath(midi_out):
@@ -2879,24 +3448,132 @@ def _run_pipeline_for_song_impl(
         if bench_idx:
             args_stage3.append("--benchmark")
 
+        _vox_worker_thread: threading.Thread | None = None
+        _vox_worker_box: dict[str, Any] = {}
+        if (
+            not effective_no_vocals
+            and stem_dir
+            and os.path.isdir(stem_dir)
+            and os.path.isfile(grid_npz)
+            and os.environ.get("AUTOCHARTER_SUBPROCESS_STAGES", "0").strip() != "1"
+            and os.environ.get("AUTOCHARTER_PARALLEL_VOCALS", "1").strip() != "0"
+        ):
+            try:
+                import librosa as _lb_warm
+                import package_song as _pkg_vox
+                from human_feel_coach import song_audio_cache_scope as _vox_cache_scope
+                from tempo_and_drums import load_beat_grid_meter as _load_bg_meter
+                from vocals_and_harmonies import (
+                    _import_torch_and_torchaudio as _warm_torch_vox,
+                    build_vocals_and_harmonies_tracks as _build_vox_bg,
+                )
+
+                # Pre-warm lazy submodules on main thread so concurrent Stage 3 + Stage 5 never race on sys.modules
+                _ = (_lb_warm.cqt, _lb_warm.pyin, _lb_warm.feature.rms, _lb_warm.onset.onset_strength)
+                try:
+                    _warm_torch_vox(need_torchaudio=True)
+                except Exception:
+                    pass
+
+                with np.load(grid_npz) as _g_v:
+                    _bt_v_raw = np.array(_g_v["beat_times"], copy=True)
+                    _btk_v_raw = np.array(_g_v["beat_ticks"], copy=True)
+                _meter_v = _load_bg_meter(grid_npz)
+                _bpb_v = int(_meter_v.get("beats_per_bar", 4) or 4)
+                _bt_v_ext, _btk_v_ext, _ = _pkg_vox.extend_stage4_beat_grid_to_stems(
+                    beat_times=_bt_v_raw,
+                    beat_ticks=_btk_v_raw,
+                    stem_dir=stem_dir,
+                    global_bpm=global_bpm,
+                    beats_per_bar=_bpb_v,
+                )
+                _eff_choral_v = bool(choral_harmonies or orchestral_drums)
+                _vox_key_bg = _pkg_vox.make_precomputed_vocals_key(
+                    stem_dir=stem_dir,
+                    beat_times_len=len(_bt_v_ext),
+                    last_beat_tick=int(_btk_v_ext[-1]) if len(_btk_v_ext) > 0 else 0,
+                    global_bpm=global_bpm,
+                    song_title=str(song_title),
+                    force_instrumental=False,
+                    use_whisper=bool(use_whisper),
+                    lyrics_path=lyrics_path or None,
+                    audio_path=song_entry.get("audio_path") or None,
+                    album_dir=song_entry.get("album_dir") or None,
+                    song_id=song_id,
+                    lyrics_guard=eff_lyrics_guard,
+                    choral_harmonies=_eff_choral_v,
+                )
+
+                def _run_vocals_concurrently() -> None:
+                    v_out_b = io.StringIO()
+                    v_err_b = io.StringIO()
+                    try:
+                        with _vox_cache_scope(), _capture_thread_streams(v_out_b, v_err_b):
+                            v_trks, v_sum = _build_vox_bg(
+                                stem_dir=stem_dir,
+                                beat_times=_bt_v_ext,
+                                beat_ticks=_btk_v_ext,
+                                global_bpm=global_bpm,
+                                song_title=str(song_title),
+                                start_track_num=100,
+                                force_instrumental=False,
+                                use_whisper=bool(use_whisper),
+                                lyrics_path=lyrics_path or None,
+                                audio_path=song_entry.get("audio_path") or None,
+                                album_dir=song_entry.get("album_dir") or None,
+                                song_id=song_id,
+                                lyrics_guard=eff_lyrics_guard,
+                                choral_harmonies=_eff_choral_v,
+                            )
+                        _vox_worker_box["ok"] = True
+                        _vox_worker_box["key"] = _vox_key_bg
+                        _vox_worker_box["tracks"] = v_trks
+                        _vox_worker_box["summary"] = v_sum
+                        _vox_worker_box["stdout"] = v_out_b.getvalue()
+                    except Exception as _v_exc:
+                        _vox_worker_box["ok"] = False
+                        _vox_worker_box["error"] = _v_exc
+
+                _vox_worker_thread = threading.Thread(
+                    target=_run_vocals_concurrently,
+                    name=f"7br-stage5-vocals-{song_id[:24]}",
+                    daemon=True,
+                )
+                _vox_worker_thread.start()
+            except Exception:
+                _vox_worker_thread = None
+
         _emit_stage(
             56,
-            "Mapping Guitar, Bass & Keys…",
-            f"Solving 5-lane Viterbi paths & Auto-Dial ({inst_arg})",
+            "Mapping Guitar, Bass, Keys & Vocals…",
+            f"Solving 5-lane Viterbi paths, Auto-Dial & parallel vocals ({inst_arg})",
         )
         print(
             f"\n--- Stage 3: Compiling Chart for '{song_id}' (Genre={genre_key}, Instruments={inst_arg}, Intensity={intensity}, AIMode={ai_mode}) ---",
             flush=True,
         )
-        _rc3, stage3_stdout_str, stage3_stderr_str = _exec_stage(
-            stage_label="Stage 3 Compile Chart",
-            stage_main=guitar_and_bass.main,
-            script_name="guitar_and_bass.py",
-            stage_args=args_stage3,
-            capture=True,
-            check=True,
-            timeout=600,
-        )
+        try:
+            _rc3, stage3_stdout_str, stage3_stderr_str = _exec_stage(
+                stage_label="Stage 3 Compile Chart",
+                stage_main=guitar_and_bass.main,
+                script_name="guitar_and_bass.py",
+                stage_args=args_stage3,
+                capture=True,
+                check=True,
+                timeout=600,
+            )
+        finally:
+            if _vox_worker_thread is not None:
+                _vox_worker_thread.join(timeout=300.0)
+        if _vox_worker_box.get("ok"):
+            import package_song as _pkg_stash
+
+            _pkg_stash.stash_precomputed_vocals(
+                _vox_worker_box["key"],
+                _vox_worker_box["tracks"],
+                _vox_worker_box["summary"],
+                _vox_worker_box.get("stdout", ""),
+            )
         print(stage3_stdout_str)
         if stage3_stderr_str:
             print(stage3_stderr_str, file=sys.stderr, flush=True)
@@ -2916,44 +3593,6 @@ def _run_pipeline_for_song_impl(
                     m = re.search(rf"{diff_key}.*?(\d+)\s+gems", line)
                     if m:
                         gem_counts[diff_key] = int(m.group(1))
-
-    if not effective_no_vocals and not lyrics_path:
-        try:
-            existing_lyr = _discovered_lyr_path
-            if not _discovered_lyr_checked:
-                from vocals_and_harmonies import discover_lyrics_file_or_tags
-
-                existing_lyr, _ = discover_lyrics_file_or_tags(
-                    stem_dir=stem_dir,
-                    song_title=str(song_title),
-                    song_id=song_id,
-                    audio_path=song_entry.get("audio_path"),
-                    album_dir=song_entry.get("album_dir"),
-                )
-                _discovered_lyr_checked = True
-                _discovered_lyr_path = existing_lyr
-            lrclib_marker = os.path.join(stem_dir, ".lrclib_checked")
-            if not existing_lyr and not os.path.exists(lrclib_marker):
-                from fetch_lyrics import fetch_and_save_for_song
-
-                lr_res = fetch_and_save_for_song(song_entry, overwrite=False, known_metadata=known)
-                if not (isinstance(lr_res, dict) and lr_res.get("network_error")):
-                    with open(lrclib_marker, "w", encoding="utf-8") as f:
-                        f.write("1\n")
-                # Refresh cur_build_opts["lyrics_hash"] when LRCLIB just downloaded a sidecar .lrc/.txt
-                from vocals_and_harmonies import discover_lyrics_file_or_tags as _disc_after
-
-                post_lyr, _ = _disc_after(
-                    stem_dir=stem_dir,
-                    song_title=str(song_title),
-                    song_id=song_id,
-                    audio_path=song_entry.get("audio_path"),
-                    album_dir=song_entry.get("album_dir"),
-                )
-                if post_lyr and os.path.isfile(post_lyr):
-                    cur_build_opts["lyrics_hash"] = _file_sha256_short(post_lyr)
-        except Exception:
-            pass
 
     _emit_stage(
         80,
@@ -3015,15 +3654,6 @@ def _run_pipeline_for_song_impl(
         args_stage4.append("--whisper")
     if force_reencode_ogg:
         args_stage4.append("--reencode-audio")
-    eff_lyrics_guard = str(
-        resolved_song_hints.get("lyrics_guard")
-        or (
-            getattr(job, "lyrics_guard", "")
-            if (job is not None and str(getattr(job, "lyrics_guard", "default") or "default").lower() != "default")
-            else ""
-        )
-        or ""
-    ).strip()
     if eff_lyrics_guard:
         args_stage4.extend(["--lyrics-guard", eff_lyrics_guard])
     if eff_version != PIPELINE_VERSION:
@@ -3324,9 +3954,13 @@ def parse_args():
     )
     parser.add_argument(
         "--stem-mode",
-        default="6s",
-        choices=["hybrid", "6s"],
-        help="Stem separation mode ('6s' uses fast htdemucs_6s; 'hybrid' fuses htdemucs_ft + htdemucs_6s)",
+        default="auto",
+        choices=list(VALID_LOCAL_STEM_MODES),
+        help=(
+            "Hardware-smart stem separation mode: 'auto' (default: BS-Roformer-SW on local CUDA GPU, "
+            "htdemucs_6s on CPU), 'roformer' (force BS-Roformer-SW), '6s' (force htdemucs_6s), "
+            "'hybrid', or 'split_stereo_ft'"
+        ),
     )
     parser.add_argument(
         "--reseparate",
@@ -3588,7 +4222,10 @@ def _execute_song_batch(
     use_multiproc = bool(n_workers > 1 and len(songs_list) > 1)
     max_w = min(n_workers, len(songs_list)) if use_multiproc else 1
     worker_ogg_threads = max(1, 6 // max_w) if use_multiproc else 6
-    stem_mode_explicit = ("--stem-mode" in sys.argv)
+    stem_mode_explicit = (
+        any(a == "--stem-mode" or a.startswith("--stem-mode=") for a in sys.argv)
+        and str(getattr(args, "stem_mode", "auto") or "auto").strip().lower() != "auto"
+    )
     sync_bridge_flag = bool(getattr(args, "sync_bridge", False))
     prev_sync_env = os.environ.get("AUTOCHARTER_SYNC_BRIDGE")
     if sync_bridge_flag:

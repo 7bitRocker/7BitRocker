@@ -3100,15 +3100,29 @@ def load_or_run_adtof_midi(
     tmp_mid = f"{cache_mid}.{os.getpid()}.tmp.mid"
     try:
         adtof_pytorch = _import_adtof_pytorch()
+        adtof_device = "cpu"
         try:
             import torch
 
-            torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4) // 2)))
+            req_dev = os.environ.get("AUTOCHARTER_DEVICE", "auto").strip().lower()
+            if req_dev not in ("cpu", "0", "false") and torch.cuda.is_available():
+                adtof_device = "cuda"
+            else:
+                torch.set_num_threads(min(4, max(1, (os.cpu_count() or 4) // 2)))
         except Exception:
-            pass
+            adtof_device = "cpu"
 
-        print(f"  [ADTOF] Transcribing '{drums_wav}' -> '{cache_mid}'...", flush=True)
-        adtof_pytorch.transcribe_to_midi(os.path.abspath(drums_wav), tmp_mid, device="cpu")
+        print(
+            f"  [ADTOF] Transcribing '{drums_wav}' -> '{cache_mid}' (device={adtof_device})...",
+            flush=True,
+        )
+        try:
+            adtof_pytorch.transcribe_to_midi(os.path.abspath(drums_wav), tmp_mid, device=adtof_device)
+        except Exception:
+            if adtof_device != "cpu":
+                adtof_pytorch.transcribe_to_midi(os.path.abspath(drums_wav), tmp_mid, device="cpu")
+            else:
+                raise
         if os.path.isfile(tmp_mid) and os.path.getsize(tmp_mid) > 64:
             os.replace(tmp_mid, cache_mid)
             _mirror_drum_midi_to_bridge(cache_mid, song_folder, song_clean, dst_filename="_adtof_drums.mid")

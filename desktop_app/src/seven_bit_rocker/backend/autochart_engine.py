@@ -128,22 +128,42 @@ class AutoCharterEngine:
         )
         song_id = str(song_entry["id"])
 
-        if config.input_mode != "stems_folder":
+        req_local_stem = str(config.local_stem_mode or "auto").strip().lower()
+        req_stem_explicit = req_local_stem not in ("", "auto")
+        eff_local_stem, _ = ac.resolve_effective_local_stem_mode(
+            req_local_stem, explicit=req_stem_explicit
+        )
+
+        use_remote_gpu = bool(
+            config.input_mode != "stems_folder"
+            and config.use_cloud_stem_endpoint
+            and str(config.cloud_stem_endpoint_url or "").strip()
+        )
+        if config.input_mode != "stems_folder" and not use_remote_gpu:
             stem_dir_path = Path(str(song_entry["stem_dir"]))
             has_cached_stems = all(
                 (stem_dir_path / f"{st_name}.wav").is_file()
                 for st_name in ("drums", "bass", "guitar", "other")
             )
             is_commercial = os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial"
+            has_roformer = (
+                not is_commercial and importlib.util.find_spec("audio_separator") is not None
+            )
             has_demucs = (
                 not is_commercial
                 and (importlib.util.find_spec("demucs") is not None or shutil.which("demucs") is not None)
             )
-            if not has_cached_stems and not has_demucs:
+            if eff_local_stem == "bs_roformer_sw":
+                if not has_cached_stems and not has_roformer:
+                    raise RuntimeError(
+                        "Local BS-Roformer-SW separation requires 'audio-separator' (disabled in Commercial Edition). "
+                        "Switch Local Stem Separator to Hardware-Smart Auto / HTDemucs 6s, or configure a Remote GPU Stem Endpoint."
+                    )
+            elif not has_cached_stems and not has_demucs:
                 raise RuntimeError(
-                    "Full-mix stem separation requires Demucs (included in the GPLv3 Community Edition). "
-                    "In Commercial Edition or Demucs-free environments, please load a pre-separated "
-                    "stems folder (drums.wav, bass.wav, guitar.wav, piano/keys.wav, vocals.wav)."
+                    "Full-mix stem separation requires Demucs (included in the GPLv3 Community Edition) "
+                    "or an opt-in Remote GPU Stem Endpoint in Settings. In Commercial Edition or "
+                    "Demucs-free environments, load a pre-separated stems folder / .zip or configure a Remote GPU Stem Endpoint."
                 )
 
         vocals_only = (not active_insts) and (not no_vocals)
@@ -184,6 +204,39 @@ class AutoCharterEngine:
             )
         )
 
+        if use_remote_gpu:
+            from .cloud_stem_client import fetch_remote_stems_for_audio
+
+            job_cache_dir = Path(str(song_entry["demucs_out_root"])).parent
+            remote_stems_dir = job_cache_dir / "remote_gpu_stems"
+            on_progress(
+                ProgressUpdate(
+                    percent=9,
+                    stage="Separating 6-Stem Audio on Remote GPU…",
+                    detail=f"Streaming '{song_id}' to your private GPU endpoint ({config.cloud_stem_model})",
+                )
+            )
+            rem_info = fetch_remote_stems_for_audio(
+                audio_path=config.input_path,
+                dest_dir=remote_stems_dir,
+                endpoint_url=config.cloud_stem_endpoint_url,
+                auth_token=config.cloud_stem_auth_token,
+                model_key=config.cloud_stem_model,
+                is_cancelled=is_cancelled,
+            )
+            song_entry["raw_stems_dir"] = str(remote_stems_dir)
+            if rem_info.get("cached"):
+                print(
+                    f"[RemoteGPU] Reusing cached remote 6-stem pack ({len(rem_info['stems'])} stems) from '{remote_stems_dir}'.",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[RemoteGPU] Separated {len(rem_info['stems'])} lossless stems on {rem_info['device']} "
+                    f"in {rem_info['elapsed_seconds']:.1f}s -> '{remote_stems_dir}'.",
+                    flush=True,
+                )
+
         def _bridge_progress(pct: int, stage: str, detail: str) -> None:
             on_progress(ProgressUpdate(percent=pct, stage=stage, detail=detail))
 
@@ -205,6 +258,8 @@ class AutoCharterEngine:
                 genre_key="auto",
                 instruments=active_insts,
                 auto_skip_empty=True,
+                stem_mode=req_local_stem,
+                stem_mode_explicit=req_stem_explicit,
                 reseparate=False,
                 force_keys=None,
                 no_vocals=no_vocals,

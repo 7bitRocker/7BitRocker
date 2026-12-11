@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from typing import Any
 import numpy as np
 import soundfile as sf
@@ -36,7 +37,110 @@ from auditor import (
     compute_song_ini_difficulty_tiers,
     map_csc_score_to_tier,
 )
+from human_feel_coach import load_cached_audio_2d
 from vocals_and_harmonies import build_vocals_and_harmonies_tracks
+
+_PRECOMPUTED_VOCALS_LOCK = threading.Lock()
+_PRECOMPUTED_VOCALS_CACHE: dict[tuple, tuple[list[EventList], dict, str]] = {}
+
+
+def make_precomputed_vocals_key(
+    *,
+    stem_dir: str | None,
+    beat_times_len: int,
+    last_beat_tick: int,
+    global_bpm: float,
+    song_title: str,
+    force_instrumental: bool,
+    use_whisper: bool,
+    lyrics_path: str | None,
+    audio_path: str | None,
+    album_dir: str | None,
+    song_id: str,
+    lyrics_guard: str,
+    choral_harmonies: bool,
+) -> tuple:
+    """Build deterministic parameter fingerprint for concurrent Stage 5 vocal precomputation."""
+    return (
+        os.path.normcase(os.path.abspath(stem_dir)) if stem_dir else "",
+        int(beat_times_len),
+        int(last_beat_tick),
+        round(float(global_bpm), 6),
+        str(song_title or ""),
+        bool(force_instrumental),
+        bool(use_whisper),
+        os.path.normcase(os.path.abspath(lyrics_path)) if lyrics_path else "",
+        os.path.normcase(os.path.abspath(audio_path)) if audio_path else "",
+        os.path.normcase(os.path.abspath(album_dir)) if album_dir else "",
+        str(song_id or ""),
+        str(lyrics_guard or "").strip(),
+        bool(choral_harmonies),
+    )
+
+
+def stash_precomputed_vocals(key: tuple, vocal_tracks: list[EventList], vocal_summary: dict, log_text: str = "") -> None:
+    """Store precomputed Stage 5 vocal tracks produced concurrently during Stage 3."""
+    with _PRECOMPUTED_VOCALS_LOCK:
+        if len(_PRECOMPUTED_VOCALS_CACHE) >= 16:
+            _PRECOMPUTED_VOCALS_CACHE.clear()
+        _PRECOMPUTED_VOCALS_CACHE[key] = (list(vocal_tracks), dict(vocal_summary), str(log_text or ""))
+
+
+def pop_precomputed_vocals(key: tuple) -> tuple[list[EventList], dict, str] | None:
+    """Consume a matching precomputed Stage 5 vocal payload once."""
+    with _PRECOMPUTED_VOCALS_LOCK:
+        return _PRECOMPUTED_VOCALS_CACHE.pop(key, None)
+
+
+def _remap_vocal_tracks_start_tk(vocal_tracks: list[EventList], start_tk: int) -> list[EventList]:
+    """Reassign `tk` across precomputed vocal `EventList`s (`start_tk`, `start_tk + 1`, ...) cleanly."""
+    remapped: list[EventList] = []
+    for offset, trk in enumerate(vocal_tracks):
+        target_tk = int(start_tk + offset)
+        dur = getattr(trk, "duration", None)
+        new_evs = []
+        for ev in trk:
+            ev_cp = ev.copy() if hasattr(ev, "copy") else ev
+            ev_cp.tk = target_tk
+            new_evs.append(ev_cp)
+        eff_dur = (
+            dur
+            if dur is not None
+            else max((int(getattr(e, "t", 0)) + int(getattr(e, "L", 0)) for e in new_evs), default=0)
+        )
+        remapped.append(EventList(new_evs, duration=eff_dur))
+    return remapped
+
+
+def extend_stage4_beat_grid_to_stems(
+    beat_times: np.ndarray,
+    beat_ticks: np.ndarray,
+    stem_dir: str | None,
+    global_bpm: float,
+    beats_per_bar: int,
+    ticks_per_beat: int = 480,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Extend `(beat_times, beat_ticks)` to cover `full_stem_duration_sec + 1.0` identically across Stage 4/5."""
+    bt_times = np.asarray(beat_times, dtype=np.float64)
+    bt_ticks = np.asarray(beat_ticks, dtype=np.int64)
+    full_stem_duration_sec = 0.0
+    if stem_dir and os.path.isdir(stem_dir):
+        for _s_fn in ("drums.wav", "guitar.wav", "vocals.wav", "other.wav", "bass.wav", "piano.wav"):
+            _sp = os.path.join(stem_dir, _s_fn)
+            if os.path.isfile(_sp):
+                try:
+                    full_stem_duration_sec = max(full_stem_duration_sec, float(sf.info(_sp).duration))
+                except Exception:
+                    pass
+    ext_period = 60.0 / max(float(global_bpm), 40.0)
+    if len(bt_times) >= 2 and full_stem_duration_sec > 0.0 and float(bt_times[-1]) < full_stem_duration_sec + 1.0:
+        rem_sec = (full_stem_duration_sec + 1.0) - float(bt_times[-1])
+        n_ext_beats = max(beats_per_bar, int(np.ceil(rem_sec / ext_period / float(beats_per_bar))) * beats_per_bar)
+        ext_times = float(bt_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
+        ext_ticks = int(bt_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * int(ticks_per_beat)
+        bt_times = np.concatenate([bt_times, ext_times])
+        bt_ticks = np.concatenate([bt_ticks, ext_ticks])
+    return bt_times, bt_ticks, full_stem_duration_sec
 
 # ==========================================
 # DEFAULT CONSTANTS & PATHS
@@ -1271,7 +1375,7 @@ def build_musical_crowd_and_sections(
             info_w = sf.info(wav_p)
             sr_orig = int(info_w.samplerate)
             step = max(1, sr_orig // 11025)
-            y_full, _ = sf.read(wav_p, dtype="float32", always_2d=True)
+            y_full, _ = load_cached_audio_2d(wav_p)
             mono = np.mean(y_full[::step], axis=1).astype(np.float32)
             sr_ds = float(sr_orig) / float(step)
             out_r = np.zeros(n_bars, dtype=np.float64)
@@ -1835,26 +1939,15 @@ def build_drum_fills_events_and_beat(
 
     time_sig_num, time_sig_den, beats_per_bar, bar_ticks = _extract_meter_from_score(base_score)
 
-    beat_times = np.asarray(beat_times, dtype=np.float64)
-    beat_ticks = np.asarray(beat_ticks, dtype=np.int64)
-    full_stem_duration_sec = 0.0
-    if stem_dir and os.path.isdir(stem_dir):
-        for _s_fn in ("drums.wav", "guitar.wav", "vocals.wav", "other.wav", "bass.wav", "piano.wav"):
-            _sp = os.path.join(stem_dir, _s_fn)
-            if os.path.isfile(_sp):
-                try:
-                    full_stem_duration_sec = max(full_stem_duration_sec, float(sf.info(_sp).duration))
-                except Exception:
-                    pass
-
+    beat_times, beat_ticks, full_stem_duration_sec = extend_stage4_beat_grid_to_stems(
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        stem_dir=stem_dir,
+        global_bpm=global_bpm,
+        beats_per_bar=beats_per_bar,
+        ticks_per_beat=TICKS_PER_BEAT,
+    )
     ext_period = 60.0 / max(float(global_bpm), 40.0)
-    if len(beat_times) >= 2 and full_stem_duration_sec > 0.0 and float(beat_times[-1]) < full_stem_duration_sec + 1.0:
-        rem_sec = (full_stem_duration_sec + 1.0) - float(beat_times[-1])
-        n_ext_beats = max(beats_per_bar, int(np.ceil(rem_sec / ext_period / float(beats_per_bar))) * beats_per_bar)
-        ext_times = float(beat_times[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.float64) * ext_period
-        ext_ticks = int(beat_ticks[-1]) + np.arange(1, n_ext_beats + 1, dtype=np.int64) * TICKS_PER_BEAT
-        beat_times = np.concatenate([beat_times, ext_times])
-        beat_ticks = np.concatenate([beat_ticks, ext_ticks])
 
     end_tick = int(beat_ticks[-1])
     total_measures = max(1, end_tick // bar_ticks)
@@ -2144,13 +2237,12 @@ def build_drum_fills_events_and_beat(
                     pass
 
     if stem_dir and os.path.isdir(stem_dir):
-        vocal_tracks, vocal_summary = build_vocals_and_harmonies_tracks(
+        vox_key = make_precomputed_vocals_key(
             stem_dir=stem_dir,
-            beat_times=beat_times,
-            beat_ticks=beat_ticks,
+            beat_times_len=len(beat_times),
+            last_beat_tick=int(beat_ticks[-1]) if len(beat_ticks) > 0 else 0,
             global_bpm=global_bpm,
             song_title=song_title,
-            start_track_num=next_tk,
             force_instrumental=effective_force_instrumental,
             use_whisper=use_whisper,
             lyrics_path=lyrics_path,
@@ -2160,6 +2252,32 @@ def build_drum_fills_events_and_beat(
             lyrics_guard=effective_lyrics_guard,
             choral_harmonies=effective_choral_harmonies,
         )
+        pre_vox = pop_precomputed_vocals(vox_key)
+        if pre_vox is not None:
+            raw_v_trks, vocal_summary, vox_log_txt = pre_vox
+            if vox_log_txt:
+                sys.stdout.write(vox_log_txt)
+                if not vox_log_txt.endswith("\n"):
+                    sys.stdout.write("\n")
+                sys.stdout.flush()
+            vocal_tracks = _remap_vocal_tracks_start_tk(raw_v_trks, next_tk)
+        else:
+            vocal_tracks, vocal_summary = build_vocals_and_harmonies_tracks(
+                stem_dir=stem_dir,
+                beat_times=beat_times,
+                beat_ticks=beat_ticks,
+                global_bpm=global_bpm,
+                song_title=song_title,
+                start_track_num=next_tk,
+                force_instrumental=effective_force_instrumental,
+                use_whisper=use_whisper,
+                lyrics_path=lyrics_path,
+                audio_path=audio_path,
+                album_dir=album_dir,
+                song_id=song_id,
+                lyrics_guard=effective_lyrics_guard,
+                choral_harmonies=effective_choral_harmonies,
+            )
     else:
         vocal_tracks, vocal_summary = [], {
             "active": False,
@@ -2521,8 +2639,10 @@ def convert_stems_to_ogg(
             sq_sum = 0.0
             n_cnt = 0
             blk_sz = max(4096, int(w_inf.samplerate) * 4)
-            for blk in sf.blocks(wav_path, blocksize=blk_sz, dtype="float32", always_2d=True):
-                sub = blk[::8]
+            y_cached, _ = load_cached_audio_2d(wav_path)
+            n_tot = len(y_cached)
+            for i0 in range(0, n_tot, blk_sz):
+                sub = y_cached[i0 : min(n_tot, i0 + blk_sz)][::8]
                 sq_sum += float(np.sum(sub * sub))
                 n_cnt += int(sub.size)
             return bool(n_cnt > 0 and np.sqrt(sq_sum / max(1, n_cnt)) >= rms_floor)
@@ -2916,7 +3036,7 @@ def convert_stems_to_ogg(
                     if not os.path.isfile(comp_p):
                         continue
                     c_inf = sf.info(comp_p)
-                    y_c, sr_c = sf.read(comp_p, always_2d=True, dtype="float32")
+                    y_c, sr_c = load_cached_audio_2d(comp_p)
                     if sr_mix is None:
                         sr_mix = int(sr_c)
                         target_ch = int(c_inf.channels)

@@ -2462,6 +2462,7 @@ def extract_bass_f0_notes(
     guitar_target_nps: float | None = None,
     out_context: dict | None = None,
     bass_dial: int = DEFAULT_INSTRUMENT_DIAL,
+    _pre_dial_cache: dict | None = None,
 ) -> list[dict]:
     """
     Dedicated Authentic Bass Fundamental (`f0`) Extractor (v5.4.2):
@@ -2479,114 +2480,158 @@ def extract_bass_f0_notes(
     n_fund_bins = midi_max - midi_min + 1
     n_bins = n_fund_bins + 19
 
-    y_raw, sr = librosa.load(wav_path, sr=CQT_SR, mono=True)
-    stem_dir_abs = os.path.dirname(os.path.abspath(wav_path))
+    cached_bass_pre = _pre_dial_cache.get("pre_onset") if isinstance(_pre_dial_cache, dict) else None
+    if isinstance(cached_bass_pre, dict):
+        if cached_bass_pre.get("silent", False):
+            return []
+        y_raw = cached_bass_pre["y_raw"].copy()
+        sr = int(cached_bass_pre["sr"])
+        stem_dir_abs = cached_bass_pre["stem_dir_abs"]
+        rms = cached_bass_pre["rms"].copy()
+        rms_sub_180_raw = cached_bass_pre["rms_sub_180_raw"].copy()
+        rms_sub_180_fast = cached_bass_pre["rms_sub_180_fast"].copy()
+        onset_env = cached_bass_pre["onset_env"].copy()
+        pluck_valley_ratio = cached_bass_pre["pluck_valley_ratio"]
+        sub_pluck_valley_ratio = cached_bass_pre["sub_pluck_valley_ratio"]
+        median_active_sub_180_raw = float(cached_bass_pre["median_active_sub_180_raw"])
+        mix_rms = cached_bass_pre["mix_rms"]
+        mix_floor = float(cached_bass_pre["mix_floor"])
+        fmin = float(cached_bass_pre["fmin"])
+        cqt_mag = cached_bass_pre["cqt_mag"].copy()
+        yd_raw = cached_bass_pre["yd_raw"]
+        yg_raw = cached_bass_pre["yg_raw"]
+    else:
+        y_raw, sr = librosa.load(wav_path, sr=CQT_SR, mono=True)
+        stem_dir_abs = os.path.dirname(os.path.abspath(wav_path))
 
-    dual_bass = compute_dual_band_bass_envelopes(y_raw, sr=sr)
-    if not bool(dual_bass.get("sub_stem_active", False)):
-        print(
-            "  [AutoProfile] PART BASS: sub-180Hz fundamental silent (< 0.0020 p95 RMS) -> 0 onsets",
-            flush=True,
-        )
-        return []
-
-    rms = dual_bass["rms_sub"].copy()
-    rms_sub_180_raw = dual_bass["rms_sub_180_raw"].copy()
-    rms_sub_180_fast = dual_bass.get("rms_sub_180_fast", rms_sub_180_raw).copy()
-    onset_env = dual_bass["onset_blended"].copy()
-    pluck_valley_ratio = dual_bass["pluck_valley_ratio"]
-    sub_pluck_valley_ratio = dual_bass["sub_pluck_valley_ratio"]
-    median_active_sub_180_raw = float(dual_bass["median_active_sub_180_raw"])
-
-    y_cqt_source = (
-        librosa.util.normalize(bandpass_filter(y_raw, sr, 35.0, 420.0))
-        if float(np.max(np.abs(y_raw))) > 1e-6
-        else y_raw
-    )
-    mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
-
-    fmin = float(librosa.midi_to_hz(midi_min))
-    cqt_mag = np.abs(
-        librosa.cqt(
-            y=y_cqt_source,
-            sr=sr,
-            hop_length=HOP_LENGTH,
-            fmin=fmin,
-            n_bins=n_bins,
-            bins_per_octave=BINS_PER_OCTAVE,
-        )
-    )
-
-    # CQT sub-bin de-bleed (+/- 1 frame around kick_ticks on bins 0..10 when 2nd harmonic is weak)
-    if (
-        kick_ticks is not None
-        and len(kick_ticks) > 0
-        and beat_times is not None
-        and beat_ticks is not None
-        and len(beat_times) >= 2
-        and len(beat_ticks) == len(beat_times)
-        and cqt_mag.shape[1] > 0
-    ):
-        kick_arr = np.asarray(kick_ticks, dtype=np.float64)
-        kick_secs = np.interp(kick_arr, beat_ticks, beat_times)
-        kick_frames = librosa.time_to_frames(kick_secs, sr=sr, hop_length=HOP_LENGTH)
-        kick_frame_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
-        for kf in kick_frames:
-            kf_i = int(kf)
-            f_lo = max(0, kf_i - 1)
-            f_hi = min(cqt_mag.shape[1], kf_i + 2)
-            if f_lo < f_hi:
-                kick_frame_mask[f_lo:f_hi] = True
-        if np.any(kick_frame_mask):
-            kf_indices = np.where(kick_frame_mask)[0]
-            max_debleed_bin = min(11, cqt_mag.shape[0])
-            for b_sub in range(max_debleed_bin):
-                c_fund = cqt_mag[b_sub, kf_indices]
-                if b_sub + 12 < cqt_mag.shape[0]:
-                    c_h2 = cqt_mag[b_sub + 12, kf_indices]
-                    att_mask = c_h2 < (0.35 * c_fund)
-                else:
-                    att_mask = np.ones_like(c_fund, dtype=bool)
-                if np.any(att_mask):
-                    cqt_mag[b_sub, kf_indices[att_mask]] *= 0.65
-
-    drums_path = os.path.join(stem_dir_abs, "drums.wav")
-    guitar_path = os.path.join(stem_dir_abs, "guitar.wav")
-    yd_raw: np.ndarray | None = None
-    yg_raw: np.ndarray | None = None
-    if os.path.exists(drums_path):
-        try:
-            yd_raw, _ = librosa.load(drums_path, sr=sr, mono=True)
-        except Exception:
-            yd_raw = None
-    if os.path.exists(guitar_path):
-        try:
-            yg_raw, _ = librosa.load(guitar_path, sr=sr, mono=True)
-        except Exception:
-            yg_raw = None
-
-    if yd_raw is not None and yd_raw.size > 512 and float(np.max(np.abs(yd_raw))) > 1e-5:
-        yd_kick = bandpass_filter(yd_raw[: len(y_raw)], sr, 40.0, 110.0)
-        if float(np.max(np.abs(yd_kick))) > 1e-6:
-            k_env = librosa.onset.onset_strength(
-                y=librosa.util.normalize(yd_kick), sr=sr, hop_length=HOP_LENGTH
+        dual_bass = compute_dual_band_bass_envelopes(y_raw, sr=sr)
+        if not bool(dual_bass.get("sub_stem_active", False)):
+            print(
+                "  [AutoProfile] PART BASS: sub-180Hz fundamental silent (< 0.0020 p95 RMS) -> 0 onsets",
+                flush=True,
             )
-            if len(k_env) < len(onset_env):
-                k_env = np.pad(k_env, (0, len(onset_env) - len(k_env)))
-            else:
-                k_env = k_env[: len(onset_env)]
-            k_max = float(np.max(k_env)) if len(k_env) > 0 else 1.0
-            kick_env_norm = k_env / max(k_max, 1e-8)
+            if isinstance(_pre_dial_cache, dict):
+                _pre_dial_cache["pre_onset"] = {"silent": True}
+            return []
 
-            if cqt_mag.shape[0] > 14:
-                upper_band = np.mean(cqt_mag[12 : min(35, cqt_mag.shape[0]), :], axis=0)
-                upper_flux = np.zeros_like(upper_band)
-                upper_flux[1:] = np.maximum(0.0, upper_band[1:] - 0.85 * upper_band[:-1])
-                u_p85 = float(np.percentile(upper_flux[upper_flux > 0], 85)) if np.any(upper_flux > 0) else 1.0
-                n_min_f = min(len(onset_env), len(kick_env_norm), len(upper_flux))
-                for f_k in range(n_min_f):
-                    if kick_env_norm[f_k] >= 0.30 and upper_flux[f_k] < 0.55 * u_p85:
-                        onset_env[f_k] *= max(0.30, 1.0 - 0.65 * float(kick_env_norm[f_k]))
+        rms = dual_bass["rms_sub"].copy()
+        rms_sub_180_raw = dual_bass["rms_sub_180_raw"].copy()
+        rms_sub_180_fast = dual_bass.get("rms_sub_180_fast", rms_sub_180_raw).copy()
+        onset_env = dual_bass["onset_blended"].copy()
+        pluck_valley_ratio = dual_bass["pluck_valley_ratio"]
+        sub_pluck_valley_ratio = dual_bass["sub_pluck_valley_ratio"]
+        median_active_sub_180_raw = float(dual_bass["median_active_sub_180_raw"])
+
+        y_cqt_source = (
+            librosa.util.normalize(bandpass_filter(y_raw, sr, 35.0, 420.0))
+            if float(np.max(np.abs(y_raw))) > 1e-6
+            else y_raw
+        )
+        mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
+
+        fmin = float(librosa.midi_to_hz(midi_min))
+        cqt_mag = np.abs(
+            librosa.cqt(
+                y=y_cqt_source,
+                sr=sr,
+                hop_length=HOP_LENGTH,
+                fmin=fmin,
+                n_bins=n_bins,
+                bins_per_octave=BINS_PER_OCTAVE,
+            )
+        )
+
+        # CQT sub-bin de-bleed (+/- 1 frame around kick_ticks on bins 0..10 when 2nd harmonic is weak)
+        if (
+            kick_ticks is not None
+            and len(kick_ticks) > 0
+            and beat_times is not None
+            and beat_ticks is not None
+            and len(beat_times) >= 2
+            and len(beat_ticks) == len(beat_times)
+            and cqt_mag.shape[1] > 0
+        ):
+            kick_arr = np.asarray(kick_ticks, dtype=np.float64)
+            kick_secs = np.interp(kick_arr, beat_ticks, beat_times)
+            kick_frames = librosa.time_to_frames(kick_secs, sr=sr, hop_length=HOP_LENGTH)
+            kick_frame_mask = np.zeros(cqt_mag.shape[1], dtype=bool)
+            for kf in kick_frames:
+                kf_i = int(kf)
+                f_lo = max(0, kf_i - 1)
+                f_hi = min(cqt_mag.shape[1], kf_i + 2)
+                if f_lo < f_hi:
+                    kick_frame_mask[f_lo:f_hi] = True
+            if np.any(kick_frame_mask):
+                kf_indices = np.where(kick_frame_mask)[0]
+                max_debleed_bin = min(11, cqt_mag.shape[0])
+                for b_sub in range(max_debleed_bin):
+                    c_fund = cqt_mag[b_sub, kf_indices]
+                    if b_sub + 12 < cqt_mag.shape[0]:
+                        c_h2 = cqt_mag[b_sub + 12, kf_indices]
+                        att_mask = c_h2 < (0.35 * c_fund)
+                    else:
+                        att_mask = np.ones_like(c_fund, dtype=bool)
+                    if np.any(att_mask):
+                        cqt_mag[b_sub, kf_indices[att_mask]] *= 0.65
+
+        drums_path = os.path.join(stem_dir_abs, "drums.wav")
+        guitar_path = os.path.join(stem_dir_abs, "guitar.wav")
+        yd_raw: np.ndarray | None = None
+        yg_raw: np.ndarray | None = None
+        if os.path.exists(drums_path):
+            try:
+                yd_raw, _ = librosa.load(drums_path, sr=sr, mono=True)
+            except Exception:
+                yd_raw = None
+        if os.path.exists(guitar_path):
+            try:
+                yg_raw, _ = librosa.load(guitar_path, sr=sr, mono=True)
+            except Exception:
+                yg_raw = None
+
+        if yd_raw is not None and yd_raw.size > 512 and float(np.max(np.abs(yd_raw))) > 1e-5:
+            yd_kick = bandpass_filter(yd_raw[: len(y_raw)], sr, 40.0, 110.0)
+            if float(np.max(np.abs(yd_kick))) > 1e-6:
+                k_env = librosa.onset.onset_strength(
+                    y=librosa.util.normalize(yd_kick), sr=sr, hop_length=HOP_LENGTH
+                )
+                if len(k_env) < len(onset_env):
+                    k_env = np.pad(k_env, (0, len(onset_env) - len(k_env)))
+                else:
+                    k_env = k_env[: len(onset_env)]
+                k_max = float(np.max(k_env)) if len(k_env) > 0 else 1.0
+                kick_env_norm = k_env / max(k_max, 1e-8)
+
+                if cqt_mag.shape[0] > 14:
+                    upper_band = np.mean(cqt_mag[12 : min(35, cqt_mag.shape[0]), :], axis=0)
+                    upper_flux = np.zeros_like(upper_band)
+                    upper_flux[1:] = np.maximum(0.0, upper_band[1:] - 0.85 * upper_band[:-1])
+                    u_p85 = float(np.percentile(upper_flux[upper_flux > 0], 85)) if np.any(upper_flux > 0) else 1.0
+                    n_min_f = min(len(onset_env), len(kick_env_norm), len(upper_flux))
+                    for f_k in range(n_min_f):
+                        if kick_env_norm[f_k] >= 0.30 and upper_flux[f_k] < 0.55 * u_p85:
+                            onset_env[f_k] *= max(0.30, 1.0 - 0.65 * float(kick_env_norm[f_k]))
+
+        if isinstance(_pre_dial_cache, dict):
+            _pre_dial_cache["pre_onset"] = {
+                "silent": False,
+                "y_raw": y_raw.copy(),
+                "sr": int(sr),
+                "stem_dir_abs": stem_dir_abs,
+                "rms": rms.copy(),
+                "rms_sub_180_raw": rms_sub_180_raw.copy(),
+                "rms_sub_180_fast": rms_sub_180_fast.copy(),
+                "onset_env": onset_env.copy(),
+                "pluck_valley_ratio": pluck_valley_ratio.copy(),
+                "sub_pluck_valley_ratio": sub_pluck_valley_ratio.copy(),
+                "median_active_sub_180_raw": float(median_active_sub_180_raw),
+                "mix_rms": None if mix_rms is None else mix_rms.copy(),
+                "mix_floor": float(mix_floor),
+                "fmin": float(fmin),
+                "cqt_mag": cqt_mag.copy(),
+                "yd_raw": None if yd_raw is None else yd_raw.copy(),
+                "yg_raw": None if yg_raw is None else yg_raw.copy(),
+            }
 
     b_dial_clamped = clamp_instrument_dial(bass_dial)
     b_dial_params = resolve_instrument_dial_params("BASS", b_dial_clamped)
