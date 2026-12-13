@@ -92,10 +92,12 @@ python 7br.py gui --direct-charter --mute
 **Optional `$0` Cloud & LAN GPU Stem Separation (`3. SETTINGS` / [`cloud_worker/`](cloud_worker/README.md)):**
 * 7-Bit Rocker runs 100% offline by default, or you can point `3. SETTINGS` at a free Google Colab T4 GPU notebook ([`7Bit_Rocker_Colab_GPU_Stemmer.ipynb`](cloud_worker/7Bit_Rocker_Colab_GPU_Stemmer.ipynb)), a personal Bring-Your-Own Modal L4 GPU worker ([`modal_stem_worker.py`](cloud_worker/modal_stem_worker.py)), or a self-hosted gaming PC over LAN (`--serve-local`).
 
-To package a standalone instant-boot Windows `onedir` release archive:
+To package a standalone instant-boot Windows `onedir` release archive and one-click Inno Setup installer (`.zip` + `Setup.exe`):
 ```powershell
-.\desktop_app\build_release.ps1                    # Full GPLv3 community edition
+.\desktop_app\build_release.ps1                    # Full GPLv3 community edition (ZIP + Setup .exe)
 .\desktop_app\build_release.ps1 -Edition commercial # Clean-room pure-DSP OEM edition
+.\desktop_app\build_release.ps1 -InstallerOnly     # Build Setup .exe from existing release ZIP
+.\desktop_app\build_release.ps1 -SkipInstaller     # Build portable ZIP only
 ```
 
 ---
