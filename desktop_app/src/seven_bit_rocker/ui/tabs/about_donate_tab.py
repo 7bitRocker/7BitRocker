@@ -72,7 +72,7 @@ class AboutDonateTab(QWidget):
                 )
         portrait_lay.addWidget(self._portrait_label, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        portrait_caption = QLabel("PLAYER 1 READY  ·  ROCK BAND NIGHTS")
+        portrait_caption = QLabel("Rockin' Out in 2009")
         portrait_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         portrait_caption.setStyleSheet(
             f"border: none; color: {Colors.ACCENT_GOLD}; font-size: 14px;"
