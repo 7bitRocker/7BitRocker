@@ -156,12 +156,18 @@ def test_main_window_start_screen_settings_help_and_charter_workflow(
     tab2._on_insert_coin()
     assert tab2.credits_count == 1
 
-    # 4 clean main workspace tabs: Auto-Charter, Chart Studio, Settings, About / Donate! (Manual lives in OS window)
-    assert win.tabs.count() == 4
+    # 5 clean main workspace tabs: Auto-Charter, Chart Studio, Settings, About / Donate!, Shout Outs (Manual lives in OS window)
+    assert win.tabs.count() == 5
     assert win.tabs.tabText(MainWindow.TAB_ABOUT_DONATE) == "4. ABOUT / DONATE!"
+    assert win.tabs.tabText(MainWindow.TAB_SHOUT_OUTS) == "5. SHOUT OUTS"
     portrait_pm = win.about_donate_tab._portrait_label.pixmap()
     assert portrait_pm is not None and not portrait_pm.isNull()
     assert win.about_donate_tab.donate_url == "https://www.paypal.com/ncp/payment/5FH8QPEUENC9U"
+    assert win.shout_outs_tab.entry_count >= 12
+    from PySide6.QtWidgets import QLabel
+    shout_texts = " ".join(lbl.text() for lbl in win.shout_outs_tab.findChildren(QLabel))
+    assert "Michael Lane" in shout_texts
+    assert "Rock Band 3 Customs Book" in shout_texts
     assert win._manual_btn.isVisibleTo(win) is True
     win.close()
     assert manual_win.isVisible() is False
@@ -232,9 +238,14 @@ def test_intro_video_dialog_two_clip_playlist_and_fade_out(qapp: QApplication) -
 
     dlg.show()
 
-    # Wait for Clip 1 to load and decode frames, then seek near its real end (9.4s)
+    # Wait for Clip 1 to enter BufferedMedia with decoded frames before seeking near its end (9.4s)
     deadline = time.monotonic() + 3.0
-    while (not dlg.has_video_frame or dlg._player is None or dlg._player.duration() < 9000) and time.monotonic() < deadline:
+    while (
+        not dlg.has_video_frame
+        or dlg._player is None
+        or dlg._player.duration() < 9000
+        or dlg._player.mediaStatus() != QMediaPlayer.MediaStatus.BufferedMedia
+    ) and time.monotonic() < deadline:
         QCoreApplication.processEvents()
         time.sleep(0.02)
     assert dlg.has_video_frame is True
@@ -244,12 +255,21 @@ def test_intro_video_dialog_two_clip_playlist_and_fade_out(qapp: QApplication) -
 
     # Wait for REAL EndOfMedia on Clip 1 -> fresh player launches Clip 2 and actually plays past 200ms!
     deadline = time.monotonic() + 4.0
+    next_reseek = time.monotonic() + 0.15
     while (
         dlg.current_clip_index != 1
         or not dlg.has_video_frame
         or dlg._player is None
         or dlg._player.position() < 200
     ) and time.monotonic() < deadline:
+        if (
+            dlg.current_clip_index == 0
+            and dlg._player is not None
+            and dlg._player.position() < 8000
+            and time.monotonic() >= next_reseek
+        ):
+            dlg._player.setPosition(9450)
+            next_reseek = time.monotonic() + 0.25
         QCoreApplication.processEvents()
         time.sleep(0.02)
 
@@ -261,10 +281,26 @@ def test_intro_video_dialog_two_clip_playlist_and_fade_out(qapp: QApplication) -
     assert dlg._player.position() >= 200
 
     # Seek Clip 2 into the final 1.2s outro window -> verify real fade-to-black & auto-close!
+    deadline = time.monotonic() + 2.0
+    while (
+        dlg._player is not None
+        and dlg._player.mediaStatus() != QMediaPlayer.MediaStatus.BufferedMedia
+        and time.monotonic() < deadline
+    ):
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
     dlg._player.setPosition(9300)
     saw_fade = False
     deadline = time.monotonic() + 4.0
+    next_reseek2 = time.monotonic() + 0.15
     while dlg.isVisible() and time.monotonic() < deadline:
+        if (
+            dlg._player is not None
+            and dlg._player.position() < 8000
+            and time.monotonic() >= next_reseek2
+        ):
+            dlg._player.setPosition(9300)
+            next_reseek2 = time.monotonic() + 0.25
         QCoreApplication.processEvents()
         if dlg.fade_black_alpha > 0.25:
             saw_fade = True

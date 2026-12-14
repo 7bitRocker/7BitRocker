@@ -298,8 +298,8 @@ def build_stylesheet(fonts: LoadedFonts) -> str:
         background-color: {Colors.BG_PANEL};
         color: {Colors.TEXT_SECONDARY};
         font-family: "{hdr}", "Consolas", monospace;
-        font-size: 10px;
-        padding: 11px 18px;
+        font-size: 9px;
+        padding: 10px 12px;
         margin-right: 4px;
         border-top: 3px solid {Colors.BORDER_LIGHT};
         border-left: 3px solid {Colors.BORDER_LIGHT};
