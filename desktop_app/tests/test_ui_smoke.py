@@ -364,3 +364,49 @@ def test_opt_in_cloud_gpu_settings_and_privacy_badge_sync(
     win.close()
 
 
+def test_custom_output_folder_creates_song_subfolder_without_double_nesting(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    from seven_bit_rocker.runtime.settings import AppSettings
+
+    song1 = tmp_path / "02 Scrooge.mp3"
+    song2 = tmp_path / "03 Another Song.mp3"
+    song1.write_bytes(b"ID3")
+    song2.write_bytes(b"ID3")
+
+    parent_dir = tmp_path / "7BR Program Tests"
+    parent_dir.mkdir()
+    song_named_dir = tmp_path / "02 Scrooge"
+    song_named_dir.mkdir()
+    song_7br_dir = tmp_path / "02 Scrooge [7BR]"
+    song_7br_dir.mkdir()
+
+    win = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(sfx_enabled=False),
+        settings_path=tmp_path / "sub_settings.json",
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab1 = win.auto_charter_tab
+
+    # 1. Selecting a parent folder after loading song 1 puts output inside `<Song> [7BR]`
+    assert tab1.load_audio_path(song1) is True
+    tab1.set_custom_output_folder(parent_dir)
+    assert tab1._output_dir == parent_dir / "02 Scrooge [7BR]"
+
+    # 2. Loading song 2 while the custom parent folder is active targets song 2's own subfolder
+    assert tab1.load_audio_path(song2) is True
+    assert tab1._output_dir == parent_dir / "03 Another Song [7BR]"
+
+    # 3. Selecting a folder already named after the song does not double-nest
+    assert tab1.load_audio_path(song1) is True
+    tab1.set_custom_output_folder(song_named_dir)
+    assert tab1._output_dir == song_named_dir
+    tab1.set_custom_output_folder(song_7br_dir)
+    assert tab1._output_dir == song_7br_dir
+
+    win.close()
+
+

@@ -80,6 +80,7 @@ class AutoCharterTab(QWidget):
         self._source: InputSourceInfo | None = None
         self._output_dir: Path | None = None
         self._custom_output_dir: bool = False
+        self._custom_output_root: Path | None = None
         self._lyrics_path: Path | None = None
         self._custom_lyrics_override: bool = False
         self._last_result: ChartResult | None = None
@@ -531,12 +532,38 @@ class AutoCharterTab(QWidget):
                 self._output_path_label.setText(str(self._output_dir))
             self._update_rock_button_state()
 
+    def _resolve_output_dir_in_root(self, root_dir: Path, input_path: Path) -> Path:
+        """Place the song inside `<Song Name> [7BR]` under `root_dir`, avoiding double-nesting."""
+        base = default_output_dir_for_input(input_path)
+        plain_song_name = base.name[:-6].strip() if base.name.endswith(" [7BR]") else base.name
+        if root_dir.name.strip().lower() in (base.name.lower(), plain_song_name.lower()):
+            return root_dir
+        return root_dir / base.name
+
     def _compute_default_output_dir(self, input_path: Path) -> Path:
         base = default_output_dir_for_input(input_path)
         if self._settings.use_custom_default_output and self._settings.custom_default_output_dir:
             custom_root = Path(self._settings.custom_default_output_dir)
-            return custom_root / base.name
+            return self._resolve_output_dir_in_root(custom_root, input_path)
         return base
+
+    def set_custom_output_folder(self, folder: str | Path) -> None:
+        """Select a Step 2 custom output parent folder (auto-creating a per-song subfolder)."""
+        self._custom_output_root = Path(folder)
+        self._custom_output_dir = True
+        if self._source is not None:
+            self._output_dir = self._resolve_output_dir_in_root(
+                self._custom_output_root, self._source.origin_path or self._source.path
+            )
+            self._output_path_label.setText(str(self._output_dir))
+            self._out_mode_hint.setText("AUTO-SUBFOLDER IN CUSTOM FOLDER")
+        else:
+            self._output_dir = self._custom_output_root
+            self._output_path_label.setText(
+                f"{self._custom_output_root}  (+ <Song Name> [7BR])"
+            )
+            self._out_mode_hint.setText("CUSTOM PARENT FOLDER — AUTO-CREATES SONG SUBFOLDER")
+        self._update_rock_button_state()
 
     @property
     def is_running(self) -> bool:
@@ -639,6 +666,7 @@ class AutoCharterTab(QWidget):
         if info is None:
             self._output_dir = None
             self._custom_output_dir = False
+            self._custom_output_root = None
             if not self._custom_lyrics_override:
                 self._lyrics_path = None
                 self._refresh_lyrics_readout()
@@ -649,7 +677,13 @@ class AutoCharterTab(QWidget):
             return
 
         self._sfx.play("cart_load")
-        if not self._custom_output_dir:
+        if self._custom_output_root is not None:
+            self._output_dir = self._resolve_output_dir_in_root(
+                self._custom_output_root, info.origin_path or info.path
+            )
+            self._output_path_label.setText(str(self._output_dir))
+            self._out_mode_hint.setText("AUTO-SUBFOLDER IN CUSTOM FOLDER")
+        elif not self._custom_output_dir:
             self._output_dir = self._compute_default_output_dir(info.origin_path or info.path)
             self._output_path_label.setText(str(self._output_dir))
             if (
@@ -676,17 +710,17 @@ class AutoCharterTab(QWidget):
         self._update_rock_button_state()
 
     def _browse_output_folder(self) -> None:
-        start_dir = str(self._output_dir.parent) if self._output_dir else ""
+        start_dir = (
+            str(self._custom_output_root)
+            if self._custom_output_root
+            else (str(self._output_dir.parent) if self._output_dir else "")
+        )
         chosen = QFileDialog.getExistingDirectory(
-            self, "Select Output Folder for Generated Chart", start_dir
+            self, "Select Output Parent Folder (Song Subfolder Auto-Created)", start_dir
         )
         if chosen:
-            self._output_dir = Path(chosen)
-            self._custom_output_dir = True
-            self._output_path_label.setText(str(self._output_dir))
-            self._out_mode_hint.setText("CUSTOM OUTPUT FOLDER")
+            self.set_custom_output_folder(chosen)
             self._sfx.play("button_blip")
-            self._update_rock_button_state()
 
     def _browse_lyrics_file(self) -> None:
         start_dir = str(self._source.path.parent) if self._source else ""
