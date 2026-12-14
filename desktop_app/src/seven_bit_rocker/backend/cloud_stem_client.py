@@ -7,6 +7,8 @@ import json
 import os
 import re
 import shutil
+import time
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -196,6 +198,124 @@ def _file_sha256_short(file_path: Path) -> str:
     return h.hexdigest()[:16]
 
 
+class _MultipartAudioUpload:
+    """Streaming RFC 7578 multipart/form-data body that avoids huge single-buffer TLS writes."""
+
+    def __init__(self, file_path: Path, fields: dict[str, str], field_name: str = "file") -> None:
+        self.file_path = Path(file_path)
+        self.boundary = f"----7BRBoundary{uuid.uuid4().hex}"
+        safe_name = re.sub(r'[\\"\r\n]+', "_", self.file_path.name) or "track.mp3"
+
+        pre_parts: list[bytes] = []
+        for k, v in fields.items():
+            safe_k = re.sub(r'[\\"\r\n]+', "_", str(k))
+            pre_parts.append(
+                f'--{self.boundary}\r\nContent-Disposition: form-data; name="{safe_k}"\r\n\r\n{v}\r\n'.encode(
+                    "utf-8"
+                )
+            )
+        safe_field = re.sub(r'[\\"\r\n]+', "_", str(field_name)) or "file"
+        pre_parts.append(
+            (
+                f'--{self.boundary}\r\nContent-Disposition: form-data; name="{safe_field}"; '
+                f'filename="{safe_name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+            ).encode("utf-8")
+        )
+        self._preamble = b"".join(pre_parts)
+        self._epilogue = f"\r\n--{self.boundary}--\r\n".encode("utf-8")
+        self._file_size = int(self.file_path.stat().st_size)
+        self._fh = open(self.file_path, "rb")
+        self._pre_pos = 0
+        self._epi_pos = 0
+
+    @property
+    def content_type(self) -> str:
+        return f"multipart/form-data; boundary={self.boundary}"
+
+    def __len__(self) -> int:
+        return len(self._preamble) + self._file_size + len(self._epilogue)
+
+    def reset(self) -> None:
+        self._pre_pos = 0
+        self._epi_pos = 0
+        self._fh.seek(0)
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            chunks = []
+            if self._pre_pos < len(self._preamble):
+                chunks.append(self._preamble[self._pre_pos :])
+                self._pre_pos = len(self._preamble)
+            chunks.append(self._fh.read())
+            if self._epi_pos < len(self._epilogue):
+                chunks.append(self._epilogue[self._epi_pos :])
+                self._epi_pos = len(self._epilogue)
+            return b"".join(chunks)
+
+        if size == 0:
+            return b""
+
+        remaining = int(size)
+        out = bytearray()
+
+        if self._pre_pos < len(self._preamble) and remaining > 0:
+            take = min(remaining, len(self._preamble) - self._pre_pos)
+            out.extend(self._preamble[self._pre_pos : self._pre_pos + take])
+            self._pre_pos += take
+            remaining -= take
+
+        if self._pre_pos >= len(self._preamble) and remaining > 0:
+            file_chunk = self._fh.read(remaining)
+            if file_chunk:
+                out.extend(file_chunk)
+                remaining -= len(file_chunk)
+
+        if remaining > 0 and self._epi_pos < len(self._epilogue):
+            take = min(remaining, len(self._epilogue) - self._epi_pos)
+            out.extend(self._epilogue[self._epi_pos : self._epi_pos + take])
+            self._epi_pos += take
+
+        return bytes(out)
+
+    def close(self) -> None:
+        try:
+            self._fh.close()
+        except Exception:
+            pass
+
+    def __enter__(self) -> _MultipartAudioUpload:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+
+def _prewarm_modal_endpoint_if_applicable(
+    clean_url: str,
+    headers: dict[str, str],
+    is_cancelled: CancelCheck | None = None,
+) -> None:
+    """Wake cold `.modal.run` containers on `-health` before streaming a multi-MB audio upload."""
+    import requests
+
+    if not urlparse(clean_url).netloc.lower().endswith(".modal.run"):
+        return
+    if is_cancelled is not None and is_cancelled():
+        raise ChartCancelledError("Charting cancelled by user.")
+    health_url = derive_health_url(clean_url)
+    if health_url == clean_url:
+        return
+    try:
+        resp = requests.get(health_url, headers=headers, timeout=(15.0, 90.0))
+    except Exception:
+        return
+    if getattr(resp, "status_code", 200) in (401, 403):
+        raise RuntimeError(
+            f"Remote GPU endpoint rejected authentication (HTTP {resp.status_code}). "
+            "Verify your Modal Proxy Token (wk-...:ws-...) or Bearer token in Settings."
+        )
+
+
 def fetch_remote_stems_for_audio(
     audio_path: Path,
     dest_dir: Path,
@@ -251,14 +371,60 @@ def fetch_remote_stems_for_audio(
             pass
 
     headers = build_remote_stem_auth_headers(auth_token)
-    with open(resolved_audio, "rb") as audio_fh:
-        resp = requests.post(
-            clean_url,
-            headers=headers,
-            files={"file": (resolved_audio.name, audio_fh, "application/octet-stream")},
-            data={"model": eff_model, "stem_format": "flac"},
-            timeout=(15.0, float(timeout_seconds)),
-        )
+    _prewarm_modal_endpoint_if_applicable(clean_url, headers, is_cancelled=is_cancelled)
+
+    retry_delays = (2.0, 4.0)
+    max_attempts = 1 + len(retry_delays)
+    resp = None
+    with _MultipartAudioUpload(
+        resolved_audio, {"model": eff_model, "stem_format": "flac"}
+    ) as upload_body:
+        post_headers = {
+            **headers,
+            "Content-Type": upload_body.content_type,
+            "Content-Length": str(len(upload_body)),
+        }
+        for attempt in range(max_attempts):
+            if is_cancelled is not None and is_cancelled():
+                raise ChartCancelledError("Charting cancelled by user.")
+            upload_body.reset()
+            try:
+                resp = requests.post(
+                    clean_url,
+                    headers=post_headers,
+                    data=upload_body,
+                    timeout=(120.0, float(timeout_seconds)),
+                )
+            except (
+                requests.exceptions.SSLError,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+            ):
+                if attempt + 1 >= max_attempts:
+                    raise
+                delay = retry_delays[attempt]
+                waited = 0.0
+                while waited < delay:
+                    if is_cancelled is not None and is_cancelled():
+                        raise ChartCancelledError("Charting cancelled by user.")
+                    step = min(0.25, delay - waited)
+                    time.sleep(step)
+                    waited += step
+                continue
+
+            if resp.status_code in (502, 503, 504) and attempt + 1 < max_attempts:
+                delay = retry_delays[attempt]
+                waited = 0.0
+                while waited < delay:
+                    if is_cancelled is not None and is_cancelled():
+                        raise ChartCancelledError("Charting cancelled by user.")
+                    step = min(0.25, delay - waited)
+                    time.sleep(step)
+                    waited += step
+                continue
+            break
+
+    assert resp is not None
 
     if is_cancelled is not None and is_cancelled():
         raise ChartCancelledError("Charting cancelled by user.")

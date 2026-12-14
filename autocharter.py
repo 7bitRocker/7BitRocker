@@ -2,6 +2,8 @@ import os
 import re
 import sys
 import io
+import time
+import uuid
 import contextlib
 import functools
 import subprocess
@@ -1316,6 +1318,92 @@ def _build_remote_gpu_auth_headers(auth_token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
+class _RemoteMultipartUpload:
+    """Streaming RFC 7578 multipart body for `autocharter.py` remote GPU separation."""
+
+    def __init__(self, file_path: str, fields: dict[str, str], field_name: str = "file") -> None:
+        self.file_path = str(file_path)
+        self.boundary = f"----7BRBoundary{uuid.uuid4().hex}"
+        safe_name = re.sub(r'[\\"\r\n]+', "_", os.path.basename(self.file_path)) or "track.mp3"
+
+        pre_parts: list[bytes] = []
+        for k, v in fields.items():
+            safe_k = re.sub(r'[\\"\r\n]+', "_", str(k))
+            pre_parts.append(
+                f'--{self.boundary}\r\nContent-Disposition: form-data; name="{safe_k}"\r\n\r\n{v}\r\n'.encode(
+                    "utf-8"
+                )
+            )
+        safe_field = re.sub(r'[\\"\r\n]+', "_", str(field_name)) or "file"
+        pre_parts.append(
+            (
+                f'--{self.boundary}\r\nContent-Disposition: form-data; name="{safe_field}"; '
+                f'filename="{safe_name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+            ).encode("utf-8")
+        )
+        self._preamble = b"".join(pre_parts)
+        self._epilogue = f"\r\n--{self.boundary}--\r\n".encode("utf-8")
+        self._file_size = int(os.path.getsize(self.file_path))
+        self._fh = open(self.file_path, "rb")
+        self._pre_pos = 0
+        self._epi_pos = 0
+
+    @property
+    def content_type(self) -> str:
+        return f"multipart/form-data; boundary={self.boundary}"
+
+    def __len__(self) -> int:
+        return len(self._preamble) + self._file_size + len(self._epilogue)
+
+    def reset(self) -> None:
+        self._pre_pos = 0
+        self._epi_pos = 0
+        self._fh.seek(0)
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            chunks = []
+            if self._pre_pos < len(self._preamble):
+                chunks.append(self._preamble[self._pre_pos :])
+                self._pre_pos = len(self._preamble)
+            chunks.append(self._fh.read())
+            if self._epi_pos < len(self._epilogue):
+                chunks.append(self._epilogue[self._epi_pos :])
+                self._epi_pos = len(self._epilogue)
+            return b"".join(chunks)
+        if size == 0:
+            return b""
+        remaining = int(size)
+        out = bytearray()
+        if self._pre_pos < len(self._preamble) and remaining > 0:
+            take = min(remaining, len(self._preamble) - self._pre_pos)
+            out.extend(self._preamble[self._pre_pos : self._pre_pos + take])
+            self._pre_pos += take
+            remaining -= take
+        if self._pre_pos >= len(self._preamble) and remaining > 0:
+            file_chunk = self._fh.read(remaining)
+            if file_chunk:
+                out.extend(file_chunk)
+                remaining -= len(file_chunk)
+        if remaining > 0 and self._epi_pos < len(self._epilogue):
+            take = min(remaining, len(self._epilogue) - self._epi_pos)
+            out.extend(self._epilogue[self._epi_pos : self._epi_pos + take])
+            self._epi_pos += take
+        return bytes(out)
+
+    def close(self) -> None:
+        try:
+            self._fh.close()
+        except Exception:
+            pass
+
+    def __enter__(self) -> "_RemoteMultipartUpload":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+
 def separate_remote_gpu_stems(
     src_audio: str,
     stem_dir: str,
@@ -1333,24 +1421,72 @@ def separate_remote_gpu_stems(
     import numpy as np
     import requests
     import zipfile
+    from urllib.parse import urlparse
 
     if not src_audio or not os.path.isfile(src_audio):
         raise FileNotFoundError(f"Audio source not found for Remote GPU separation: '{src_audio}'")
 
     eff_model = "htdemucs_6s" if str(model_key or "").strip().lower() == "htdemucs_6s" else "bs_roformer_sw"
     headers = _build_remote_gpu_auth_headers(auth_token)
+    clean_url = endpoint_url.strip()
     print(
-        f"Running Remote GPU 6-stem separation (model='{eff_model}', endpoint='{endpoint_url}') on '{src_audio}'...",
+        f"Running Remote GPU 6-stem separation (model='{eff_model}', endpoint='{clean_url}') on '{src_audio}'...",
         flush=True,
     )
-    with open(src_audio, "rb") as audio_fh:
-        resp = requests.post(
-            endpoint_url.strip(),
-            headers=headers,
-            files={"file": (os.path.basename(src_audio), audio_fh, "application/octet-stream")},
-            data={"model": eff_model, "stem_format": "flac"},
-            timeout=(15.0, float(timeout_seconds)),
+    # Pre-warm cold `.modal.run` containers before streaming the audio payload.
+    parsed_url = urlparse(clean_url)
+    if parsed_url.netloc.lower().endswith(".modal.run") and "-separate." in parsed_url.netloc.lower():
+        health_netloc = re.sub(
+            r"-separate(?=(?:\.[a-z0-9-]+)*\.modal\.run$)",
+            "-health",
+            parsed_url.netloc,
+            flags=re.IGNORECASE,
         )
+        health_url = parsed_url._replace(netloc=health_netloc, path=parsed_url.path or "/").geturl()
+        try:
+            h_resp = requests.get(health_url, headers=headers, timeout=(15.0, 90.0))
+            if h_resp.status_code in (401, 403):
+                raise RuntimeError(
+                    f"Remote GPU stem endpoint rejected authentication (HTTP {h_resp.status_code}). "
+                    "Check your Modal Proxy Auth token (wk-...:ws-...) in 7-Bit Rocker Settings."
+                )
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
+
+    retry_delays = (2.0, 4.0)
+    max_attempts = 1 + len(retry_delays)
+    resp = None
+    with _RemoteMultipartUpload(src_audio, {"model": eff_model, "stem_format": "flac"}) as upload_body:
+        post_headers = {
+            **headers,
+            "Content-Type": upload_body.content_type,
+            "Content-Length": str(len(upload_body)),
+        }
+        for attempt in range(max_attempts):
+            upload_body.reset()
+            try:
+                resp = requests.post(
+                    clean_url,
+                    headers=post_headers,
+                    data=upload_body,
+                    timeout=(120.0, float(timeout_seconds)),
+                )
+            except (
+                requests.exceptions.SSLError,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+            ):
+                if attempt + 1 >= max_attempts:
+                    raise
+                time.sleep(retry_delays[attempt])
+                continue
+            if resp.status_code in (502, 503, 504) and attempt + 1 < max_attempts:
+                time.sleep(retry_delays[attempt])
+                continue
+            break
+    assert resp is not None
     if resp.status_code in (401, 403):
         raise RuntimeError(
             f"Remote GPU stem endpoint rejected authentication (HTTP {resp.status_code}). "

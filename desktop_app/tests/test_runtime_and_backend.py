@@ -376,10 +376,37 @@ def test_colab_zip_stem_pack_ingest_and_remote_gpu_client(
     )
     assert derive_health_url("http://192.168.1.50:8765/separate") == "http://192.168.1.50:8765/health"
 
-    # 3. Remote GPU stem client caches returned stems so repeat runs do not re-upload
+    # 3. Remote GPU stem client streams multipart uploads, pre-warms Modal, retries transient SSLWantWriteError,
+    # and caches returned stems so repeat runs do not re-upload
     import requests
+    from seven_bit_rocker.backend.cloud_stem_client import _MultipartAudioUpload
 
+    song_mp3 = tmp_path / "track.mp3"
+    song_mp3.write_bytes(b"ID3_PAYLOAD_DATA" * 64)
+
+    with _MultipartAudioUpload(song_mp3, {"model": "bs_roformer_sw", "stem_format": "flac"}) as up:
+        declared_len = len(up)
+        chunks = []
+        while True:
+            part = up.read(37)
+            if not part:
+                break
+            chunks.append(part)
+        streamed_1 = b"".join(chunks)
+        assert len(streamed_1) == declared_len
+        assert b"ID3_PAYLOAD_DATA" in streamed_1
+        assert b'name="model"\r\n\r\nbs_roformer_sw' in streamed_1
+        assert b'filename="track.mp3"' in streamed_1
+        up.reset()
+        streamed_2 = up.read()
+        assert streamed_2 == streamed_1
+
+    get_calls: list[str] = []
     post_calls = {"n": 0}
+    seen_payloads: list[bytes] = []
+
+    class _FakeHealthResp:
+        status_code = 200
 
     class _FakeResp:
         status_code = 200
@@ -387,14 +414,25 @@ def test_colab_zip_stem_pack_ingest_and_remote_gpu_client(
         text = ""
         headers = {"X-7BR-Device": "CUDA (NVIDIA L4)", "X-7BR-Elapsed": "21.4"}
 
+    def _fake_get(url, **kwargs):
+        get_calls.append(url)
+        return _FakeHealthResp()
+
     def _fake_post(url, **kwargs):
         post_calls["n"] += 1
         assert kwargs["headers"]["Modal-Key"] == "wk-test"
+        assert isinstance(kwargs["timeout"], tuple) and kwargs["timeout"][0] >= 60.0
+        body_obj = kwargs["data"]
+        seen_payloads.append(body_obj.read())
+        if post_calls["n"] == 1:
+            raise requests.exceptions.SSLError(
+                "SSLWantWriteError(3, 'The operation did not complete (write)')"
+            )
         return _FakeResp()
 
+    monkeypatch.setattr(requests, "get", _fake_get)
     monkeypatch.setattr(requests, "post", _fake_post)
-    song_mp3 = tmp_path / "track.mp3"
-    song_mp3.write_bytes(b"ID3_PAYLOAD_DATA")
+    monkeypatch.setattr("seven_bit_rocker.backend.cloud_stem_client.time.sleep", lambda _s: None)
     remote_cache_dir = tmp_path / "remote_cache"
 
     r1 = fetch_remote_stems_for_audio(
@@ -405,7 +443,9 @@ def test_colab_zip_stem_pack_ingest_and_remote_gpu_client(
     )
     assert r1["cached"] is False
     assert r1["device"] == "CUDA (NVIDIA L4)"
-    assert post_calls["n"] == 1
+    assert get_calls == ["https://user--7br-health.modal.run/"]
+    assert post_calls["n"] == 2  # Retried transient SSLWantWriteError cleanly
+    assert len(seen_payloads) == 2 and seen_payloads[0] == seen_payloads[1]
 
     r2 = fetch_remote_stems_for_audio(
         audio_path=song_mp3,
@@ -414,7 +454,7 @@ def test_colab_zip_stem_pack_ingest_and_remote_gpu_client(
         auth_token="wk-test:ws-secret",
     )
     assert r2["cached"] is True
-    assert post_calls["n"] == 1  # Zero duplicate upload!
+    assert post_calls["n"] == 2  # Zero duplicate upload!
 
     # 4. Commercial Edition allows full-mix charting when opt-in Remote GPU Stem Endpoint is enabled
     if str(ROOT.parent) not in sys.path:
