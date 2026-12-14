@@ -156,8 +156,12 @@ def test_main_window_start_screen_settings_help_and_charter_workflow(
     tab2._on_insert_coin()
     assert tab2.credits_count == 1
 
-    # 3 clean main workspace tabs: Auto-Charter, Chart Studio, Settings (Manual lives in OS window)
-    assert win.tabs.count() == 3
+    # 4 clean main workspace tabs: Auto-Charter, Chart Studio, Settings, About / Donate! (Manual lives in OS window)
+    assert win.tabs.count() == 4
+    assert win.tabs.tabText(MainWindow.TAB_ABOUT_DONATE) == "4. ABOUT / DONATE!"
+    portrait_pm = win.about_donate_tab._portrait_label.pixmap()
+    assert portrait_pm is not None and not portrait_pm.isNull()
+    assert win.about_donate_tab.donate_url == "https://www.paypal.com/ncp/payment/5FH8QPEUENC9U"
     assert win._manual_btn.isVisibleTo(win) is True
     win.close()
     assert manual_win.isVisible() is False

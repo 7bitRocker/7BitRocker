@@ -33,7 +33,7 @@ from ..version import (
 from .manual_window import ManualBookletWindow
 from .splash_screen import ArcadeSplashDialog
 from .start_screen import StartScreenWidget
-from .tabs import AutoCharterTab, ChartStudioTab, SettingsTab
+from .tabs import AboutDonateTab, AutoCharterTab, ChartStudioTab, SettingsTab
 from .widgets import UpdateBanner
 
 
@@ -43,6 +43,7 @@ class MainWindow(QMainWindow):
     TAB_AUTO_CHARTER = 0
     TAB_CHART_STUDIO = 1
     TAB_SETTINGS = 2
+    TAB_ABOUT_DONATE = 3
 
     def __init__(
         self,
@@ -167,10 +168,12 @@ class MainWindow(QMainWindow):
             settings_path=self._settings_path,
         )
         self.settings_tab.settings_changed.connect(self._on_settings_updated)
+        self.about_donate_tab = AboutDonateTab(sfx=self._sfx)
 
         self.tabs.addTab(self.auto_charter_tab, "1. AUTO-CHARTER")
         self.tabs.addTab(self.chart_studio_tab, "2. CHART STUDIO")
         self.tabs.addTab(self.settings_tab, "3. SETTINGS")
+        self.tabs.addTab(self.about_donate_tab, "4. ABOUT / DONATE!")
         self.tabs.currentChanged.connect(lambda _: self._sfx.play("button_blip"))
 
         self._f1_shortcut = QShortcut(QKeySequence("F1"), self)
@@ -253,6 +256,13 @@ class MainWindow(QMainWindow):
     def open_settings(self) -> None:
         self.tabs.blockSignals(True)
         self.tabs.setCurrentIndex(self.TAB_SETTINGS)
+        self.tabs.blockSignals(False)
+        self.screen_stack.setCurrentIndex(1)
+        self._menu_btn.show()
+
+    def open_about_donate(self) -> None:
+        self.tabs.blockSignals(True)
+        self.tabs.setCurrentIndex(self.TAB_ABOUT_DONATE)
         self.tabs.blockSignals(False)
         self.screen_stack.setCurrentIndex(1)
         self._menu_btn.show()

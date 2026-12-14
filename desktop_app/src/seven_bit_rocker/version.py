@@ -13,8 +13,12 @@ APP_VERSION = "1.0.0"
 ENGINE_VERSION = "7.0.0"
 
 GITHUB_REPO = "aeburger30/7BitRocker"
+GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
+GITHUB_ISSUES_URL = f"https://github.com/{GITHUB_REPO}/issues"
 VERSION_CHECK_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/version.json"
 RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
+PAYPAL_HOSTED_BUTTON_ID = "5FH8QPEUENC9U"
+DONATE_URL = f"https://www.paypal.com/ncp/payment/{PAYPAL_HOSTED_BUTTON_ID}"
 UPDATE_TIMEOUT_SECONDS = 2.0
 
 
