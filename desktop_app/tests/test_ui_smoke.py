@@ -136,6 +136,7 @@ def test_main_window_start_screen_settings_help_and_charter_workflow(
     # Trigger ROCK! and wait for worker QThread to finish
     tab1._start_charting()
     assert tab1._action_stack.currentIndex() == 1
+    assert "If you see the rockers rocking, the charter is charting." in tab1._processing_stage._patience_hint.text()
 
     import time
 

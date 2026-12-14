@@ -244,6 +244,16 @@ class ProcessingStageWidget(QFrame):
         self._next_member_btn.clicked.connect(self._cycle_band_member)
         pct_row.addWidget(self._next_member_btn)
         mid_col.addLayout(pct_row)
+
+        self._patience_hint = QLabel(
+            '"If you see the rockers rocking, the charter is charting." '
+            "Charting process can take a while."
+        )
+        self._patience_hint.setProperty("role", "muted")
+        self._patience_hint.setStyleSheet(f"color: {Colors.TEXT_SECONDARY};")
+        self._patience_hint.setWordWrap(True)
+        mid_col.addWidget(self._patience_hint)
+
         mid_col.addStretch(1)
 
         stage_row.addLayout(mid_col, stretch=1)
