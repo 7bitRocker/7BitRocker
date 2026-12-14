@@ -25,7 +25,7 @@ from seven_bit_rocker.backend import MockDSPEngine, UpdateCheckWorker, UpdateInf
 from seven_bit_rocker.runtime.sfx import SoundEffects
 from seven_bit_rocker.ui.main_window import MainWindow
 from seven_bit_rocker.ui.splash_screen import ArcadeSplashDialog
-from seven_bit_rocker.ui.theme import build_stylesheet, load_retro_fonts
+from seven_bit_rocker.ui.theme import Colors, build_stylesheet, load_retro_fonts
 
 
 @pytest.fixture(scope="module")
@@ -328,7 +328,13 @@ def test_opt_in_cloud_gpu_settings_and_privacy_badge_sync(
         start_on_menu=False,
         check_updates=False,
     )
-    # Strictly offline by default
+    # Strictly offline by default & dark 16-bit QLineEdit styling prevents white-on-white inputs
+    qss = build_stylesheet(load_retro_fonts())
+    assert "QLineEdit {" in qss
+    qline_block = qss.split("QLineEdit {", 1)[1].split("}", 1)[0]
+    assert Colors.BG_SUNKEN in qline_block
+    assert Colors.TEXT_PRIMARY in qline_block
+
     assert "100% LOCAL & OFFLINE" in win._offline_badge.text()
     assert win.settings_tab._cloud_enable_cb.isChecked() is False
 

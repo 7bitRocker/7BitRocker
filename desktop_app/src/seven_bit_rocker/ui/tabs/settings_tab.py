@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -298,6 +298,7 @@ class SettingsTab(QWidget):
             "https://<your-workspace>--7-bit-rocker-gpu-stemmer-sevenbitrockerstemmer-separate.modal.run"
         )
         self._cloud_url_edit.editingFinished.connect(self._on_control_changed)
+        self._apply_input_placeholder_palette(self._cloud_url_edit)
         url_row.addWidget(self._cloud_url_edit, stretch=1)
         sc_lay.addLayout(url_row)
 
@@ -313,6 +314,7 @@ class SettingsTab(QWidget):
             "Modal Proxy Auth (wk-...:ws-...) or LAN Bearer Secret"
         )
         self._cloud_token_edit.editingFinished.connect(self._on_control_changed)
+        self._apply_input_placeholder_palette(self._cloud_token_edit)
         tok_row.addWidget(self._cloud_token_edit, stretch=1)
 
         self._show_tok_btn = QPushButton("SHOW")
@@ -499,6 +501,12 @@ class SettingsTab(QWidget):
             self._cloud_status_lbl.setText(
                 "Status: Opt-in Remote GPU Stemmer armed for full-mix tracks (Stages 2-5 DSP stay 100% local)."
             )
+
+    def _apply_input_placeholder_palette(self, widget: QLineEdit) -> None:
+        """Keep placeholder hint text legible on the dark sunken 16-bit input background."""
+        pal = widget.palette()
+        pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(Colors.TEXT_MUTED))
+        widget.setPalette(pal)
 
     def _toggle_token_visibility(self) -> None:
         self._sfx.play("button_blip")

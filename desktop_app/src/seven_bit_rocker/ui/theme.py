@@ -592,6 +592,36 @@ def build_stylesheet(fonts: LoadedFonts) -> str:
         padding: 4px;
     }}
 
+    /* ---------- Beveled 16-bit Text Input ---------- */
+    QLineEdit {{
+        background-color: {Colors.BG_SUNKEN};
+        color: {Colors.TEXT_PRIMARY};
+        selection-background-color: {Colors.ACCENT_CYAN_DARK};
+        selection-color: #ffffff;
+        font-family: "{body}", "Consolas", monospace;
+        font-size: {body_md};
+        padding: 5px 10px;
+        border-top: 2px solid {Colors.BORDER_DARK};
+        border-left: 2px solid {Colors.BORDER_DARK};
+        border-right: 2px solid {Colors.BORDER_LIGHT};
+        border-bottom: 2px solid {Colors.BORDER_LIGHT};
+    }}
+
+    QLineEdit:hover {{
+        border: 2px solid {Colors.BORDER_LIGHT};
+    }}
+
+    QLineEdit:focus {{
+        border: 2px solid {Colors.ACCENT_CYAN};
+        color: #ffffff;
+    }}
+
+    QLineEdit:disabled {{
+        background-color: {Colors.BG_CRT};
+        color: {Colors.TEXT_MUTED};
+        border: 2px solid {Colors.BORDER_DARK};
+    }}
+
     /* ---------- Console Log & Scroll Areas ---------- */
     QPlainTextEdit#DspLogConsole {{
         background-color: #08080f;
