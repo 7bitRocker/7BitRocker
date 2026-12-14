@@ -110,12 +110,13 @@ def separate_audio_bytes_to_stem_zip(
         with open(src_path, "wb") as fh:
             fh.write(audio_bytes)
 
-        out_fmt = "FLAC" if use_flac else "WAV"
+        # audio-separator + use_soundfile=True fails with "Invalid combination of format, subtype and endian"
+        # when writing FLAC directly; emit WAV first and transcode to PCM_16 FLAC below.
         is_cuda = torch.cuda.is_available()
         sep = Separator(
             model_file_dir=model_cache_dir,
             output_dir=raw_out,
-            output_format=out_fmt,
+            output_format="WAV",
             use_soundfile=True,
             use_autocast=is_cuda,
             mdxc_params={

@@ -309,3 +309,72 @@ def test_hardware_smart_local_stem_mode_and_stem_pack_manifest_inference(
         "Modal-Key": "wk-123",
         "Modal-Secret": "ws-456",
     }
+
+
+def test_modal_worker_uses_wav_for_separator_and_encodes_pcm16_flac(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`separate_audio_bytes_to_stem_zip` must pass output_format='WAV' to Separator even for FLAC packs."""
+    import sys
+    import types
+    import zipfile
+
+    from cloud_worker import modal_stem_worker as msw
+
+    init_calls: list[dict[str, object]] = []
+
+    class _FakeSeparator:
+        def __init__(self, **kwargs: object) -> None:
+            init_calls.append(dict(kwargs))
+            self.output_dir = Path(str(kwargs["output_dir"]))
+
+        def load_model(self, model_filename: str) -> None:
+            self.model_filename = model_filename
+
+        def separate(self, src_path: str) -> list[str]:
+            sr = 44100
+            pcm = np.zeros((sr // 10, 2), dtype=np.float32)
+            pcm[:100, :] = 0.1
+            stem_tags = ("Vocals", "Drums", "Bass", "Guitar", "Piano", "Other")
+            outs: list[str] = []
+            for tag in stem_tags:
+                out_p = self.output_dir / f"input_({tag})_BS-Roformer-SW.wav"
+                sf.write(str(out_p), pcm, sr, format="WAV", subtype="FLOAT")
+                outs.append(str(out_p))
+            return outs
+
+    fake_pkg = types.ModuleType("audio_separator")
+    fake_sep_mod = types.ModuleType("audio_separator.separator")
+    fake_sep_mod.Separator = _FakeSeparator  # type: ignore[attr-defined]
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "audio_separator", fake_pkg)
+    monkeypatch.setitem(sys.modules, "audio_separator.separator", fake_sep_mod)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    zip_bytes, manifest = msw.separate_audio_bytes_to_stem_zip(
+        audio_bytes=b"FAKEAUDIO",
+        filename="song.mp3",
+        model_key="bs_roformer_sw",
+        stem_format="flac",
+        model_cache_dir=str(tmp_path / "models"),
+    )
+
+    assert len(init_calls) == 1
+    assert init_calls[0]["output_format"] == "WAV"
+    assert init_calls[0]["use_soundfile"] is True
+    assert manifest["format"] == "flac"
+
+    unpack_dir = tmp_path / "unpacked"
+    unpack_dir.mkdir()
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        names = set(zf.namelist())
+        expected_roles = ("vocals", "drums", "bass", "guitar", "piano", "other")
+        assert "7br_stem_pack.json" in names
+        for role in expected_roles:
+            assert f"{role}.flac" in names
+        zf.extract("bass.flac", unpack_dir)
+
+    info = sf.info(str(unpack_dir / "bass.flac"))
+    assert info.format == "FLAC"
+    assert info.subtype == "PCM_16"
