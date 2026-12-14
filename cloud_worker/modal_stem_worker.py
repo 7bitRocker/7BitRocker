@@ -42,6 +42,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import zipfile
@@ -66,6 +67,52 @@ STEM_TAG_MAP = {
     "_(other)_": "other",
 }
 MAX_UPLOAD_BYTES = 160 * 1024 * 1024  # 160 MB safety cap
+
+
+def _normalize_input_to_pcm16_wav(src_path: str, dst_wav_path: str) -> str:
+    """
+    Decode compressed uploads (MP3, M4A, OGG, FLAC, etc.) to canonical 44.1 kHz PCM_16 stereo WAV.
+    Prevents `audio-separator` + `use_soundfile=True` from copying an incompatible input subtype
+    (such as MP3 `MPEG_LAYER_III`) into WAV stem exports.
+    """
+    import soundfile as sf
+
+    if os.path.splitext(src_path)[1].lower() == ".wav":
+        try:
+            info = sf.info(src_path)
+            if info.format == "WAV" and info.subtype in ("PCM_16", "PCM_24", "PCM_32", "FLOAT"):
+                return src_path
+        except Exception:
+            pass
+
+    ffmpeg_exe = shutil.which("ffmpeg")
+    if ffmpeg_exe:
+        subprocess.run(
+            [
+                ffmpeg_exe,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                src_path,
+                "-vn",
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                dst_wav_path,
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        return dst_wav_path
+
+    data, sr = sf.read(src_path, dtype="float32", always_2d=True)
+    sf.write(dst_wav_path, data, sr, format="WAV", subtype="PCM_16")
+    return dst_wav_path
 
 
 def separate_audio_bytes_to_stem_zip(
@@ -109,6 +156,9 @@ def separate_audio_bytes_to_stem_zip(
         src_path = os.path.join(in_dir, f"input{safe_ext}")
         with open(src_path, "wb") as fh:
             fh.write(audio_bytes)
+        sep_input_path = _normalize_input_to_pcm16_wav(
+            src_path, os.path.join(in_dir, "input_pcm16.wav")
+        )
 
         # audio-separator + use_soundfile=True fails with "Invalid combination of format, subtype and endian"
         # when writing FLAC directly; emit WAV first and transcode to PCM_16 FLAC below.
@@ -127,7 +177,7 @@ def separate_audio_bytes_to_stem_zip(
             },
         )
         sep.load_model(model_filename=model_filename)
-        out_files = sep.separate(src_path)
+        out_files = sep.separate(sep_input_path)
 
         saved_stems: list[str] = []
         for out_p in out_files:

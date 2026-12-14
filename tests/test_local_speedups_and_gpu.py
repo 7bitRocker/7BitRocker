@@ -314,7 +314,9 @@ def test_hardware_smart_local_stem_mode_and_stem_pack_manifest_inference(
 def test_modal_worker_uses_wav_for_separator_and_encodes_pcm16_flac(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`separate_audio_bytes_to_stem_zip` must pass output_format='WAV' to Separator even for FLAC packs."""
+    """`separate_audio_bytes_to_stem_zip` must pre-decode compressed uploads to PCM_16 WAV and pass output_format='WAV'."""
+    import shutil
+    import subprocess
     import sys
     import types
     import zipfile
@@ -322,6 +324,7 @@ def test_modal_worker_uses_wav_for_separator_and_encodes_pcm16_flac(
     from cloud_worker import modal_stem_worker as msw
 
     init_calls: list[dict[str, object]] = []
+    seen_sep_inputs: list[tuple[str, str, str]] = []
 
     class _FakeSeparator:
         def __init__(self, **kwargs: object) -> None:
@@ -332,6 +335,8 @@ def test_modal_worker_uses_wav_for_separator_and_encodes_pcm16_flac(
             self.model_filename = model_filename
 
         def separate(self, src_path: str) -> list[str]:
+            in_info = sf.info(src_path)
+            seen_sep_inputs.append((Path(src_path).suffix.lower(), in_info.format, in_info.subtype))
             sr = 44100
             pcm = np.zeros((sr // 10, 2), dtype=np.float32)
             pcm[:100, :] = 0.1
@@ -352,9 +357,29 @@ def test_modal_worker_uses_wav_for_separator_and_encodes_pcm16_flac(
     monkeypatch.setitem(sys.modules, "audio_separator.separator", fake_sep_mod)
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
+    src_sr = 44100
+    t_arr = np.linspace(0.0, 0.2, int(src_sr * 0.2), endpoint=False, dtype=np.float32)
+    tone = np.column_stack([0.2 * np.sin(2.0 * np.pi * 440.0 * t_arr)] * 2)
+    ffmpeg_exe = shutil.which("ffmpeg")
+    if ffmpeg_exe:
+        raw_wav = tmp_path / "src.wav"
+        raw_mp3 = tmp_path / "02 Scrooge.Mp3"
+        sf.write(str(raw_wav), tone, src_sr, format="WAV", subtype="PCM_16")
+        subprocess.run(
+            [ffmpeg_exe, "-y", "-v", "error", "-i", str(raw_wav), "-codec:a", "libmp3lame", "-b:a", "128k", str(raw_mp3)],
+            check=True,
+        )
+        audio_bytes = raw_mp3.read_bytes()
+        upload_name = "02 Scrooge.Mp3"
+    else:
+        raw_ogg = tmp_path / "02 Scrooge.ogg"
+        sf.write(str(raw_ogg), tone, src_sr, format="OGG", subtype="VORBIS")
+        audio_bytes = raw_ogg.read_bytes()
+        upload_name = "02 Scrooge.ogg"
+
     zip_bytes, manifest = msw.separate_audio_bytes_to_stem_zip(
-        audio_bytes=b"FAKEAUDIO",
-        filename="song.mp3",
+        audio_bytes=audio_bytes,
+        filename=upload_name,
         model_key="bs_roformer_sw",
         stem_format="flac",
         model_cache_dir=str(tmp_path / "models"),
@@ -363,6 +388,7 @@ def test_modal_worker_uses_wav_for_separator_and_encodes_pcm16_flac(
     assert len(init_calls) == 1
     assert init_calls[0]["output_format"] == "WAV"
     assert init_calls[0]["use_soundfile"] is True
+    assert seen_sep_inputs == [(".wav", "WAV", "PCM_16")]
     assert manifest["format"] == "flac"
 
     unpack_dir = tmp_path / "unpacked"
