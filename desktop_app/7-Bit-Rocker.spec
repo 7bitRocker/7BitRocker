@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller build specification for 7-Bit Rocker Desktop App (`AutoCharter v7.0.0`).
+"""PyInstaller build specification for 7-Bit Rocker Desktop App (`AutoCharter v8.0.0`).
 
 Defaults to `onedir` mode (`SEVENBR_BUNDLE_MODE=onedir`) for instant (<1s) desktop startup,
 and supports `SEVENBR_EDITION=full` (default GPLv3 community release with Demucs & MMS_FA)
@@ -81,6 +81,11 @@ for mod_name in _AUTOCHARTER_MODULES:
         datas.append((str(mod_file), "."))
         if mod_name != "7br":
             hiddenimports.append(mod_name)
+
+_ensemble_pkg_dir = REPO_ROOT / "ensemble_routing"
+if _ensemble_pkg_dir.is_dir():
+    datas.append((str(_ensemble_pkg_dir), "ensemble_routing"))
+    hiddenimports.extend(collect_submodules("ensemble_routing"))
 
 hints_json = REPO_ROOT / "chart_hints.json"
 if hints_json.is_file():

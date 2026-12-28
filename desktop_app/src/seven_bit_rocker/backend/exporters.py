@@ -37,28 +37,28 @@ EXPORT_FORMATS: tuple[ExportFormatSpec, ...] = (
         label="YARG — Song Folder (notes.mid + Multi-Stem .ogg)",
         short_label="YARG FOLDER",
         pipeline_target="yarg",
-        description="Ready-to-play YARG song folder with Pro Drums, Pro Keys, Vocals/Harmonies & multi-track stems.",
+        description="Ready-to-play YARG song folder with Lead + Rhythm Guitar, Authentic Bass, Pro Drums, Pro Keys & Vocals/Harmonies.",
     ),
     ExportFormatSpec(
         key="clonehero_chart",
         label="Clone Hero / Moonscraper — Folder (notes.chart + notes.mid + .ogg)",
         short_label="CLONE HERO + .CHART",
         pipeline_target="clonehero",
-        description="Includes both notes.mid and a synced Moonscraper notes.chart (480 res) for easy solo polishing.",
+        description="Includes notes.mid + synced Moonscraper notes.chart (480 res) with Lead + Rhythm Guitar & Authentic Bass.",
     ),
     ExportFormatSpec(
         key="sng_package",
         label="Single-File .sng Package (YARG & Clone Hero v1.1+)",
         short_label="SINGLE-FILE .SNG",
         pipeline_target="yarg",
-        description="Packs audio stems, album art, song.ini metadata & chart into a single drag-and-drop .sng file.",
+        description="Packs audio stems, album art, song.ini & Lead/Rhythm/Bass chart into a single drag-and-drop .sng file.",
     ),
     ExportFormatSpec(
         key="rb3_authoring",
         label="Rock Band 3 — Magma / REAPER Authoring Pack (Strict CARV MIDI)",
         short_label="RB3 AUTHORING",
         pipeline_target="rb3",
-        description="Strict RBN 2.0 / Magma / CARV-compliant 480-PPQN notes.mid + stems for REAPER, Magma, or Onyx.",
+        description="Strict RBN 2.0 / Magma / CARV-compliant 480-PPQN notes.mid (Lead Guitar + Combined Bass companion).",
     ),
 )
 
@@ -833,7 +833,15 @@ def pack_sng_archive(
     """Bundle a compiled song folder (`song.ini`, `notes.mid`, `.ogg` stems, `album.png`) into a `.sng` v1 file."""
     song_dir = Path(song_dir)
     ini_path = song_dir / "song.ini"
-    meta = parse_song_ini(ini_path)
+    meta = dict(parse_song_ini(ini_path))
+    pad_marker_file = song_dir / ".lead_in_pad_sec"
+    if pad_marker_file.is_file():
+        try:
+            pad_txt = pad_marker_file.read_text(encoding="utf-8").strip()
+            float(pad_txt)
+            meta["sevenbr_lead_in_pad_sec"] = pad_txt
+        except (OSError, ValueError):
+            pass
 
     if out_sng_path is None:
         artist = meta.get("artist", "").strip()
@@ -918,19 +926,37 @@ def pack_sng_archive(
         fh.write(metadata_section)
         fh.write(file_index_section)
         fh.write(struct.pack("<Q", total_file_data_len))
+        chunk_sz = 1048576  # 1 MiB (exact multiple of 256-byte per-file XOR period)
         for _arc_name, src_file in bundled_paths:
-            raw_data = src_file.read_bytes()
-            fh.write(_xor_mask_payload(raw_data, mask))
+            with src_file.open("rb") as sfh:
+                while True:
+                    blk = sfh.read(chunk_sz)
+                    if not blk:
+                        break
+                    fh.write(_xor_mask_payload(blk, mask))
 
     os.replace(tmp_sng, out_sng_path)
 
     # Prevent duplicate song scans in YARG/Clone Hero when exporting a single-file .sng
+    # Only unlink known compiled package artifacts (never arbitrary user audio files).
     if remove_bundled_sources:
+        safe_package_artifacts = set(_SNG_REGISTERED_LOWERCASE) | {
+            "notes.mid",
+            "notes.chart",
+            "song.ini",
+            "rhythm.ogg",
+            "album.png",
+            "album.jpg",
+            "album.jpeg",
+            "background.png",
+            "background.jpg",
+        }
         for _arc_name, src_file in bundled_paths:
-            try:
-                src_file.unlink()
-            except OSError:
-                pass
+            if src_file.name.lower() in safe_package_artifacts:
+                try:
+                    src_file.unlink()
+                except OSError:
+                    pass
         if ini_path.is_file():
             try:
                 ini_path.unlink()
@@ -938,6 +964,55 @@ def pack_sng_archive(
                 pass
 
     return out_sng_path
+
+
+def read_sng_metadata(sng_path: Path) -> dict[str, str]:
+    """Read only the lowercase Metadata key-value block from an `.sng` v1 header without unpacking audio."""
+    path = Path(sng_path)
+    if not path.is_file():
+        return {}
+    with path.open("rb") as fh:
+        header = fh.read(26)
+        if len(header) < 26 or header[0:6] != SNG_MAGIC:
+            raise ValueError("Invalid .sng file: missing SNGPKG header.")
+        version = struct.unpack("<I", header[6:10])[0]
+        if version != SNG_VERSION:
+            raise ValueError(f"Unsupported .sng version: {version}")
+        meta_len_raw = fh.read(8)
+        if len(meta_len_raw) < 8:
+            raise ValueError("Corrupt .sng file: truncated metadata header.")
+        meta_len = struct.unpack("<Q", meta_len_raw)[0]
+        if meta_len < 8 or meta_len > 16 * 1024 * 1024:
+            raise ValueError("Corrupt .sng file: invalid metadata section bounds.")
+        meta_block = fh.read(meta_len)
+        if len(meta_block) < meta_len:
+            raise ValueError("Corrupt .sng file: truncated metadata block.")
+
+    mv = memoryview(meta_block)
+    meta_count = struct.unpack("<Q", mv[0:8])[0]
+    if meta_count > 10_000:
+        raise ValueError("Corrupt .sng file: unreasonable metadata key count.")
+    m_pos = 8
+    meta_end = len(mv)
+    metadata: dict[str, str] = {}
+    for _ in range(meta_count):
+        if m_pos + 4 > meta_end:
+            raise ValueError("Corrupt .sng file: truncated metadata key length.")
+        k_len = struct.unpack("<i", mv[m_pos : m_pos + 4])[0]
+        m_pos += 4
+        if k_len < 0 or m_pos + k_len + 4 > meta_end:
+            raise ValueError("Corrupt .sng file: invalid metadata key bounds.")
+        key = bytes(mv[m_pos : m_pos + k_len]).decode("utf-8", errors="replace").strip().lower()
+        m_pos += k_len
+        v_len = struct.unpack("<i", mv[m_pos : m_pos + 4])[0]
+        m_pos += 4
+        if v_len < 0 or m_pos + v_len > meta_end:
+            raise ValueError("Corrupt .sng file: invalid metadata value bounds.")
+        val = bytes(mv[m_pos : m_pos + v_len]).decode("utf-8", errors="replace").strip()
+        m_pos += v_len
+        if key:
+            metadata[key] = val
+    return metadata
 
 
 def unpack_sng_archive(sng_path: Path, extract_dir: Path) -> tuple[dict[str, str], list[Path]]:
@@ -1018,6 +1093,13 @@ def unpack_sng_archive(sng_path: Path, extract_dir: Path) -> tuple[dict[str, str
     written: list[Path] = []
 
     if metadata:
+        pad_restored = metadata.pop("sevenbr_lead_in_pad_sec", "").strip()
+        if pad_restored:
+            try:
+                float(pad_restored)
+                (extract_dir / ".lead_in_pad_sec").write_text(f"{pad_restored}\n", encoding="utf-8")
+            except ValueError:
+                pass
         ini_lines = ["[song]"] + [f"{k} = {v}" for k, v in metadata.items()]
         ini_out = extract_dir / "song.ini"
         ini_out.write_text("\n".join(ini_lines) + "\n", encoding="utf-8")
@@ -1048,7 +1130,12 @@ def _unlink_quiet(path: Path) -> None:
         pass
 
 
-def apply_export_format(output_dir: Path, export_format_key: str) -> Path:
+def apply_export_format(
+    output_dir: Path,
+    export_format_key: str,
+    *,
+    protected_source_path: Path | None = None,
+) -> Path:
     """Apply format-specific conversions to a compiled AutoCharter folder and return primary artifact path."""
     output_dir = Path(output_dir)
     spec = normalize_export_format(export_format_key)
@@ -1069,6 +1156,12 @@ def apply_export_format(output_dir: Path, export_format_key: str) -> Path:
     _unlink_quiet(output_dir / "notes.chart")
 
     if spec.key == "sng_package":
-        return pack_sng_archive(song_dir=output_dir, remove_bundled_sources=True)
+        allow_cleanup = True
+        if protected_source_path is not None:
+            p_src = Path(protected_source_path).resolve()
+            src_dir_chk = p_src if p_src.is_dir() else p_src.parent
+            if os.path.normcase(str(output_dir.resolve())) == os.path.normcase(str(src_dir_chk)):
+                allow_cleanup = False
+        return pack_sng_archive(song_dir=output_dir, remove_bundled_sources=allow_cleanup)
 
     return midi_path

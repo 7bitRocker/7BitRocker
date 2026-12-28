@@ -200,6 +200,7 @@ def test_app_settings_local_persistence(tmp_path: Path) -> None:
     assert default_cfg.default_auto_dial is True
     assert default_cfg.default_difficulty == 5
     assert default_cfg.local_stem_mode == "auto"
+    assert default_cfg.last_output_dir == ""
 
     custom = AppSettings(
         play_intro_on_startup=False,
@@ -207,6 +208,7 @@ def test_app_settings_local_persistence(tmp_path: Path) -> None:
         check_updates_on_startup=False,
         use_custom_default_output=True,
         custom_default_output_dir=str(tmp_path / "Songs"),
+        last_output_dir=str(tmp_path / "LastSave"),
         default_export_format="clonehero_chart",
         default_auto_dial=False,
         default_difficulty=8,
@@ -487,5 +489,353 @@ def test_colab_zip_stem_pack_ingest_and_remote_gpu_client(
     assert res_cloud.output_dir == tmp_path / "cloud_out"
     assert seen_song_entry["raw_stems_dir"] is not None
     assert Path(str(seen_song_entry["raw_stems_dir"])).is_dir()
+
+
+def test_album_folder_and_multi_file_batch_detection(tmp_path: Path) -> None:
+    from seven_bit_rocker.runtime.paths import inspect_input_paths
+
+    # 1. Album folder containing multiple full-mix tracks (including "03 - Piano Man.mp3" & "10 - Finale.mp3")
+    album_dir = tmp_path / "Greatest Hits"
+    album_dir.mkdir()
+    for name in (
+        "01 - Opening Riff.mp3",
+        "02 - Neon Drive.mp3",
+        "03 - Piano Man.mp3",
+        "04 - Encore.mp3",
+        "10 - Finale.mp3",
+    ):
+        (album_dir / name).write_bytes(b"ID3")
+
+    album_info = inspect_input_path(album_dir)
+    assert album_info.mode == "album_folder"
+    assert album_info.is_batch is True
+    assert album_info.track_count == 5
+    # Natural sort order: Track 10 comes after Track 4, not before Track 2
+    assert [it.display_name for it in album_info.batch_items] == [
+        "01 - Opening Riff.mp3",
+        "02 - Neon Drive.mp3",
+        "03 - Piano Man.mp3",
+        "04 - Encore.mp3",
+        "10 - Finale.mp3",
+    ]
+    assert all(it.mode == "full_mix" for it in album_info.batch_items)
+
+    # 2. Parent folder containing nested per-song stems subfolders
+    stems_album = tmp_path / "Stems Album"
+    stems_album.mkdir()
+    t1 = stems_album / "01 Track A"
+    t1.mkdir()
+    (t1 / "drums.wav").write_bytes(b"RIFF")
+    (t1 / "bass.wav").write_bytes(b"RIFF")
+    t2 = stems_album / "02 Track B"
+    t2.mkdir()
+    (t2 / "drums.wav").write_bytes(b"RIFF")
+    (t2 / "guitar.wav").write_bytes(b"RIFF")
+
+    nested_info = inspect_input_path(stems_album)
+    assert nested_info.is_batch is True
+    assert nested_info.track_count == 2
+    assert all(it.is_stems for it in nested_info.batch_items)
+    assert [it.display_name for it in nested_info.batch_items] == ["01 Track A", "02 Track B"]
+
+    # 3. Multi-file inspect_input_paths creates a batch from individual audio files
+    multi_info = inspect_input_paths(
+        [
+            album_dir / "01 - Opening Riff.mp3",
+            album_dir / "03 - Piano Man.mp3",
+            album_dir / "10 - Finale.mp3",
+        ]
+    )
+    assert multi_info.is_batch is True
+    assert multi_info.track_count == 3
+    assert multi_info.display_name == "Selected Batch (3 tracks)"
+
+    # 4. Real single-song stems folder still classifies as stems_folder
+    real_stems = tmp_path / "Single Song Stems"
+    real_stems.mkdir()
+    for s_name in ("drums.wav", "bass.wav", "guitar.wav", "vocals.wav"):
+        (real_stems / s_name).write_bytes(b"RIFF")
+    single_stems_info = inspect_input_path(real_stems)
+    assert single_stems_info.mode == "stems_folder"
+    assert single_stems_info.is_batch is False
+    assert single_stems_info.is_stems is True
+
+
+def test_compiled_album_detection_and_multi_selection(tmp_path: Path) -> None:
+    from seven_bit_rocker.runtime.paths import (
+        STITCHED_ALBUM_MARKER,
+        inspect_input_paths,
+        is_compiled_package_dir,
+    )
+
+    album_out = tmp_path / "Charted Album [7BR]"
+    album_out.mkdir()
+    for name in ("01 Intro [7BR]", "02 Anthem [7BR]", "10 Finale [7BR]"):
+        d = album_out / name
+        d.mkdir()
+        (d / "notes.mid").write_bytes(b"MThd")
+        (d / "song.ini").write_text("[song]\nname = Test\n", encoding="utf-8")
+        # Include .ogg stems to verify compiled packages are NOT mistaken for raw stems_folder
+        (d / "song.ogg").write_bytes(b"OggS")
+        (d / "drums.ogg").write_bytes(b"OggS")
+        (d / "guitar.ogg").write_bytes(b"OggS")
+        assert is_compiled_package_dir(d) is True
+
+    # Already-stitched full-album folder inside album_out must be skipped
+    stitched_a = album_out / "Charted Album (Full Album) [7BR]"
+    stitched_a.mkdir()
+    (stitched_a / "notes.mid").write_bytes(b"MThd")
+    (stitched_a / "song.ini").write_text("[song]\nname = Full\n", encoding="utf-8")
+    (stitched_a / STITCHED_ALBUM_MARKER).write_text("stitched_album\n", encoding="utf-8")
+
+    compiled_info = inspect_input_path(album_out)
+    assert compiled_info.mode == "compiled_album"
+    assert compiled_info.is_compiled_album is True
+    assert compiled_info.track_count == 3
+    assert [it.display_name for it in compiled_info.batch_items] == [
+        "01 Intro",
+        "02 Anthem",
+        "10 Finale",
+    ]
+
+    # Single compiled package folder must NOT be misclassified as raw stems_folder
+    with pytest.raises(ValueError, match="at least 2 charted tracks"):
+        inspect_input_path(album_out / "01 Intro [7BR]")
+
+    # Single .sng file raises clear 2-track minimum error
+    sng1 = tmp_path / "01 One.sng"
+    sng2 = tmp_path / "02 Two.sng"
+    sng1.write_bytes(b"SNGPKG")
+    sng2.write_bytes(b"SNGPKG")
+    with pytest.raises(ValueError, match="at least 2 charted tracks"):
+        inspect_input_path(sng1)
+
+    # Selecting 2+ .sng files -> compiled_album
+    sng_album = inspect_input_paths([sng1, sng2])
+    assert sng_album.is_compiled_album is True
+    assert sng_album.track_count == 2
+    assert [it.display_name for it in sng_album.batch_items] == ["01 One", "02 Two"]
+
+    # Selecting 2+ compiled folders -> compiled_album
+    dir_album = inspect_input_paths([album_out / "01 Intro [7BR]", album_out / "02 Anthem [7BR]"])
+    assert dir_album.is_compiled_album is True
+    assert dir_album.track_count == 2
+
+    # Mixing raw audio + compiled package raises clear ValueError
+    raw_mp3 = tmp_path / "raw_song.mp3"
+    raw_mp3.write_bytes(b"ID3")
+    with pytest.raises(ValueError, match="Cannot mix"):
+        inspect_input_paths([raw_mp3, album_out / "01 Intro [7BR]"])
+
+
+def test_long_bandcamp_paths_stay_under_windows_max_path_and_reuse_legacy_remote_cache(
+    tmp_path: Path,
+) -> None:
+    from seven_bit_rocker.backend.autochart_engine import (
+        _build_isolated_song_entry,
+        _resolve_remote_stems_cache_dir,
+    )
+
+    album_name = "Explosions in the Sky - Cold Dead Place – Anniversary"
+    track_file = f"{album_name} - 03 Six Days At The Bottom Of The Ocean.flac"
+    album_dir = tmp_path / album_name
+    album_dir.mkdir(parents=True)
+    audio_path = album_dir / track_file
+    audio_path.write_bytes(b"fLaC")
+
+    cache_root = tmp_path / "cache"
+    entry = _build_isolated_song_entry(audio_path, "full_mix", cache_root)
+    assert entry["id"] == "03 Six Days At The Bottom Of The Ocean"
+    assert len(str(entry["stem_dir"])) + 40 < 260
+    assert len(str(entry["grid_npz"])) + 20 < 260
+
+    digest = str(entry["path_digest"])
+    job_cache_dir = Path(str(entry["job_cache_dir"]))
+    # Default new remote dir is compact `<job_cache_dir>/r`
+    assert _resolve_remote_stems_cache_dir(cache_root, job_cache_dir, digest) == job_cache_dir / "r"
+
+    # Legacy remote stem cache matching `<digest>` is reused seamlessly without re-uploading
+    legacy_remote = cache_root / "jobs" / f"Explosions_in_the_Sky_-_The_Earth_Is_Not_{digest}" / "remote_gpu_stems"
+    legacy_remote.mkdir(parents=True)
+    (legacy_remote / ".remote_stem_cache.json").write_text("{}", encoding="utf-8")
+    assert _resolve_remote_stems_cache_dir(cache_root, job_cache_dir, digest) == legacy_remote
+
+
+def test_platform_default_lead_rhythm_authentic_bass_for_ch_yarg_and_combined_bass_for_rb3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import zipfile
+    import requests
+    from seven_bit_rocker.backend import (
+        AutoCharterEngine,
+        resolve_platform_guitar_bass_routing,
+    )
+    from seven_bit_rocker.backend.exporters import parse_song_ini, read_smf_raw
+
+    # 1. Pure platform routing defaults
+    for fmt_key in ("yarg_folder", "clonehero_chart", "sng_package"):
+        rhy, bm = resolve_platform_guitar_bass_routing(
+            fmt_key, ("guitar", "bass", "drums")
+        )
+        assert (rhy, bm) == (True, "off")
+
+    # RB3 never emits PART RHYTHM and defaults to Combined Bass (`auto`)
+    assert resolve_platform_guitar_bass_routing(
+        "rb3_authoring", ("guitar", "bass", "drums")
+    ) == (False, "auto")
+
+    # Explicit user override on YARG/CH (disabling PART RHYTHM reverts Platform Auto bass to Combined Bass)
+    assert resolve_platform_guitar_bass_routing(
+        "yarg_folder", ("guitar", "bass"), rhythm_track=False, bass_companion_mode="platform"
+    ) == (False, "auto")
+
+    # 2. MockDSPEngine emits PART RHYTHM + diff_rhythm for YARG/CH and omits them for RB3
+    song = tmp_path / "cowboys.flac"
+    song.write_bytes(b"fLaC")
+    mock = MockDSPEngine(step_delay_seconds=0.0)
+
+    out_yarg = tmp_path / "out_yarg"
+    mock.run(
+        ChartJobConfig(input_path=song, output_dir=out_yarg, input_mode="full_mix", export_format="yarg_folder"),
+        on_progress=lambda _: None,
+        is_cancelled=lambda: False,
+    )
+    _, trks_y = read_smf_raw((out_yarg / "notes.mid").read_bytes())
+    names_y = {p[0] for t in trks_y for _, k, p in t if k == "track_name"}
+    assert {"PART GUITAR", "PART RHYTHM", "PART BASS"}.issubset(names_y)
+    assert "diff_rhythm" in parse_song_ini(out_yarg / "song.ini")
+
+    out_rb3 = tmp_path / "out_rb3"
+    mock.run(
+        ChartJobConfig(input_path=song, output_dir=out_rb3, input_mode="full_mix", export_format="rb3_authoring"),
+        on_progress=lambda _: None,
+        is_cancelled=lambda: False,
+    )
+    _, trks_r = read_smf_raw((out_rb3 / "notes.mid").read_bytes())
+    names_r = {p[0] for t in trks_r for _, k, p in t if k == "track_name"}
+    assert "PART RHYTHM" not in names_r
+    assert "diff_rhythm" not in parse_song_ini(out_rb3 / "song.ini")
+
+    # 3. AutoCharterEngine forwards platform-smart flags to Remote GPU & pipeline
+    if str(ROOT.parent) not in sys.path:
+        sys.path.insert(0, str(ROOT.parent))
+    import autocharter as ac
+
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", compression=zipfile.ZIP_STORED) as zf:
+        for role in ("drums", "bass", "guitar", "piano", "vocals", "other"):
+            zf.writestr(f"{role}.flac", b"fLaC0000")
+    zip_bytes = zbuf.getvalue()
+
+    posted_bodies: list[bytes] = []
+
+    class _FakeResp:
+        status_code = 200
+        content = zip_bytes
+        text = ""
+        headers = {"X-7BR-Device": "CUDA (NVIDIA L4)", "X-7BR-Elapsed": "45.0"}
+
+    monkeypatch.setattr(requests, "get", lambda *_a, **_kw: _FakeResp())
+
+    def _fake_post(url, **kwargs):
+        posted_bodies.append(kwargs["data"].read())
+        return _FakeResp()
+
+    monkeypatch.setattr(requests, "post", _fake_post)
+
+    seen_calls: list[dict[str, object]] = []
+
+    def _fake_run(**kwargs):
+        seen_calls.append(dict(kwargs))
+        out_p = Path(str(kwargs["explicit_out_dir"]))
+        out_p.mkdir(parents=True, exist_ok=True)
+        (out_p / "notes.mid").write_bytes(b"MThd\x00\x00\x00\x06\x00\x01\x00\x01\x01\xe0MTrk\x00\x00\x00\x04\x00\xff/\x00")
+        (out_p / "song.ini").write_text("[song]\nname = Cowboys\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(ac, "run_pipeline_for_job", _fake_run)
+    eng = AutoCharterEngine(cache_root=tmp_path / "eng_cache")
+
+    # YARG with Remote GPU -> rhythm_track=True, bass_companion_mode='off'
+    eng.run(
+        ChartJobConfig(
+            input_path=song,
+            output_dir=tmp_path / "eng_yarg",
+            input_mode="full_mix",
+            export_format="yarg_folder",
+            use_cloud_stem_endpoint=True,
+            cloud_stem_endpoint_url="https://user--7br-separate.modal.run",
+            cloud_stem_auth_token="wk-a:ws-b",
+        ),
+        on_progress=lambda _: None,
+        is_cancelled=lambda: False,
+    )
+    assert len(posted_bodies) == 1
+    assert b'name="split_lead_rhythm"' not in posted_bodies[0]
+    assert seen_calls[-1]["rhythm_track"] is True
+    assert seen_calls[-1]["bass_companion_mode"] == "off"
+
+    # RB3 reuses the cached 6-stem pack without re-uploading, sets rhythm_track=False & bass_companion_mode='auto'
+    eng.run(
+        ChartJobConfig(
+            input_path=song,
+            output_dir=tmp_path / "eng_rb3",
+            input_mode="full_mix",
+            export_format="rb3_authoring",
+            use_cloud_stem_endpoint=True,
+            cloud_stem_endpoint_url="https://user--7br-separate.modal.run",
+            cloud_stem_auth_token="wk-a:ws-b",
+        ),
+        on_progress=lambda _: None,
+        is_cancelled=lambda: False,
+    )
+    assert len(posted_bodies) == 1  # Cached 6-stem pack satisfied RB3 with zero re-upload!
+    assert seen_calls[-1]["rhythm_track"] is False
+    assert seen_calls[-1]["bass_companion_mode"] == "auto"
+
+    # Honest summary: if Stage 3 auto-skipped PART RHYTHM on a single-guitar song, summary reports Guitar (not Lead + Rhythm)
+    import json
+
+    def _fake_run_single_guitar(**kwargs):
+        out_p = Path(str(kwargs["explicit_out_dir"]))
+        out_p.mkdir(parents=True, exist_ok=True)
+        (out_p / "notes.mid").write_bytes(b"MThd\x00\x00\x00\x06\x00\x01\x00\x01\x01\xe0MTrk\x00\x00\x00\x04\x00\xff/\x00")
+        (out_p / "song.ini").write_text("[song]\nname = AcousticSolo\ndiff_guitar = 2\n", encoding="utf-8")
+        (out_p / ".polish_summary.json").write_text(
+            json.dumps(
+                {
+                    "rhythm_guitar_detection": {
+                        "requested": True,
+                        "emitted": False,
+                        "source": "none",
+                        "reason": "mono/narrow-stereo guitar",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        return True
+
+    monkeypatch.setattr(ac, "run_pipeline_for_job", _fake_run_single_guitar)
+    res_single = eng.run(
+        ChartJobConfig(
+            input_path=song,
+            output_dir=tmp_path / "eng_single_gtr",
+            input_mode="full_mix",
+            export_format="yarg_folder",
+            instruments=("guitar", "bass"),
+            use_cloud_stem_endpoint=True,
+            cloud_stem_endpoint_url="https://user--7br-separate.modal.run",
+            cloud_stem_auth_token="wk-a:ws-b",
+        ),
+        on_progress=lambda _: None,
+        is_cancelled=lambda: False,
+    )
+    assert "Rhythm Guitar" not in res_single.summary
+    assert "(Guitar, Bass)" in res_single.summary
+
+
+
 
 

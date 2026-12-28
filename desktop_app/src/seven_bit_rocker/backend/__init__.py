@@ -17,9 +17,12 @@ from .exporters import (
     midi_to_moonscraper_chart,
     normalize_export_format,
     pack_sng_archive,
+    read_sng_metadata,
     unpack_sng_archive,
 )
 from .interface import (
+    VALID_BASS_COMPANION_MODES,
+    AlbumStitchConfig,
     CancelCheck,
     ChartCancelledError,
     ChartEngine,
@@ -27,6 +30,7 @@ from .interface import (
     ChartResult,
     ProgressCallback,
     ProgressUpdate,
+    resolve_platform_guitar_bass_routing,
 )
 from .mock_engine import MockDSPEngine
 
@@ -34,6 +38,7 @@ if TYPE_CHECKING:
     from .worker import ChartWorker, UpdateCheckWorker, UpdateInfo
 
 __all__ = [
+    "AlbumStitchConfig",
     "AutoCharterEngine",
     "CancelCheck",
     "ChartCancelledError",
@@ -50,12 +55,15 @@ __all__ = [
     "ProgressUpdate",
     "UpdateCheckWorker",
     "UpdateInfo",
+    "VALID_BASS_COMPANION_MODES",
     "apply_export_format",
     "create_default_engine",
     "is_autocharter_runtime_available",
     "midi_to_moonscraper_chart",
     "normalize_export_format",
     "pack_sng_archive",
+    "read_sng_metadata",
+    "resolve_platform_guitar_bass_routing",
     "unpack_sng_archive",
 ]
 

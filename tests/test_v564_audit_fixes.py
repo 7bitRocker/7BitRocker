@@ -77,7 +77,7 @@ def _make_base_band_score(total_bars: int = 16, bpm: float = 120.0) -> EventList
 
 def test_v564_multitarget_rb3_yarg_clonehero_and_job_parsing(tmp_path):
     """Verify --target rb3 (default strict), yarg (+[ld_range_shift]), and clonehero (+EVENTS lyrics)."""
-    assert crp.PIPELINE_VERSION == "v7.0.0"
+    assert crp.PIPELINE_VERSION == "v8.0.0"
     assert crp.normalize_output_target(None) == "rb3"
     assert crp.normalize_output_target("YARG") == "yarg"
     assert crp.normalize_output_target("ch") == "clonehero"

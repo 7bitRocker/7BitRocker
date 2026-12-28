@@ -2401,15 +2401,32 @@ def detect_lrc_vocal_desync(
     lyrics_guard: str = "",
     max_fail_ratio: float = 0.25,
     max_onset_drift_sec: float = 1.20,
+    char_dict: Optional[Dict[str, int]] = None,
+    y_vox: Optional[np.ndarray] = None,
+    sr: int = SR,
+    formatter: Optional[LyricFormatter] = None,
+    min_ctc_score_gain: float = 0.90,
+    min_ctc_global_score: float = -3.50,
+    min_ctc_median_shift_sec: float = 0.60,
 ) -> dict:
     """
     Upgrade 6 (v5.4.4): Stage 5 Acoustic Vocal-Activity vs. LRC Timestamp Desync Guard.
     Measures what fraction of Tier 1 `.lrc` lines overlap silent vocal frames or drift
     > `max_onset_drift_sec` (1.2s) from actual vocal phrase onsets in `vocals.wav`
-    (and `_mms_fa_emissions.npy` CTC non-blank probability when available).
+    (and `_mms_fa_emissions.npy` CTC non-blank probability when available), and compares
+    Tier 1 windowed CTC phonetic fit against Tier 2 global CTC alignment when `char_dict`
+    is provided.
     """
     total_lines = len(lrc_lines)
     guard_mode = str(lyrics_guard or "").strip().lower()
+    if guard_mode in ("trust_lrc", "off", "disable"):
+        return {
+            "desynced": False,
+            "fail_ratio": 0.0,
+            "failed_lines": 0,
+            "total_lines": total_lines,
+            "reason": f"lyrics_guard={guard_mode}",
+        }
     if guard_mode == "strict_audio_align" and total_lines > 0:
         return {
             "desynced": True,
@@ -2500,17 +2517,439 @@ def detect_lrc_vocal_desync(
 
     fail_ratio = float(failed_lines) / float(max(1, total_lines))
     is_desynced = fail_ratio > float(max_fail_ratio)
-    return {
+    reason = (
+        f"{failed_lines}/{total_lines} ({fail_ratio:.0%}) LRC lines failed vocal activity/onset alignment"
+        if is_desynced
+        else "ok"
+    )
+    ctc_diag: Dict[str, float] = {}
+
+    if (
+        not is_desynced
+        and ctc_emissions is not None
+        and getattr(ctc_emissions, "ndim", 0) == 2
+        and ctc_emissions.shape[0] > 0
+        and char_dict
+        and total_lines >= 3
+    ):
+        try:
+            eff_fmt = formatter if formatter is not None else LyricFormatter()
+            digit_map = {
+                "0": "zero",
+                "1": "one",
+                "2": "two",
+                "3": "three",
+                "4": "four",
+                "5": "five",
+                "6": "six",
+                "7": "seven",
+                "8": "eight",
+                "9": "nine",
+            }
+            valid_lines: List[Tuple[int, Tuple[float, Optional[float], str, str], List[int], int]] = []
+            for orig_i, lrc_item in enumerate(lrc_lines):
+                primary_txt = (lrc_item[2] or lrc_item[3] or "").strip()
+                if not primary_txt:
+                    continue
+                words = [w for w in primary_txt.split() if w.strip()]
+                line_ids: List[int] = []
+                n_syls = 0
+                for w_idx, w in enumerate(words):
+                    syls = eff_fmt.clean_and_syllabify_word(w, is_phrase_start=(w_idx == 0))
+                    if not syls:
+                        continue
+                    for s_txt in syls:
+                        norm_s = s_txt.lower()
+                        for dg, d_word in digit_map.items():
+                            norm_s = norm_s.replace(dg, d_word)
+                        c_ids = [char_dict[c] for c in norm_s if c in char_dict and c not in ("-", "*")]
+                        if not c_ids and "a" in char_dict:
+                            c_ids = [char_dict["a"]]
+                        if c_ids:
+                            line_ids.extend(c_ids)
+                            n_syls += 1
+                if len(line_ids) >= 2:
+                    valid_lines.append((orig_i, lrc_item, line_ids, n_syls))
+
+            if len(valid_lines) >= 3:
+                torch, torchaudio = _import_torch_and_torchaudio(need_torchaudio=True)
+                total_em_sec = float(len(ctc_emissions)) * CTC_FRAME_SEC
+                min_v_sec = FIRST_VOCAL_MIN_SEC if total_em_sec > 5.0 else 0.0
+
+                t1_token_scores: List[float] = []
+                t1_starts: List[float] = []
+                scorable_line_flags: List[bool] = []
+                for orig_i, (t_start_raw, explicit_end, _lead_txt, _back_txt), ids, n_syls in valid_lines:
+                    t_start = max(min_v_sec, float(t_start_raw))
+                    is_last = (orig_i + 1) >= total_lines
+                    if explicit_end is not None and float(explicit_end) > t_start:
+                        nxt = float(explicit_end)
+                    elif orig_i + 1 < total_lines:
+                        nxt_cand = next(
+                            (
+                                float(lrc_lines[k_i][0])
+                                for k_i in range(orig_i + 1, total_lines)
+                                if float(lrc_lines[k_i][0]) > t_start + 0.35
+                            ),
+                            None,
+                        )
+                        nxt = nxt_cand if nxt_cand is not None else max(t_start + 3.0, min(total_em_sec, t_start + 12.0))
+                    else:
+                        nxt = max(t_start + 4.0, min(total_em_sec, t_start + 16.0))
+                    dyn_cap = max(
+                        14.5 if is_last else 9.8,
+                        (1.20 if is_last else 0.70) * float(max(1, n_syls)),
+                    )
+                    win_end = min(t_start + dyn_cap, max(t_start + 0.35, nxt - 0.08))
+                    f0 = max(0, min(len(ctc_emissions) - 1, int(round(t_start / CTC_FRAME_SEC))))
+                    f1 = min(len(ctc_emissions), max(f0 + 2, int(round(win_end / CTC_FRAME_SEC))))
+                    min_ctc_frames = len(ids) + sum(1 for a, b in zip(ids, ids[1:]) if a == b)
+                    if (f1 - f0) < min_ctc_frames:
+                        scorable_line_flags.append(False)
+                        continue
+                    em_slice = ctc_emissions[f0:f1]
+                    em_t = torch.from_numpy(np.ascontiguousarray(em_slice, dtype=np.float32)).unsqueeze(0)
+                    tg_t = torch.tensor([ids], dtype=torch.int32)
+                    al_t, sc_t = torchaudio.functional.forced_align(em_t, tg_t, blank=0)
+                    sp_t = torchaudio.functional.merge_tokens(al_t[0], sc_t[0])
+                    if len(sp_t) == len(ids):
+                        scorable_line_flags.append(True)
+                        t1_token_scores.extend(float(sp.score) for sp in sp_t)
+                        t1_starts.append(
+                            float(f0) * CTC_FRAME_SEC + float(sp_t[0].start) * CTC_FRAME_SEC
+                        )
+                    else:
+                        scorable_line_flags.append(True)
+                        t1_token_scores.extend([-8.0] * len(ids))
+                        t1_starts.append(t_start)
+
+                all_ids = [cid for _, _, ids, _ in valid_lines for cid in ids]
+                if y_vox is not None and len(y_vox) > 0:
+                    vgate, first_v_sec, _ = compute_true_voiced_singing_gate_20ms(
+                        y_vox, sr=sr, n_ctc_frames=len(ctc_emissions)
+                    )
+                    masked_em, _ = mask_ctc_emissions_with_vocal_gate(
+                        ctc_emissions, vgate, first_v_sec
+                    )
+                else:
+                    masked_em = ctc_emissions
+                    first_v_sec = 0.0
+
+                gf0 = max(
+                    0,
+                    min(
+                        len(masked_em) - 1,
+                        int(np.floor(max(0.0, float(first_v_sec) - 0.05) / CTC_FRAME_SEC)),
+                    ),
+                )
+                min_global_ctc = len(all_ids) + sum(1 for a, b in zip(all_ids, all_ids[1:]) if a == b)
+                if (len(masked_em) - gf0) >= min_global_ctc and len(t1_starts) >= 3:
+                    em_g = torch.from_numpy(
+                        np.ascontiguousarray(masked_em[gf0:], dtype=np.float32)
+                    ).unsqueeze(0)
+                    tg_g = torch.tensor([all_ids], dtype=torch.int32)
+                    al_g, sc_g = torchaudio.functional.forced_align(em_g, tg_g, blank=0)
+                    sp_g = torchaudio.functional.merge_tokens(al_g[0], sc_g[0])
+                    if len(sp_g) == len(all_ids):
+                        t2_starts: List[float] = []
+                        t2_scorable_scores: List[float] = []
+                        cur_tok = 0
+                        for (_, _, ids, _), is_scorable in zip(valid_lines, scorable_line_flags):
+                            if is_scorable:
+                                t2_starts.append(
+                                    float(gf0) * CTC_FRAME_SEC
+                                    + float(sp_g[cur_tok].start) * CTC_FRAME_SEC
+                                )
+                                t2_scorable_scores.extend(
+                                    float(sp_g[cur_tok + j_t].score) for j_t in range(len(ids))
+                                )
+                            cur_tok += len(ids)
+                        t1_mean_score = float(np.mean(t1_token_scores))
+                        t2_mean_score = float(np.mean(t2_scorable_scores)) if t2_scorable_scores else t1_mean_score
+                        score_gain = t2_mean_score - t1_mean_score
+                        line_shifts = [abs(a - b) for a, b in zip(t1_starts, t2_starts)]
+                        median_shift_sec = float(np.median(line_shifts))
+                        p75_shift_sec = float(np.percentile(line_shifts, 75))
+                        ctc_diag = {
+                            "ctc_tier1_score": round(t1_mean_score, 4),
+                            "ctc_tier2_score": round(t2_mean_score, 4),
+                            "ctc_score_gain": round(score_gain, 4),
+                            "ctc_median_shift_sec": round(median_shift_sec, 4),
+                            "ctc_p75_shift_sec": round(p75_shift_sec, 4),
+                        }
+                        ctc_desynced = (
+                            (t2_mean_score >= float(min_ctc_global_score))
+                            and (score_gain >= float(min_ctc_score_gain))
+                            and (
+                                median_shift_sec >= float(min_ctc_median_shift_sec)
+                                or p75_shift_sec >= 1.50
+                            )
+                        )
+                        if ctc_desynced:
+                            is_desynced = True
+                            reason = (
+                                f"CTC phonetic mismatch (Tier1={t1_mean_score:.2f} vs "
+                                f"Tier2={t2_mean_score:.2f}, gain=+{score_gain:.2f}, "
+                                f"median_shift={median_shift_sec:.2f}s, p75_shift={p75_shift_sec:.2f}s)"
+                            )
+        except Exception:
+            pass
+
+    result = {
         "desynced": bool(is_desynced),
         "fail_ratio": round(fail_ratio, 4),
         "failed_lines": int(failed_lines),
         "total_lines": int(total_lines),
-        "reason": (
-            f"{failed_lines}/{total_lines} ({fail_ratio:.0%}) LRC lines failed vocal activity/onset alignment"
-            if is_desynced
-            else "ok"
-        ),
+        "reason": reason,
     }
+    if ctc_diag:
+        result.update(ctc_diag)
+    return result
+
+
+_LIVE_BANTER_INTRO_RE = re.compile(
+    r"^\s*(?:"
+    r"here(?:'s| is) a song (?:about|called|for)\b"
+    r"|this (?:next )?song(?:'s| is) (?:about|called|for)\b"
+    r"|this one(?:'s| is) (?:about|called|for)\b"
+    r"|how (?:are )?(?:you guys|y'all|everybody|everyone) doing\b"
+    r"|good evening\b"
+    r"|(?:thank you|thanks) (?:so much|very much|everybody|everyone|guys)\b"
+    r")",
+    re.I,
+)
+
+_LIVE_BANTER_OUTRO_RE = re.compile(
+    r"\b(?:"
+    r"so you guys sound (?:so )?(?:good|great|amazing|awesome)"
+    r"|you guys sound (?:so )?(?:good|great|amazing|awesome)"
+    r"|don't be shy(?: guys| everybody| everyone| tonight)?"
+    r"|thank you (?:so much|very much|all|everybody|everyone|guys|good\s*night)"
+    r"|thanks (?:so much|very much|everybody|everyone|guys|a lot)"
+    r"|good\s*night (?:everybody|everyone|guys|y'all)"
+    r"|give it up for"
+    r"|make some noise (?:for|everybody|everyone|guys)"
+    r")\b",
+    re.I,
+)
+
+
+def _measure_band_and_sfx_rms_window(
+    stem_dir: Optional[str],
+    t0: float,
+    t1: float,
+    sr_probe: int = 11025,
+    _cache: Optional[dict] = None,
+) -> Tuple[float, float, float]:
+    """Return `(max_inst_rms_in_win, sfx_rms_in_win, song_median_inst_rms)` for live-banter gating.
+    Returns `w_inst = -1.0` when stem audio is unavailable or shorter than `[t0, t1]`."""
+    if not stem_dir or not os.path.isdir(stem_dir):
+        return -1.0, 0.0, 0.0
+    cache = _cache if _cache is not None else {}
+    if "loaded" not in cache:
+        abs_sd = os.path.abspath(stem_dir)
+        parent_sd = (
+            os.path.dirname(abs_sd)
+            if os.path.basename(os.path.normpath(abs_sd)) == "_ensemble_analysis"
+            else ""
+        )
+        sfx_y = None
+        has_sfx_file = False
+        for cand_sd in (abs_sd, parent_sd):
+            if not cand_sd:
+                continue
+            sfx_p = os.path.join(cand_sd, "sfx.wav")
+            if os.path.isfile(sfx_p):
+                has_sfx_file = True
+                try:
+                    y_s, _ = librosa.load(sfx_p, sr=sr_probe, mono=True)
+                    if y_s.size >= sr_probe:
+                        sfx_y = y_s
+                        break
+                except Exception:
+                    pass
+
+        inst_names = [
+            "guitar.wav",
+            "ac_guitar.wav",
+            "e_guitar.wav",
+            "drums.wav",
+            "bass.wav",
+            "piano.wav",
+            "piano_acoustic.wav",
+            "keys_synth.wav",
+            "strings.wav",
+            "wind.wav",
+            "pitched_perc.wav",
+            "sitar.wav",
+        ]
+        # Only include `other.wav` when raw DeFormer `sfx.wav` is absent (since DeFormer `other.wav` contains `sfx.wav` applause)
+        if not has_sfx_file:
+            inst_names.append("other.wav")
+
+        inst_signals: List[np.ndarray] = []
+        for fn in inst_names:
+            p = os.path.join(abs_sd, fn)
+            if os.path.isfile(p):
+                try:
+                    y, _ = librosa.load(p, sr=sr_probe, mono=True)
+                    if y.size >= sr_probe:
+                        inst_signals.append(y)
+                except Exception:
+                    pass
+        song_med = 0.0
+        max_len = 0
+        if inst_signals:
+            max_rms_list = []
+            for y in inst_signals:
+                max_len = max(max_len, len(y))
+                r = librosa.feature.rms(y=y, frame_length=1024, hop_length=512)[0]
+                nz = r[r > 1e-4]
+                if nz.size > 0:
+                    max_rms_list.append(float(np.median(nz)))
+            song_med = max(max_rms_list) if max_rms_list else 0.0
+        cache["inst"] = inst_signals
+        cache["sfx"] = sfx_y
+        cache["song_med"] = song_med
+        cache["dur_sec"] = float(max_len) / float(sr_probe) if max_len > 0 else 0.0
+        cache["loaded"] = True
+
+    inst_signals = cache["inst"]
+    sfx_y = cache["sfx"]
+    song_med = float(cache["song_med"])
+    if not inst_signals:
+        return -1.0, 0.0, 0.0
+
+    s0 = max(0, int(round(t0 * sr_probe)))
+    s1 = max(s0 + 128, int(round(t1 * sr_probe)))
+    win_inst = 0.0
+    measured_any = False
+    for y in inst_signals:
+        if s0 + 128 <= len(y):
+            seg = y[s0 : min(len(y), s1)]
+            if seg.size >= 128:
+                measured_any = True
+                win_inst = max(win_inst, float(np.sqrt(np.mean(seg * seg))))
+    win_sfx = 0.0
+    if sfx_y is not None and s0 + 128 <= len(sfx_y):
+        seg_s = sfx_y[s0 : min(len(sfx_y), s1)]
+        if seg_s.size >= 128:
+            win_sfx = float(np.sqrt(np.mean(seg_s * seg_s)))
+    if not measured_any:
+        return -1.0, win_sfx, song_med
+    return win_inst, win_sfx, song_med
+
+
+def _estimate_lrc_line_end_sec(t_s: float, t_e: Optional[float], lead_t: str) -> float:
+    if t_e is not None and float(t_e) > float(t_s):
+        return float(t_e)
+    n_words = max(1, len((lead_t or "").split()))
+    return float(t_s) + min(4.2, max(0.75, 0.28 * float(n_words)))
+
+
+def filter_live_stage_banter_and_crowd_lines(
+    lrc_lines: List[Tuple[float, Optional[float], str, str]],
+    plain_lines: List[Tuple[str, str, Optional[str]]],
+    stem_dir: Optional[str] = None,
+    lyrics_guard: str = "",
+) -> Tuple[List[Tuple[float, Optional[float], str, str]], List[Tuple[str, str, Optional[str]]], List[str]]:
+    """
+    v8.0.0 Main-Singer-Only Vocal Guard:
+      Filters live intro/outro spoken stage banter (e.g. "Here's a song about...",
+      "So you guys sound good", "Thank you so much") and post-song crowd-only applause/singalong
+      tails when corroborated by stem audio (`band_silent`/`band_ended` or roaring `sfx.wav`
+      applause after instruments stop). Never prunes trusted `.lrc` files, studio songs with
+      active band accompaniment, or studio a cappella / stemless lyrics.
+    """
+    guard_low = str(lyrics_guard or "").strip().lower()
+    if guard_low in ("trust_lrc", "off", "disable"):
+        return lrc_lines, plain_lines, []
+
+    pruned_texts: List[str] = []
+    probe_cache: dict = {}
+
+    if lrc_lines and len(lrc_lines) >= 2:
+        n = len(lrc_lines)
+        keep_mask = [True] * n
+
+        # 1. Leading intro spoken stage banter (first 2 lines only, preserving at least 1 line)
+        for i in range(min(2, n - 1)):
+            if sum(keep_mask) <= 1:
+                break
+            t_s, t_e, lead_t, _back_t = lrc_lines[i]
+            if not lead_t or not _LIVE_BANTER_INTRO_RE.search(lead_t):
+                continue
+            est_e = _estimate_lrc_line_end_sec(float(t_s), t_e, lead_t)
+            win_e = min(float(lrc_lines[i + 1][0]), max(float(t_s) + 0.8, est_e))
+            pause_after = float(lrc_lines[i + 1][0]) - win_e
+            w_inst, w_sfx, song_med = _measure_band_and_sfx_rms_window(stem_dir, t_s, win_e, _cache=probe_cache)
+            band_silent = (w_inst >= 0.0 and song_med >= 0.010 and w_inst < 0.008)
+            band_quiet = (w_inst >= 0.0 and song_med >= 0.010 and w_inst < max(0.012, 0.28 * song_med))
+            if band_silent or (band_quiet and pause_after >= 4.0) or (w_sfx >= 0.015 and pause_after >= 3.5 and w_inst < 0.012):
+                keep_mask[i] = False
+                pruned_texts.append(lead_t)
+
+        # 2. Trailing outro spoken stage banter or post-song crowd-only tail (last 3 lines, backward)
+        for i in range(n - 1, max(0, n - 4), -1):
+            if not keep_mask[i] or sum(keep_mask) <= 1:
+                continue
+            t_s, t_e, lead_t, _back_t = lrc_lines[i]
+            if not lead_t:
+                continue
+            prev_idx = next((j for j in range(i - 1, -1, -1) if keep_mask[j]), None)
+            prev_end = (
+                _estimate_lrc_line_end_sec(float(lrc_lines[prev_idx][0]), lrc_lines[prev_idx][1], lrc_lines[prev_idx][2])
+                if prev_idx is not None
+                else 0.0
+            )
+            pause_prev = (float(t_s) - prev_end) if prev_idx is not None else 0.0
+            win_e = t_e if (t_e is not None and t_e > t_s) else (t_s + 2.5)
+            w_inst, w_sfx, song_med = _measure_band_and_sfx_rms_window(stem_dir, t_s, win_e, _cache=probe_cache)
+            band_ended = (w_inst >= 0.0 and song_med >= 0.010 and w_inst < 0.0045)
+            band_faded = (w_inst >= 0.0 and song_med >= 0.010 and w_inst < max(0.009, 0.22 * song_med))
+            is_banter_txt = bool(_LIVE_BANTER_OUTRO_RE.search(lead_t))
+            # Require real acoustic corroboration (band ended/faded or post-music crowd roar)
+            if (
+                is_banter_txt
+                and (
+                    band_ended
+                    or (band_faded and (pause_prev >= 3.5 or w_sfx >= 0.012 or (i < n - 1 and not keep_mask[i + 1])))
+                )
+            ) or (band_ended and w_sfx >= 0.020):
+                keep_mask[i] = False
+                pruned_texts.append(lead_t)
+            else:
+                break
+
+        lrc_lines = [ln for ln, k in zip(lrc_lines, keep_mask) if k]
+
+    if plain_lines and len(plain_lines) >= 2 and stem_dir and os.path.isdir(stem_dir):
+        # For untimed `.txt` / USLT lyrics, NEVER prune unless real stem audio corroborates a band-silent
+        # intro or a band-ended / crowd-applause outro tail!
+        w_in, sfx_in, med_in = _measure_band_and_sfx_rms_window(stem_dir, 0.0, 4.5, _cache=probe_cache)
+        dur_tot = float(probe_cache.get("dur_sec", 0.0))
+        intro_corroborated = (w_in >= 0.0 and med_in >= 0.010 and (w_in < 0.008 or sfx_in >= 0.015))
+        outro_corroborated = False
+        if dur_tot >= 12.0:
+            w_out, sfx_out, med_out = _measure_band_and_sfx_rms_window(
+                stem_dir, max(0.0, dur_tot - 6.0), dur_tot, _cache=probe_cache
+            )
+            outro_corroborated = (w_out >= 0.0 and med_out >= 0.010 and (w_out < 0.005 or sfx_out >= 0.018))
+
+        if intro_corroborated:
+            removed_in = 0
+            while len(plain_lines) > 1 and removed_in < 2 and _LIVE_BANTER_INTRO_RE.search(plain_lines[0][0] or ""):
+                pruned_texts.append(plain_lines[0][0])
+                plain_lines = plain_lines[1:]
+                removed_in += 1
+        if outro_corroborated:
+            removed_out = 0
+            while len(plain_lines) > 1 and removed_out < 3 and _LIVE_BANTER_OUTRO_RE.search(plain_lines[-1][0] or ""):
+                pruned_texts.append(plain_lines[-1][0])
+                plain_lines = plain_lines[:-1]
+                removed_out += 1
+
+    return lrc_lines, plain_lines, pruned_texts
 
 
 def parse_and_align_lyrics_file(
@@ -2632,6 +3071,21 @@ def parse_and_align_lyrics_file(
     if section_markers:
         section_markers.sort(key=lambda x: x[0])
 
+    # v8.0.0 Main-Singer-Only Vocal Guard: strip live intro/outro spoken stage banter & post-song crowd tail
+    if lrc_lines or plain_lines:
+        lrc_lines, plain_lines, pruned_banter = filter_live_stage_banter_and_crowd_lines(
+            lrc_lines=lrc_lines,
+            plain_lines=plain_lines,
+            stem_dir=stem_dir,
+            lyrics_guard=lyrics_guard,
+        )
+        if pruned_banter:
+            print(
+                f"   [LiveBanterGuard] Filtered {len(pruned_banter)} live stage-banter / post-song crowd line(s): "
+                + "; ".join(repr(s) for s in pruned_banter[:4]),
+                flush=True,
+            )
+
     # Pre-compute formant onset strength, RMS envelopes, and 16 kHz MMS_FA CTC emissions
     onset_env = librosa.onset.onset_strength(y=y_formant, sr=sr, hop_length=hop_length)
     rms_full = librosa.feature.rms(y=y_formant, frame_length=1024, hop_length=hop_length)[0]
@@ -2653,6 +3107,10 @@ def parse_and_align_lyrics_file(
             phrase_spans=phrase_spans,
             ctc_emissions=ctc_emissions,
             lyrics_guard=lyrics_guard,
+            char_dict=char_dict,
+            y_vox=(y_vox if y_vox is not None else y_formant),
+            sr=sr,
+            formatter=formatter,
         )
         if desync_chk["desynced"]:
             print(

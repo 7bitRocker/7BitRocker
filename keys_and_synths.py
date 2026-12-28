@@ -3680,6 +3680,8 @@ def _find_transkun_cli() -> Optional[List[str]]:
     Checks PATH (`transkun`), current Python environment (`python -m transkun.transcribe`),
     and known local Conda Piano environment (`C:\\Projects\\Piano\\.conda\\Scripts\\transkun.exe`).
     """
+    if os.environ.get("AUTOCHARTER_DISABLE_TRANSKUN", "").strip() in ("1", "true", "yes"):
+        return None
     exe_on_path = shutil.which("transkun")
     if exe_on_path:
         return [exe_on_path]
@@ -3694,33 +3696,81 @@ def _find_transkun_cli() -> Optional[List[str]]:
     return None
 
 
+def is_deformer_synth_dominant(piano_wav: Optional[str]) -> bool:
+    """
+    Return True when non-Ensemble DeFormer 12-stem `keys_synth.wav` dominates near-silent
+    `piano_acoustic.wav` (`ks >= 0.010`, `pa < 0.012`, `ks >= 1.50 * pa`), indicating that
+    Transkun acoustic-piano transcription should be bypassed in favor of CQT synth-keys.
+    """
+    if not piano_wav:
+        return False
+    stem_dir = os.path.dirname(os.path.abspath(piano_wav))
+    mode_p = os.path.join(stem_dir, ".stem_mode")
+    if os.path.isfile(mode_p):
+        try:
+            with open(mode_p, "r", encoding="utf-8") as mf:
+                if mf.read().strip().lower().startswith("ensemble_"):
+                    return False
+        except OSError:
+            pass
+    pa_path = os.path.join(stem_dir, "piano_acoustic.wav")
+    ks_path = os.path.join(stem_dir, "keys_synth.wav")
+    if not (os.path.isfile(pa_path) and os.path.isfile(ks_path)):
+        return False
+    try:
+        y_pa_chk, _ = librosa.load(pa_path, sr=11025, mono=True)
+        y_ks_chk, _ = librosa.load(ks_path, sr=11025, mono=True)
+        pa_rms_chk = float(np.sqrt(np.mean(y_pa_chk ** 2))) if y_pa_chk.size > 0 else 0.0
+        ks_rms_chk = float(np.sqrt(np.mean(y_ks_chk ** 2))) if y_ks_chk.size > 0 else 0.0
+        if ks_rms_chk >= 0.010 and pa_rms_chk < 0.012 and ks_rms_chk >= 1.50 * max(pa_rms_chk, 1e-6):
+            print(
+                f"  [DeFormerKeysGuard] Bypassing Transkun piano transcription (keys_synth={ks_rms_chk:.3f} "
+                f"dominates piano_acoustic={pa_rms_chk:.3f}) -> using CQT synth-keys transcription",
+                flush=True,
+            )
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _discover_transkun_midi_path(
     piano_wav: str,
     explicit_midi_path: Optional[str] = None,
+    disable_transkun: bool = False,
 ) -> Optional[str]:
     """
     Locate an existing Transkun piano MIDI file for `piano_wav`:
       1. `explicit_midi_path` if provided
-      2. `<stem_dir>/piano.mid` or `<stem_dir>/_transkun_piano.mid`
+      2. `<stem_dir>/piano.mid` or `<stem_dir>/_transkun_piano.mid` (newer than `piano_wav`)
       3. Google Drive Bridge mirror `G:\\My Drive\\AutoCharter_Bridge\\stems_demucs\\htdemucs_6s\\<song_folder>\\piano.mid`
          (caching a local copy to `<stem_dir>/_transkun_piano.mid` when found).
     """
     if explicit_midi_path and os.path.isfile(explicit_midi_path) and os.path.getsize(explicit_midi_path) > 64:
         return os.path.abspath(explicit_midi_path)
 
+    if disable_transkun or os.environ.get("AUTOCHARTER_DISABLE_TRANSKUN", "").strip().lower() in ("1", "true", "yes"):
+        return None
+
     if not piano_wav:
+        return None
+
+    if is_deformer_synth_dominant(piano_wav):
         return None
 
     stem_dir = os.path.dirname(os.path.abspath(piano_wav))
     song_folder = os.path.basename(stem_dir)
     song_clean = song_folder[:-6] if song_folder.endswith("_fixed") else song_folder
+    piano_mtime = os.path.getmtime(piano_wav) if os.path.isfile(piano_wav) else 0.0
 
     local_cands = [
-        os.path.join(stem_dir, "piano.mid"),
-        os.path.join(stem_dir, "_transkun_piano.mid"),
+        (os.path.join(stem_dir, "piano.mid"), False),
+        (os.path.join(stem_dir, "_transkun_piano.mid"), True),
     ]
-    for lc in local_cands:
+    for lc, check_mtime in local_cands:
         if os.path.isfile(lc) and os.path.getsize(lc) > 64:
+            if check_mtime and piano_mtime > 0.0 and os.path.getmtime(lc) + 1.0 < piano_mtime:
+                continue
             return lc
 
     bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
@@ -4311,6 +4361,7 @@ def load_or_run_transkun_piano_midi(
     min_velocity: int = 22,
     keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
     pro_keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
+    disable_transkun: bool = False,
 ) -> Tuple[List[KeyEvent], Optional[dict]]:
     """
     Locate `<stem_dir>/piano.mid` or `<stem_dir>/_transkun_piano.mid` (or run `transkun`
@@ -4318,7 +4369,20 @@ def load_or_run_transkun_piano_midi(
     locally and mirroring it to the Google Drive `stems_demucs` folder if present),
     auto-align `.lead_in_pad_sec`, and convert Transkun polyphonic piano notes into `KeyEvent`s.
     """
-    midi_path = _discover_transkun_midi_path(piano_wav=piano_wav, explicit_midi_path=explicit_midi_path)
+    has_explicit_mid = bool(
+        explicit_midi_path and os.path.isfile(explicit_midi_path) and os.path.getsize(explicit_midi_path) > 64
+    )
+    if not has_explicit_mid:
+        if disable_transkun or os.environ.get("AUTOCHARTER_DISABLE_TRANSKUN", "").strip().lower() in ("1", "true", "yes"):
+            return [], None
+        if is_deformer_synth_dominant(piano_wav):
+            return [], None
+
+    midi_path = _discover_transkun_midi_path(
+        piano_wav=piano_wav,
+        explicit_midi_path=explicit_midi_path,
+        disable_transkun=disable_transkun,
+    )
 
     if midi_path is None and run_if_missing and piano_wav and os.path.isfile(piano_wav):
         tk_cmd = _find_transkun_cli()
@@ -4511,6 +4575,7 @@ def transcribe_and_build_keys_track(
     pro_keys_dial: int = DEFAULT_INSTRUMENT_DIAL,
     auto_polish: bool = False,
     ticks_per_measure: int = TICKS_PER_MEASURE,
+    disable_transkun: bool = False,
 ) -> Tuple[EventList, int, int, dict, List[KeyEvent]]:
     """
     End-to-end Stage 3 Harmonix Pro-Keys-First Keyboard & Synth Pipeline (v5.5.0):
@@ -4540,7 +4605,23 @@ def transcribe_and_build_keys_track(
 
     ref_file = piano_wav if has_piano_file else str(other_wav)
     stem_parent = os.path.dirname(os.path.abspath(ref_file))
-    if not other_wav or not os.path.exists(other_wav):
+    _mode_p_k = os.path.join(stem_parent, ".stem_mode")
+    _is_ens_k = False
+    if os.path.isfile(_mode_p_k):
+        try:
+            with open(_mode_p_k, "r", encoding="utf-8") as _mf_k:
+                _is_ens_k = _mf_k.read().strip().lower().startswith("ensemble_")
+        except OSError:
+            _is_ens_k = False
+    _has_raw_df_k = (not _is_ens_k) and any(
+        os.path.isfile(os.path.join(stem_parent, _fn_k))
+        for _fn_k in ("e_guitar.wav", "ac_guitar.wav", "sfx.wav", "keys_synth.wav")
+    )
+    _df_synth_dom = bool(not transkun_midi and has_piano_file and is_deformer_synth_dominant(piano_wav))
+    if _has_raw_df_k:
+        # On raw DeFormer 12-stem folders, `other.wav` carries wind+strings+sfx (crowd/brass), never keyboard!
+        other_wav = None
+    elif not other_wav or not os.path.exists(other_wav):
         cand_other = os.path.join(stem_parent, "other.wav")
         if os.path.isfile(cand_other):
             other_wav = cand_other
@@ -4551,7 +4632,9 @@ def transcribe_and_build_keys_track(
 
     sr = SR
     if has_piano_file:
-        y_piano, sr = librosa.load(piano_wav, sr=SR, mono=True)
+        _ks_cand = os.path.join(stem_parent, "keys_synth.wav")
+        _eff_piano_src = _ks_cand if (_df_synth_dom and os.path.isfile(_ks_cand)) else piano_wav
+        y_piano, sr = librosa.load(_eff_piano_src, sr=SR, mono=True)
     else:
         y_piano = np.zeros(0, dtype=np.float32)
 
@@ -4633,9 +4716,13 @@ def transcribe_and_build_keys_track(
     key_events: List[KeyEvent] = []
     hybrid_synth_mask: Optional[np.ndarray] = None
     hybrid_synth_events_added = 0
-    if has_piano_file and effective_mode != "synth_lead":
+    if has_piano_file and effective_mode != "synth_lead" and not _df_synth_dom:
         env_tk = os.environ.get("AUTOCHARTER_RUN_TRANSKUN", "").strip()
-        should_run_tk = False if env_tk == "0" else bool(auto_run_transkun or req_mode == "transkun" or env_tk == "1")
+        should_run_tk = (
+            False
+            if (env_tk == "0" or disable_transkun)
+            else bool(auto_run_transkun or req_mode == "transkun" or env_tk == "1")
+        )
         tk_events, tk_meta = load_or_run_transkun_piano_midi(
             piano_wav=piano_wav,
             time_to_tick_fn=time_to_tick_fn,
@@ -4647,6 +4734,7 @@ def transcribe_and_build_keys_track(
             min_velocity=22,
             keys_dial=k_dial,
             pro_keys_dial=pk_dial,
+            disable_transkun=disable_transkun,
         )
         if tk_meta is not None and len(tk_events) > 0:
             key_events = tk_events
@@ -4717,6 +4805,7 @@ def transcribe_and_build_keys_track(
                 )
 
     if transkun_meta is None:
+        _cqt_flat_relax = 0.40 if (effective_mode == "synth_lead" or _df_synth_dom) else 0.0
         key_events = extract_playable_keys_cqt(
             y_keys=y_piano,
             sr=sr,
@@ -4732,7 +4821,7 @@ def transcribe_and_build_keys_track(
             keys_mode=effective_mode,
             y_fold_guitar=y_fold_gtr,
             y_reclaim_drums=y_reclaim_drums,
-            flatness_relax=(0.40 if effective_mode == "synth_lead" else 0.0),
+            flatness_relax=_cqt_flat_relax,
             keys_dial=k_dial,
             pro_keys_dial=pk_dial,
         )

@@ -58,10 +58,11 @@ from package_song import (
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_OUTPUT_ROOT = os.path.join(ROOT_DIR, "Output")
 ALBUM_SR = 44100
-STEM_NAMES: tuple[str, ...] = ("song", "guitar", "bass", "drums", "keys", "vocals")
+STEM_NAMES: tuple[str, ...] = ("song", "guitar", "rhythm", "bass", "drums", "keys", "vocals")
 
 CANONICAL_TRACK_ORDER: tuple[tuple[str, int], ...] = (
     ("PART GUITAR", 1),
+    ("PART RHYTHM", 4),
     ("PART BASS", 2),
     ("PART DRUMS", 10),
     ("PART DRUMS_2X", 10),
@@ -1131,7 +1132,8 @@ def stitch_midi_tracks(
 
     active_ordered_tracks = [
         (nm, ch) for (nm, ch) in CANONICAL_TRACK_ORDER
-        if nm in trk_names_union or nm in ("EVENTS", "BEAT")
+        if (nm in trk_names_union or nm in ("EVENTS", "BEAT"))
+        and not (nm == "PART RHYTHM" and out_target == "rb3")
     ]
     tk_by_name = {nm: idx + 1 for idx, (nm, _) in enumerate(active_ordered_tracks)}
     ch_by_name = {nm: ch for (nm, ch) in active_ordered_tracks}
@@ -1180,6 +1182,8 @@ def stitch_midi_tracks(
             tk_i = int(getattr(ev, "tk", 0))
             t_ev = int(getattr(ev, "t", 0))
             t_nm = src_tk_map.get(tk_i, "")
+            if t_nm == "PART RHYTHM" and out_target == "rb3":
+                continue
             if getattr(ev, "mtype", None) == pt.M_TEMPO:
                 tempos_i.append((t_ev, float(ev.value)))
             elif getattr(ev, "mtype", None) == M_TIMESIG:
@@ -1198,28 +1202,28 @@ def stitch_midi_tracks(
                 p = int(ev.n)
                 end_ev = t_ev + int(ev.L)
                 is_content = (
-                    (t_nm in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and (60 <= p <= 100 or 120 <= p <= 127))
+                    (t_nm in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and (60 <= p <= 100 or 120 <= p <= 127))
                     or (t_nm.startswith("PART REAL_KEYS") and 48 <= p <= 72)
                     or (t_nm in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and (36 <= p <= 84 or p in (105, 116)))
                 )
                 if is_content:
                     max_content_i = max(max_content_i, end_ev)
                     is_playable_onset = (
-                        (t_nm in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and (60 <= p <= 100 or 120 <= p <= 127))
+                        (t_nm in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and (60 <= p <= 100 or 120 <= p <= 127))
                         or (t_nm.startswith("PART REAL_KEYS") and 48 <= p <= 72)
                         or (t_nm in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and 36 <= p <= 83)
                     )
                     if is_playable_onset:
                         max_onset_i = max(max_onset_i, t_ev)
                     if (
-                        (t_nm in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and 60 <= p <= 100)
+                        (t_nm in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and 60 <= p <= 100)
                         or (t_nm.startswith("PART REAL_KEYS") and 48 <= p <= 72)
                         or (t_nm in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and 36 <= p <= 83)
                     ):
                         min_content_i = t_ev if min_content_i is None else min(min_content_i, t_ev)
                 if t_ev > 0 and (
                     is_content
-                    or (t_nm in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and p in (103, 115, 116))
+                    or (t_nm in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and p in (103, 115, 116))
                     or (t_nm.startswith("PART REAL_KEYS") and p in (115, 116))
                 ):
                     min_anchor_t = t_ev if min_anchor_t is None else min(min_anchor_t, t_ev)
@@ -1659,7 +1663,7 @@ def stitch_midi_tracks(
                     pk_has_shift_at_ci.add(t_nm)
                 if t_ev + dur > local_limit:
                     dur = local_limit - t_ev
-                    if t_nm in ("PART GUITAR", "PART BASS", "PART KEYS") and (60 <= p <= 102):
+                    if t_nm in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART KEYS") and (60 <= p <= 102):
                         if dur < 30:
                             continue
                         if 120 < dur <= 240:
@@ -1844,7 +1848,7 @@ def stitch_midi_tracks(
                 if isinstance(e_s, NoteEvent):
                     ps = int(e_s.n)
                     if (
-                        (nm_s in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and 60 <= ps <= 100)
+                        (nm_s in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS") and 60 <= ps <= 100)
                         or (nm_s.startswith("PART REAL_KEYS") and 48 <= ps <= 72)
                         or (nm_s in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and 36 <= ps <= 83)
                     ):
@@ -1957,8 +1961,81 @@ def stitch_midi_tracks(
             if not (isinstance(ev, NoteEvent) and int(ev.n) == 115 and (int(ev.t) + int(ev.L)) > (album_end_tick - 3840))
         ]
 
-    # Repair Medium/Easy active fret windows on PART GUITAR & PART BASS when multi-song stitching raises color_totals
-    for gb_rep_name in ("PART GUITAR", "PART BASS"):
+    # Repair Medium/Easy high-BPM (>= 170 BPM) seam-bar kick cap on PART DRUMS & PART DRUMS_2X
+    # (gapless bridge bars can briefly step tempo >= 170 BPM; RBN Medium/Easy enforces <= 1 kick/bar there).
+    if "PART DRUMS" in per_track_events or "PART DRUMS_2X" in per_track_events:
+        _ts_marks_d = sorted(
+            [
+                (int(ev.t), p_ts[0], p_ts[1])
+                for ev in track0_events
+                if getattr(ev, "mtype", None) == M_TIMESIG
+                for p_ts in [_parse_timesig_event(ev)]
+                if p_ts is not None
+            ],
+            key=lambda x: x[0],
+        )
+        if not _ts_marks_d or _ts_marks_d[0][0] > 0:
+            _ts_marks_d.insert(0, (0, 4, 4))
+        _tmp_marks_d = sorted(
+            [(int(ev.t), float(ev.value)) for ev in track0_events if getattr(ev, "mtype", None) == pt.M_TEMPO],
+            key=lambda x: x[0],
+        )
+        if not _tmp_marks_d:
+            _tmp_marks_d = [(0, 120.0)]
+
+        # Build measure spans (b_start, b_end) matching auditor.py bar stepping
+        _bar_spans_d: list[tuple[int, int]] = []
+        _cur_b = 0
+        _ts_i = 0
+        while _cur_b < album_end_tick:
+            while (_ts_i + 1) < len(_ts_marks_d) and _ts_marks_d[_ts_i + 1][0] <= _cur_b:
+                _ts_i += 1
+            _b_len = max(2 * TPQN, int(round(_ts_marks_d[_ts_i][1] * (4.0 * TPQN / float(max(1, _ts_marks_d[_ts_i][2]))))))
+            _nxt_b = _cur_b + _b_len
+            if (_ts_i + 1) < len(_ts_marks_d) and _cur_b < _ts_marks_d[_ts_i + 1][0] < _nxt_b:
+                _nxt_b = _ts_marks_d[_ts_i + 1][0]
+            _bar_spans_d.append((_cur_b, _nxt_b))
+            _cur_b = _nxt_b
+
+        _hi_bpm_bars: list[tuple[int, int]] = []
+        for _b0, _b1 in _bar_spans_d:
+            # Active tempo at bar start + any tempo inside [_b0, _b1)
+            _active_bpm = _tmp_marks_d[0][1]
+            _max_b_bpm = 0.0
+            for _tt, _tv in _tmp_marks_d:
+                if _tt <= _b0:
+                    _active_bpm = _tv
+                elif _tt < _b1:
+                    if _tv > _max_b_bpm:
+                        _max_b_bpm = _tv
+                else:
+                    break
+            if max(_active_bpm, _max_b_bpm) >= 170.0:
+                _hi_bpm_bars.append((_b0, _b1))
+
+        if _hi_bpm_bars:
+            for _d_trk_nm in ("PART DRUMS", "PART DRUMS_2X"):
+                if _d_trk_nm not in per_track_events:
+                    continue
+                _d_evs = per_track_events[_d_trk_nm]
+                _drop_ids: set[int] = set()
+                for _k_pitch in (72, 60):  # Medium Kick (72), Easy Kick (60)
+                    _k_list = sorted(
+                        [(int(ev.t), idx) for idx, ev in enumerate(_d_evs) if isinstance(ev, NoteEvent) and int(ev.n) == _k_pitch],
+                        key=lambda x: x[0],
+                    )
+                    if not _k_list:
+                        continue
+                    for _b0, _b1 in _hi_bpm_bars:
+                        _in_bar = [idx for kt, idx in _k_list if _b0 <= kt < _b1]
+                        if len(_in_bar) > 1:
+                            for _extra_idx in _in_bar[1:]:
+                                _drop_ids.add(_extra_idx)
+                if _drop_ids:
+                    per_track_events[_d_trk_nm] = [ev for idx, ev in enumerate(_d_evs) if idx not in _drop_ids]
+
+    # Repair Medium/Easy active fret windows on PART GUITAR, PART RHYTHM & PART BASS when multi-song stitching raises color_totals
+    for gb_rep_name in ("PART GUITAR", "PART RHYTHM", "PART BASS"):
         if gb_rep_name in per_track_events:
             per_track_events[gb_rep_name] = _repair_stitched_5lane_active_windows(
                 per_track_events[gb_rep_name],
@@ -2161,6 +2238,14 @@ def stitch_album(
     Returns `(out_dir, audit_passed)`.
     """
     out_target = normalize_output_target(target)
+    abs_out_dir = os.path.abspath(out_dir)
+    for raw_in_pkg in package_dirs:
+        abs_in_pkg = os.path.abspath(raw_in_pkg)
+        if os.path.normcase(abs_out_dir) == os.path.normcase(abs_in_pkg):
+            raise ValueError(
+                f"Stitch output directory '{out_dir}' matches input song package '{raw_in_pkg}'. "
+                "Choose a distinct output folder so source packages are never overwritten."
+            )
     os.makedirs(out_dir, exist_ok=True)
     print(f"=== 7-Bit Rocker Album Stitcher ({PIPELINE_VERSION}) ===", flush=True)
     print(
@@ -2208,7 +2293,8 @@ def stitch_album(
     for pkg in package_dirs:
         cand_art = os.path.join(pkg, "album.png")
         if os.path.isfile(cand_art):
-            shutil.copy2(cand_art, art_dst)
+            if os.path.normcase(os.path.abspath(cand_art)) != os.path.normcase(os.path.abspath(art_dst)):
+                shutil.copy2(cand_art, art_dst)
             break
 
     # Compute first track's BPM for song.ini metadata

@@ -160,7 +160,10 @@ class MainWindow(QMainWindow):
         self.tabs.setDocumentMode(False)
 
         self.auto_charter_tab = AutoCharterTab(
-            engine=self._engine, sfx=self._sfx, settings=self._settings
+            engine=self._engine,
+            sfx=self._sfx,
+            settings=self._settings,
+            settings_path=self._settings_path,
         )
         self.chart_studio_tab = ChartStudioTab(sfx=self._sfx)
         self.settings_tab = SettingsTab(
@@ -360,6 +363,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.auto_charter_tab.shutdown_worker()
+        self.settings_tab.shutdown_probe_worker()
         self.chart_studio_tab._stop_coin_jam()
         if self._manual_window is not None:
             self._manual_window.close()

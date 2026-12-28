@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl, Signal
@@ -23,6 +24,7 @@ from ...runtime.paths import (
     InputSourceInfo,
     asset_path,
     inspect_input_path,
+    inspect_input_paths,
 )
 from ..theme import Colors
 
@@ -81,7 +83,7 @@ class CartridgeDropZone(QFrame):
         text_col.addWidget(self._mode_badge)
 
         self._headline_label = QLabel(
-            "Drag & drop a song (.mp3, .wav, .ogg, .flac, .m4a), stems folder, or Colab Stem Pack (.zip) here"
+            "Drag & drop song(s) (.mp3, .wav, .ogg, .flac, .m4a), an album folder, stems folder, Colab .zip, or charted album to stitch"
         )
         self._headline_label.setProperty("role", "bodyLarge")
         self._headline_label.setWordWrap(True)
@@ -110,15 +112,24 @@ class CartridgeDropZone(QFrame):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
 
-        self._browse_file_btn = QPushButton("BROWSE AUDIO FILE")
+        self._browse_file_btn = QPushButton("BROWSE AUDIO FILE(S)")
         self._browse_file_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._browse_file_btn.clicked.connect(self._browse_file)
         btn_row.addWidget(self._browse_file_btn)
 
-        self._browse_folder_btn = QPushButton("BROWSE STEMS FOLDER")
+        self._browse_folder_btn = QPushButton("BROWSE FOLDER (ALBUM / STEMS)")
         self._browse_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._browse_folder_btn.clicked.connect(self._browse_folder)
         btn_row.addWidget(self._browse_folder_btn)
+
+        self._stitch_album_btn = QPushButton("STITCH CHARTED ALBUM")
+        self._stitch_album_btn.setProperty("btnVariant", "compact")
+        self._stitch_album_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._stitch_album_btn.setToolTip(
+            "Select a folder containing 2+ already-charted song packages (or .sng files) to stitch into one continuous gapless album."
+        )
+        self._stitch_album_btn.clicked.connect(self._browse_stitch_album)
+        btn_row.addWidget(self._stitch_album_btn)
 
         self._colab_btn = QPushButton("FREE COLAB GPU STEMMER")
         self._colab_btn.setProperty("btnVariant", "compact")
@@ -150,6 +161,7 @@ class CartridgeDropZone(QFrame):
         self.setAcceptDrops(enabled)
         self._browse_file_btn.setEnabled(enabled)
         self._browse_folder_btn.setEnabled(enabled)
+        self._stitch_album_btn.setEnabled(enabled)
         self._colab_btn.setEnabled(enabled)
         self._eject_btn.setEnabled(enabled)
 
@@ -160,18 +172,57 @@ class CartridgeDropZone(QFrame):
         self.update()
 
     def load_path(self, raw_path: str | Path) -> bool:
-        """Validate and lock a file or stems folder into the cartridge slot."""
+        """Validate and lock a file, stems folder, or album folder into the cartridge slot."""
         try:
             info = inspect_input_path(raw_path)
         except ValueError as exc:
             self.error_occurred.emit(str(exc))
             return False
+        self._apply_loaded_source(info)
+        return True
 
+    def load_paths(self, raw_paths: Sequence[str | Path]) -> bool:
+        """Validate and lock one or more files/folders into the cartridge slot."""
+        try:
+            info = inspect_input_paths(raw_paths)
+        except ValueError as exc:
+            self.error_occurred.emit(str(exc))
+            return False
+        self._apply_loaded_source(info)
+        return True
+
+    def _apply_loaded_source(self, info: InputSourceInfo) -> None:
         self._source = info
         self._set_drop_state("loaded")
         self._eject_btn.show()
 
-        if info.is_stems:
+        if info.is_compiled_album:
+            self._mode_badge.setText(
+                f"CHARTED ALBUM LOADED ({info.track_count} TRACKS — STITCH MODE)"
+            )
+            self._mode_badge.setStyleSheet(f"color: {Colors.ACCENT_GOLD};")
+            self._headline_label.setText(f"Ready to Stitch: {info.display_name}")
+            preview_names = [it.display_name for it in info.batch_items[:3]]
+            preview = ", ".join(preview_names)
+            if info.track_count > 3:
+                preview += f" (+{info.track_count - 3} more)"
+            self._sub_label.setText(f"{info.path}  ·  {preview}")
+            self._rebuild_compiled_album_pills(info)
+            self._stems_bar.show()
+        elif info.is_batch:
+            self._mode_badge.setText(
+                f"ALBUM / BATCH CARTRIDGE LOADED ({info.track_count} TRACKS)"
+            )
+            self._mode_badge.setStyleSheet(f"color: {Colors.ACCENT_CYAN};")
+            self._headline_label.setText(f"Album / Batch: {info.display_name}")
+            preview_names = [it.display_name for it in info.batch_items[:3]]
+            preview = ", ".join(preview_names)
+            if info.track_count > 3:
+                preview += f" (+{info.track_count - 3} more)"
+            self._sub_label.setText(f"{info.path}  ·  {preview}")
+            self._rebuild_batch_pills(info)
+            self._stems_bar.show()
+        elif info.is_stems:
             self._mode_badge.setText(
                 f"STEMS CARTRIDGE LOADED ({info.audio_file_count} AUDIO FILES)"
             )
@@ -188,7 +239,6 @@ class CartridgeDropZone(QFrame):
             self._stems_bar.hide()
 
         self.source_changed.emit(info)
-        return True
 
     def clear_source(self) -> None:
         """Eject the current cartridge and return the slot to its idle state."""
@@ -197,12 +247,59 @@ class CartridgeDropZone(QFrame):
         self._mode_badge.setText("INSERT AUDIO CARTRIDGE")
         self._mode_badge.setStyleSheet("")
         self._headline_label.setText(
-            "Drag & drop a song (.mp3, .wav, .ogg, .flac, .m4a), stems folder, or Colab Stem Pack (.zip) here"
+            "Drag & drop song(s) (.mp3, .wav, .ogg, .flac, .m4a), an album folder, stems folder, Colab .zip, or charted album to stitch"
         )
         self._sub_label.setText("100% local DSP processing — files stay strictly on your machine.")
         self._stems_bar.hide()
         self._eject_btn.hide()
         self.source_changed.emit(None)
+
+    def _rebuild_compiled_album_pills(self, info: InputSourceInfo) -> None:
+        while self._stems_layout.count():
+            item = self._stems_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        queue_pill = QLabel(f"[STITCH QUEUE: {info.track_count} CHARTED SONGS]")
+        queue_pill.setStyleSheet(
+            f"color: {Colors.ACCENT_GOLD}; background-color: #0b0b12; "
+            f"border: 2px solid {Colors.ACCENT_GOLD}; padding: 1px 7px; font-size: 16px;"
+        )
+        self._stems_layout.addWidget(queue_pill)
+
+        gapless_pill = QLabel("[GAPLESS FULL ALBUM]")
+        gapless_pill.setStyleSheet(
+            f"color: {Colors.ACCENT_GREEN}; background-color: #0b0b12; "
+            f"border: 2px solid {Colors.ACCENT_GREEN}; padding: 1px 7px; font-size: 16px;"
+        )
+        self._stems_layout.addWidget(gapless_pill)
+
+        self._stems_layout.addStretch(1)
+
+    def _rebuild_batch_pills(self, info: InputSourceInfo) -> None:
+        while self._stems_layout.count():
+            item = self._stems_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        queue_pill = QLabel(f"[ALBUM QUEUE: {info.track_count} SONGS]")
+        queue_pill.setStyleSheet(
+            f"color: {Colors.ACCENT_CYAN}; background-color: #0b0b12; "
+            f"border: 2px solid {Colors.ACCENT_CYAN}; padding: 1px 7px; font-size: 16px;"
+        )
+        self._stems_layout.addWidget(queue_pill)
+
+        if any(it.is_stems for it in info.batch_items):
+            stem_pill = QLabel("[+] PRE-SPLIT STEMS")
+            stem_pill.setStyleSheet(
+                f"color: {Colors.ACCENT_GREEN}; background-color: #0b0b12; "
+                f"border: 2px solid {Colors.ACCENT_GREEN}; padding: 1px 7px; font-size: 16px;"
+            )
+            self._stems_layout.addWidget(stem_pill)
+
+        self._stems_layout.addStretch(1)
 
     def _rebuild_stem_pills(self, info: InputSourceInfo) -> None:
         while self._stems_layout.count():
@@ -232,14 +329,14 @@ class CartridgeDropZone(QFrame):
         self._stems_layout.addStretch(1)
 
     def _browse_file(self) -> None:
-        file_path, _ = QFileDialog.getOpenFileName(
+        file_paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Select Audio File or Stem Pack (.zip) for 7-Bit Rocker",
+            "Select Audio File(s) or Stem Pack(s) (.zip) for 7-Bit Rocker",
             "",
             "Audio & Stem Packs (*.mp3 *.wav *.ogg *.flac *.m4a *.zip);;All Files (*.*)",
         )
-        if file_path:
-            self.load_path(file_path)
+        if file_paths:
+            self.load_paths(file_paths)
 
     def _open_colab_stemmer(self) -> None:
         QDesktopServices.openUrl(QUrl(COLAB_STEMMER_GITHUB_URL))
@@ -247,7 +344,16 @@ class CartridgeDropZone(QFrame):
     def _browse_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(
             self,
-            "Select Pre-Split Stems Folder",
+            "Select Album Folder or Pre-Split Stems Folder",
+            "",
+        )
+        if folder:
+            self.load_path(folder)
+
+    def _browse_stitch_album(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Select Charted Album Folder (Containing 2+ Charted Songs) to Stitch",
             "",
         )
         if folder:
@@ -269,8 +375,8 @@ class CartridgeDropZone(QFrame):
     def dropEvent(self, event: QDropEvent) -> None:
         urls = [u for u in event.mimeData().urls() if u.isLocalFile()]
         if urls:
-            local_path = urls[0].toLocalFile()
-            if not self.load_path(local_path):
+            local_paths = [u.toLocalFile() for u in urls]
+            if not self.load_paths(local_paths):
                 self._set_drop_state("loaded" if self._source is not None else "empty")
             event.acceptProposedAction()
             return

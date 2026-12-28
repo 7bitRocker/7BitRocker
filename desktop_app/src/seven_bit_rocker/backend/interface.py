@@ -2,12 +2,54 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from .exporters import DEFAULT_EXPORT_FORMAT
+from .exporters import DEFAULT_EXPORT_FORMAT, normalize_export_format
+
+VALID_BASS_COMPANION_MODES: tuple[str, ...] = ("platform", "auto", "mid_only", "off")
+
+
+def resolve_platform_guitar_bass_routing(
+    export_format: str,
+    instruments: Sequence[str],
+    *,
+    rhythm_track: bool | None = None,
+    bass_companion_mode: str = "platform",
+) -> tuple[bool, str]:
+    """
+    Resolve effective `(rhythm_track, bass_companion_mode)` for a job:
+      - Clone Hero / YARG / `.sng` (`pipeline_target in ('yarg', 'clonehero')`):
+          Default to Lead Guitar (`PART GUITAR`) + Pure-Stereo Auto-Gated Rhythm Guitar (`PART RHYTHM`)
+          + Authentic Bass (`bass_companion_mode='off'`).
+      - Rock Band 3 (`pipeline_target == 'rb3'`):
+          Strict RB3 / Magma does not support `PART RHYTHM` (`rhythm_track=False`), so `PART BASS`
+          uses combined parts (`bass_companion_mode='auto'`, Long-Drought Companion / Velvet Handoff).
+    """
+    fmt_spec = normalize_export_format(export_format)
+    is_rb3 = fmt_spec.pipeline_target == "rb3"
+    has_guitar = "guitar" in set(instruments or ())
+
+    if is_rb3 or not has_guitar:
+        eff_rhythm = False
+    elif rhythm_track is None:
+        eff_rhythm = True
+    else:
+        eff_rhythm = bool(rhythm_track)
+
+    raw_bm = str(bass_companion_mode or "platform").strip().lower()
+    if raw_bm not in VALID_BASS_COMPANION_MODES:
+        raw_bm = "platform"
+    if raw_bm == "platform":
+        # When CH/YARG emits dedicated PART RHYTHM, keep PART BASS authentic (`off`);
+        # on RB3 (or when PART RHYTHM is turned off), allow combined parts in bass (`auto`).
+        eff_bass_mode = "off" if eff_rhythm else "auto"
+    else:
+        eff_bass_mode = raw_bm
+
+    return eff_rhythm, eff_bass_mode
 
 
 class ChartCancelledError(Exception):
@@ -33,10 +75,40 @@ class ChartJobConfig:
     cloud_stem_endpoint_url: str = ""
     cloud_stem_auth_token: str = ""
     cloud_stem_model: str = "bs_roformer_sw"
+    rhythm_track: bool | None = None  # None -> platform default (True on YARG/CH, False on RB3)
+    bass_companion_mode: str = "platform"  # "platform" | "auto" | "mid_only" | "off"
+    ensemble_mode: bool = False  # Orchestral / Non-Traditional Ensemble stem routing
+    group_play_drums: bool = False  # Group-Play Percussion Assist on sparse/drumless songs
 
     def difficulty_for(self, instrument: str) -> int:
         """Return effective 1..10 difficulty for a specific instrument."""
         return int(self.per_instrument_difficulty.get(instrument, self.global_difficulty))
+
+    def resolved_guitar_bass_routing(self) -> tuple[bool, str]:
+        """Return effective `(rhythm_track, bass_companion_mode)` for this job."""
+        return resolve_platform_guitar_bass_routing(
+            export_format=self.export_format,
+            instruments=self.instruments,
+            rhythm_track=self.rhythm_track,
+            bass_companion_mode=self.bass_companion_mode,
+        )
+
+
+@dataclass(frozen=True)
+class AlbumStitchConfig:
+    """Configuration for stitching 2+ compiled song packages into a continuous full album."""
+
+    package_paths: tuple[Path, ...]
+    output_dir: Path
+    name: str = ""
+    artist: str = ""
+    album: str = ""
+    genre: str = ""
+    year: str = ""
+    export_format: str = DEFAULT_EXPORT_FORMAT
+    trim_lead_in: bool = True
+    reuse_audio: bool = False
+    run_audit: bool = True
 
 
 @dataclass(frozen=True)
@@ -65,6 +137,9 @@ class ChartResult:
     charter_notes_path: Path | None = None
     audit_report_path: Path | None = None
     is_mock_preview: bool = False
+    stitched_output_dir: Path | None = None
+    succeeded_count: int = 1
+    failed_tracks: tuple[tuple[str, str], ...] = ()
 
 
 ProgressCallback = Callable[[ProgressUpdate], None]
@@ -84,4 +159,13 @@ class ChartEngine(Protocol):
         is_cancelled: CancelCheck,
     ) -> ChartResult:
         """Execute auto-charting synchronously (called inside a background QThread)."""
+        ...
+
+    def stitch_album(
+        self,
+        config: AlbumStitchConfig,
+        on_progress: ProgressCallback,
+        is_cancelled: CancelCheck,
+    ) -> ChartResult:
+        """Stitch 2+ compiled song packages into a continuous full album synchronously."""
         ...

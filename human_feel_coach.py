@@ -2799,8 +2799,10 @@ def evaluate_human_feel_and_triage(
         other_rms = _fast_stem_window_rms(other_ogg_cand, n_wins, window_bounds_sec=win_bounds_sec)
         med_o, _ = _compute_active_stem_median(other_rms) if other_rms is not None else (0.0, 0.0)
         transkun_secs_triage = _load_transkun_note_onset_secs(resolved_dir)
-        # Detect rhythm_split bass mode from build metadata so PART BASS is audited against guitar.ogg, not silent bass.ogg
+        # Detect rhythm_split bass mode and Pre-Chart Blueprint bass-in-guitar / companion spans so
+        # PART BASS is not falsely flagged for Phantom Grind when bass.ogg was muted by the stemmer
         bass_is_rhythm_split = False
+        bass_exempt_spans: list[tuple[int, int]] = []
         for meta_fn in ("_resolved_chart_hints.json", ".polish_summary.json"):
             meta_p = os.path.join(resolved_dir, meta_fn)
             if os.path.isfile(meta_p):
@@ -2809,11 +2811,27 @@ def evaluate_human_feel_and_triage(
                         md_obj = json.load(mf_h)
                     if str(md_obj.get("bass_mode", md_obj.get("bass", ""))).strip().lower() == "rhythm_split":
                         bass_is_rhythm_split = True
-                        break
+                    for sp in md_obj.get("companion_bass_bar_spans") or []:
+                        if isinstance(sp, (list, tuple)) and len(sp) >= 2:
+                            bass_exempt_spans.append((int(sp[0]), int(sp[1])))
+                    abp = md_obj.get("acoustic_blueprint") or {}
+                    if isinstance(abp, dict):
+                        for sp in abp.get("bass_in_guitar_spans") or []:
+                            if isinstance(sp, (list, tuple)) and len(sp) >= 2:
+                                bass_exempt_spans.append((int(sp[0]), int(sp[1])))
                 except Exception:
                     pass
-        if isinstance(polish_metadata, dict) and str(polish_metadata.get("bass_mode", "")).strip().lower() == "rhythm_split":
-            bass_is_rhythm_split = True
+        if isinstance(polish_metadata, dict):
+            if str(polish_metadata.get("bass_mode", "")).strip().lower() == "rhythm_split":
+                bass_is_rhythm_split = True
+            for sp in polish_metadata.get("companion_bass_bar_spans") or []:
+                if isinstance(sp, (list, tuple)) and len(sp) >= 2:
+                    bass_exempt_spans.append((int(sp[0]), int(sp[1])))
+            abp_m = polish_metadata.get("acoustic_blueprint") or {}
+            if isinstance(abp_m, dict):
+                for sp in abp_m.get("bass_in_guitar_spans") or []:
+                    if isinstance(sp, (list, tuple)) and len(sp) >= 2:
+                        bass_exempt_spans.append((int(sp[0]), int(sp[1])))
 
         stem_map = {
             "PART GUITAR": ("guitar.ogg", "--guitar-dial"),
@@ -2848,6 +2866,8 @@ def evaluate_human_feel_and_triage(
                     if med_o > 1e-4 and float(other_rms[w_i]) >= 0.85 * med_o:
                         eff_s_rms = max(eff_s_rms, 0.55 * float(other_rms[w_i]))
                 if nps_w > 3.5 and eff_s_rms < 0.30 * med_s:
+                    if trk_name == "PART BASS" and any(b0 <= sp1 and b1 >= sp0 for sp0, sp1 in bass_exempt_spans):
+                        continue
                     friction_candidates.append(
                         (
                             7.0,
@@ -3028,6 +3048,8 @@ def write_charter_notes_md(
 
     auto_dial_adj = pol.get("auto_dial_adjustments", {})
     comp_bass_spans = pol.get("companion_bass_bar_spans") or []
+    acoustic_bp_md = pol.get("acoustic_blueprint") or {}
+    rhy_det_md = pol.get("rhythm_guitar_detection") or {}
 
     hf_score = feel_report.get("human_flow_score")
     strain_sc = feel_report.get("strain_score")
@@ -3063,6 +3085,40 @@ def write_charter_notes_md(
             for b0, b1 in comp_bass_spans
         )
         lines.append(f"- **Companion Bass Handoff Bars:** `{spans_fmt}`")
+    if isinstance(rhy_det_md, dict) and rhy_det_md.get("requested"):
+        rhy_status = "Emitted `PART RHYTHM`" if rhy_det_md.get("emitted") else "Auto-skipped `PART RHYTHM`"
+        rhy_src = str(rhy_det_md.get("source") or "none")
+        rhy_reason = str(rhy_det_md.get("reason") or "").strip()
+        rhy_detail = f" (`{rhy_src}` — {rhy_reason})" if rhy_reason else f" (`{rhy_src}`)"
+        lines.append(f"- **Lead / Rhythm Guitar Detection:** {rhy_status}{rhy_detail}")
+    if isinstance(acoustic_bp_md, dict) and acoustic_bp_md.get("active_rules"):
+        def _fmt_bp_spans(sp_list: list) -> str:
+            return ", ".join(
+                f"Bar {int(s[0])}" if int(s[0]) == int(s[1]) else f"Bars {int(s[0])}–{int(s[1])}"
+                for s in sp_list
+                if isinstance(s, (list, tuple)) and len(s) >= 2
+            )
+
+        bp_rules_str = ", ".join(str(r) for r in acoustic_bp_md.get("active_rules", []))
+        lines.append(
+            f"- **Pre-Chart Acoustic Blueprint:** `{acoustic_bp_md.get('song_archetype', 'standard_band')}` "
+            f"(Active rules: `{bp_rules_str}`)"
+        )
+        bg_sp_md = acoustic_bp_md.get("bass_in_guitar_spans") or []
+        if bg_sp_md:
+            lines.append(
+                f"  - **Bass-in-Guitar Sub-180 Hz Recovery:** `{int(acoustic_bp_md.get('bass_in_guitar_bar_count', 0))}` bars (`{_fmt_bp_spans(bg_sp_md)}`)"
+            )
+        cw_sp_md = acoustic_bp_md.get("compressed_wall_spans") or []
+        if cw_sp_md:
+            lines.append(
+                f"  - **Compressed Loud-Wall Guitar:** `{int(acoustic_bp_md.get('compressed_wall_bar_count', 0))}` bars (`{_fmt_bp_spans(cw_sp_md)}`)"
+            )
+        qv_sp_md = acoustic_bp_md.get("quiet_valley_spans") or []
+        if qv_sp_md:
+            lines.append(
+                f"  - **Quiet Dynamic Valleys:** `{int(acoustic_bp_md.get('quiet_valley_bar_count', 0))}` bars (`{_fmt_bp_spans(qv_sp_md)}`)"
+            )
     lines.extend(
         [
             "",

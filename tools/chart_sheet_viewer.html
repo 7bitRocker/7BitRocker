@@ -1,0 +1,2335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AutoCharter — Chart Sheet Music &amp; A/B Comparator</title>
+<style>
+  :root {
+    --bg: #ece7dc;
+    --panel: #f7f4ec;
+    --panel-border: #d8d0c0;
+    --paper: #fffdf8;
+    --paper-shadow: 0 2px 10px rgba(42, 34, 22, 0.08);
+    --ink: #221e18;
+    --ink-muted: #6c6457;
+    --staff-line: #c7bfb0;
+    --bar-line: #5b5346;
+    --beat-line: #e4ddd0;
+    --sub-line: #f1ece2;
+    --accent: #1d4ed8;
+    --accent-soft: rgba(29, 78, 216, 0.12);
+    --diff-bg: rgba(245, 158, 11, 0.16);
+    --diff-border: #d97706;
+    --sus-warn: #dc2626;
+    --od-bg: rgba(234, 179, 8, 0.13);
+    --solo-line: #0284c7;
+    --playhead: #e11d48;
+    --chip-bg: #ebe5d8;
+    --chip-active: #221e18;
+    --chip-active-fg: #fffdf8;
+  }
+
+  body.dark {
+    --bg: #0f1218;
+    --panel: #171b24;
+    --panel-border: #2a3040;
+    --paper: #1b202b;
+    --paper-shadow: 0 3px 14px rgba(0, 0, 0, 0.38);
+    --ink: #ebeef5;
+    --ink-muted: #939db4;
+    --staff-line: #3b4459;
+    --bar-line: #7a87a3;
+    --beat-line: #283042;
+    --sub-line: #212736;
+    --accent: #60a5fa;
+    --accent-soft: rgba(96, 165, 250, 0.16);
+    --diff-bg: rgba(251, 191, 36, 0.14);
+    --diff-border: #f59e0b;
+    --sus-warn: #f87171;
+    --od-bg: rgba(250, 204, 21, 0.11);
+    --solo-line: #38bdf8;
+    --playhead: #fb7185;
+    --chip-bg: #232a38;
+    --chip-active: #e2e8f0;
+    --chip-active-fg: #0f1218;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 13px;
+  }
+
+  .app {
+    display: grid;
+    grid-template-columns: 280px 1fr;
+    grid-template-rows: auto auto 1fr;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .app.sidebar-collapsed {
+    grid-template-columns: 0 1fr;
+  }
+  .app.sidebar-collapsed .sidebar {
+    display: none;
+  }
+
+  /* Top Toolbar */
+  .topbar {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--panel-border);
+    z-index: 20;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 14px;
+    letter-spacing: -0.01em;
+    margin-right: 6px;
+  }
+  .brand-dots {
+    display: inline-flex;
+    gap: 3px;
+  }
+  .brand-dots span {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+
+  .sep {
+    width: 1px;
+    height: 22px;
+    background: var(--panel-border);
+    margin: 0 2px;
+  }
+
+  .ctrl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .ctrl-group label {
+    color: var(--ink-muted);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  select, input[type="text"], input[type="number"], button {
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--panel-border);
+    border-radius: 5px;
+    padding: 4px 8px;
+    outline: none;
+  }
+  select:focus, input:focus {
+    border-color: var(--accent);
+  }
+  button {
+    cursor: pointer;
+    font-weight: 600;
+    transition: background 0.12s, border-color 0.12s, transform 0.06s;
+  }
+  button:hover {
+    border-color: var(--accent);
+  }
+  button:active {
+    transform: translateY(1px);
+  }
+  button.primary {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+  }
+  button.active-toggle {
+    background: var(--chip-active);
+    color: var(--chip-active-fg);
+    border-color: var(--chip-active);
+  }
+  button.play-btn {
+    min-width: 72px;
+    background: #be123c;
+    color: #fff;
+    border-color: #be123c;
+  }
+  button.play-btn.playing {
+    background: #0f766e;
+    border-color: #0f766e;
+  }
+
+  .time-readout {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 8px;
+    border-radius: 5px;
+    background: var(--chip-bg);
+    min-width: 112px;
+    text-align: center;
+  }
+
+  /* Minimap Ribbon */
+  .minimap-bar {
+    grid-column: 1 / -1;
+    background: var(--panel);
+    border-bottom: 1px solid var(--panel-border);
+    padding: 6px 14px 5px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .minimap-wrap {
+    flex: 1;
+    position: relative;
+    height: 44px;
+    background: var(--paper);
+    border: 1px solid var(--panel-border);
+    border-radius: 5px;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  #minimapCanvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .minimap-stats {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 175px;
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+  .minimap-stats strong {
+    color: var(--ink);
+  }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--panel);
+    border-right: 1px solid var(--panel-border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .sidebar-section {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--panel-border);
+  }
+  .sidebar-section h3 {
+    margin: 0 0 8px 0;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .chart-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .chart-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--panel-border);
+    background: var(--paper);
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .chart-item:hover {
+    border-color: var(--accent);
+  }
+  .chart-item.selected {
+    border-color: var(--accent);
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .chart-item input[type="checkbox"] {
+    margin-top: 2px;
+    cursor: pointer;
+  }
+  .chart-meta {
+    min-width: 0;
+    flex: 1;
+  }
+  .chart-title {
+    font-weight: 700;
+    font-size: 12px;
+    line-height: 1.25;
+    word-break: break-word;
+  }
+  .chart-sub {
+    font-size: 11px;
+    color: var(--ink-muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .chart-badge {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 3px;
+    margin-top: 4px;
+    background: var(--chip-bg);
+    color: var(--ink);
+  }
+
+  .add-path-row {
+    display: flex;
+    gap: 5px;
+  }
+  .add-path-row input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* Legend in sidebar */
+  .legend-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px 8px;
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    display: inline-block;
+    border: 1.5px solid rgba(0,0,0,0.35);
+    flex-shrink: 0;
+  }
+  .dot-hopo {
+    background: #2563eb;
+    box-shadow: inset 0 0 0 2.5px #fff;
+  }
+
+  /* Main Sheet Area */
+  .sheet-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 16px 20px 80px;
+    scroll-behavior: auto;
+  }
+  .sheet-page-header {
+    max-width: 1320px;
+    margin: 0 auto 14px;
+    padding: 14px 20px;
+    background: var(--paper);
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    box-shadow: var(--paper-shadow);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .sheet-song-title {
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    margin: 0;
+  }
+  .sheet-song-sub {
+    color: var(--ink-muted);
+    font-size: 12px;
+    margin-top: 3px;
+  }
+  .sheet-summary-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pill {
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--chip-bg);
+    font-weight: 600;
+  }
+  .pill.warn {
+    background: rgba(220, 38, 38, 0.14);
+    color: var(--sus-warn);
+  }
+  .pill.diff {
+    background: var(--diff-bg);
+    color: var(--diff-border);
+  }
+
+  .systems-container {
+    max-width: 1320px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .system-card {
+    background: var(--paper);
+    border: 1px solid var(--panel-border);
+    border-radius: 7px;
+    box-shadow: var(--paper-shadow);
+    padding: 8px 10px 6px;
+    position: relative;
+  }
+  .system-card.has-diff {
+    border-left: 3px solid var(--diff-border);
+  }
+  .system-card.has-long-sus {
+    border-right: 3px solid var(--sus-warn);
+  }
+  .system-card.active-system {
+    outline: 2px solid var(--playhead);
+    outline-offset: 1px;
+  }
+
+  .system-canvas {
+    width: 100%;
+    display: block;
+    cursor: crosshair;
+  }
+
+  /* Floating Inspector Tooltip */
+  .tooltip {
+    position: fixed;
+    pointer-events: none;
+    z-index: 100;
+    background: rgba(20, 23, 31, 0.95);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 7px;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    max-width: 340px;
+    display: none;
+  }
+  .tooltip .tt-head {
+    font-weight: 700;
+    color: #fde68a;
+    margin-bottom: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .tooltip .tt-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    border-top: 1px solid rgba(255,255,255,0.08);
+    padding-top: 3px;
+    margin-top: 3px;
+  }
+  .tooltip .tt-lbl {
+    color: #cbd5e1;
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tooltip .tt-val {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 700;
+    color: #fff;
+  }
+
+  .empty-state {
+    max-width: 640px;
+    margin: 60px auto;
+    text-align: center;
+    padding: 30px;
+    background: var(--paper);
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    color: var(--ink-muted);
+  }
+
+  .audio-status {
+    font-size: 11px;
+    color: var(--ink-muted);
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media print {
+    .topbar, .minimap-bar, .sidebar, .tooltip { display: none !important; }
+    .app { display: block !important; height: auto !important; overflow: visible !important; }
+    .sheet-scroll { overflow: visible !important; padding: 0 !important; }
+    .system-card { break-inside: avoid; box-shadow: none !important; margin-bottom: 10px; }
+    body { background: #fff !important; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <!-- Top Control Bar -->
+  <header class="topbar">
+    <button id="btnSidebar" title="Toggle chart list sidebar">☰ Charts</button>
+    <div class="brand">
+      <span class="brand-dots">
+        <span style="background:#16a34a"></span>
+        <span style="background:#dc2626"></span>
+        <span style="background:#eab308"></span>
+        <span style="background:#2563eb"></span>
+        <span style="background:#ea580c"></span>
+      </span>
+      Chart Sheet Viewer
+    </div>
+
+    <div class="sep"></div>
+
+    <div class="ctrl-group">
+      <label>Track</label>
+      <select id="selTrack"></select>
+    </div>
+    <div class="ctrl-group">
+      <label>Diff</label>
+      <select id="selDiff">
+        <option value="Expert">Expert</option>
+        <option value="Hard">Hard</option>
+        <option value="Medium">Medium</option>
+        <option value="Easy">Easy</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <label>Bars/Row</label>
+      <select id="selBarsPerRow">
+        <option value="2">2</option>
+        <option value="4" selected>4</option>
+        <option value="6">6</option>
+        <option value="8">8</option>
+      </select>
+    </div>
+
+    <div class="sep"></div>
+
+    <!-- Playback -->
+    <div class="ctrl-group">
+      <button id="btnPlay" class="play-btn" title="Play / Pause (Space)">▶ Play</button>
+      <span class="time-readout" id="timeReadout">0:00.0 · B1</span>
+      <select id="selStem" title="Audio stem source"></select>
+      <select id="selSpeed" title="Playback speed">
+        <option value="0.5">0.5×</option>
+        <option value="0.75">0.75×</option>
+        <option value="1" selected>1.0×</option>
+      </select>
+      <span class="audio-status" id="audioStatus"></span>
+    </div>
+
+    <div class="sep"></div>
+
+    <!-- Jump & Diff Controls -->
+    <div class="ctrl-group">
+      <input type="text" id="inpJump" placeholder="2:09 or b71" style="width:88px" title="Jump to time (e.g. 2:09) or bar (e.g. b71)" />
+      <button id="btnJump">Go</button>
+    </div>
+
+    <div class="ctrl-group">
+      <button id="btnPrevDiff" title="Previous bar where charts differ">◀ Diff</button>
+      <button id="btnNextDiff" title="Next bar where charts differ">Diff ▶</button>
+      <button id="btnPrevSus" title="Previous long sustain">◀ Long Sus</button>
+      <button id="btnNextSus" title="Next long sustain">Long Sus ▶</button>
+    </div>
+
+    <div class="sep"></div>
+
+    <!-- Display Toggles -->
+    <div class="ctrl-group">
+      <button id="btnToggleDiff" class="active-toggle" title="Highlight beat columns where charts disagree">Diffs</button>
+      <button id="btnDiffOnly" title="Show only systems that contain chart differences">Diff Rows Only</button>
+      <select id="selSusThresh" title="Flag sustains at or above this length (beats)">
+        <option value="2">Sus ≥ 2b</option>
+        <option value="3" selected>Sus ≥ 3b</option>
+        <option value="4">Sus ≥ 4b</option>
+        <option value="999">No Sus Flag</option>
+      </select>
+      <button id="btnLaneOrder" title="Flip vertical fret order (Pitch O→G vs Highway G→O)">O↑ G↓</button>
+      <button id="btnTheme" title="Switch Paper Light / Dark Studio mode">🌙 Dark</button>
+      <button id="btnPrint" title="Print / Save Sheet as PDF">🖨 Print</button>
+    </div>
+  </header>
+
+  <!-- Song Minimap Ribbon -->
+  <div class="minimap-bar">
+    <div class="minimap-wrap" id="minimapWrap" title="Click or drag anywhere to jump">
+      <canvas id="minimapCanvas"></canvas>
+    </div>
+    <div class="minimap-stats" id="minimapStats">
+      <div>Loading charts…</div>
+    </div>
+  </div>
+
+  <!-- Left Sidebar: Chart Picker & Legend -->
+  <aside class="sidebar">
+    <div class="sidebar-section">
+      <h3>
+        <span>Compare Charts (1–4)</span>
+        <button id="btnRefresh" style="padding:2px 6px;font-size:11px">↻ Reload</button>
+      </h3>
+      <input type="text" id="inpFilter" placeholder="Filter songs..." style="width:100%;margin-bottom:6px" />
+      <div class="add-path-row">
+        <input type="text" id="inpAddPath" placeholder="Add chart folder path..." />
+        <button id="btnAddPath">+ Add</button>
+      </div>
+    </div>
+
+    <div class="chart-list" id="chartList"></div>
+
+    <div class="sidebar-section">
+      <h3>Sheet Key</h3>
+      <div class="legend-grid">
+        <div class="legend-item"><span class="dot" style="background:#16a34a"></span> Green (G)</div>
+        <div class="legend-item"><span class="dot" style="background:#dc2626"></span> Red (R)</div>
+        <div class="legend-item"><span class="dot" style="background:#eab308"></span> Yellow (Y)</div>
+        <div class="legend-item"><span class="dot" style="background:#2563eb"></span> Blue (B)</div>
+        <div class="legend-item"><span class="dot" style="background:#ea580c"></span> Orange (O)</div>
+        <div class="legend-item"><span class="dot dot-hopo"></span> HOPO Note</div>
+        <div class="legend-item"><span style="display:inline-block;width:14px;height:6px;background:#2563eb;border-radius:2px;opacity:.6"></span> Sustain Tail</div>
+        <div class="legend-item"><span style="display:inline-block;width:12px;height:10px;background:var(--diff-bg);border:1px solid var(--diff-border)"></span> Chart Diff</div>
+      </div>
+      <div style="margin-top:8px;font-size:11px;color:var(--ink-muted);line-height:1.4">
+        <b>Click any bar</b> to move playhead.<br/>
+        <b>Space</b>: Play/Pause · <b>← / →</b>: ±1 bar
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Printable Sheet View -->
+  <main class="sheet-scroll" id="sheetScroll">
+    <div id="sheetHeaderWrap"></div>
+    <div class="systems-container" id="systemsContainer">
+      <div class="empty-state">Select one or more charts from the sidebar to render sheet music.</div>
+    </div>
+  </main>
+</div>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---- Palette & Constants ----
+  const LANE_COLORS_LIGHT = ['#15803d', '#dc2626', '#ca8a04', '#2563eb', '#ea580c'];
+  const LANE_COLORS_DARK  = ['#22c55e', '#ef4444', '#facc15', '#3b82f6', '#fb923c'];
+  const LANE_LABELS_5     = ['G', 'R', 'Y', 'B', 'O'];
+  const LANE_LABELS_DRUMS = ['K', 'R', 'Y', 'B', 'G'];
+  const CHART_ACCENTS     = ['#2563eb', '#059669', '#d97706', '#9333ea'];
+
+  // ---- Global State ----
+  const state = {
+    catalog: [],
+    selectedIds: [],
+    loadedCharts: new Map(), // id -> full JSON payload
+    track: 'PART GUITAR',
+    diff: 'Expert',
+    barsPerRow: 4,
+    showDiffs: true,
+    diffRowsOnly: false,
+    susThreshBeats: 3.0,
+    highOnTop: true, // true: O top -> G bottom (pitch-like sheet music)
+    dark: false,
+    filterText: '',
+    // Derived score alignment
+    masterBars: [],
+    masterSections: [],
+    diffBars: [],       // bar indices (0-based) with chart disagreements
+    diffSlotsByBar: new Map(), // barIdx -> Set of 16th-subdivision slot indices
+    longSustains: [],   // [{barIdx, tick, sec, durBeats, chartIdx, chartName, lanes}]
+    curDiffCursor: -1,
+    curSusCursor: -1,
+    // Rendered systems metadata for fast playhead/hover
+    systems: [],        // [{idx, barStart, barEnd, canvas, card, layout, painted}]
+    systemObserver: null,
+    renderCharts: [],
+    renderChartData: [],
+    // Playback
+    playheadSec: 0,
+    isPlaying: false,
+    playbackRate: 1.0,
+    stemMode: 'full_mix',
+    audioChartId: null,
+    audioCtx: null,
+    audioBuffers: new Map(), // `${chartId}:${stemKey}` -> AudioBuffer
+    activeSources: [],
+    streamAudios: [],        // HTMLAudioElement[] for long/full-album HTTP range streaming
+    streamAudioCache: new Map(), // `${chartId}:${stemKey}` -> HTMLAudioElement
+    useStreamAudio: false,
+    playOriginAudioTime: 0,
+    playOriginSongSec: 0,
+    rafId: null,
+    lastScrolledSystem: -1,
+  };
+
+  // ---- DOM Refs ----
+  const $ = id => document.getElementById(id);
+  const elApp = $('app');
+  const elChartList = $('chartList');
+  const elSystems = $('systemsContainer');
+  const elSheetHeader = $('sheetHeaderWrap');
+  const elSheetScroll = $('sheetScroll');
+  const elTooltip = $('tooltip');
+  const elMinimap = $('minimapCanvas');
+  const elMinimapWrap = $('minimapWrap');
+  const elMinimapStats = $('minimapStats');
+  const elTimeReadout = $('timeReadout');
+  const elAudioStatus = $('audioStatus');
+
+  // ---- Utilities ----
+  function fmtTime(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    const m = Math.floor(s / 60);
+    const rem = s - m * 60;
+    return `${m}:${rem < 10 ? '0' : ''}${rem.toFixed(1)}`;
+  }
+
+  function laneColors() {
+    return state.dark ? LANE_COLORS_DARK : LANE_COLORS_LIGHT;
+  }
+
+  function laneName(lane, isDrums) {
+    return (isDrums ? LANE_LABELS_DRUMS : LANE_LABELS_5)[lane] || '?';
+  }
+
+  function lanesText(lanes, isDrums) {
+    return lanes.map(l => laneName(l, isDrums)).join('');
+  }
+
+  function getSelectedPayloads() {
+    return state.selectedIds.map(id => state.loadedCharts.get(id)).filter(Boolean);
+  }
+
+  function secToTickAndBar(sec) {
+    const bars = state.masterBars;
+    if (!bars.length) return { tick: 0, barIdx: 0 };
+    if (sec <= bars[0].sec) return { tick: bars[0].tick, barIdx: 0 };
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      if (sec <= b.endSec || i === bars.length - 1) {
+        const span = Math.max(0.0001, b.endSec - b.sec);
+        const frac = Math.max(0, Math.min(1, (sec - b.sec) / span));
+        return { tick: b.tick + frac * b.len, barIdx: i };
+      }
+    }
+    const last = bars[bars.length - 1];
+    return { tick: last.endTick, barIdx: bars.length - 1 };
+  }
+
+  function tickToSec(tick) {
+    const bars = state.masterBars;
+    if (!bars.length) return 0;
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      if (tick <= b.endTick || i === bars.length - 1) {
+        const frac = Math.max(0, Math.min(1, (tick - b.tick) / Math.max(1, b.len)));
+        return b.sec + frac * (b.endSec - b.sec);
+      }
+    }
+    return bars[bars.length - 1].endSec;
+  }
+
+  function getEventsForChart(chart) {
+    const trk = chart.tracks && chart.tracks[state.track];
+    if (!trk) return { isDrums: false, od: [], solo: [], events: [], stats: null };
+    const diffObj = trk.difficulties && trk.difficulties[state.diff];
+    return {
+      isDrums: !!trk.isDrums,
+      od: trk.od || [],
+      solo: trk.solo || [],
+      events: diffObj ? diffObj.events : [],
+      stats: diffObj || null,
+    };
+  }
+
+  // ---- API & Data Loading ----
+  async function loadCatalog() {
+    const resp = await fetch('/api/charts');
+    const data = await resp.json();
+    state.catalog = data.charts || [];
+    if (!state.selectedIds.length && data.initialIds && data.initialIds.length) {
+      state.selectedIds = data.initialIds.slice(0, 4);
+    }
+    renderSidebarList();
+    await ensureSelectedLoaded();
+    rebuildTrackAndStemSelectors();
+    recomputeAnalysisAndRender();
+    if (typeof data.initialTime === 'number' && !Number.isNaN(data.initialTime)) {
+      jumpToSec(data.initialTime, true);
+    }
+  }
+
+  async function ensureSelectedLoaded() {
+    const missing = state.selectedIds.filter(id => !state.loadedCharts.has(id));
+    if (!missing.length) return;
+    await Promise.all(missing.map(async id => {
+      const r = await fetch(`/api/chart?id=${encodeURIComponent(id)}`);
+      if (r.ok) {
+        const payload = await r.json();
+        state.loadedCharts.set(id, payload);
+      }
+    }));
+  }
+
+  function renderSidebarList() {
+    const q = state.filterText.trim().toLowerCase();
+    elChartList.innerHTML = '';
+    const filtered = state.catalog.filter(c => {
+      if (!q) return true;
+      return (c.name + ' ' + c.folder + ' ' + c.artist).toLowerCase().includes(q);
+    });
+    // Keep currently selected charts pinned to the top in Staff #1..#4 order
+    filtered.sort((a, b) => {
+      const ia = state.selectedIds.indexOf(a.id);
+      const ib = state.selectedIds.indexOf(b.id);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return 0;
+    });
+    if (!filtered.length) {
+      elChartList.innerHTML = '<div style="padding:12px;color:var(--ink-muted)">No charts match filter.</div>';
+      return;
+    }
+    filtered.forEach(c => {
+      const idx = state.selectedIds.indexOf(c.id);
+      const selected = idx !== -1;
+      const item = document.createElement('div');
+      item.className = 'chart-item' + (selected ? ' selected' : '');
+      if (selected) {
+        item.style.boxShadow = `inset 4px 0 0 ${CHART_ACCENTS[idx % CHART_ACCENTS.length]}`;
+      }
+      item.innerHTML = `
+        <input type="checkbox" ${selected ? 'checked' : ''} />
+        <div class="chart-meta">
+          <div class="chart-title">${escapeHtml(c.name)}</div>
+          <div class="chart-sub" title="${escapeHtml(c.folder)}">${escapeHtml(c.folder)}</div>
+          ${selected ? `<span class="chart-badge" style="background:${CHART_ACCENTS[idx % CHART_ACCENTS.length]};color:#fff">Staff #${idx + 1}</span>` : ''}
+        </div>
+      `;
+      item.addEventListener('click', async ev => {
+        if (ev.target.tagName !== 'INPUT') {
+          const cb = item.querySelector('input');
+          cb.checked = !cb.checked;
+        }
+        await toggleChartSelection(c.id);
+      });
+      elChartList.appendChild(item);
+    });
+  }
+
+  async function toggleChartSelection(id) {
+    const i = state.selectedIds.indexOf(id);
+    if (i !== -1) {
+      state.selectedIds.splice(i, 1);
+    } else {
+      if (state.selectedIds.length >= 4) {
+        state.selectedIds.shift();
+      }
+      state.selectedIds.push(id);
+    }
+    renderSidebarList();
+    await ensureSelectedLoaded();
+    rebuildTrackAndStemSelectors();
+    recomputeAnalysisAndRender();
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, ch => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[ch]);
+  }
+
+  function rebuildTrackAndStemSelectors() {
+    const charts = getSelectedPayloads();
+    // Tracks union across selected charts
+    const trackSet = new Set();
+    charts.forEach(c => Object.keys(c.tracks || {}).forEach(t => trackSet.add(t)));
+    const ordered = ['PART GUITAR', 'PART RHYTHM', 'PART BASS', 'PART KEYS', 'PART DRUMS', 'PART DRUMS_2X']
+      .filter(t => trackSet.has(t));
+    trackSet.forEach(t => { if (!ordered.includes(t)) ordered.push(t); });
+
+    const selTrack = $('selTrack');
+    const prevTrack = state.track;
+    selTrack.innerHTML = '';
+    ordered.forEach(t => {
+      const opt = document.createElement('option');
+      opt.value = t;
+      opt.textContent = t.replace('PART ', '');
+      selTrack.appendChild(opt);
+    });
+    if (ordered.includes(prevTrack)) {
+      state.track = prevTrack;
+    } else if (ordered.length) {
+      state.track = ordered[0];
+    }
+    selTrack.value = state.track;
+
+    // Stems from first selected chart
+    const selStem = $('selStem');
+    const prevStem = state.stemMode;
+    selStem.innerHTML = '';
+    if (charts.length) {
+      const primary = charts[0];
+      state.audioChartId = primary.id;
+      const stems = primary.stems || [];
+      const mixStems = stems.filter(s => s.group === 'mix');
+      if (mixStems.length) {
+        const opt = document.createElement('option');
+        opt.value = 'full_mix';
+        opt.textContent = `Full Mix (${mixStems.length} stems)`;
+        selStem.appendChild(opt);
+      }
+      stems.forEach(st => {
+        const opt = document.createElement('option');
+        opt.value = st.key;
+        opt.textContent = st.group === 'deformer' ? `★ ${st.label}` : `Solo: ${st.label}`;
+        selStem.appendChild(opt);
+      });
+      if ([...selStem.options].some(o => o.value === prevStem)) {
+        state.stemMode = prevStem;
+      } else if (selStem.options.length) {
+        state.stemMode = selStem.options[0].value;
+      }
+      selStem.value = state.stemMode;
+    }
+  }
+
+  // ---- Diff & Long-Sustain Analysis ----
+  function recomputeAnalysisAndRender() {
+    const charts = getSelectedPayloads();
+    if (!charts.length) {
+      elSheetHeader.innerHTML = '';
+      elSystems.innerHTML = '<div class="empty-state">Select one or more charts from the left sidebar to inspect and compare.</div>';
+      elMinimapStats.innerHTML = '<div>No charts selected</div>';
+      drawMinimap();
+      return;
+    }
+
+    // Use longest bar grid among selected charts (usually identical)
+    let master = charts[0];
+    charts.forEach(c => { if ((c.bars || []).length > (master.bars || []).length) master = c; });
+    state.masterBars = master.bars || [];
+    state.masterSections = master.sections || [];
+    const tpqn = master.tpqn || 480;
+    const slotTicks = Math.max(1, Math.round(tpqn / 4)); // 16th-note resolution = 120t
+
+    // Index events per bar for each chart
+    const chartData = charts.map(c => getEventsForChart(c));
+
+    // Find long sustains across all selected charts
+    const longSustains = [];
+    const minSusTicks = state.susThreshBeats * tpqn;
+    chartData.forEach((cd, ci) => {
+      cd.events.forEach(ev => {
+        if (ev.d >= minSusTicks) {
+          const barIdx = findBarIndexForTick(ev.t);
+          longSustains.push({
+            barIdx,
+            tick: ev.t,
+            sec: ev.s,
+            durBeats: +(ev.d / tpqn).toFixed(2),
+            chartIdx: ci,
+            chartName: charts[ci].name,
+            lanes: ev.lanes,
+            isDrums: cd.isDrums,
+          });
+        }
+      });
+    });
+    longSustains.sort((a, b) => a.tick - b.tick || a.chartIdx - b.chartIdx);
+    state.longSustains = longSustains;
+    state.curSusCursor = -1;
+
+    // Find per-bar & per-16th-slot diffs when 2+ charts selected
+    const diffBars = [];
+    const diffSlotsByBar = new Map();
+    if (charts.length >= 2) {
+      // Pre-bucket each chart's events by barIdx
+      const buckets = chartData.map(cd => {
+        const m = new Map();
+        cd.events.forEach(ev => {
+          const bi = findBarIndexForTick(ev.t);
+          if (!m.has(bi)) m.set(bi, []);
+          m.get(bi).push(ev);
+        });
+        return m;
+      });
+
+      for (let bi = 0; bi < state.masterBars.length; bi++) {
+        const bar = state.masterBars[bi];
+        const nSlots = Math.max(1, Math.round(bar.len / slotTicks));
+        const slotSets = new Set();
+
+        // Build per-chart slot signature: presence + sustain bucket
+        const perChartSlot = charts.map((_, ci) => {
+          const sigs = new Array(nSlots).fill('');
+          const evs = buckets[ci].get(bi) || [];
+          evs.forEach(ev => {
+            const sl = Math.max(0, Math.min(nSlots - 1, Math.round((ev.t - bar.tick) / slotTicks)));
+            const susTag = ev.sus ? `S${Math.round(ev.d / (tpqn / 2))}` : 'N';
+            const modTag = (ev.hopo ? 'H' : (ev.fstrum ? 'F' : '')) + ((ev.toms && ev.toms.length) ? `T${ev.toms.join('')}` : '');
+            const token = ev.lanes.join(',') + ':' + susTag + modTag;
+            sigs[sl] = sigs[sl] ? (sigs[sl] + '|' + token) : token;
+          });
+          return sigs;
+        });
+
+        for (let sl = 0; sl < nSlots; sl++) {
+          const first = perChartSlot[0][sl];
+          for (let ci = 1; ci < charts.length; ci++) {
+            if (perChartSlot[ci][sl] !== first) {
+              slotSets.add(sl);
+              break;
+            }
+          }
+        }
+        if (slotSets.size > 0) {
+          diffBars.push(bi);
+          diffSlotsByBar.set(bi, slotSets);
+        }
+      }
+    }
+    state.diffBars = diffBars;
+    state.diffSlotsByBar = diffSlotsByBar;
+    state.curDiffCursor = -1;
+
+    renderSheetHeader(charts, chartData);
+    renderAllSystems(charts, chartData);
+    updateMinimapStats(charts);
+    drawMinimap();
+  }
+
+  function findBarIndexForTick(tick) {
+    const bars = state.masterBars;
+    if (!bars.length) return 0;
+    let lo = 0, hi = bars.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (bars[mid].tick <= tick) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  function renderSheetHeader(charts, chartData) {
+    const primary = charts[0];
+    const pills = charts.map((c, ci) => {
+      const st = chartData[ci].stats;
+      const cnt = st ? `${st.onsets} onsets · ${st.chords} chords · ${st.sustains} sus` : 'no track';
+      return `<span class="pill" style="border-left:4px solid ${CHART_ACCENTS[ci % CHART_ACCENTS.length]}">
+        #${ci + 1} ${escapeHtml(c.name)} (${cnt})
+      </span>`;
+    }).join('');
+    const diffPill = charts.length >= 2
+      ? `<span class="pill diff">${state.diffBars.length} / ${state.masterBars.length} bars differ</span>`
+      : '';
+    const susPill = state.susThreshBeats < 900
+      ? `<span class="pill warn">${state.longSustains.length} sustains ≥ ${state.susThreshBeats}b</span>`
+      : '';
+
+    elSheetHeader.innerHTML = `
+      <div class="sheet-page-header">
+        <div>
+          <h1 class="sheet-song-title">${escapeHtml(primary.artist ? primary.artist + ' — ' : '')}${escapeHtml(primary.folder.replace(/\s*\(v[^)]*\)\s*$/i, ''))}</h1>
+          <div class="sheet-song-sub">
+            ${escapeHtml(state.track)} · ${escapeHtml(state.diff)} · ${state.masterBars.length} bars · ${fmtTime(primary.durationSec)}
+          </div>
+        </div>
+        <div class="sheet-summary-pills">
+          ${pills}${diffPill}${susPill}
+        </div>
+      </div>
+    `;
+  }
+
+  function updateMinimapStats(charts) {
+    elMinimapStats.innerHTML = `
+      <div><strong>${charts.length}</strong> chart${charts.length > 1 ? 's' : ''} · <strong>${state.masterBars.length}</strong> bars</div>
+      <div>Diffs: <strong>${state.diffBars.length}</strong> bars · Long sus: <strong>${state.longSustains.length}</strong></div>
+    `;
+  }
+
+  // ---- Sheet Music System Rendering ----
+  function renderAllSystems(charts, chartData) {
+    if (state.systemObserver) {
+      try { state.systemObserver.disconnect(); } catch (_) {}
+      state.systemObserver = null;
+    }
+    elSystems.innerHTML = '';
+    state.systems = [];
+    state.renderCharts = charts;
+    state.renderChartData = chartData;
+
+    const bars = state.masterBars;
+    const bpr = state.barsPerRow;
+    const nCharts = charts.length;
+    const tpqn = charts[0].tpqn || 480;
+    const rowH = 72;
+    const totalH = 28 + nCharts * rowH + Math.max(0, nCharts - 1) * 6 + 6;
+
+    // Pre-index sections by barIdx
+    const sectionByBar = new Map();
+    state.masterSections.forEach(s => {
+      const bi = findBarIndexForTick(s.tick);
+      if (!sectionByBar.has(bi)) sectionByBar.set(bi, s.label);
+    });
+
+    // O(N) sliding-window event slicing across systems (fast even on 2,400-bar full albums)
+    const cursors = chartData.map(() => 0);
+    const activeCarry = chartData.map(() => []);
+
+    const frag = document.createDocumentFragment();
+    let renderedCount = 0;
+
+    for (let b0 = 0; b0 < bars.length; b0 += bpr) {
+      const b1 = Math.min(bars.length, b0 + bpr);
+
+      let sysHasDiff = false;
+      for (let bi = b0; bi < b1; bi++) {
+        if (state.diffSlotsByBar.has(bi)) { sysHasDiff = true; break; }
+      }
+
+      const sysStartTick = bars[b0].tick;
+      const sysEndTick = bars[b1 - 1].endTick;
+
+      // Advance O(N) event pointers even for skipped diff-only systems so cursors stay exact
+      const sliced = chartData.map((cd, ci) => {
+        const evs = cd.events;
+        let idx = cursors[ci];
+        const carry = activeCarry[ci].filter(ev => (ev.t + ev.d) > sysStartTick);
+        while (idx < evs.length && evs[idx].t < sysEndTick) {
+          const ev = evs[idx++];
+          if ((ev.t + ev.d) > sysStartTick) carry.push(ev);
+        }
+        cursors[ci] = idx;
+        activeCarry[ci] = carry.filter(ev => (ev.t + ev.d) > sysEndTick);
+        return carry;
+      });
+
+      if (state.diffRowsOnly && charts.length >= 2 && !sysHasDiff) {
+        continue;
+      }
+
+      const sysHasLongSus = state.longSustains.some(ls => ls.barIdx >= b0 && ls.barIdx < b1);
+
+      const card = document.createElement('div');
+      card.className = 'system-card'
+        + (sysHasDiff && state.showDiffs ? ' has-diff' : '')
+        + (sysHasLongSus ? ' has-long-sus' : '');
+      card.dataset.barStart = b0;
+
+      const canvas = document.createElement('canvas');
+      canvas.className = 'system-canvas';
+      canvas.style.width = '100%';
+      canvas.style.height = totalH + 'px';
+      card.appendChild(canvas);
+      frag.appendChild(card);
+
+      const sysObj = {
+        idx: state.systems.length,
+        barStart: b0,
+        barEnd: b1,
+        startTick: sysStartTick,
+        endTick: sysEndTick,
+        startSec: bars[b0].sec,
+        endSec: bars[b1 - 1].endSec,
+        card,
+        canvas,
+        sliced,
+        sectionByBar,
+        tpqn,
+        layout: null,
+        painted: false,
+      };
+      card._sysObj = sysObj;
+      state.systems.push(sysObj);
+      renderedCount++;
+
+      // Bind interactions
+      canvas.addEventListener('click', ev => onSystemClick(ev, sysObj));
+      canvas.addEventListener('mousemove', ev => onSystemHover(ev, sysObj, state.renderCharts, state.renderChartData));
+      canvas.addEventListener('mouseleave', () => { elTooltip.style.display = 'none'; });
+    }
+
+    if (!renderedCount) {
+      elSystems.innerHTML = '<div class="empty-state">No systems with differences found! Turn off "Diff Rows Only" to see all bars.</div>';
+      return;
+    }
+
+    elSystems.appendChild(frag);
+    setupLazyCanvasObserver(charts, chartData);
+  }
+
+  function setupLazyCanvasObserver(charts, chartData) {
+    const virtualize = state.systems.length > 50;
+    if (!virtualize || typeof IntersectionObserver === 'undefined') {
+      paintAllSystems(charts, chartData);
+      return;
+    }
+    const cssWidth = Math.max(640, elSystems.clientWidth - 22);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    // Immediately paint the first 10 systems so initial viewport appears instantly
+    for (let i = 0; i < Math.min(10, state.systems.length); i++) {
+      paintSystem(state.systems[i], charts, chartData, cssWidth, dpr);
+      state.systems[i].painted = true;
+    }
+
+    state.systemObserver = new IntersectionObserver(entries => {
+      const cw = Math.max(640, elSystems.clientWidth - 22);
+      const curDpr = Math.min(window.devicePixelRatio || 1, 2);
+      for (const entry of entries) {
+        const sys = entry.target._sysObj;
+        if (!sys) continue;
+        if (entry.isIntersecting) {
+          if (!sys.painted || sys.canvas.width === 0) {
+            paintSystem(sys, state.renderCharts, state.renderChartData, cw, curDpr);
+            sys.painted = true;
+          }
+        } else if (sys.painted) {
+          // Release GPU backing texture for far off-screen systems (keeps full-album RAM < 30 MB)
+          sys.canvas.width = 0;
+          sys.canvas.height = 0;
+          sys.painted = false;
+        }
+      }
+    }, { root: elSheetScroll, rootMargin: '900px 0px' });
+
+    state.systems.forEach(sys => state.systemObserver.observe(sys.card));
+  }
+
+  function paintAllSystems(charts, chartData) {
+    state.renderCharts = charts;
+    state.renderChartData = chartData;
+    const cssWidth = Math.max(640, elSystems.clientWidth - 22);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const virtualize = state.systems.length > 50;
+    if (!virtualize) {
+      state.systems.forEach(sys => {
+        paintSystem(sys, charts, chartData, cssWidth, dpr);
+        sys.painted = true;
+      });
+      return;
+    }
+    // Only repaint systems near the current scroll viewport; mark others dirty for lazy paint
+    const vRect = elSheetScroll.getBoundingClientRect();
+    const topLim = vRect.top - 900;
+    const botLim = vRect.bottom + 900;
+    state.systems.forEach(sys => {
+      const r = sys.card.getBoundingClientRect();
+      if (r.bottom >= topLim && r.top <= botLim) {
+        paintSystem(sys, charts, chartData, cssWidth, dpr);
+        sys.painted = true;
+      } else if (sys.painted) {
+        sys.canvas.width = 0;
+        sys.canvas.height = 0;
+        sys.painted = false;
+      }
+    });
+  }
+
+  function paintSystem(sys, charts, chartData, cssWidth, dpr) {
+    const nCharts = charts.length;
+    const headerH = 28;
+    const staffPadTop = 14;
+    const lineGap = 11;       // 5 lines -> 4 * 11 = 44px staff height
+    const staffH = lineGap * 4;
+    const staffPadBot = 14;
+    const rowH = staffPadTop + staffH + staffPadBot; // 72px per chart staff
+    const interChartGap = 6;
+    const labelW = 148;
+    const rightPad = 14;
+    const totalH = headerH + nCharts * rowH + Math.max(0, nCharts - 1) * interChartGap + 6;
+
+    const canvas = sys.canvas;
+    canvas.style.width = cssWidth + 'px';
+    canvas.style.height = totalH + 'px';
+    canvas.width = Math.round(cssWidth * dpr);
+    canvas.height = Math.round(totalH * dpr);
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const cs = getComputedStyle(document.body);
+    const cPaper = cs.getPropertyValue('--paper').trim();
+    const cInk = cs.getPropertyValue('--ink').trim();
+    const cMuted = cs.getPropertyValue('--ink-muted').trim();
+    const cStaff = cs.getPropertyValue('--staff-line').trim();
+    const cBar = cs.getPropertyValue('--bar-line').trim();
+    const cBeat = cs.getPropertyValue('--beat-line').trim();
+    const cSub = cs.getPropertyValue('--sub-line').trim();
+    const cDiffBg = cs.getPropertyValue('--diff-bg').trim();
+    const cDiffBorder = cs.getPropertyValue('--diff-border').trim();
+    const cSusWarn = cs.getPropertyValue('--sus-warn').trim();
+    const cOdBg = cs.getPropertyValue('--od-bg').trim();
+    const cSolo = cs.getPropertyValue('--solo-line').trim();
+    const cPlayhead = cs.getPropertyValue('--playhead').trim();
+    const colors = laneColors();
+
+    // Background
+    ctx.fillStyle = cPaper;
+    ctx.fillRect(0, 0, cssWidth, totalH);
+
+    const plotX = labelW;
+    const plotW = Math.max(100, cssWidth - labelW - rightPad);
+    const bars = state.masterBars;
+    const totalTicks = Math.max(1, sys.endTick - sys.startTick);
+    const xOfTick = tk => plotX + ((tk - sys.startTick) / totalTicks) * plotW;
+
+    sys.layout = {
+      plotX, plotW, headerH, rowH, interChartGap, staffPadTop, lineGap, totalH,
+      startTick: sys.startTick, totalTicks,
+    };
+
+    const staffTopY = ci => headerH + ci * (rowH + interChartGap) + staffPadTop;
+    const laneY = (ci, lane) => {
+      const top = staffTopY(ci);
+      const pos = state.highOnTop ? (4 - lane) : lane;
+      return top + pos * lineGap;
+    };
+
+    const stavesStartY = headerH + 2;
+    const stavesEndY = totalH - 6;
+
+    // 1. Diff column highlight washes (behind everything)
+    const slotTicks = Math.max(1, Math.round(sys.tpqn / 4));
+    if (state.showDiffs && nCharts >= 2) {
+      for (let bi = sys.barStart; bi < sys.barEnd; bi++) {
+        const slots = state.diffSlotsByBar.get(bi);
+        if (!slots || !slots.size) continue;
+        const bar = bars[bi];
+        ctx.fillStyle = cDiffBg;
+        slots.forEach(sl => {
+          const x0 = xOfTick(bar.tick + sl * slotTicks);
+          const x1 = xOfTick(Math.min(bar.endTick, bar.tick + (sl + 1) * slotTicks));
+          ctx.fillRect(x0, stavesStartY, Math.max(2, x1 - x0), stavesEndY - stavesStartY);
+        });
+      }
+    }
+
+    // 2. Vertical barlines, beat lines, 16th hairlines, and measure headers
+    for (let bi = sys.barStart; bi < sys.barEnd; bi++) {
+      const bar = bars[bi];
+      const bx0 = xOfTick(bar.tick);
+      const bx1 = xOfTick(bar.endTick);
+
+      // 16th & quarter beat lines
+      const beatTicks = sys.tpqn * (4 / bar.den);
+      const nSub = Math.max(1, Math.round(bar.len / slotTicks));
+      for (let s = 1; s < nSub; s++) {
+        const tk = bar.tick + s * slotTicks;
+        if (tk >= bar.endTick) break;
+        const sx = xOfTick(tk);
+        const isBeat = Math.abs((tk - bar.tick) % beatTicks) < 2;
+        ctx.beginPath();
+        ctx.strokeStyle = isBeat ? cBeat : cSub;
+        ctx.lineWidth = isBeat ? 1 : 0.6;
+        if (isBeat) ctx.setLineDash([3, 3]);
+        else ctx.setLineDash([]);
+        ctx.moveTo(sx, stavesStartY);
+        ctx.lineTo(sx, stavesEndY);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Solid barline
+      ctx.beginPath();
+      ctx.strokeStyle = cBar;
+      ctx.lineWidth = 1.25;
+      ctx.moveTo(bx0, stavesStartY);
+      ctx.lineTo(bx0, stavesEndY);
+      ctx.stroke();
+
+      // Bar header: Bar # + timestamp + section label
+      ctx.fillStyle = cInk;
+      ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.textBaseline = 'top';
+      ctx.fillText(`B${bar.bar}`, bx0 + 4, 4);
+
+      ctx.fillStyle = cMuted;
+      ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.fillText(fmtTime(bar.sec), bx0 + 34, 5);
+
+      const secLbl = sys.sectionByBar.get(bi);
+      if (secLbl) {
+        ctx.fillStyle = state.dark ? '#93c5fd' : '#1d4ed8';
+        ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const secX = Math.min(bx1 - 60, bx0 + 78);
+        ctx.fillText(`[${secLbl}]`, Math.max(bx0 + 4, secX), 5);
+      }
+
+      // Small amber dot if bar has diff
+      if (state.showDiffs && nCharts >= 2 && state.diffSlotsByBar.has(bi)) {
+        ctx.fillStyle = cDiffBorder;
+        ctx.beginPath();
+        ctx.arc(bx1 - 8, 9, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // Closing barline at right edge of system
+    ctx.beginPath();
+    ctx.strokeStyle = cBar;
+    ctx.lineWidth = 1.6;
+    ctx.moveTo(plotX + plotW, stavesStartY);
+    ctx.lineTo(plotX + plotW, stavesEndY);
+    ctx.stroke();
+
+    // Left orchestral bracket connecting all stacked charts
+    if (nCharts >= 2) {
+      const yTop = staffTopY(0);
+      const yBot = staffTopY(nCharts - 1) + staffH;
+      ctx.beginPath();
+      ctx.strokeStyle = cBar;
+      ctx.lineWidth = 2.5;
+      ctx.moveTo(plotX - 2, yTop);
+      ctx.lineTo(plotX - 2, yBot);
+      ctx.stroke();
+    }
+
+    // 3. Draw each stacked chart staff + notes + sustains
+    const minSusFlagTicks = state.susThreshBeats * sys.tpqn;
+
+    for (let ci = 0; ci < nCharts; ci++) {
+      const chart = charts[ci];
+      const cd = chartData[ci];
+      const topY = staffTopY(ci);
+      const botY = topY + staffH;
+      const accent = CHART_ACCENTS[ci % CHART_ACCENTS.length];
+
+      // Overdrive background washes
+      ctx.fillStyle = cOdBg;
+      cd.od.forEach(r => {
+        if (r.e > sys.startTick && r.t < sys.endTick) {
+          const x0 = xOfTick(Math.max(r.t, sys.startTick));
+          const x1 = xOfTick(Math.min(r.e, sys.endTick));
+          ctx.fillRect(x0, topY - 4, Math.max(1, x1 - x0), staffH + 8);
+        }
+      });
+
+      // Solo bracket above staff
+      ctx.strokeStyle = cSolo;
+      ctx.lineWidth = 2;
+      cd.solo.forEach(r => {
+        if (r.e > sys.startTick && r.t < sys.endTick) {
+          const x0 = xOfTick(Math.max(r.t, sys.startTick));
+          const x1 = xOfTick(Math.min(r.e, sys.endTick));
+          ctx.beginPath();
+          ctx.moveTo(x0, topY - 6);
+          ctx.lineTo(x1, topY - 6);
+          ctx.stroke();
+        }
+      });
+
+      // 5 horizontal fret lines + left fret labels
+      for (let ln = 0; ln < 5; ln++) {
+        const y = laneY(ci, ln);
+        ctx.beginPath();
+        ctx.strokeStyle = cStaff;
+        ctx.lineWidth = 1;
+        ctx.moveTo(plotX, y);
+        ctx.lineTo(plotX + plotW, y);
+        ctx.stroke();
+
+        // Colored fret letter right next to staff
+        ctx.fillStyle = colors[ln];
+        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'right';
+        ctx.fillText(laneName(ln, cd.isDrums), plotX - 7, y + 0.5);
+      }
+      ctx.textAlign = 'left';
+
+      // Chart label on far left (highlight variant tag clearly when present)
+      ctx.fillStyle = accent;
+      ctx.fillRect(6, topY - 2, 3.5, staffH + 4);
+      const parenMatch = chart.name.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+      const line1Raw = parenMatch ? parenMatch[1].trim() : chart.name;
+      const line2Raw = parenMatch ? parenMatch[2].trim() : '';
+
+      ctx.fillStyle = cInk;
+      ctx.font = '700 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textBaseline = 'top';
+      ctx.fillText(truncateCanvasText(ctx, line1Raw, labelW - 34), 14, topY - 1);
+
+      if (line2Raw) {
+        ctx.fillStyle = accent;
+        ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.fillText(truncateCanvasText(ctx, line2Raw, labelW - 34), 14, topY + 13);
+      }
+
+      // Mini bar onset count summary
+      const evCountInSys = sys.sliced[ci].filter(e => e.t >= sys.startTick).length;
+      ctx.fillStyle = cMuted;
+      ctx.font = '500 9.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.fillText(`#${ci + 1} · ${evCountInSys} notes`, 14, line2Raw ? topY + 27 : topY + 16);
+
+      // Draw Sustains FIRST (underneath noteheads)
+      const evs = sys.sliced[ci];
+      evs.forEach(ev => {
+        if (!ev.sus) return;
+        const isLong = ev.d >= minSusFlagTicks;
+        const xStartRaw = xOfTick(ev.t);
+        const xEndRaw = xOfTick(ev.t + ev.d);
+        const x0 = Math.max(plotX, xStartRaw);
+        const x1 = Math.min(plotX + plotW, xEndRaw);
+        if (x1 <= x0 + 1) return;
+
+        ev.lanes.forEach((ln, k) => {
+          const y = laneY(ci, ln);
+          const col = colors[ln];
+          const dur = (ev.durs && ev.durs[k]) ? ev.durs[k] : ev.d;
+          const x1Lane = Math.min(plotX + plotW, xOfTick(ev.t + dur));
+          if (x1Lane <= x0 + 1) return;
+
+          // Sustain tail bar
+          ctx.save();
+          ctx.fillStyle = col;
+          ctx.globalAlpha = state.dark ? 0.52 : 0.36;
+          ctx.fillRect(x0, y - 3.6, x1Lane - x0, 7.2);
+          ctx.globalAlpha = 0.95;
+          // Crisp top/bottom edge on long sustains for instant readability
+          if (isLong) {
+            ctx.strokeStyle = cSusWarn;
+            ctx.lineWidth = 1.2;
+            ctx.strokeRect(x0, y - 4, x1Lane - x0, 8);
+          }
+          // Exact note-off vertical cap (if ending inside this system)
+          if (ev.t + dur <= sys.endTick) {
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(x1Lane, y - 5.5);
+            ctx.lineTo(x1Lane, y + 5.5);
+            ctx.stroke();
+          } else {
+            // Continuation arrow at right edge (tied to next system!)
+            ctx.fillStyle = col;
+            ctx.beginPath();
+            ctx.moveTo(plotX + plotW - 1, y);
+            ctx.lineTo(plotX + plotW - 7, y - 4);
+            ctx.lineTo(plotX + plotW - 7, y + 4);
+            ctx.closePath();
+            ctx.fill();
+          }
+          // Continuation tick on left edge if started in an earlier system
+          if (ev.t < sys.startTick) {
+            ctx.fillStyle = col;
+            ctx.fillRect(plotX, y - 4.5, 3, 9);
+          }
+          ctx.restore();
+        });
+
+        // Strange-sustain duration badge (printed once per onset inside its start system)
+        if (isLong && ev.t >= sys.startTick) {
+          const beats = (ev.d / sys.tpqn).toFixed(1);
+          const badgeTxt = `${beats}b`;
+          const topLaneY = Math.min(...ev.lanes.map(l => laneY(ci, l)));
+          const bx = Math.min(plotX + plotW - 32, x0 + 6);
+          const by = Math.max(headerH + 1, topLaneY - 12);
+          ctx.save();
+          ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          const tw = ctx.measureText(badgeTxt).width + 6;
+          ctx.fillStyle = cSusWarn;
+          roundRect(ctx, bx, by - 5, tw, 12, 3);
+          ctx.fill();
+          ctx.fillStyle = '#fff';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badgeTxt, bx + 3, by + 1);
+          ctx.restore();
+        }
+      });
+
+      // Draw Noteheads & Chord Stems
+      evs.forEach(ev => {
+        if (ev.t < sys.startTick || ev.t >= sys.endTick) return;
+        const x = xOfTick(ev.t);
+
+        // Chord stem linking simultaneous lanes
+        if (ev.lanes.length > 1) {
+          const ys = ev.lanes.map(l => laneY(ci, l));
+          const yMin = Math.min(...ys);
+          const yMax = Math.max(...ys);
+          ctx.beginPath();
+          ctx.strokeStyle = cInk;
+          ctx.lineWidth = 1.8;
+          ctx.moveTo(x, yMin);
+          ctx.lineTo(x, yMax);
+          ctx.stroke();
+        }
+
+        ev.lanes.forEach(ln => {
+          const y = laneY(ci, ln);
+          const col = colors[ln];
+          const isCymbal = cd.isDrums && ln >= 2 && !(ev.toms && ev.toms.includes(ln));
+
+          ctx.save();
+          ctx.fillStyle = col;
+          ctx.strokeStyle = state.dark ? '#0f1218' : '#1c1917';
+          ctx.lineWidth = 1.25;
+
+          if (cd.isDrums && ln === 0) {
+            // Kick drum: wide pill
+            roundRect(ctx, x - 5.5, y - 3.2, 11, 6.4, 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (isCymbal) {
+            // Pro cymbal: crisp diamond
+            ctx.beginPath();
+            ctx.moveTo(x, y - 5.2);
+            ctx.lineTo(x + 5.2, y);
+            ctx.lineTo(x, y + 5.2);
+            ctx.lineTo(x - 5.2, y);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            // Musical oval notehead
+            ctx.beginPath();
+            ctx.ellipse(x, y, 4.9, 3.8, -0.22, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+
+          // HOPO white inner dot
+          if (ev.hopo) {
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(x, y, 2.0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        });
+
+        // Forced strum indicator
+        if (ev.fstrum) {
+          const topYNote = Math.min(...ev.lanes.map(l => laneY(ci, l)));
+          ctx.fillStyle = cInk;
+          ctx.font = '700 8px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('▼', x, topYNote - 7);
+          ctx.textAlign = 'left';
+        }
+      });
+    }
+
+    // 4. Live Playhead Overlay if inside this system
+    if (state.playheadSec >= sys.startSec && state.playheadSec <= sys.endSec) {
+      const { tick } = secToTickAndBar(state.playheadSec);
+      const px = xOfTick(tick);
+      ctx.save();
+      ctx.strokeStyle = cPlayhead;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px, 2);
+      ctx.lineTo(px, totalH - 2);
+      ctx.stroke();
+      // Top playhead triangle
+      ctx.fillStyle = cPlayhead;
+      ctx.beginPath();
+      ctx.moveTo(px - 5, 1);
+      ctx.lineTo(px + 5, 1);
+      ctx.lineTo(px, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      sys.card.classList.add('active-system');
+    } else {
+      sys.card.classList.remove('active-system');
+    }
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function truncateCanvasText(ctx, text, maxW) {
+    if (ctx.measureText(text).width <= maxW) return text;
+    let s = text;
+    while (s.length > 3 && ctx.measureText(s + '…').width > maxW) {
+      s = s.slice(0, -1);
+    }
+    return s + '…';
+  }
+
+  // ---- Hover Tooltip & Click Seek ----
+  function onSystemClick(ev, sys) {
+    if (!sys.layout) return;
+    const rect = sys.canvas.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const { plotX, plotW, startTick, totalTicks } = sys.layout;
+    const frac = Math.max(0, Math.min(1, (x - plotX) / plotW));
+    const tick = startTick + frac * totalTicks;
+    const sec = tickToSec(tick);
+    seekAudioTo(sec, false);
+  }
+
+  function onSystemHover(ev, sys, charts, chartData) {
+    if (!sys.layout) return;
+    const rect = sys.canvas.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const { plotX, plotW, startTick, totalTicks } = sys.layout;
+    if (x < plotX || x > plotX + plotW) {
+      elTooltip.style.display = 'none';
+      return;
+    }
+    const frac = (x - plotX) / plotW;
+    const tick = startTick + frac * totalTicks;
+    const barIdx = findBarIndexForTick(tick);
+    const bar = state.masterBars[barIdx];
+    const tpqn = sys.tpqn || 480;
+    const beatInBar = (tick - bar.tick) / tpqn + 1;
+    const sec = tickToSec(tick);
+
+    // Find nearest/active note at this tick in each chart (within +/- 75 ticks or active sustain)
+    const rows = charts.map((c, ci) => {
+      const cd = chartData[ci];
+      const evs = sys.sliced[ci];
+      let hit = null;
+      let bestDist = 90;
+      for (const e of evs) {
+        const d = Math.abs(e.t - tick);
+        if (d < bestDist) {
+          bestDist = d;
+          hit = { e, kind: 'onset' };
+        }
+      }
+      if (!hit) {
+        for (const e of evs) {
+          if (e.sus && e.t <= tick && tick <= e.t + e.d) {
+            hit = { e, kind: 'sustain' };
+            break;
+          }
+        }
+      }
+      let val = '<span style="color:#64748b">— (rest)</span>';
+      if (hit) {
+        const e = hit.e;
+        const f = lanesText(e.lanes, cd.isDrums);
+        const susStr = e.sus ? ` · ${(e.d / tpqn).toFixed(2)}b (${e.d}t)` : ` · ${e.d}t`;
+        const tag = e.hopo ? ' HOPO' : (e.fstrum ? ' STRUM' : '');
+        const kindTag = hit.kind === 'sustain' ? ' [held]' : '';
+        val = `${f}${susStr}${tag}${kindTag}`;
+      }
+      return `<div class="tt-row">
+        <span class="tt-lbl" style="color:${CHART_ACCENTS[ci % CHART_ACCENTS.length]}">#${ci + 1} ${escapeHtml(c.name)}</span>
+        <span class="tt-val">${val}</span>
+      </div>`;
+    }).join('');
+
+    elTooltip.innerHTML = `
+      <div class="tt-head">Bar ${bar.bar}.${beatInBar.toFixed(2)} · ${fmtTime(sec)} · tick ${Math.round(tick)} (${bar.bpm} BPM)</div>
+      ${rows}
+    `;
+    elTooltip.style.display = 'block';
+    const tx = Math.min(window.innerWidth - 360, ev.clientX + 14);
+    const ty = Math.min(window.innerHeight - 150, ev.clientY + 14);
+    elTooltip.style.left = Math.max(8, tx) + 'px';
+    elTooltip.style.top = Math.max(8, ty) + 'px';
+  }
+
+  // ---- Song Minimap ----
+  function drawMinimap() {
+    const w = Math.max(200, elMinimapWrap.clientWidth);
+    const h = elMinimapWrap.clientHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    elMinimap.width = Math.round(w * dpr);
+    elMinimap.height = Math.round(h * dpr);
+    const ctx = elMinimap.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const cs = getComputedStyle(document.body);
+    ctx.fillStyle = cs.getPropertyValue('--paper').trim();
+    ctx.fillRect(0, 0, w, h);
+
+    const charts = getSelectedPayloads();
+    const bars = state.masterBars;
+    if (!charts.length || !bars.length) return;
+    const totalEnd = Math.max(1, bars[bars.length - 1].endTick);
+    const nBars = bars.length;
+
+    // Diff bar background ticks
+    if (state.showDiffs && charts.length >= 2) {
+      ctx.fillStyle = cs.getPropertyValue('--diff-bg').trim();
+      state.diffBars.forEach(bi => {
+        const b = bars[bi];
+        const x0 = (b.tick / totalEnd) * w;
+        const x1 = (b.endTick / totalEnd) * w;
+        ctx.fillRect(x0, 0, Math.max(1.5, x1 - x0), h);
+      });
+    }
+
+    // Per-chart mini density lanes
+    const laneH = (h - 8) / charts.length;
+    charts.forEach((c, ci) => {
+      const cd = getEventsForChart(c);
+      const yBase = 4 + ci * laneH;
+      ctx.fillStyle = CHART_ACCENTS[ci % CHART_ACCENTS.length];
+      ctx.globalAlpha = 0.72;
+      cd.events.forEach(ev => {
+        const x = (ev.t / totalEnd) * w;
+        const ew = ev.sus ? Math.max(1.5, (ev.d / totalEnd) * w) : 1.4;
+        ctx.fillRect(x, yBase + 1, ew, Math.max(2, laneH - 3));
+      });
+    });
+    ctx.globalAlpha = 1;
+
+    // Long sustain red markers along top
+    const cSus = cs.getPropertyValue('--sus-warn').trim();
+    ctx.fillStyle = cSus;
+    state.longSustains.forEach(ls => {
+      const x = (ls.tick / totalEnd) * w;
+      ctx.fillRect(x - 1, 0, 2.5, 6);
+    });
+
+    // Playhead
+    const { tick } = secToTickAndBar(state.playheadSec);
+    const px = (tick / totalEnd) * w;
+    ctx.strokeStyle = cs.getPropertyValue('--playhead').trim();
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px, 0);
+    ctx.lineTo(px, h);
+    ctx.stroke();
+  }
+
+  elMinimapWrap.addEventListener('click', ev => {
+    const bars = state.masterBars;
+    if (!bars.length) return;
+    const rect = elMinimapWrap.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    const totalEnd = bars[bars.length - 1].endTick;
+    const sec = tickToSec(frac * totalEnd);
+    jumpToSec(sec, true);
+  });
+
+  // ---- Navigation & Jumping ----
+  function jumpToBar(barIdx, scroll = true) {
+    if (!state.masterBars.length) return;
+    const bi = Math.max(0, Math.min(state.masterBars.length - 1, barIdx));
+    jumpToSec(state.masterBars[bi].sec, scroll);
+  }
+
+  function jumpToSec(sec, scroll = true) {
+    const maxSec = state.masterBars.length ? state.masterBars[state.masterBars.length - 1].endSec : 0;
+    const clamped = Math.max(0, Math.min(maxSec, sec));
+    seekAudioTo(clamped, scroll);
+  }
+
+  function scrollSystemIntoView(sec, smooth = false) {
+    const sys = state.systems.find(s => sec >= s.startSec && sec <= s.endSec);
+    if (!sys) return;
+    if (sys.idx === state.lastScrolledSystem && state.isPlaying) return;
+    state.lastScrolledSystem = sys.idx;
+    sys.card.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'center' });
+  }
+
+  function repaintPlayheadOnly() {
+    const charts = getSelectedPayloads();
+    if (!charts.length) return;
+    const chartData = charts.map(c => getEventsForChart(c));
+    const cssWidth = Math.max(640, elSystems.clientWidth - 22);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    // Repaint only systems that were active or are now active
+    state.systems.forEach(sys => {
+      const isNow = state.playheadSec >= sys.startSec && state.playheadSec <= sys.endSec;
+      const wasActive = sys.card.classList.contains('active-system');
+      if (isNow || wasActive) {
+        paintSystem(sys, charts, chartData, cssWidth, dpr);
+        sys.painted = true;
+      }
+    });
+
+    const { barIdx } = secToTickAndBar(state.playheadSec);
+    const barNum = state.masterBars[barIdx] ? state.masterBars[barIdx].bar : 1;
+    elTimeReadout.textContent = `${fmtTime(state.playheadSec)} · B${barNum}`;
+    drawMinimap();
+  }
+
+  // ---- Synced Multi-Stem Audio Engine (Web Audio for songs <=12m; HTTP Range <audio> streaming for full albums) ----
+  const STREAM_THRESHOLD_SEC = 720;
+
+  function ensureAudioCtx() {
+    if (!state.audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      state.audioCtx = new AC();
+    }
+    if (state.audioCtx.state === 'suspended') {
+      state.audioCtx.resume();
+    }
+    return state.audioCtx;
+  }
+
+  function getActiveStemKeys(primary) {
+    const stems = primary.stems || [];
+    if (state.stemMode === 'full_mix') {
+      return stems.filter(s => s.group === 'mix').map(s => s.key);
+    }
+    return [state.stemMode];
+  }
+
+  async function loadAudioBuffer(chartId, stemKey) {
+    const key = `${chartId}:${stemKey}`;
+    if (state.audioBuffers.has(key)) return state.audioBuffers.get(key);
+    // Keep Web Audio cache bounded to current chart to avoid unbounded RAM growth
+    if (state.audioBuffers.size > 16) {
+      state.audioBuffers.clear();
+    }
+    const ctx = ensureAudioCtx();
+    const resp = await fetch(`/api/audio?id=${encodeURIComponent(chartId)}&stem=${encodeURIComponent(stemKey)}`);
+    if (!resp.ok) throw new Error(`Failed loading ${stemKey}`);
+    const arr = await resp.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(arr);
+    state.audioBuffers.set(key, decoded);
+    return decoded;
+  }
+
+  async function getActiveStemBuffers() {
+    const charts = getSelectedPayloads();
+    if (!charts.length) return [];
+    const primary = charts[0];
+    const keys = getActiveStemKeys(primary);
+    if (!keys.length) return [];
+
+    const missing = keys.filter(k => !state.audioBuffers.has(`${primary.id}:${k}`));
+    if (missing.length) {
+      elAudioStatus.textContent = `Loading ${missing.length} stem(s)…`;
+    }
+    const bufs = await Promise.all(keys.map(k => loadAudioBuffer(primary.id, k).catch(() => null)));
+    elAudioStatus.textContent = 'Audio ready';
+    return bufs.filter(Boolean);
+  }
+
+  function getOrCreateStreamAudio(chartId, stemKey) {
+    const key = `${chartId}:${stemKey}`;
+    if (state.streamAudioCache.has(key)) return state.streamAudioCache.get(key);
+    const a = new Audio(`/api/audio?id=${encodeURIComponent(chartId)}&stem=${encodeURIComponent(stemKey)}`);
+    a.preload = 'auto';
+    a.volume = 0.92;
+    state.streamAudioCache.set(key, a);
+    return a;
+  }
+
+  function stopAudioNodes() {
+    state.activeSources.forEach(src => {
+      try { src.stop(); } catch (_) {}
+      try { src.disconnect(); } catch (_) {}
+    });
+    state.activeSources = [];
+    state.streamAudios.forEach(a => {
+      try { a.pause(); } catch (_) {}
+    });
+    state.streamAudios = [];
+    if (state.rafId) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
+  }
+
+  async function startPlayback(fromSec) {
+    stopAudioNodes();
+    const charts = getSelectedPayloads();
+    if (!charts.length) {
+      elAudioStatus.textContent = 'No chart selected';
+      return;
+    }
+    const primary = charts[0];
+    const offset = Math.max(0, fromSec);
+
+    if ((primary.durationSec || 0) > STREAM_THRESHOLD_SEC) {
+      const keys = getActiveStemKeys(primary);
+      if (!keys.length) {
+        elAudioStatus.textContent = 'No audio stems';
+        return;
+      }
+      state.useStreamAudio = true;
+      elAudioStatus.textContent = `Streaming ${keys.length} stem(s)…`;
+      const audios = keys.map(k => getOrCreateStreamAudio(primary.id, k));
+      await Promise.all(audios.map(a => new Promise(resolve => {
+        a.playbackRate = state.playbackRate;
+        const done = () => {
+          a.removeEventListener('seeked', done);
+          a.removeEventListener('canplay', done);
+          a.removeEventListener('error', done);
+          resolve();
+        };
+        if (a.readyState >= 1) {
+          if (Math.abs((a.currentTime || 0) - offset) > 0.04) {
+            a.addEventListener('seeked', done, { once: true });
+            a.addEventListener('error', done, { once: true });
+            try { a.currentTime = offset; } catch (_) { done(); }
+          } else {
+            resolve();
+          }
+        } else {
+          a.addEventListener('loadedmetadata', () => {
+            a.addEventListener('canplay', done, { once: true });
+            a.addEventListener('error', done, { once: true });
+            try { a.currentTime = offset; } catch (_) { done(); }
+          }, { once: true });
+          a.addEventListener('error', done, { once: true });
+          a.load();
+        }
+        setTimeout(done, 4000);
+      })));
+      state.streamAudios = audios;
+      await Promise.all(audios.map(a => a.play().catch(() => {})));
+      state.isPlaying = true;
+      state.lastScrolledSystem = -1;
+      elAudioStatus.textContent = 'Streaming audio';
+      updatePlayBtn();
+      tickPlaybackLoop();
+      return;
+    }
+
+    state.useStreamAudio = false;
+    const ctx = ensureAudioCtx();
+    const bufs = await getActiveStemBuffers();
+    if (!bufs.length) {
+      elAudioStatus.textContent = 'No audio stems';
+      return;
+    }
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = 0.92;
+    masterGain.connect(ctx.destination);
+
+    const startAt = ctx.currentTime + 0.03;
+    const sources = [];
+    bufs.forEach(buf => {
+      if (offset < buf.duration) {
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.playbackRate.value = state.playbackRate;
+        src.connect(masterGain);
+        src.start(startAt, offset);
+        sources.push(src);
+      }
+    });
+
+    state.activeSources = sources;
+    state.playOriginAudioTime = startAt;
+    state.playOriginSongSec = offset;
+    state.isPlaying = true;
+    state.lastScrolledSystem = -1;
+    updatePlayBtn();
+    tickPlaybackLoop();
+  }
+
+  function pausePlayback() {
+    if (state.isPlaying) {
+      if (state.useStreamAudio && state.streamAudios.length) {
+        state.playheadSec = state.streamAudios[0].currentTime || state.playheadSec;
+      } else if (state.audioCtx) {
+        const elapsed = Math.max(0, state.audioCtx.currentTime - state.playOriginAudioTime);
+        state.playheadSec = state.playOriginSongSec + elapsed * state.playbackRate;
+      }
+    }
+    stopAudioNodes();
+    state.isPlaying = false;
+    updatePlayBtn();
+    repaintPlayheadOnly();
+  }
+
+  function seekAudioTo(sec, scroll = false) {
+    state.playheadSec = Math.max(0, sec);
+    repaintPlayheadOnly();
+    if (scroll) {
+      state.lastScrolledSystem = -1;
+      scrollSystemIntoView(state.playheadSec, true);
+    }
+    if (state.isPlaying) {
+      startPlayback(state.playheadSec);
+    }
+  }
+
+  function tickPlaybackLoop() {
+    if (!state.isPlaying) return;
+    if (state.useStreamAudio) {
+      if (!state.streamAudios.length) return;
+      const leader = state.streamAudios[0];
+      state.playheadSec = leader.currentTime || state.playheadSec;
+      // Gently keep multi-stem streams locked within 80 ms
+      for (let i = 1; i < state.streamAudios.length; i++) {
+        const a = state.streamAudios[i];
+        if (!a.paused && Math.abs((a.currentTime || 0) - state.playheadSec) > 0.08) {
+          try { a.currentTime = state.playheadSec; } catch (_) {}
+        }
+      }
+      if (leader.ended) {
+        pausePlayback();
+        return;
+      }
+    } else {
+      if (!state.audioCtx) return;
+      const elapsed = Math.max(0, state.audioCtx.currentTime - state.playOriginAudioTime);
+      state.playheadSec = state.playOriginSongSec + elapsed * state.playbackRate;
+    }
+
+    const maxSec = state.masterBars.length ? state.masterBars[state.masterBars.length - 1].endSec : 0;
+    if (maxSec > 0 && state.playheadSec >= maxSec) {
+      pausePlayback();
+      return;
+    }
+
+    repaintPlayheadOnly();
+    scrollSystemIntoView(state.playheadSec, false);
+    state.rafId = requestAnimationFrame(tickPlaybackLoop);
+  }
+
+  function updatePlayBtn() {
+    const btn = $('btnPlay');
+    if (state.isPlaying) {
+      btn.textContent = '⏸ Pause';
+      btn.classList.add('playing');
+    } else {
+      btn.textContent = '▶ Play';
+      btn.classList.remove('playing');
+    }
+  }
+
+  // ---- Wire Controls ----
+  $('btnSidebar').addEventListener('click', () => {
+    elApp.classList.toggle('sidebar-collapsed');
+    setTimeout(() => {
+      const charts = getSelectedPayloads();
+      if (charts.length) paintAllSystems(charts, charts.map(c => getEventsForChart(c)));
+      drawMinimap();
+    }, 40);
+  });
+
+  $('selTrack').addEventListener('change', e => {
+    state.track = e.target.value;
+    recomputeAnalysisAndRender();
+  });
+
+  $('selDiff').addEventListener('change', e => {
+    state.diff = e.target.value;
+    recomputeAnalysisAndRender();
+  });
+
+  $('selBarsPerRow').addEventListener('change', e => {
+    state.barsPerRow = parseInt(e.target.value, 10) || 4;
+    recomputeAnalysisAndRender();
+  });
+
+  $('btnPlay').addEventListener('click', () => {
+    if (state.isPlaying) pausePlayback();
+    else startPlayback(state.playheadSec);
+  });
+
+  $('selStem').addEventListener('change', e => {
+    state.stemMode = e.target.value;
+    if (state.isPlaying) startPlayback(state.playheadSec);
+  });
+
+  $('selSpeed').addEventListener('change', e => {
+    state.playbackRate = parseFloat(e.target.value) || 1.0;
+    if (state.isPlaying) {
+      if (state.useStreamAudio && state.streamAudios.length) {
+        state.streamAudios.forEach(a => { a.playbackRate = state.playbackRate; });
+      } else if (state.audioCtx) {
+        const elapsed = Math.max(0, state.audioCtx.currentTime - state.playOriginAudioTime);
+        state.playheadSec = state.playOriginSongSec + elapsed * state.playbackRate;
+        startPlayback(state.playheadSec);
+      }
+    }
+  });
+
+  function handleJumpInput() {
+    const raw = $('inpJump').value.trim().toLowerCase();
+    if (!raw) return;
+    if (raw.startsWith('b')) {
+      const bnum = parseInt(raw.slice(1), 10);
+      if (!Number.isNaN(bnum)) jumpToBar(bnum - 1, true);
+      return;
+    }
+    if (raw.includes(':')) {
+      const [m, s] = raw.split(':');
+      const sec = (parseInt(m, 10) || 0) * 60 + (parseFloat(s) || 0);
+      jumpToSec(sec, true);
+      return;
+    }
+    const num = parseFloat(raw);
+    if (!Number.isNaN(num)) {
+      // Heuristic: if integer <= masterBars.length and user didn't add '.', jump to seconds if > 20? Better: bare number = seconds, `b71` = bar
+      jumpToSec(num, true);
+    }
+  }
+  $('btnJump').addEventListener('click', handleJumpInput);
+  $('inpJump').addEventListener('keydown', e => { if (e.key === 'Enter') handleJumpInput(); });
+
+  $('btnNextDiff').addEventListener('click', () => {
+    if (!state.diffBars.length) return;
+    state.curDiffCursor = (state.curDiffCursor + 1) % state.diffBars.length;
+    jumpToBar(state.diffBars[state.curDiffCursor], true);
+  });
+  $('btnPrevDiff').addEventListener('click', () => {
+    if (!state.diffBars.length) return;
+    state.curDiffCursor = (state.curDiffCursor - 1 + state.diffBars.length) % state.diffBars.length;
+    jumpToBar(state.diffBars[state.curDiffCursor], true);
+  });
+
+  $('btnNextSus').addEventListener('click', () => {
+    if (!state.longSustains.length) return;
+    state.curSusCursor = (state.curSusCursor + 1) % state.longSustains.length;
+    jumpToSec(state.longSustains[state.curSusCursor].sec, true);
+  });
+  $('btnPrevSus').addEventListener('click', () => {
+    if (!state.longSustains.length) return;
+    state.curSusCursor = (state.curSusCursor - 1 + state.longSustains.length) % state.longSustains.length;
+    jumpToSec(state.longSustains[state.curSusCursor].sec, true);
+  });
+
+  $('btnToggleDiff').addEventListener('click', e => {
+    state.showDiffs = !state.showDiffs;
+    e.target.classList.toggle('active-toggle', state.showDiffs);
+    recomputeAnalysisAndRender();
+  });
+
+  $('btnDiffOnly').addEventListener('click', e => {
+    state.diffRowsOnly = !state.diffRowsOnly;
+    e.target.classList.toggle('active-toggle', state.diffRowsOnly);
+    recomputeAnalysisAndRender();
+  });
+
+  $('selSusThresh').addEventListener('change', e => {
+    state.susThreshBeats = parseFloat(e.target.value) || 3.0;
+    recomputeAnalysisAndRender();
+  });
+
+  $('btnLaneOrder').addEventListener('click', e => {
+    state.highOnTop = !state.highOnTop;
+    e.target.textContent = state.highOnTop ? 'O↑ G↓' : 'G↑ O↓';
+    const charts = getSelectedPayloads();
+    if (charts.length) paintAllSystems(charts, charts.map(c => getEventsForChart(c)));
+  });
+
+  $('btnTheme').addEventListener('click', e => {
+    state.dark = !state.dark;
+    document.body.classList.toggle('dark', state.dark);
+    e.target.textContent = state.dark ? '☀ Paper' : '🌙 Dark';
+    const charts = getSelectedPayloads();
+    if (charts.length) paintAllSystems(charts, charts.map(c => getEventsForChart(c)));
+    drawMinimap();
+  });
+
+  $('btnPrint').addEventListener('click', () => window.print());
+
+  $('inpFilter').addEventListener('input', e => {
+    state.filterText = e.target.value;
+    renderSidebarList();
+  });
+
+  $('btnRefresh').addEventListener('click', async () => {
+    state.loadedCharts.clear();
+    await loadCatalog();
+  });
+
+  $('btnAddPath').addEventListener('click', async () => {
+    const p = $('inpAddPath').value.trim();
+    if (!p) return;
+    const resp = await fetch('/api/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: p }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      alert(data.error || 'Could not add chart folder');
+      return;
+    }
+    $('inpAddPath').value = '';
+    await loadCatalog();
+    if (data.chart && !state.selectedIds.includes(data.chart.id)) {
+      await toggleChartSelection(data.chart.id);
+    }
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (state.isPlaying) pausePlayback();
+      else startPlayback(state.playheadSec);
+    } else if (e.code === 'ArrowRight') {
+      e.preventDefault();
+      const { barIdx } = secToTickAndBar(state.playheadSec);
+      jumpToBar(barIdx + 1, true);
+    } else if (e.code === 'ArrowLeft') {
+      e.preventDefault();
+      const { barIdx } = secToTickAndBar(state.playheadSec);
+      jumpToBar(barIdx - 1, true);
+    }
+  });
+
+  // Responsive resize
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      const charts = getSelectedPayloads();
+      if (charts.length) paintAllSystems(charts, charts.map(c => getEventsForChart(c)));
+      drawMinimap();
+    }, 100);
+  });
+
+  // Boot
+  loadCatalog();
+})();
+</script>
+</body>
+</html>

@@ -569,6 +569,7 @@ def test_wave2_song_chart_job_roundtrip_and_orchestral_choral_hints() -> None:
 def test_wave2_provenance_readsmf_tracks_and_song_ini_sanitization(tmp_path: Path) -> None:
     """P0-14 & P1-19: stamp_score_provenance works on pt.readsmf() Tracks, and write_song_ini sanitizes target/newlines."""
     from package_song import (
+        PIPELINE_VERSION,
         compute_chart_provenance_fingerprint,
         extract_midi_provenance,
         stamp_score_provenance,
@@ -612,7 +613,7 @@ def test_wave2_provenance_readsmf_tracks_and_song_ini_sanitization(tmp_path: Pat
     ini_txt = Path(ini_path).read_text(encoding="utf-8")
     assert "\nevil = 1" not in ini_txt
     expected_fp_yarg = compute_chart_provenance_fingerprint(base_sc, target="yarg")
-    assert f"provenance_id = 7br:v7.0.0:{expected_fp_yarg}" in ini_txt
+    assert f"provenance_id = 7br:{PIPELINE_VERSION}:{expected_fp_yarg}" in ini_txt
 
 
 def test_wave2_beat_grid_dropout_subdivision_and_npz_drum_cache_sig(tmp_path: Path) -> None:

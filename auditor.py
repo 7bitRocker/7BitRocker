@@ -52,8 +52,8 @@ DIFF_RANGES = {
     for diff_k in ("EXPERT", "HARD", "MEDIUM", "EASY")
 }
 
-INSTRUMENT_NAMES = ("PART GUITAR", "PART BASS", "PART DRUMS", "PART KEYS")
-AUDIT_INSTRUMENT_NAMES = ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS")
+INSTRUMENT_NAMES = ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART DRUMS", "PART KEYS")
+AUDIT_INSTRUMENT_NAMES = ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS")
 PRO_KEYS_TRACKS = ("PART REAL_KEYS_X", "PART REAL_KEYS_H", "PART REAL_KEYS_M", "PART REAL_KEYS_E")
 PRO_KEYS_ANIM_TRACKS = ("PART KEYS_ANIM_RH", "PART KEYS_ANIM_LH")
 PRO_KEYS_RANGE_SHIFTS = dict(PRO_KEYS_VALID_WHITE_KEY_SHIFTS)
@@ -820,7 +820,7 @@ def _is_illegal_chord(inst_name: str, diff_name: str, lanes: list[int]) -> bool:
         # Hard, Medium, and Easy PART BASS remain strictly monophonic (0 chords allowed)
         return k >= 2
 
-    elif inst_name in ("PART GUITAR", "PART KEYS"):
+    elif inst_name in ("PART GUITAR", "PART RHYTHM", "PART KEYS"):
         return not is_legal_5lane_chord(inst_name, diff_name.upper(), lanes)
 
     elif inst_name in ("PART DRUMS", "PART DRUMS_2X"):
@@ -994,7 +994,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
             ev_txt = raw_v.decode("utf-8", "ignore").strip() if isinstance(raw_v, bytes) else str(raw_v).strip()
             events_texts.append((t_ev, ev_txt))
 
-        if t_name in ("PART GUITAR", "PART BASS", "PART KEYS"):
+        if t_name in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART KEYS"):
             if getattr(ev, "mtype", None) == pt.M_TEXT or getattr(ev, "htype", None) == pt.M_TEXT:
                 if "ld_range_shift" in str(getattr(ev, "value", "")) and not allow_yarg_ld:
                     range_shift_events += 1
@@ -1012,7 +1012,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
             elif t_name in PRO_KEYS_TRACKS and 48 <= p <= 72:
                 playable_gem_ticks.append(t_ev)
             elif t_name in inst_notes:
-                if t_name in ("PART GUITAR", "PART BASS"):
+                if t_name in ("PART GUITAR", "PART RHYTHM", "PART BASS"):
                     if (
                         p in (65, 66, 77, 78, 120, 121, 122, 123, 124)
                         or (t_name == "PART BASS" and p in (90, 102))
@@ -1033,7 +1033,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
                     if (p in (126, 127) and vel <= 40) or (60 <= p <= 100 and vel <= 40):
                         forbidden_5lane_pitches += 1
                         inst_forbidden_5lane[t_name] += 1
-                if t_name in ("PART GUITAR", "PART BASS") and p in (89, 90, 101, 102):
+                if t_name in ("PART GUITAR", "PART RHYTHM", "PART BASS") and p in (89, 90, 101, 102):
                     inst_marker_ticks.setdefault((t_name, t_ev), set()).add(p)
                 if 60 <= p <= 100:
                     playable_gem_ticks.append(t_ev)
@@ -1134,7 +1134,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
     if playable_gem_ticks:
         first_gem_tick = int(min(playable_gem_ticks))
         first_gem_sec = float(ticks_to_sec(first_gem_tick))
-        first_gem_ok = first_gem_sec >= (FIRST_GEM_MIN_SEC - 1e-3)
+        first_gem_ok = first_gem_sec >= (FIRST_GEM_MIN_SEC - 1e-6)
     else:
         first_gem_tick = 0
         first_gem_sec = 0.0
@@ -1248,7 +1248,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
             same_lane_overlaps = 0
             cross_lane_overlaps = 0
 
-            if inst_name in ("PART GUITAR", "PART BASS", "PART KEYS"):
+            if inst_name in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART KEYS"):
                 for lane, l_notes in by_lane.items():
                     l_sorted = sorted(l_notes, key=lambda x: x[0])
                     for idx_l in range(len(l_sorted) - 1):
@@ -1258,7 +1258,7 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
                             same_lane_overlaps += 1
 
             sorted_diff_ticks = sorted(by_tick.keys())
-            if inst_name in ("PART GUITAR", "PART BASS") or (
+            if inst_name in ("PART GUITAR", "PART RHYTHM", "PART BASS") or (
                 inst_name == "PART KEYS" and diff_name in ("Medium", "Easy")
             ):
                 for idx_t in range(len(sorted_diff_ticks) - 1):
@@ -1282,9 +1282,9 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
                 durs = durs_by_tick[t]
                 if len(lanes) > 1:
                     chord_count += 1
-                    if inst_name in ("PART GUITAR", "PART BASS") and len(set(durs)) > 1:
+                    if inst_name in ("PART GUITAR", "PART RHYTHM", "PART BASS") and len(set(durs)) > 1:
                         cross_lane_overlaps += 1
-                if inst_name in ("PART GUITAR", "PART BASS") and len(lanes) == 3 and (0 in lanes and 4 in lanes):
+                if inst_name in ("PART GUITAR", "PART RHYTHM", "PART BASS") and len(lanes) == 3 and (0 in lanes and 4 in lanes):
                     illegal_go_triad_count += 1
                 if _is_illegal_chord(inst_name, diff_name, lanes):
                     illegal_chord_count += 1
@@ -1344,9 +1344,11 @@ def compute_carv_scorecard(score: pt.EventList, target: str = DEFAULT_OUTPUT_TAR
     cge_metrics = get_chart_gen_eval_metrics(score)
     vocal_errors = audit_vocal_tracks(score)
     pro_keys_rows, pro_keys_errors = audit_pro_keys_tracks(score)
+    if out_target == "rb3" and "PART RHYTHM" in track_map.values():
+        events_errors.append("PART RHYTHM track is forbidden on strict RB3/Magma target (--target rb3)")
 
     vocal_rows = []
-    for v_name in ("PART VOCALS", "HARM1", "HARM2"):
+    for v_name in ("PART VOCALS", "HARM1", "HARM2", "HARM3"):
         v_tk = _find_track_idx(score, v_name)
         if v_tk < 0:
             continue
@@ -2128,6 +2130,11 @@ def compute_song_ini_difficulty_tiers(
         if overrides.get("diff_guitar") is not None
         else _rate_5lane_melodic("PART GUITAR")
     )
+    diff_rhythm = (
+        int(overrides["diff_rhythm"])
+        if overrides.get("diff_rhythm") is not None
+        else _rate_5lane_melodic("PART RHYTHM")
+    )
     diff_bass = (
         int(overrides["diff_bass"])
         if overrides.get("diff_bass") is not None
@@ -2154,7 +2161,7 @@ def compute_song_ini_difficulty_tiers(
     else:
         diff_band = -1
 
-    return {
+    tiers_out = {
         "diff_guitar": diff_guitar,
         "diff_bass": diff_bass,
         "diff_drums": diff_drums,
@@ -2165,6 +2172,9 @@ def compute_song_ini_difficulty_tiers(
         "diff_vocals_harm": diff_vocals_harm,
         "diff_band": diff_band,
     }
+    if diff_rhythm >= 0:
+        tiers_out["diff_rhythm"] = diff_rhythm
+    return tiers_out
 
 
 def audit_instrument_chart_and_difficulties(
@@ -2250,6 +2260,8 @@ def audit_instrument_chart_and_difficulties(
         )
 
     track_map = _discover_tracks(score)
+    if out_target == "rb3" and "PART RHYTHM" in track_map.values():
+        global_errors.append("PART RHYTHM track is forbidden on strict RB3/Magma target (--target rb3)")
     by_track: dict[str, list] = {}
     playable_gem_ticks: list[int] = []
     for ev in score.stream():
@@ -2263,16 +2275,16 @@ def audit_instrument_chart_and_difficulties(
             if (
                 (t_name in AUDIT_INSTRUMENT_NAMES and 60 <= p <= 100)
                 or (t_name in PRO_KEYS_TRACKS and 48 <= p <= 72)
-                or (t_name in ("PART VOCALS", "HARM1", "HARM2") and 36 <= p <= 83)
+                or (t_name in ("PART VOCALS", "HARM1", "HARM2", "HARM3") and 36 <= p <= 83)
             ):
                 playable_gem_ticks.append(int(ev.t))
 
     if playable_gem_ticks:
         first_gem_tick = int(min(playable_gem_ticks))
         first_gem_sec = float(ticks_to_sec(first_gem_tick))
-        if first_gem_sec < (HARD_MIN_FIRST_GEM_SEC - 1e-3):
+        if first_gem_sec < (HARD_MIN_FIRST_GEM_SEC - 1e-6):
             global_errors.append(
-                f"First playable gem at {first_gem_sec:.2f}s (tick {first_gem_tick}) violates hard {HARD_MIN_FIRST_GEM_SEC:.2f}s floor"
+                f"First playable gem at {first_gem_sec:.4f}s (tick {first_gem_tick}) violates hard {HARD_MIN_FIRST_GEM_SEC:.2f}s floor"
             )
         elif first_gem_sec < RECOMMENDED_FIRST_GEM_SEC:
             warnings.append(
@@ -2280,9 +2292,9 @@ def audit_instrument_chart_and_difficulties(
             )
 
     # ------------------------------------------------------------------
-    # 1. PART GUITAR & PART BASS
+    # 1. PART GUITAR, PART RHYTHM & PART BASS
     # ------------------------------------------------------------------
-    for gb_name in ("PART GUITAR", "PART BASS"):
+    for gb_name in ("PART GUITAR", "PART RHYTHM", "PART BASS"):
         if gb_name not in by_track:
             continue
         evs = by_track[gb_name]

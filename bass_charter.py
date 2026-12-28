@@ -1901,6 +1901,364 @@ def recover_upper_neck_bass_notes(
     return combined, len(recovered), len(rec_bars)
 
 
+def recover_misrouted_bass_from_guitar(
+    bass_events: list[dict],
+    misrouted_bars: list[int] | set[int],
+    beat_times: np.ndarray | None,
+    beat_ticks: np.ndarray | None,
+    guitar_wav: str | None = None,
+    mix_wav: str | None = None,
+    y_guitar: np.ndarray | None = None,
+    sr: int = CQT_SR,
+    ticks_per_beat: int = TICKS_PER_BEAT,
+    beats_per_bar: int = 4,
+    max_notes_per_measure: int = 4,
+) -> tuple[list[dict], dict]:
+    """
+    Stage 1c -- Pre-Chart Blueprint Sub-180 Hz Bass-in-Guitar Misroute Recovery:
+      When `build_acoustic_song_blueprint()` detects contiguous bar spans where a stem separator
+      (e.g. BS-Roformer-SW) muted `bass.wav` (`<-60 dBFS`) while routing warm pitched sub-160 Hz
+      bass fundamentals into `guitar.wav`, recover those authentic bass notes directly from a
+      `45-180 Hz` bandpass of `guitar.wav` (`MIDI 28..55` CQT + octave harmonic sieve).
+      Recovered events are marked `is_true_bass=True`, `is_misrouted_bass=True`, and
+      `is_guitar_crossover=False` so they are never starved by the 35% companion filler cap.
+    """
+    empty_stats: dict = {
+        "recovered_notes": 0,
+        "recovered_bars": 0,
+        "recovered_bar_spans": [],
+    }
+    target_bars = sorted(set(int(m) for m in (misrouted_bars or []) if int(m) >= 0))
+    if (
+        len(bass_events) < 20
+        or not target_bars
+        or beat_times is None
+        or beat_ticks is None
+        or len(beat_times) < 5
+        or len(beat_ticks) != len(beat_times)
+    ):
+        return list(bass_events), empty_stats
+
+    yg_arr: np.ndarray | None = None
+    if y_guitar is not None:
+        yg_arr = np.asarray(y_guitar, dtype=np.float32)
+    elif guitar_wav and os.path.exists(guitar_wav):
+        try:
+            yg_arr, _ = librosa.load(guitar_wav, sr=sr, mono=True)
+        except Exception:
+            yg_arr = None
+    if yg_arr is None or yg_arr.size <= 512:
+        return list(bass_events), empty_stats
+    if yg_arr.ndim == 2:
+        yg_arr = 0.5 * (yg_arr[0] + yg_arr[1]) if yg_arr.shape[0] <= 4 else np.mean(yg_arr, axis=1)
+
+    b_step = max(2, int(beats_per_bar))
+    bar_ticks = b_step * int(ticks_per_beat)
+    working_bass = [
+        dict(e, pitches=list(e.get("pitches", [40])), is_true_bass=bool(e.get("is_true_bass", True)))
+        for e in sorted(bass_events, key=lambda x: int(x["tick"]))
+    ]
+    raw_min_tick = float(np.interp(FIRST_GEM_MIN_SEC, beat_times, beat_ticks))
+    min_valid_tick = int(np.ceil(raw_min_tick / float(GRID_8TH)) * GRID_8TH)
+    max_song_tick = int(beat_ticks[-1])
+    max_bar = max(0, (max_song_tick - 1) // bar_ticks)
+
+    b_by_bar: dict[int, list[dict]] = {}
+    existing_ticks: list[int] = []
+    for ev in working_bass:
+        tk_ev = int(ev["tick"])
+        b_by_bar.setdefault(tk_ev // bar_ticks, []).append(ev)
+        existing_ticks.append(tk_ev)
+
+    # Keep only target blueprint bars that currently have zero bass events
+    empty_target_bars = [
+        m for m in target_bars
+        if 0 <= m <= max_bar and (m + 1) * bar_ticks > min_valid_tick and len(b_by_bar.get(m, [])) == 0
+    ]
+    if not empty_target_bars:
+        return working_bass, empty_stats
+
+    runs: list[list[int]] = []
+    cur_r: list[int] = [empty_target_bars[0]]
+    for m in empty_target_bars[1:]:
+        if m <= cur_r[-1] + 2:
+            cur_r.append(m)
+        else:
+            runs.append(cur_r)
+            cur_r = [m]
+    runs.append(cur_r)
+
+    y_g_sub = bandpass_filter(yg_arr, sr, 45.0, 180.0)
+    if float(np.max(np.abs(y_g_sub))) <= 1e-6:
+        return working_bass, empty_stats
+    rms_sub = librosa.feature.rms(y=y_g_sub, hop_length=HOP_LENGTH)[0]
+    oenv_sub = librosa.onset.onset_strength(y=y_g_sub, sr=sr, hop_length=HOP_LENGTH)
+    pos_sub = rms_sub[rms_sub > 1e-5]
+    if pos_sub.size == 0:
+        return working_bass, empty_stats
+
+    sub_midi_min = 28  # E1 (~41.2 Hz)
+    sub_midi_max = 55  # G3 (~196.0 Hz)
+    sub_n_bins = sub_midi_max - sub_midi_min + 1
+    try:
+        cqt_sub = np.abs(
+            librosa.cqt(
+                y=y_g_sub,
+                sr=sr,
+                hop_length=HOP_LENGTH,
+                fmin=float(librosa.midi_to_hz(sub_midi_min)),
+                n_bins=sub_n_bins + 12,
+                bins_per_octave=BINS_PER_OCTAVE,
+            )
+        )
+    except Exception:
+        return working_bass, empty_stats
+    if cqt_sub.shape[1] == 0:
+        return working_bass, empty_stats
+
+    mix_rms, mix_floor = load_full_mix_audibility_gate(sr=sr, mix_wav=mix_wav)
+    tick_to_bpm_fn = make_track0_tick_to_bpm_fn(beat_times, 120.0)
+    n_cqt_f = int(cqt_sub.shape[1])
+    n_rms_f = len(rms_sub)
+
+    def _pick_sub_bass_pitch(f_idx: int) -> tuple[int, float, float]:
+        f0_c = int(np.clip(f_idx, 0, n_cqt_f - 1))
+        f1_c = min(n_cqt_f, f0_c + 5)
+        sl = np.mean(cqt_sub[:, f0_c:f1_c], axis=1)
+        sieved = harmonic_sieve(sl)
+        low_s = sieved[:sub_n_bins]
+        if low_s.size == 0:
+            return 40, 0.0, 0.0
+        sal = np.zeros(sub_n_bins, dtype=np.float64)
+        for bi in range(sub_n_bins):
+            vb = float(low_s[bi])
+            if vb > 1e-7 and (bi + 12) < len(sl):
+                vb += 0.45 * float(sl[bi + 12])
+            midi_p = sub_midi_min + bi
+            # Gentle preference for core electric-bass fundamental register (A1..D3, MIDI 33..50)
+            if 33 <= midi_p <= 50:
+                vb *= 1.12
+            sal[bi] = vb
+        dom_b = int(np.argmax(sal))
+        dom_v = float(sal[dom_b])
+        med_v = float(np.median(low_s)) + 1e-7
+        return int(sub_midi_min + dom_b), dom_v, dom_v / med_v
+
+    recovered: list[dict] = []
+    rec_bars_set: set[int] = set()
+    last_kept_tick = -999999
+
+    for run in runs:
+        run_t0 = run[0] * bar_ticks
+        run_t1 = min(max_song_tick, (run[-1] + 1) * bar_ticks)
+        s_r0 = float(np.interp(run_t0, beat_ticks, beat_times))
+        s_r1 = float(np.interp(run_t1, beat_ticks, beat_times))
+        f_r0 = int(np.clip(librosa.time_to_frames(s_r0, sr=sr, hop_length=HOP_LENGTH), 0, max(0, len(oenv_sub) - 1)))
+        f_r1 = int(np.clip(librosa.time_to_frames(s_r1, sr=sr, hop_length=HOP_LENGTH), f_r0 + 1, len(oenv_sub)))
+        if f_r1 - f_r0 < 6:
+            continue
+
+        run_rms = rms_sub[f_r0:min(n_rms_f, f_r1)]
+        pos_run_r = run_rms[run_rms > 1e-5]
+        if pos_run_r.size == 0:
+            continue
+        local_sub_floor = max(0.0040, 0.25 * float(np.percentile(pos_run_r, 35)))
+
+        run_o = oenv_sub[f_r0:f_r1].astype(np.float64)
+        o_p15, o_med, o_p98 = (float(v) for v in np.percentile(run_o, [15, 50, 98]))
+        o_span = max(o_p98 - o_p15, 1e-6)
+        o_norm = np.clip((run_o - o_p15) / o_span, 0.0, 1.0)
+
+        run_dur = max(1.0, s_r1 - s_r0)
+        est_beats = max(1.0, float((run[-1] - run[0] + 1) * b_step))
+        beat_sec_r = float(np.clip(run_dur / est_beats, 0.25, 1.25))
+        wait_f = max(6, int(round(0.45 * beat_sec_r * float(sr) / float(HOP_LENGTH))))
+
+        cand_rel_frames = librosa.onset.onset_detect(
+            onset_envelope=o_norm,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+            backtrack=False,
+            delta=0.22,
+            wait=wait_f,
+            units="frames",
+        )
+        # Map candidate onset frames to per-bar quantized slots
+        bar_cands: dict[int, dict[int, dict]] = {}
+        for cf in cand_rel_frames:
+            gf = f_r0 + int(cf)
+            if gf < 0 or gf >= n_rms_f or gf >= n_cqt_f:
+                continue
+            t_sec = float(librosa.frames_to_time(gf, sr=sr, hop_length=HOP_LENGTH))
+            if t_sec < FIRST_GEM_MIN_SEC:
+                continue
+            loc_r = float(np.max(rms_sub[max(0, gf - 1) : min(n_rms_f, gf + 4)]))
+            if loc_r < local_sub_floor:
+                continue
+            if mix_rms is not None and not is_onset_audible(t_sec, sr, mix_rms, mix_floor, rms_sub, local_sub_floor * 0.7):
+                continue
+            midi_p, dom_v, sal_rat = _pick_sub_bass_pitch(gf)
+            if sal_rat < 1.65:
+                continue
+            tk_raw = float(np.interp(t_sec, beat_times, beat_ticks))
+            q_t = int(round(tk_raw / float(GRID_8TH)) * GRID_8TH)
+            if q_t < min_valid_tick or q_t >= max_song_tick:
+                continue
+            m_bar = q_t // bar_ticks
+            if m_bar not in run:
+                continue
+            if any(abs(q_t - ex_t) < GRID_8TH for ex_t in existing_ticks):
+                continue
+            is_on_beat = ((q_t - m_bar * bar_ticks) % GRID_4TH) == 0
+            o_val = float(oenv_sub[gf])
+            prio = loc_r * (1.28 if is_on_beat else 1.0) * (1.0 + 0.15 * min(3.0, o_val / max(o_med, 1e-6)))
+            ev_cand = {
+                "tick": q_t,
+                "tick_raw": float(q_t),
+                "pitches": [int(midi_p)],
+                "raw_dur": GRID_HALF if is_on_beat else GRID_4TH,
+                "rel_offset": 3,
+                "strength": float(dom_v),
+                "attack_rms": float(loc_r),
+                "is_banjo_or_trill": False,
+                "is_true_bass": True,
+                "is_misrouted_bass": True,
+                "is_guitar_crossover": False,
+                "local_bpm": float(tick_to_bpm_fn(q_t)),
+                "_frame": int(gf),
+                "_priority": float(prio),
+            }
+            slot_map = bar_cands.setdefault(m_bar, {})
+            if q_t not in slot_map or ev_cand["_priority"] > slot_map[q_t]["_priority"]:
+                slot_map[q_t] = ev_cand
+
+        run_kept: list[dict] = []
+        for m in run:
+            m_start = m * bar_ticks
+            m_end = min(max_song_tick, (m + 1) * bar_ticks)
+            if m_end <= min_valid_tick:
+                continue
+            slot_map = bar_cands.get(m, {})
+            selected_m: list[dict] = []
+            if slot_map:
+                cands_m = sorted(slot_map.values(), key=lambda e: int(e["tick"]))
+                on_b = sorted(
+                    [c for c in cands_m if ((int(c["tick"]) - m_start) % GRID_4TH) == 0],
+                    key=lambda e: float(e["_priority"]),
+                    reverse=True,
+                )
+                off_b = sorted(
+                    [c for c in cands_m if ((int(c["tick"]) - m_start) % GRID_4TH) != 0],
+                    key=lambda e: float(e["_priority"]),
+                    reverse=True,
+                )
+                chosen_m = list(on_b[: int(max_notes_per_measure)])
+                rem_slots = int(max_notes_per_measure) - len(chosen_m)
+                if rem_slots > 0 and off_b:
+                    # Keep subtle pocket feel: prefer quarter-note anchors + at most 1 strong 8th-note bridge
+                    if chosen_m:
+                        chosen_m.append(off_b[0])
+                    else:
+                        chosen_m.extend(off_b[: min(2, rem_slots)])
+                selected_m = sorted(chosen_m, key=lambda e: int(e["tick"]))
+            else:
+                # Sustain-pedal fallback: held sub-180 Hz bass notes without sharp plucks
+                prev_p_bar: int | None = None
+                for step_b in (0, 2):
+                    if step_b >= b_step:
+                        continue
+                    q_t = m_start + step_b * GRID_4TH
+                    if q_t < min_valid_tick or q_t >= m_end:
+                        continue
+                    if any(abs(q_t - ex_t) < GRID_8TH for ex_t in existing_ticks):
+                        continue
+                    t_sec = float(np.interp(q_t, beat_ticks, beat_times))
+                    f_on = int(np.clip(librosa.time_to_frames(t_sec, sr=sr, hop_length=HOP_LENGTH), 0, n_rms_f - 1))
+                    slot_r = float(np.mean(rms_sub[f_on : min(n_rms_f, f_on + 6)]))
+                    if slot_r < 1.35 * local_sub_floor:
+                        continue
+                    if mix_rms is not None and not is_onset_audible(
+                        t_sec, sr, mix_rms, mix_floor, rms_sub, local_sub_floor * 0.7
+                    ):
+                        continue
+                    midi_p, dom_v, sal_rat = _pick_sub_bass_pitch(f_on)
+                    if sal_rat < 1.85:
+                        continue
+                    if prev_p_bar is not None and midi_p == prev_p_bar:
+                        if selected_m:
+                            selected_m[-1]["raw_dur"] = min(bar_ticks, int(selected_m[-1]["raw_dur"]) + GRID_HALF)
+                        continue
+                    prev_p_bar = midi_p
+                    selected_m.append(
+                        {
+                            "tick": q_t,
+                            "tick_raw": float(q_t),
+                            "pitches": [int(midi_p)],
+                            "raw_dur": GRID_HALF,
+                            "rel_offset": 4,
+                            "strength": float(dom_v),
+                            "attack_rms": float(slot_r),
+                            "is_banjo_or_trill": False,
+                            "is_true_bass": True,
+                            "is_misrouted_bass": True,
+                            "is_guitar_crossover": False,
+                            "local_bpm": float(tick_to_bpm_fn(q_t)),
+                            "_frame": int(f_on),
+                            "_priority": float(slot_r),
+                        }
+                    )
+
+            for ev_k in selected_m:
+                tk_k = int(ev_k["tick"])
+                if (tk_k - last_kept_tick) < GRID_8TH:
+                    continue
+                run_kept.append(ev_k)
+                rec_bars_set.add(m)
+                last_kept_tick = tk_k
+
+        # Measure realistic sub-180 Hz sustain durations and clamp strictly before next onset
+        for idx_k, ev_k in enumerate(run_kept):
+            tk_k = int(ev_k["tick"])
+            next_cands = [t_ex for t_ex in existing_ticks if t_ex > tk_k]
+            if idx_k + 1 < len(run_kept):
+                next_cands.append(int(run_kept[idx_k + 1]["tick"]))
+            next_tk = min(next_cands) if next_cands else min(max_song_tick, tk_k + bar_ticks)
+            max_dur_tk = max(TAP_GATE_TICKS, min(bar_ticks, next_tk - tk_k - GRID_16TH))
+            f_start = int(ev_k.get("_frame", 0))
+            next_sec = float(np.interp(min(max_song_tick, tk_k + max_dur_tk), beat_ticks, beat_times))
+            f_next = int(np.clip(librosa.time_to_frames(next_sec, sr=sr, hop_length=HOP_LENGTH), f_start + 1, n_rms_f))
+            try:
+                _, rel_f = measure_rms_attack_and_release(rms_sub, f_start, f_next, sustain_floor=local_sub_floor * 0.65)
+                t_rel_sec = float(librosa.frames_to_time(rel_f, sr=sr, hop_length=HOP_LENGTH))
+                rel_tk = int(round(float(np.interp(t_rel_sec, beat_times, beat_ticks))))
+                meas_dur = max(TAP_GATE_TICKS, rel_tk - tk_k)
+            except Exception:
+                meas_dur = int(ev_k["raw_dur"])
+            ev_k["raw_dur"] = int(max(TAP_GATE_TICKS, min(meas_dur, max_dur_tk)))
+            ev_k.pop("_frame", None)
+            ev_k.pop("_priority", None)
+
+        recovered.extend(run_kept)
+
+    if not recovered:
+        return working_bass, empty_stats
+
+    spans_1idx: list[tuple[int, int]] = []
+    for b_idx in sorted(rec_bars_set):
+        b1 = int(b_idx) + 1
+        if spans_1idx and b1 == spans_1idx[-1][1] + 1:
+            spans_1idx[-1] = (spans_1idx[-1][0], b1)
+        else:
+            spans_1idx.append((b1, b1))
+
+    combined = sorted(working_bass + recovered, key=lambda e: int(e["tick"]))
+    return combined, {
+        "recovered_notes": len(recovered),
+        "recovered_bars": len(rec_bars_set),
+        "recovered_bar_spans": spans_1idx,
+    }
+
+
 def integrate_long_drought_bass_companion(
     bass_events: list[dict],
     guitar_events: list[dict] | None = None,
@@ -1923,6 +2281,8 @@ def integrate_long_drought_bass_companion(
     max_companion_share: float = 0.35,
     guitar_gem_count: int | None = None,
     y_guitar_composite: np.ndarray | None = None,
+    exclude_intro_bars: list[int] | set[int] | None = None,
+    allow_intro_drought: bool = True,
 ) -> tuple[list[dict], dict]:
     """
     v5.4.3 4-Stage "True Bass First + Long-Drought Companion + Velvet Handoff":
@@ -2021,11 +2381,15 @@ def integrate_long_drought_bass_companion(
     if cur_run:
         raw_empty_runs.append(cur_run)
 
+    excl_intro_set = {int(b) for b in (exclude_intro_bars or [])}
     qualifying_runs: list[tuple[bool, list[int]]] = []
     for run in raw_empty_runs:
         if run[0] < first_real_bass_bar:
-            if len(run) >= int(min_intro_drought_bars):
-                qualifying_runs.append((True, run))
+            if not bool(allow_intro_drought):
+                continue
+            eff_intro = [m for m in run if m not in excl_intro_set] if excl_intro_set else run
+            if len(eff_intro) >= int(min_intro_drought_bars):
+                qualifying_runs.append((True, eff_intro))
                 empty_stats["intro_drought_runs"] += 1
         elif run[0] > first_real_bass_bar:
             if len(run) >= int(min_mid_drought_bars):
@@ -2146,7 +2510,7 @@ def integrate_long_drought_bass_companion(
 
     all_companion_notes: list[dict] = []
 
-    for is_intro_run, run in qualifying_runs:
+    for run_idx, (is_intro_run, run) in enumerate(qualifying_runs):
         run_start_tick = run[0] * bar_ticks
         run_end_tick = min(max_song_tick - GRID_4TH, (run[-1] + 1) * bar_ticks)
 
@@ -2243,6 +2607,7 @@ def integrate_long_drought_bass_companion(
                         "local_bpm": loc_bpm_c1,
                         "_priority": priority,
                         "_is_intro": is_intro_run,
+                        "_run_idx": run_idx,
                     }
                     if q_t not in slot_best or cand["_priority"] > slot_best[q_t]["_priority"]:
                         slot_best[q_t] = cand
@@ -2367,6 +2732,7 @@ def integrate_long_drought_bass_companion(
                             "local_bpm": loc_bpm_c2,
                             "_priority": slot_rms * (1.20 if (step_b % 2 == 0) else 1.0),
                             "_is_intro": is_intro_run,
+                            "_run_idx": run_idx,
                         }
                     )
                 selected_bar = swell_cands[: int(max_notes_per_measure)]
@@ -2413,21 +2779,60 @@ def integrate_long_drought_bass_companion(
         return working_bass, empty_stats
 
     if len(all_companion_notes) > cap_comp:
-        ranked_comp = sorted(
-            all_companion_notes,
-            key=lambda e: (
-                1 if bool(e.get("_is_intro", False)) else 0,
-                1 if (int(e["tick"]) % GRID_4TH == 0) else 0,
-                float(e.get("_priority", e.get("attack_rms", 0.0))),
-            ),
-            reverse=True,
-        )
-        all_companion_notes = sorted(ranked_comp[:cap_comp], key=lambda e: int(e["tick"]))
+        # Allocate the companion cap proportionally across all qualifying drought runs so an early
+        # intro drought can never starve later mid-song droughts down to zero notes.
+        by_run: dict[int, list[dict]] = {}
+        for ev_c in all_companion_notes:
+            by_run.setdefault(int(ev_c.get("_run_idx", 0)), []).append(ev_c)
+
+        def _comp_rank_key(ev_item: dict) -> tuple[int, float]:
+            return (
+                1 if (int(ev_item["tick"]) % GRID_4TH == 0) else 0,
+                float(ev_item.get("_priority", ev_item.get("attack_rms", 0.0))),
+            )
+
+        if len(by_run) <= 1:
+            ranked_comp = sorted(all_companion_notes, key=_comp_rank_key, reverse=True)
+            all_companion_notes = sorted(ranked_comp[:cap_comp], key=lambda e: int(e["tick"]))
+        else:
+            run_ids = sorted(by_run.keys())
+            weights = {
+                rid: float(len(by_run[rid])) * (1.15 if bool(by_run[rid][0].get("_is_intro", False)) else 1.0)
+                for rid in run_ids
+            }
+            tot_w = max(sum(weights.values()), 1e-6)
+            min_floor = max(1, min(2, cap_comp // max(1, len(run_ids))))
+            alloc: dict[int, int] = {}
+            for rid in run_ids:
+                raw_q = int(round((weights[rid] / tot_w) * float(cap_comp)))
+                alloc[rid] = min(len(by_run[rid]), max(min(len(by_run[rid]), min_floor), raw_q))
+
+            # Reconcile exact budget sum == cap_comp
+            while sum(alloc.values()) > cap_comp:
+                donor = max(
+                    (rid for rid in run_ids if alloc[rid] > min(len(by_run[rid]), min_floor)),
+                    key=lambda rid: alloc[rid],
+                    default=max(run_ids, key=lambda rid: alloc[rid]),
+                )
+                alloc[donor] -= 1
+            while sum(alloc.values()) < cap_comp:
+                avail = [rid for rid in run_ids if alloc[rid] < len(by_run[rid])]
+                if not avail:
+                    break
+                recip = max(avail, key=lambda rid: weights[rid] / max(1.0, float(alloc[rid] + 1)))
+                alloc[recip] += 1
+
+            selected_comp: list[dict] = []
+            for rid in run_ids:
+                ranked_r = sorted(by_run[rid], key=_comp_rank_key, reverse=True)
+                selected_comp.extend(ranked_r[: alloc[rid]])
+            all_companion_notes = sorted(selected_comp, key=lambda e: int(e["tick"]))
 
     comp_bars_set: set[int] = set()
     for ev_f in all_companion_notes:
         ev_f.pop("_priority", None)
         ev_f.pop("_is_intro", None)
+        ev_f.pop("_run_idx", None)
         comp_bars_set.add(int(ev_f["tick"]) // bar_ticks)
 
     comp_spans_1idx: list[tuple[int, int]] = []
@@ -3512,14 +3917,26 @@ def extract_dual_guitar_rhythm_split(
     if yg.ndim == 2:
         yg = 0.5 * (yg[0] + yg[1]) if yg.shape[0] <= 4 else np.mean(yg, axis=1)
 
+    from guitar_charter import has_raw_deformer_granular_stems
+
+    _ref_dir_rs = next(
+        (
+            os.path.dirname(os.path.abspath(p))
+            for p in (other_wav, guitar_wav)
+            if p
+        ),
+        None,
+    )
+    has_deformer_granular = has_raw_deformer_granular_stems(_ref_dir_rs)
     yo: np.ndarray | None = None
-    if y_other is not None:
-        yo = np.asarray(y_other, dtype=np.float32)
-    elif other_wav and os.path.exists(other_wav):
-        try:
-            yo, _ = librosa.load(other_wav, sr=sr, mono=True)
-        except Exception:
-            yo = None
+    if not has_deformer_granular:
+        if y_other is not None:
+            yo = np.asarray(y_other, dtype=np.float32)
+        elif other_wav and os.path.exists(other_wav):
+            try:
+                yo, _ = librosa.load(other_wav, sr=sr, mono=True)
+            except Exception:
+                yo = None
     yg_raw_rms = float(np.sqrt(np.mean(yg ** 2))) if yg.size > 0 else 0.0
     yo_raw_rms = float(np.sqrt(np.mean(yo ** 2))) if (yo is not None and yo.size > 0) else 0.0
     other_dominates = bool(yg_raw_rms < 0.005 and yo_raw_rms >= 4.0 * max(yg_raw_rms, 1e-6))
@@ -4079,14 +4496,26 @@ def extract_full_band_low_register_bass(
         nb = min(len(y_comp), len(yb))
         y_comp[:nb] = y_comp[:nb] + 1.0 * yb[:nb]
 
+    from guitar_charter import has_raw_deformer_granular_stems
+
+    _ref_dir_fb = next(
+        (
+            os.path.dirname(os.path.abspath(p))
+            for p in (other_wav, guitar_wav, bass_wav)
+            if p
+        ),
+        None,
+    )
+    has_deformer_granular = has_raw_deformer_granular_stems(_ref_dir_fb)
     yo: np.ndarray | None = None
-    if y_other is not None:
-        yo = np.asarray(y_other, dtype=np.float32)
-    elif other_wav and os.path.exists(other_wav):
-        try:
-            yo, _ = librosa.load(other_wav, sr=sr, mono=True)
-        except Exception:
-            yo = None
+    if not has_deformer_granular:
+        if y_other is not None:
+            yo = np.asarray(y_other, dtype=np.float32)
+        elif other_wav and os.path.exists(other_wav):
+            try:
+                yo, _ = librosa.load(other_wav, sr=sr, mono=True)
+            except Exception:
+                yo = None
     if yo is not None and yo.size >= 512:
         if yo.ndim == 2:
             yo = 0.5 * (yo[0] + yo[1]) if yo.shape[0] <= 4 else np.mean(yo, axis=1)

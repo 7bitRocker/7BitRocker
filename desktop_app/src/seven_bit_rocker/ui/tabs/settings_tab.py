@@ -44,14 +44,15 @@ class _RemoteEndpointProbeWorker(QThread):
     succeeded = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, endpoint_url: str, auth_token: str, parent=None) -> None:
+    def __init__(self, endpoint_url: str, auth_token: str, model_key: str = "", parent=None) -> None:
         super().__init__(parent)
         self._url = endpoint_url
         self._token = auth_token
+        self._model = model_key
 
     def run(self) -> None:
         try:
-            info = probe_remote_stem_endpoint(self._url, self._token, timeout=35.0)
+            info = probe_remote_stem_endpoint(self._url, self._token, timeout=35.0, model_key=self._model)
             self.succeeded.emit(info)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -230,6 +231,13 @@ class SettingsTab(QWidget):
         self._default_auto_dial_cb.setCursor(Qt.CursorShape.PointingHandCursor)
         self._default_auto_dial_cb.toggled.connect(self._on_control_changed)
         s2_lay.addWidget(self._default_auto_dial_cb)
+
+        self._default_ch_yarg_rhythm_cb = QCheckBox(
+            "DEFAULT TO LEAD + RHYTHM GUITAR (PART RHYTHM) + AUTHENTIC BASS FOR YARG / CLONE HERO (RB3 USES COMBINED BASS)"
+        )
+        self._default_ch_yarg_rhythm_cb.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._default_ch_yarg_rhythm_cb.toggled.connect(self._on_control_changed)
+        s2_lay.addWidget(self._default_ch_yarg_rhythm_cb)
 
         # Fallback Manual Difficulty Dial
         diff_row = QHBoxLayout()
@@ -442,6 +450,7 @@ class SettingsTab(QWidget):
         self._browse_dir_btn.setEnabled(settings.use_custom_default_output)
 
         self._default_auto_dial_cb.setChecked(settings.default_auto_dial)
+        self._default_ch_yarg_rhythm_cb.setChecked(settings.default_ch_yarg_rhythm_track)
         self._default_diff_slider.setValue(settings.default_difficulty)
         self._default_diff_val.setText(f"{settings.default_difficulty} / 10")
         self._auto_open_cb.setChecked(settings.auto_open_output_on_complete)
@@ -457,12 +466,13 @@ class SettingsTab(QWidget):
         self._loading = prev
 
     def _pick_custom_output_dir(self) -> None:
-        start = self._settings.custom_default_output_dir or ""
+        start = self._settings.custom_default_output_dir or self._settings.last_output_dir or ""
         chosen = QFileDialog.getExistingDirectory(
             self, "Select Default Output Folder (e.g. YARG / Clone Hero Songs)", start
         )
         if chosen:
             self._settings.custom_default_output_dir = chosen
+            self._settings.last_output_dir = ""
             self._custom_dir_lbl.setText(chosen)
             self._out_custom_radio.setChecked(True)
             self._on_control_changed()
@@ -531,12 +541,32 @@ class SettingsTab(QWidget):
         self._test_cloud_btn.setEnabled(False)
         self._cloud_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_GOLD};")
         self._cloud_status_lbl.setText("Probing remote GPU health endpoint…")
-        worker = _RemoteEndpointProbeWorker(url, tok, parent=self)
+        mdl_key = str(self._cloud_model_combo.currentData() or "")
+        worker = _RemoteEndpointProbeWorker(url, tok, model_key=mdl_key, parent=None)
         worker.succeeded.connect(self._on_probe_succeeded)
         worker.failed.connect(self._on_probe_failed)
         worker.finished.connect(self._on_probe_finished)
         self._probe_worker = worker
         worker.start()
+
+    def shutdown_probe_worker(self) -> None:
+        """Safely detach and retire any in-flight remote health probe on window close."""
+        pw = self._probe_worker
+        if pw is None:
+            return
+        self._probe_worker = None
+        for sig, slot in (
+            (pw.succeeded, self._on_probe_succeeded),
+            (pw.failed, self._on_probe_failed),
+            (pw.finished, self._on_probe_finished),
+        ):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        from ...backend.worker import retire_running_worker
+
+        retire_running_worker(pw, wait_ms=300)
 
     def _on_probe_succeeded(self, info: dict) -> None:
         dev = info.get("device") or "Remote GPU"
@@ -586,9 +616,13 @@ class SettingsTab(QWidget):
         self._settings.local_stem_mode = str(
             self._local_stem_combo.currentData() or self._settings.local_stem_mode
         )
+        prev_use_custom = self._settings.use_custom_default_output
         self._settings.use_custom_default_output = self._out_custom_radio.isChecked()
+        if self._settings.use_custom_default_output != prev_use_custom:
+            self._settings.last_output_dir = ""
         self._browse_dir_btn.setEnabled(self._settings.use_custom_default_output)
         self._settings.default_auto_dial = self._default_auto_dial_cb.isChecked()
+        self._settings.default_ch_yarg_rhythm_track = self._default_ch_yarg_rhythm_cb.isChecked()
         self._settings.default_difficulty = self._default_diff_slider.value()
         self._default_diff_val.setText(f"{self._settings.default_difficulty} / 10")
         self._settings.auto_open_output_on_complete = self._auto_open_cb.isChecked()

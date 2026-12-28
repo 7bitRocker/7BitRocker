@@ -3743,7 +3743,7 @@ def test_v544_upgrades_1_through_7(tmp_path, monkeypatch, capsys):
     import package_song as pkg
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v7.0.0"
+    assert ac.PIPELINE_VERSION == "v8.0.0"
 
     # ------------------------------------------------------------------
     # Upgrade 1: chart_hints.json loader, merger, profiles & zero-config stem ratio detection
@@ -4662,7 +4662,7 @@ def test_v550_complete_rbn_c3_overhaul(tmp_path):
     import tempo_and_drums as td
     import vocals_and_harmonies as vh
 
-    assert ac.PIPELINE_VERSION == "v7.0.0"
+    assert ac.PIPELINE_VERSION == "v8.0.0"
     assert td.DRUM_ENGINE_VERSION == "v6.0.1"
 
     # ==================================================================
@@ -5081,7 +5081,7 @@ def test_v551_melody_first_piano_charter():
     import keys_and_synths as ks
     import librosa
 
-    assert ac.PIPELINE_VERSION == "v7.0.0"
+    assert ac.PIPELINE_VERSION == "v8.0.0"
 
     # 1. Verify `auto_calibrate_keys_onsets` delta floors and [1.35, 2.15] target cap
     sr = 22050
@@ -5497,7 +5497,7 @@ def test_v553_biomechanical_rhythm_preserving_keys_reduction():
     import pytakt as pt
     import tempo_and_drums as td
 
-    assert ac.PIPELINE_VERSION == "v7.0.0"
+    assert ac.PIPELINE_VERSION == "v8.0.0"
 
     # Build a 32-active-measure rubato piano ballad at 178.0 BPM starting at bar 5 (tick 9600 >= 2.50s)
     bpm = 178.0
@@ -6016,7 +6016,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     import package_song as pkg
     import difficulty_reducer as dr
 
-    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v7.0.0"
+    assert ac.PIPELINE_VERSION == pkg.PIPELINE_VERSION == "v8.0.0"
 
     # 1. Version formatting & subtitle-preserving tag stripping
     assert pkg.format_versioned_name("05 - Cry", "v5.6.4") == "05 - Cry (v5.6.4)"
@@ -6102,7 +6102,7 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     )
     ini_txt = open(ini_p, "r", encoding="utf-8").read()
     assert f"name = {pkg.format_song_ini_title('Cry', pkg.PIPELINE_VERSION)}\n" in ini_txt
-    assert "name = V7.0 Cry\n" in ini_txt
+    assert "name = V8.0 Cry\n" in ini_txt
     assert pkg.format_song_ini_title("Cry", "v7.0.0") == "V7.0 Cry"
     assert pkg.format_song_ini_title("Cry (v6.2.0)", "v6.2.0") == "V6.2 Cry"
     assert pkg.format_song_ini_title("V7.0 Cry", "v7.0.0") == "V7.0 Cry"
@@ -6593,6 +6593,98 @@ def test_v562_audit_fixes_and_cli_enhancements(tmp_path, monkeypatch):
 
     assert cli_7br.main(["doctor"]) == 0
     assert cli_7br.main(["diff", "--a", str(mid_d), "--b", str(new_d)]) == 0
+
+
+def test_detect_lrc_vocal_desync_ctc_phonetic_mismatch() -> None:
+    """CTC phonetic-fit check catches 1-line shifted .lrc files while allowing live intro banter."""
+    import vocals_and_harmonies as vh
+
+    letters = sorted(set("helloworldmusictoday"))
+    char_dict = {"-": 0}
+    for idx, ch in enumerate(letters, start=1):
+        char_dict[ch] = idx
+
+    n_frames = 900  # 18.0s at 20ms CTC frame
+    em = np.full((n_frames, len(char_dict)), -8.0, dtype=np.float32)
+    em[:, 0] = -0.01
+
+    def _paint_word(word: str, start_sec: float, end_sec: float) -> None:
+        f0 = int(round(start_sec / vh.CTC_FRAME_SEC))
+        f1 = int(round(end_sec / vh.CTC_FRAME_SEC))
+        step = max(1, (f1 - f0) // max(1, len(word)))
+        for wi, ch in enumerate(word):
+            cf0 = f0 + wi * step
+            cf1 = min(f1, cf0 + max(1, step - 1))
+            if cf0 < n_frames:
+                em[cf0:min(n_frames, max(cf0 + 1, cf1)), 0] = -8.0
+                em[cf0:min(n_frames, max(cf0 + 1, cf1)), char_dict[ch]] = -0.05
+
+    _paint_word("hello", 3.2, 4.2)
+    _paint_word("world", 6.2, 7.2)
+    _paint_word("music", 9.2, 10.2)
+    _paint_word("today", 12.2, 13.2)
+
+    sr_v = vh.SR
+    frame_sec = vh.HOP_LENGTH / float(sr_v)
+    n_rms = int(round(18.0 / frame_sec))
+    rms_full = np.zeros(n_rms, dtype=np.float32)
+    rms_full[int(round(3.0 / frame_sec)):int(round(15.5 / frame_sec))] = 0.08
+
+    y_vox = np.zeros(int(18.0 * sr_v), dtype=np.float32)
+    t_arr = np.arange(len(y_vox), dtype=np.float32) / float(sr_v)
+    sing_mask = (t_arr >= 3.0) & (t_arr <= 15.5)
+    y_vox[sing_mask] = 0.25 * np.sin(2.0 * np.pi * 440.0 * t_arr[sing_mask])
+
+    formatter = vh.LyricFormatter()
+
+    # Case A: 1-line shifted .lrc where every line still lands on active vocal energy
+    shifted_lrc = [
+        (6.0, None, "Hello", ""),
+        (9.0, None, "World", ""),
+        (12.0, None, "Music", ""),
+    ]
+    res_shifted = vh.detect_lrc_vocal_desync(
+        lrc_lines=shifted_lrc,
+        rms_full=rms_full,
+        frame_sec=frame_sec,
+        phrase_spans=[(3.0, 15.5)],
+        ctc_emissions=em,
+        char_dict=char_dict,
+        y_vox=y_vox,
+        sr=sr_v,
+        formatter=formatter,
+    )
+    assert res_shifted["desynced"] is True
+    assert res_shifted["failed_lines"] == 0
+    assert "CTC phonetic mismatch" in res_shifted["reason"]
+
+    # Case B: Well-synced .lrc with 2.3s of live intro banter before Line 1
+    rms_banter = rms_full.copy()
+    rms_banter[int(round(0.5 / frame_sec)):int(round(2.8 / frame_sec))] = 0.08
+    y_vox_banter = y_vox.copy()
+    banter_mask = (t_arr >= 0.5) & (t_arr <= 2.8)
+    y_vox_banter[banter_mask] = 0.25 * np.sin(2.0 * np.pi * 440.0 * t_arr[banter_mask])
+
+    synced_lrc = [
+        (3.0, None, "Hello", ""),
+        (6.0, None, "World", ""),
+        (9.0, None, "Music", ""),
+        (12.0, None, "Today", ""),
+    ]
+    res_synced = vh.detect_lrc_vocal_desync(
+        lrc_lines=synced_lrc,
+        rms_full=rms_banter,
+        frame_sec=frame_sec,
+        phrase_spans=[(0.5, 2.8), (3.0, 15.5)],
+        ctc_emissions=em,
+        char_dict=char_dict,
+        y_vox=y_vox_banter,
+        sr=sr_v,
+        formatter=formatter,
+    )
+    assert res_synced["desynced"] is False
+    assert res_synced["reason"] == "ok"
+
 
 
 

@@ -366,3 +366,130 @@ def test_wave3_exporter_disco_flip_stale_cleanup_and_sng_bounds(tmp_path: Path) 
     with pytest.raises(ValueError, match="Corrupt .sng"):
         unpack_sng_archive(corrupt_sng, tmp_path / "bad_extract")
 
+
+def test_autochart_engine_stitch_album_folders_and_sng(tmp_path: Path) -> None:
+    import pytakt as pt
+    from pytakt import EventList, MetaEvent, NoteEvent, Pitch
+    from seven_bit_rocker.backend import AlbumStitchConfig, read_sng_metadata
+    from seven_bit_rocker.backend.exporters import parse_song_ini
+    from seven_bit_rocker.runtime.paths import STITCHED_ALBUM_MARKER
+
+    sr = 44100
+
+    def _write_tone_ogg(path: Path, lead_s: float, tone_s: float, freq: float) -> None:
+        lead_n = int(round(lead_s * sr))
+        tone_n = int(round(tone_s * sr))
+        t_arr = np.arange(tone_n, dtype=np.float32) / float(sr)
+        wave = (0.3 * np.sin(2.0 * np.pi * freq * t_arr)).astype(np.float32)
+        pcm = np.stack([wave, wave], axis=1)
+        if lead_n > 0:
+            pcm = np.concatenate([np.zeros((lead_n, 2), dtype=np.float32), pcm], axis=0)
+        with sf.SoundFile(str(path), mode="w", samplerate=sr, channels=2, format="OGG", subtype="VORBIS") as wf:
+            wf.write(pcm)
+
+    def _build_valid_pkg(pkg_dir: Path, title: str, freq: float, note_ticks: list[int], total_ticks: int = 7680) -> None:
+        pkg_dir.mkdir()
+        _write_tone_ogg(pkg_dir / "song.ogg", lead_s=3.65, tone_s=4.35, freq=freq)
+        (pkg_dir / ".lead_in_pad_sec").write_text("3.6500", encoding="utf-8")
+        (pkg_dir / "song.ini").write_text(
+            f"[song]\nname = {title}\nartist = Test Artist\nalbum = Test Record\ngenre = Synth Rock\nyear = 2025\n",
+            encoding="utf-8",
+        )
+        hdrs = (
+            pt.title(title)
+            & pt.timesig(4, 4)
+            & pt.tempo(120.0)
+            & pt.trackname("PART GUITAR", tk=1, ch=1)
+            & pt.trackname("EVENTS", tk=2, ch=1)
+            & pt.trackname("BEAT", tk=3, ch=1)
+        )
+        evs: list = list(hdrs.stream())
+        for t_n in note_ticks:
+            for p_base in (96, 84, 72, 60):
+                evs.append(NoteEvent(t=t_n, n=Pitch(p_base), L=60, v=96, tk=1, ch=1))
+        evs.extend(
+            [
+                MetaEvent(note_ticks[0], pt.M_TEXT, "[music_start]", tk=2),
+                MetaEvent(note_ticks[0], pt.M_TEXT, "[prc_sec]", tk=2),
+                MetaEvent(total_ticks - 60, pt.M_TEXT, "[music_end]", tk=2),
+                MetaEvent(total_ticks, pt.M_TEXT, "[end]", tk=2),
+            ]
+        )
+        for bt in range(0, total_ticks - 480 + 1, 480):
+            evs.append(NoteEvent(t=bt, n=Pitch(12 if bt % 1920 == 0 else 13), L=60, v=96, tk=3, ch=1))
+        EventList(evs, duration=total_ticks).writesmf(str(pkg_dir / "notes.mid"))
+
+    pkg0 = tmp_path / "01 First [7BR]"
+    pkg1 = tmp_path / "02 Second [7BR]"
+    _build_valid_pkg(pkg0, "01 First", 440.0, [3840, 5760, 7200])
+    _build_valid_pkg(pkg1, "02 Second", 587.33, [3840, 5760])
+
+    engine = AutoCharterEngine(cache_root=tmp_path / "cache")
+    seen_pcts: list[int] = []
+
+    # 1. Stitch compiled folders -> clonehero_chart
+    out_ch = tmp_path / "Stitched CH [7BR]"
+    res_ch = engine.stitch_album(
+        AlbumStitchConfig(
+            package_paths=(pkg0, pkg1),
+            output_dir=out_ch,
+            name="Test Record (Full Album)",
+            artist="Custom Artist",
+            album="Test Record",
+            genre="Synth Rock",
+            year="2025",
+            export_format="clonehero_chart",
+            trim_lead_in=True,
+            run_audit=True,
+        ),
+        on_progress=lambda u: seen_pcts.append(u.percent),
+        is_cancelled=lambda: False,
+    )
+    assert res_ch.carv_passed is True
+    assert res_ch.stitched_output_dir == out_ch.resolve()
+    assert (out_ch / "notes.mid").is_file()
+    assert (out_ch / "notes.chart").is_file()
+    assert (out_ch / "song.ogg").is_file()
+    assert (out_ch / STITCHED_ALBUM_MARKER).is_file()
+    ch_ini = parse_song_ini(out_ch / "song.ini")
+    assert ch_ini["artist"] == "Custom Artist"
+    assert ch_ini["album"] == "Test Record"
+    assert ch_ini["name"] == "Test Record (Full Album)"
+    assert seen_pcts[-1] == 100
+
+    # 2. Pack both tracks as .sng (removing bundled sources) and stitch -> sng_package
+    sng0 = pack_sng_archive(pkg0, remove_bundled_sources=True)
+    sng1 = pack_sng_archive(pkg1, remove_bundled_sources=True)
+    assert read_sng_metadata(sng0)["artist"] == "Test Artist"
+    assert read_sng_metadata(sng1)["album"] == "Test Record"
+
+    out_sng = tmp_path / "Stitched SNG [7BR]"
+    res_sng = engine.stitch_album(
+        AlbumStitchConfig(
+            package_paths=(sng0, sng1),
+            output_dir=out_sng,
+            name="Test Record SNG Album",
+            artist="",
+            album="",
+            export_format="sng_package",
+            trim_lead_in=True,
+            run_audit=True,
+        ),
+        on_progress=lambda _u: None,
+        is_cancelled=lambda: False,
+    )
+    assert res_sng.carv_passed is True
+    assert res_sng.chart_file.suffix.lower() == ".sng"
+    assert res_sng.chart_file.is_file()
+    assert (out_sng / STITCHED_ALBUM_MARKER).is_file()
+
+    unpacked_dir = tmp_path / "unpacked_stitched"
+    meta_u, files_u = unpack_sng_archive(res_sng.chart_file, unpacked_dir)
+    assert meta_u["artist"] == "Test Artist"
+    assert meta_u["album"] == "Test Record"
+    assert meta_u["name"] == "Test Record SNG Album"
+    names_u = {p.name.lower() for p in files_u}
+    assert "notes.mid" in names_u
+    assert "song.ogg" in names_u
+
+

@@ -450,3 +450,446 @@ def test_custom_output_folder_creates_song_subfolder_without_double_nesting(
     win.close()
 
 
+def test_last_save_location_persists_across_restarts_and_next_track(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    from seven_bit_rocker.runtime.settings import AppSettings
+
+    song1 = tmp_path / "song1.mp3"
+    song2 = tmp_path / "song2.mp3"
+    song1.write_bytes(b"ID3")
+    song2.write_bytes(b"ID3")
+
+    saved_root = tmp_path / "MySavedCharts"
+    saved_root.mkdir()
+    cfg_path = tmp_path / "persisted_settings.json"
+
+    # 1. Pick a custom save folder, verify it persists and resolves song1's subfolder
+    win1 = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(sfx_enabled=False),
+        settings_path=cfg_path,
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab1 = win1.auto_charter_tab
+    assert tab1.load_audio_path(song1) is True
+    tab1.set_custom_output_folder(saved_root)
+    assert AppSettings.load(cfg_path).last_output_dir == str(saved_root)
+    assert tab1._output_dir == saved_root / "song1 [7BR]"
+
+    # 2. Clicking "CHART ANOTHER TRACK" keeps the remembered folder in Step 2
+    tab1._reset_for_next_song()
+    assert tab1._custom_output_root == saved_root
+    assert str(saved_root) in tab1._output_path_label.text()
+    win1.close()
+
+    # 3. Relaunching loads last_output_dir by default before any audio is loaded
+    reloaded = AppSettings.load(cfg_path)
+    win2 = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=reloaded,
+        settings_path=cfg_path,
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab2 = win2.auto_charter_tab
+    assert tab2._custom_output_root == saved_root
+    assert str(saved_root) in tab2._output_path_label.text()
+    assert tab2.load_audio_path(song2) is True
+    assert tab2._output_dir == saved_root / "song2 [7BR]"
+
+    # 4. Clicking AUTO clears the remembered folder and reverts to next-to-input subfolder
+    tab2.clear_custom_output_folder()
+    assert AppSettings.load(cfg_path).last_output_dir == ""
+    assert tab2._output_dir == tmp_path / "song2 [7BR]"
+    win2.close()
+
+    # 5. A deleted/missing last_output_dir falls back cleanly on startup
+    stale_settings = AppSettings(
+        sfx_enabled=False,
+        last_output_dir=str(tmp_path / "DoesNotExistAnymore"),
+    )
+    win3 = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=stale_settings,
+        settings_path=cfg_path,
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab3 = win3.auto_charter_tab
+    assert tab3._custom_output_root is None
+    assert tab3._output_path_label.text() == "Waiting for audio cartridge…"
+    win3.close()
+
+
+def test_album_folder_batch_charting_end_to_end(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    import time
+    from seven_bit_rocker.runtime.settings import AppSettings
+
+    album_dir = tmp_path / "My Test Album"
+    album_dir.mkdir()
+    for name in ("01 First.mp3", "02 Second.mp3", "03 Third.mp3"):
+        (album_dir / name).write_bytes(b"ID3")
+
+    out_root = tmp_path / "Exports"
+    out_root.mkdir()
+
+    win = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(
+            sfx_enabled=False,
+            use_custom_default_output=True,
+            custom_default_output_dir=str(out_root),
+        ),
+        settings_path=tmp_path / "album_settings.json",
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab1 = win.auto_charter_tab
+
+    assert tab1.load_audio_path(album_dir) is True
+    assert tab1._source is not None
+    assert tab1._source.mode == "album_folder"
+    assert tab1._source.track_count == 3
+
+    expected_album_out = out_root / "My Test Album [7BR]"
+    assert tab1._output_dir == expected_album_out
+    configs = tab1.build_job_configs()
+    assert len(configs) == 3
+    assert [c.output_dir for c in configs] == [
+        expected_album_out / "01 First [7BR]",
+        expected_album_out / "02 Second [7BR]",
+        expected_album_out / "03 Third [7BR]",
+    ]
+
+    tab1._start_charting()
+    deadline = time.monotonic() + 8.0
+    while tab1._action_stack.currentIndex() != 2 and time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+
+    assert tab1._action_stack.currentIndex() == 2
+    assert "3/3 songs charted" in tab1._clear_summary_lbl.text()
+    for track_sub in ("01 First [7BR]", "02 Second [7BR]", "03 Third [7BR]"):
+        assert (expected_album_out / track_sub / "notes.mid").is_file()
+        assert (expected_album_out / track_sub / "song.ini").is_file()
+    win.close()
+
+
+def test_album_batch_with_continuous_stitch_and_standalone_stitch_mode(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    import time
+    from seven_bit_rocker.backend.exporters import parse_song_ini
+    from seven_bit_rocker.runtime.paths import STITCHED_ALBUM_MARKER
+    from seven_bit_rocker.runtime.settings import AppSettings
+
+    # ---- Flow A: One-shot batch + continuous full-album stitch ----
+    album_dir = tmp_path / "Concept Album"
+    album_dir.mkdir()
+    for name in ("01 Dawn.mp3", "02 Noon.mp3", "03 Dusk.mp3"):
+        (album_dir / name).write_bytes(b"ID3")
+
+    out_root = tmp_path / "Exports"
+    out_root.mkdir()
+
+    win = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(
+            sfx_enabled=False,
+            use_custom_default_output=True,
+            custom_default_output_dir=str(out_root),
+        ),
+        settings_path=tmp_path / "stitch_settings_a.json",
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab1 = win.auto_charter_tab
+    assert tab1.load_audio_path(album_dir) is True
+    assert tab1._stitch_panel.isHidden() is False
+    assert tab1._stitch_enable_cb.isHidden() is False
+    tab1.set_stitch_continuous_album(True)
+    assert tab1._stitch_options_box.isHidden() is False
+
+    tab1._stitch_name_edit.setText("Concept Album Live")
+    tab1._stitch_artist_edit.setText("The Pixel Band")
+    tab1._stitch_album_edit.setText("Concept Album")
+    tab1._stitch_year_edit.setText("2026")
+
+    tab1._start_charting()
+    deadline = time.monotonic() + 8.0
+    while tab1._action_stack.currentIndex() != 2 and time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+
+    assert tab1._action_stack.currentIndex() == 2
+    assert "3/3 songs charted + stitched continuous album" in tab1._clear_summary_lbl.text()
+    assert tab1._stitch_now_btn.isHidden() is True
+
+    expected_batch_out = out_root / "Concept Album [7BR]"
+    for track_sub in ("01 Dawn [7BR]", "02 Noon [7BR]", "03 Dusk [7BR]"):
+        assert (expected_batch_out / track_sub / "notes.mid").is_file()
+
+    stitched_a = expected_batch_out / "Concept Album Live [7BR]"
+    assert (stitched_a / "notes.mid").is_file()
+    assert (stitched_a / STITCHED_ALBUM_MARKER).is_file()
+    ini_a = parse_song_ini(stitched_a / "song.ini")
+    assert ini_a["name"] == "Concept Album Live"
+    assert ini_a["artist"] == "The Pixel Band"
+    assert ini_a["year"] == "2026"
+    win.close()
+
+    # ---- Flow B: Non-stitched batch -> Stage Clear "STITCH CONTINUOUS ALBUM" -> reorder & stitch ----
+    album_b = tmp_path / "Separate LP"
+    album_b.mkdir()
+    for name in ("01 Track One.mp3", "02 Track Two.mp3"):
+        (album_b / name).write_bytes(b"ID3")
+
+    win2 = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(
+            sfx_enabled=False,
+            use_custom_default_output=True,
+            custom_default_output_dir=str(out_root),
+        ),
+        settings_path=tmp_path / "stitch_settings_b.json",
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab2 = win2.auto_charter_tab
+    assert tab2.load_audio_path(album_b) is True
+    tab2.set_stitch_continuous_album(False)
+    tab2._start_charting()
+    deadline = time.monotonic() + 8.0
+    while tab2._action_stack.currentIndex() != 2 and time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+
+    assert tab2._action_stack.currentIndex() == 2
+    assert tab2._stitch_now_btn.isHidden() is False
+
+    # Click shortcut to open just-charted album in standalone Stitch Mode
+    tab2._stitch_now_btn.click()
+    assert tab2._source is not None
+    assert tab2._source.is_compiled_album is True
+    assert tab2._dials_toggle_btn.isHidden() is True
+    assert "STITCH FULL ALBUM" in tab2._rock_btn.text()
+    assert tab2._stitch_tracks_list.count() == 2
+
+    # Move Track 2 up above Track 1
+    tab2._stitch_tracks_list.setCurrentRow(1)
+    tab2._move_stitch_track(-1)
+    assert tab2._stitch_tracks_list.item(0).text() == "02 Track Two"
+    assert tab2._stitch_tracks_list.item(1).text() == "01 Track One"
+
+    tab2._stitch_name_edit.setText("Separate LP Continuous")
+    tab2._stitch_artist_edit.setText("Synth Heroes")
+    stitch_cfg = tab2.build_stitch_config()
+    assert stitch_cfg is not None
+    assert [p.name for p in stitch_cfg.package_paths] == [
+        "02 Track Two [7BR]",
+        "01 Track One [7BR]",
+    ]
+
+    tab2._start_charting()
+    deadline = time.monotonic() + 8.0
+    while tab2._action_stack.currentIndex() != 2 and time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+
+    assert tab2._action_stack.currentIndex() == 2
+    stitched_b = out_root / "Separate LP Continuous [7BR]"
+    assert (stitched_b / "notes.mid").is_file()
+    assert (stitched_b / STITCHED_ALBUM_MARKER).is_file()
+    ini_b = parse_song_ini(stitched_b / "song.ini")
+    assert ini_b["name"] == "Separate LP Continuous"
+    assert ini_b["artist"] == "Synth Heroes"
+    win2.close()
+
+
+def test_long_bandcamp_output_paths_and_partial_batch_failure_ui(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    import time
+    from seven_bit_rocker.runtime.settings import AppSettings
+
+    album_name = "Explosions in the Sky - Cold Dead Place – Anniversary"
+    album_dir = tmp_path / album_name
+    album_dir.mkdir()
+    track_names = (
+        f"{album_name} - 01 First Breath After Coma.flac",
+        f"{album_name} - 02 The Only Moment We Were Alone.flac",
+        f"{album_name} - 03 Six Days At The Bottom Of The Ocean.flac",
+    )
+    for name in track_names:
+        (album_dir / name).write_bytes(b"fLaC")
+
+    class _PartialFailEngine(MockDSPEngine):
+        def run(self, config, on_progress, is_cancelled):
+            if "01 First Breath" in config.input_path.name:
+                return super().run(config, on_progress, is_cancelled)
+            raise RuntimeError("boom")
+
+    win = MainWindow(
+        engine=_PartialFailEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(sfx_enabled=False),
+        settings_path=tmp_path / "partial_fail_settings.json",
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab1 = win.auto_charter_tab
+    assert tab1.load_audio_path(album_dir) is True
+    configs = tab1.build_job_configs()
+    assert len(configs) == 3
+    for cfg in configs:
+        assert len(str(cfg.output_dir)) <= 195
+        assert album_name not in cfg.output_dir.name
+
+    tab1._start_charting()
+    deadline = time.monotonic() + 8.0
+    while tab1._action_stack.currentIndex() != 2 and time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+
+    assert tab1._action_stack.currentIndex() == 2
+    assert "BATCH FINISHED WITH ERRORS" in tab1._clear_badge.text()
+    assert tab1._clear_errors_box.isHidden() is False
+    err_txt = tab1._clear_errors_box.toPlainText()
+    assert "02 The Only Moment" in err_txt
+    assert "03 Six Days" in err_txt
+    assert "boom" in err_txt
+    assert tab1._stitch_now_btn.isHidden() is True
+    win.close()
+
+
+def test_ui_platform_switch_syncs_lead_rhythm_and_rb3_combined_bass_defaults(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    from seven_bit_rocker.runtime.settings import AppSettings
+
+    song = tmp_path / "cowboys.flac"
+    song.write_bytes(b"fLaC")
+    cfg_path = tmp_path / "routing_settings.json"
+
+    win = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(sfx_enabled=False),
+        settings_path=cfg_path,
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab1 = win.auto_charter_tab
+    assert tab1.load_audio_path(song) is True
+
+    # Default format (yarg_folder): Lead + Rhythm Guitar + Authentic Bass
+    assert tab1._rhythm_track_cb.isEnabled() is True
+    assert tab1._rhythm_track_cb.isChecked() is True
+    assert "Lead + Rhythm Guitar (PART RHYTHM) + Authentic Bass" in tab1._platform_routing_lbl.text()
+    cfg_yarg = tab1.build_job_config()
+    assert cfg_yarg is not None
+    assert cfg_yarg.resolved_guitar_bass_routing() == (True, "off")
+
+    # Clone Hero + .chart: also Lead + Rhythm Guitar + Authentic Bass
+    tab1.set_export_format("clonehero_chart")
+    assert tab1._rhythm_track_cb.isEnabled() is True
+    assert tab1._rhythm_track_cb.isChecked() is True
+    cfg_ch = tab1.build_job_config()
+    assert cfg_ch is not None
+    assert cfg_ch.resolved_guitar_bass_routing() == (True, "off")
+
+    # Switching to RB3 disables PART RHYTHM and routes Combined Bass automatically
+    tab1.set_export_format("rb3_authoring")
+    assert tab1._rhythm_track_cb.isEnabled() is False
+    assert tab1._rhythm_track_cb.isChecked() is False
+    assert "Combined Bass" in tab1._platform_routing_lbl.text()
+    cfg_rb3 = tab1.build_job_config()
+    assert cfg_rb3 is not None
+    assert cfg_rb3.resolved_guitar_bass_routing() == (False, "auto")
+
+    # Switching back to YARG restores Lead + Rhythm Guitar + Authentic Bass cleanly
+    tab1.set_export_format("yarg_folder")
+    assert tab1._rhythm_track_cb.isEnabled() is True
+    assert tab1._rhythm_track_cb.isChecked() is True
+    cfg_back = tab1.build_job_config()
+    assert cfg_back is not None
+    assert cfg_back.resolved_guitar_bass_routing() == (True, "off")
+
+    # Toggling the Settings tab default persists and syncs live to AutoCharterTab
+    win.settings_tab._default_ch_yarg_rhythm_cb.setChecked(False)
+    assert AppSettings.load(cfg_path).default_ch_yarg_rhythm_track is False
+    assert tab1._rhythm_track_cb.isChecked() is False
+    cfg_no_rhy = tab1.build_job_config()
+    assert cfg_no_rhy is not None
+    assert cfg_no_rhy.resolved_guitar_bass_routing() == (False, "auto")
+
+    win.close()
+
+
+def test_ensemble_mode_and_deformer_ui_toggles(qapp: QApplication, tmp_path: Path) -> None:
+    """Verify Orchestral / Ensemble Mode, Group-Play Drums & DeFormer 12-stem UI wiring."""
+    from seven_bit_rocker.runtime.settings import AppSettings
+
+    song = tmp_path / "carpenters_christmas.flac"
+    song.write_bytes(b"fLaC")
+    cfg_path = tmp_path / "ensemble_settings.json"
+
+    win = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(sfx_enabled=False),
+        settings_path=cfg_path,
+        start_on_menu=False,
+        check_updates=False,
+    )
+    tab1 = win.auto_charter_tab
+    tab3 = win.settings_tab
+    assert tab1.load_audio_path(song) is True
+
+    # Default off
+    cfg_off = tab1.build_job_config()
+    assert cfg_off is not None
+    assert cfg_off.ensemble_mode is False
+    assert cfg_off.group_play_drums is False
+
+    # Enabling Ensemble Mode auto-arms Group-Play Percussion Assist & shows status badges
+    tab1._ensemble_mode_cb.setChecked(True)
+    assert tab1._group_play_drums_cb.isChecked() is True
+    assert "ENSEMBLE" in tab1._dials_toggle_btn.text()
+    assert "Orchestral Ensemble" in tab1._platform_routing_lbl.text()
+    cfg_on = tab1.build_job_config()
+    assert cfg_on is not None
+    assert cfg_on.ensemble_mode is True
+    assert cfg_on.group_play_drums is True
+
+    # User can still disable Group-Play Drums independently while keeping Ensemble stem routing
+    tab1._group_play_drums_cb.setChecked(False)
+    cfg_no_gp = tab1.build_job_config()
+    assert cfg_no_gp is not None
+    assert cfg_no_gp.ensemble_mode is True
+    assert cfg_no_gp.group_play_drums is False
+
+    # Settings tab lists Meta DeFormer 12-stem in Remote Model combo & persists cleanly
+    df_idx = tab3._cloud_model_combo.findData("deformer_m")
+    assert df_idx >= 0
+    tab3._cloud_model_combo.setCurrentIndex(df_idx)
+    assert AppSettings.load(cfg_path).cloud_stem_model == "deformer_m"
+
+    win.close()
+
+
+
+
+
+
+

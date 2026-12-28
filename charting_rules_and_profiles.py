@@ -222,7 +222,7 @@ def probe_audio_ffprobe(audio_path: str, timeout: float = 15.0) -> dict[str, Any
 # 1. GLOBAL MIDI GRID & ENGINE BOUNDARY CONSTANTS (`TPQN = 480`)
 # ==============================================================================
 
-PIPELINE_VERSION: str = "v7.0.0"
+PIPELINE_VERSION: str = "v8.0.0"
 """Canonical AutoCharter (7-Bit Rocker) pipeline release version tag."""
 
 BENCHMARK_SERIES_PREFIX: str = "B2.0"
@@ -1403,6 +1403,8 @@ class SongChartJob:
     keep_versions: int = 2
     orchestral_drums: bool = False
     choral_harmonies: bool = False
+    ensemble_mode: bool = False
+    group_play_drums: bool = False
     split_stereo_stems: bool = False
     version_suffix: str = ""
 
@@ -1462,6 +1464,8 @@ class SongChartJob:
             "keep_versions": int(self.keep_versions),
             "orchestral_drums": bool(self.orchestral_drums),
             "choral_harmonies": bool(self.choral_harmonies),
+            "ensemble_mode": bool(self.ensemble_mode),
+            "group_play_drums": bool(self.group_play_drums),
             "split_stereo_stems": bool(self.split_stereo_stems),
             "version_suffix": str(self.version_suffix),
         }
@@ -1606,6 +1610,10 @@ class SongChartJob:
             keep_versions=int(raw.get("keep_versions", 2)),
             orchestral_drums=_coerce_bool_hint(raw.get("orchestral_drums"), False),
             choral_harmonies=_coerce_bool_hint(raw.get("choral_harmonies"), False),
+            ensemble_mode=_coerce_bool_hint(raw.get("ensemble_mode"), False),
+            group_play_drums=_coerce_bool_hint(
+                raw.get("group_play_drums"), _coerce_bool_hint(raw.get("ensemble_mode"), False)
+            ),
             split_stereo_stems=_coerce_bool_hint(raw.get("split_stereo_stems"), False),
             version_suffix=str(raw.get("version_suffix", "") or "").strip(),
         )
@@ -1666,6 +1674,10 @@ class SongChartJob:
             entry["orchestral_drums"] = True
         if self.choral_harmonies:
             entry["choral_harmonies"] = True
+        if self.ensemble_mode:
+            entry["ensemble_mode"] = True
+        if self.group_play_drums:
+            entry["group_play_drums"] = True
         if self.split_stereo_stems:
             entry["split_stereo_stems"] = True
         return entry

@@ -404,3 +404,163 @@ def test_modal_worker_uses_wav_for_separator_and_encodes_pcm16_flac(
     info = sf.info(str(unpack_dir / "bass.flac"))
     assert info.format == "FLAC"
     assert info.subtype == "PCM_16"
+
+
+def test_modal_worker_hybrid_demucs_bass_rescue_and_deformer_packing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify hybrid Demucs bass gap detection/splicing AND DeFormer 12-stem canonical+granular packing."""
+    import zipfile
+
+    from cloud_worker import modal_stem_worker as msw
+
+    sr = 44100
+    dur_s = 30
+    n = sr * dur_s
+    t = np.arange(n, dtype=np.float32) / float(sr)
+
+    # BS-Roformer-SW bass: silent for 0..20s (20s >= 12s dropout!), active for 20..30s
+    bsr_bass = np.zeros((n, 2), dtype=np.float32)
+    bsr_bass[20 * sr :, :] = 0.14 * np.sin(2.0 * np.pi * 82.4 * t[20 * sr :])[:, None]
+
+    # Demucs bass: silent 0..5s (true solo guitar intro!), active 5..20s (15s real bass!), plus 1s stray bump at 2s
+    dem_bass = np.zeros((n, 2), dtype=np.float32)
+    dem_bass[2 * sr : 3 * sr, :] = 0.05 * np.sin(2.0 * np.pi * 82.4 * t[2 * sr : 3 * sr])[:, None]
+    dem_bass[5 * sr : 20 * sr, :] = 0.12 * np.sin(2.0 * np.pi * 82.4 * t[5 * sr : 20 * sr])[:, None]
+
+    gtr = (0.10 * np.sin(2.0 * np.pi * 330.0 * t))[:, None].repeat(2, axis=1)
+    drm = (0.08 * np.sin(2.0 * np.pi * 140.0 * t))[:, None].repeat(2, axis=1)
+
+    bsr_b_p = tmp_path / "bsr_bass.wav"
+    dem_b_p = tmp_path / "dem_bass.wav"
+    gtr_p = tmp_path / "guitar.wav"
+    drm_p = tmp_path / "drums.wav"
+    out_b_p = tmp_path / "rescued_bass.wav"
+    sf.write(str(bsr_b_p), bsr_bass, sr, subtype="FLOAT")
+    sf.write(str(dem_b_p), dem_bass, sr, subtype="FLOAT")
+    sf.write(str(gtr_p), gtr, sr, subtype="FLOAT")
+    sf.write(str(drm_p), drm, sr, subtype="FLOAT")
+
+    gap_info = msw._detect_bsr_bass_dropout_needing_demucs(
+        {"bass": str(bsr_b_p), "guitar": str(gtr_p), "drums": str(drm_p)}
+    )
+    assert gap_info["needs_rescue"] is True
+    assert gap_info["max_contig_silent_sec"] >= 18
+
+    spliced_sec = msw._splice_demucs_bass_into_silent_gaps(str(bsr_b_p), str(dem_b_p), str(out_b_p))
+    assert 14.0 <= spliced_sec <= 16.0
+    rescued, _ = sf.read(str(out_b_p), dtype="float32", always_2d=True)
+    # 0..4s must stay silent (stray 1s bump at 2s ignored by >= 3.0s run guard!)
+    assert float(np.sqrt(np.mean(rescued[: 4 * sr] ** 2))) < 0.001
+    # 6..19s must carry Demucs bass cleanly
+    assert float(np.sqrt(np.mean(rescued[6 * sr : 19 * sr] ** 2))) >= 0.06
+    # 21..29s must preserve original BS-Roformer-SW bass cleanly
+    assert float(np.sqrt(np.mean(rescued[21 * sr : 29 * sr] ** 2))) >= 0.08
+
+    # Drum-bleed veto: if Demucs bass is simply the identical resonant floor-tom/kick waveform
+    # already present in BS-Roformer-SW drums.wav (corr >= 0.30), splice MUST reject it (0.0s)!
+    dem_bleed = drm.copy()
+    dem_bleed[: 5 * sr, :] = 0.0
+    dem_bleed[20 * sr :, :] = 0.0
+    dem_bleed_p = tmp_path / "dem_bass_bleed.wav"
+    out_bleed_p = tmp_path / "rescued_bleed.wav"
+    sf.write(str(dem_bleed_p), dem_bleed, sr, subtype="FLOAT")
+    spliced_bleed = msw._splice_demucs_bass_into_silent_gaps(
+        str(bsr_b_p), str(dem_bleed_p), str(out_bleed_p), bsr_drums_path=str(drm_p)
+    )
+    assert spliced_bleed == 0.0
+
+    # Real bass played AT THE SAME TIME as drums (uncorrelated phase/frequency) MUST still pass!
+    out_real_with_drm = tmp_path / "rescued_real_with_drm.wav"
+    spliced_real_drm = msw._splice_demucs_bass_into_silent_gaps(
+        str(bsr_b_p), str(dem_b_p), str(out_real_with_drm), bsr_drums_path=str(drm_p)
+    )
+    assert 14.0 <= spliced_real_drm <= 16.0
+
+    # End-to-end mocked DeFormer 12-stem export packs 6 canonical + 9 granular FLACs cleanly
+    import sys
+    import types
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    def _fake_deformer_12(audio_wav_path: str, out_dir: str, model_key: str, model_cache_dir: str, is_cuda: bool):
+        assert model_key == "deformer_m"
+        pcm_s = np.zeros((sr // 10, 2), dtype=np.float32)
+        pcm_s[:200, :] = 0.1
+        roles = (
+            "drums", "bass", "vocals", "guitar", "piano", "other",
+            "e_guitar", "ac_guitar", "piano_acoustic", "keys_synth",
+            "wind", "strings", "pitched_perc", "sitar", "sfx",
+        )
+        out_map: dict[str, str] = {}
+        for role in roles:
+            p = str(Path(out_dir) / f"{role}.wav")
+            sf.write(p, pcm_s, sr, format="WAV", subtype="FLOAT")
+            out_map[role] = p
+        return out_map
+
+    monkeypatch.setattr(msw, "_separate_deformer_12stems", _fake_deformer_12)
+    mdl_dir = tmp_path / "models"
+    mdl_dir.mkdir()
+    in_wav = tmp_path / "short_in.wav"
+    sf.write(str(in_wav), np.zeros((sr // 5, 2), dtype=np.float32), sr, format="WAV", subtype="PCM_16")
+    z_bytes, man = msw.separate_audio_bytes_to_stem_zip(
+        audio_bytes=in_wav.read_bytes(),
+        filename="short_in.wav",
+        model_key="deformer_m",
+        stem_format="flac",
+        model_cache_dir=str(mdl_dir),
+        hybrid_bass_rescue=False,
+    )
+    assert man["model"] == "deformer_m.pt"
+    with zipfile.ZipFile(io.BytesIO(z_bytes), "r") as zf:
+        znames = set(zf.namelist())
+        assert {"drums.flac", "bass.flac", "vocals.flac", "guitar.flac", "piano.flac", "other.flac"}.issubset(znames)
+        assert {"e_guitar.flac", "ac_guitar.flac", "piano_acoustic.flac", "keys_synth.flac", "wind.flac", "strings.flac"}.issubset(znames)
+
+
+def test_ingest_multistem_folder_preserves_lead_and_rhythm_guitar_without_double_counting(tmp_path: Path) -> None:
+    """Ingesting a multi-stem folder with explicit lead_guitar + rhythm_guitar writes them without double-counting into guitar.wav."""
+    import autocharter as ac
+
+    sr = 44100
+    n = sr // 2
+    t = np.arange(n, dtype=np.float32) / float(sr)
+
+    raw_dir = tmp_path / "raw_remote_8stem"
+    raw_dir.mkdir()
+    g_sig = np.column_stack([0.20 * np.sin(2 * np.pi * 220.0 * t)] * 2).astype(np.float32)
+    l_sig = np.column_stack([0.12 * np.sin(2 * np.pi * 440.0 * t)] * 2).astype(np.float32)
+    r_sig = np.column_stack([0.08 * np.sin(2 * np.pi * 165.0 * t)] * 2).astype(np.float32)
+    z_sig = np.zeros((n, 2), dtype=np.float32)
+
+    for fname, arr in (
+        ("drums.flac", z_sig),
+        ("bass.flac", z_sig),
+        ("guitar.flac", g_sig),
+        ("lead_guitar.flac", l_sig),
+        ("rhythm_guitar.flac", r_sig),
+        ("piano.flac", z_sig),
+        ("vocals.flac", z_sig),
+        ("other.flac", z_sig),
+    ):
+        sf.write(str(raw_dir / fname), arr, sr, format="FLAC", subtype="PCM_16")
+
+    stem_dir = tmp_path / "stems_out"
+    mix_wav = tmp_path / "mix.wav"
+    ac.ingest_multistem_folder(str(raw_dir), str(stem_dir), str(mix_wav))
+
+    assert (stem_dir / "guitar.wav").is_file()
+    assert (stem_dir / "lead_guitar.wav").is_file()
+    assert (stem_dir / "rhythm_guitar.wav").is_file()
+
+    g_out, _ = sf.read(str(stem_dir / "guitar.wav"), dtype="float32")
+    l_out, _ = sf.read(str(stem_dir / "lead_guitar.wav"), dtype="float32")
+    r_out, _ = sf.read(str(stem_dir / "rhythm_guitar.wav"), dtype="float32")
+    # guitar.wav must match input guitar.flac amplitude (not guitar + lead + rhythm!)
+    assert abs(float(np.sqrt(np.mean(g_out ** 2))) - float(np.sqrt(np.mean(g_sig ** 2)))) < 0.005
+    assert abs(float(np.sqrt(np.mean(l_out ** 2))) - float(np.sqrt(np.mean(l_sig ** 2)))) < 0.005
+    assert abs(float(np.sqrt(np.mean(r_out ** 2))) - float(np.sqrt(np.mean(r_sig ** 2)))) < 0.005
+

@@ -1,0 +1,557 @@
+"""v8.0.0 unit tests for DeFormer Smart Guitar Handoff, stem guards, keys cache guard, and live vocal banter filter."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+import bass_charter as bc
+import guitar_charter as gc
+import keys_and_synths as ks
+import vocals_and_harmonies as vh
+
+
+def _make_plucked_burst(n_samples: int, sr: int, freq: float, hits_per_sec: float, amp: float) -> np.ndarray:
+    t = np.arange(n_samples, dtype=np.float32) / float(sr)
+    sig = np.zeros(n_samples, dtype=np.float32)
+    step = max(1, int(round(sr / max(0.5, hits_per_sec))))
+    decay = np.exp(-np.arange(step, dtype=np.float32) / (0.06 * sr))
+    for i0 in range(0, n_samples, step):
+        i1 = min(n_samples, i0 + step)
+        k = i1 - i0
+        sig[i0:i1] += amp * np.sin(2.0 * np.pi * freq * t[i0:i1]) * decay[:k]
+    return np.column_stack([sig, sig]).astype(np.float32)
+
+
+def _make_flat_drone(n_samples: int, sr: int, freq: float, amp: float) -> np.ndarray:
+    t = np.arange(n_samples, dtype=np.float32) / float(sr)
+    sig = (amp * np.sin(2.0 * np.pi * freq * t)).astype(np.float32)
+    return np.column_stack([sig, sig]).astype(np.float32)
+
+
+def test_deformer_smart_handoff_acoustic_backbone_skips_drone_takes_outro(tmp_path: Path) -> None:
+    """Acoustic-dominant song keeps active acoustic over a flat E-bow drone, hands off on true outro dropout."""
+    sr = 22050
+    bar_sec = 2.0
+    n_bars = 10
+    n_samp = int(n_bars * bar_sec * sr)
+    beat_times = np.arange(0, n_bars * 4 + 1, dtype=np.float64) * (bar_sec / 4.0)
+
+    # Acoustic plays steady strums on Bars 1..8 (indices 0..7), drops silent on Bars 9..10 (indices 8..9)
+    ac = np.zeros((n_samp, 2), dtype=np.float32)
+    b8_end = int(8 * bar_sec * sr)
+    ac[:b8_end] = _make_plucked_burst(b8_end, sr, 220.0, hits_per_sec=4.0, amp=0.14)
+
+    # Electric has a flat ambient drone on Bars 4..5 (indices 3..4) AND rings loud on Outro Bars 9..10 (indices 8..9)
+    eg = np.zeros((n_samp, 2), dtype=np.float32)
+    s3, s5 = int(3 * bar_sec * sr), int(5 * bar_sec * sr)
+    eg[s3:s5] = _make_flat_drone(s5 - s3, sr, 493.88, amp=0.045)
+    eg[b8_end:] = _make_flat_drone(n_samp - b8_end, sr, 246.94, amp=0.055)
+
+    sf.write(str(tmp_path / "ac_guitar.wav"), ac, sr)
+    sf.write(str(tmp_path / "e_guitar.wav"), eg, sr)
+    sf.write(str(tmp_path / "guitar.wav"), np.clip(ac + eg, -1.0, 1.0), sr)
+
+    out_wav = tmp_path / "_deformer_smart_guitar.wav"
+    info = gc.build_deformer_smart_guitar_handoff_wav(str(tmp_path), beat_times, str(out_wav), beats_per_bar=4)
+    assert info["applied"] is True
+    assert info["mode"] == "ac_backbone"
+    # Bars 4..5 drone must NOT hijack active acoustic strumming; Bars 9..10 dropout MUST hand off
+    assert (4, 5) not in info["spans"]
+    assert any(a <= 9 and b >= 10 for a, b in info["spans"])
+    assert out_wav.is_file()
+
+
+def test_deformer_smart_handoff_electric_backbone_switches_on_4bar_acoustic_verse(tmp_path: Path) -> None:
+    """Electric-dominant / balanced song switches to ac_guitar on >=4-bar acoustic-led verses."""
+    sr = 22050
+    bar_sec = 1.6
+    n_bars = 12
+    n_samp = int(n_bars * bar_sec * sr)
+    beat_times = np.arange(0, n_bars * 4 + 1, dtype=np.float64) * (bar_sec / 4.0)
+
+    eg = _make_plucked_burst(n_samp, sr, 330.0, hits_per_sec=4.0, amp=0.16)
+    ac = _make_plucked_burst(n_samp, sr, 196.0, hits_per_sec=4.0, amp=0.06)
+    # Bars 5..8 (indices 4..7): electric drops back, acoustic takes lead
+    s4, s8 = int(4 * bar_sec * sr), int(8 * bar_sec * sr)
+    eg[s4:s8] *= 0.20
+    ac[s4:s8] *= 3.0
+
+    sf.write(str(tmp_path / "ac_guitar.wav"), np.clip(ac, -1.0, 1.0), sr)
+    sf.write(str(tmp_path / "e_guitar.wav"), np.clip(eg, -1.0, 1.0), sr)
+    sf.write(str(tmp_path / "guitar.wav"), np.clip(ac + eg, -1.0, 1.0), sr)
+
+    out_wav = tmp_path / "_deformer_smart_guitar.wav"
+    info = gc.build_deformer_smart_guitar_handoff_wav(str(tmp_path), beat_times, str(out_wav), beats_per_bar=4)
+    assert info["applied"] is True
+    assert info["mode"] == "e_backbone"
+    assert (5, 8) in info["spans"]
+
+
+def test_resolve_deformer_guitar_pair_mode_acoustic_only_fallback(tmp_path: Path) -> None:
+    """Bright vintage guitar routed into ac_guitar (ra >= 3x re) triggers ac_only fallback in dual mode."""
+    sr = 22050
+    n_samp = 4 * sr
+    ac = _make_plucked_burst(n_samp, sr, 220.0, hits_per_sec=4.0, amp=0.18)
+    eg = _make_plucked_burst(n_samp, sr, 440.0, hits_per_sec=2.0, amp=0.025)  # rms ~ 0.007 vs ac ~ 0.05
+    sf.write(str(tmp_path / "ac_guitar.wav"), ac, sr)
+    sf.write(str(tmp_path / "e_guitar.wav"), eg, sr)
+
+    info = gc.resolve_deformer_guitar_pair_mode(str(tmp_path))
+    assert info["available"] is True
+    assert info["ac_only"] is True
+    assert info["no_guitar"] is False
+
+
+def test_deformer_keys_guard_bypasses_stale_transkun_cache_when_synth_dominates(tmp_path: Path) -> None:
+    """When DeFormer keys_synth.wav dominates near-silent piano_acoustic.wav, stale _transkun_piano.mid is bypassed."""
+    sr = 22050
+    n_samp = 3 * sr
+    pa = _make_flat_drone(n_samp, sr, 261.63, amp=0.001)
+    k_syn = _make_flat_drone(n_samp, sr, 523.25, amp=0.045)
+    sf.write(str(tmp_path / "piano_acoustic.wav"), pa, sr)
+    sf.write(str(tmp_path / "keys_synth.wav"), k_syn, sr)
+    sf.write(str(tmp_path / "piano.wav"), np.clip(pa + k_syn, -1.0, 1.0), sr)
+    # Plant a fake stale local _transkun_piano.mid
+    (tmp_path / "_transkun_piano.mid").write_bytes(b"MThd" + b"\x00" * 120)
+
+    discovered = ks._discover_transkun_midi_path(piano_wav=str(tmp_path / "piano.wav"))
+    assert discovered is None
+
+
+def test_live_banter_guard_strips_stage_banter_and_post_song_crowd_tail(tmp_path: Path) -> None:
+    """Intro/outro stage banter and post-song crowd tail are pruned while studio lines & a cappella stay intact."""
+    sr = 11025
+    dur_sec = 45.0
+    n_samp = int(dur_sec * sr)
+    # Acoustic guitar plays 3s..32s, silent 0..3s and 32..45s
+    ac = np.zeros((n_samp, 2), dtype=np.float32)
+    ac[3 * sr : 32 * sr] = _make_plucked_burst(29 * sr, sr, 220.0, hits_per_sec=3.0, amp=0.14)
+    # Live crowd applause roars 33..45s
+    rng = np.random.default_rng(7)
+    sfx = np.zeros((n_samp, 2), dtype=np.float32)
+    sfx[33 * sr :] = (0.06 * rng.standard_normal((12 * sr, 2))).astype(np.float32)
+
+    sf.write(str(tmp_path / "guitar.wav"), ac, sr)
+    sf.write(str(tmp_path / "sfx.wav"), sfx, sr)
+
+    lrc_lines = [
+        (0.2, 2.5, "Here's a song about feeling bad and feeling better", ""),
+        (10.0, None, "I heard about the trip", ""),
+        (14.0, None, "I heard about your souvenirs", ""),
+        (18.0, None, "Well don't you see that the charade is over", ""),
+        (22.0, None, "And all the best deceptions go to you", ""),
+        (26.0, None, "You're calling too late", ""),
+        (35.0, None, "You're calling too late", ""),  # post-song crowd-only singalong under roaring sfx!
+        (40.0, None, "So you guys sound good", ""),
+        (42.5, None, "Don't be shy", ""),
+    ]
+    kept_lrc, _, pruned = vh.filter_live_stage_banter_and_crowd_lines(lrc_lines, [], stem_dir=str(tmp_path))
+    kept_texts = [x[2] for x in kept_lrc]
+    assert "Here's a song about feeling bad and feeling better" not in kept_texts
+    assert "So you guys sound good" not in kept_texts
+    assert "Don't be shy" not in kept_texts
+    assert len([t for t in kept_texts if t == "You're calling too late"]) == 1
+    assert "I heard about the trip" in kept_texts
+    assert len(pruned) == 4
+
+    # Studio a cappella (no instrumental stems): normal lyrics must NEVER be pruned
+    acapella_dir = tmp_path / "acapella"
+    acapella_dir.mkdir()
+    studio_lines = [
+        (1.0, None, "First sung line", ""),
+        (4.0, None, "Second sung line", ""),
+        (7.0, None, "Third sung line", ""),
+        (10.0, None, "Fourth sung line", ""),
+        (13.0, None, "Fifth sung line", ""),
+        (16.0, None, "Final chorus line", ""),
+    ]
+    kept_ac, _, pruned_ac = vh.filter_live_stage_banter_and_crowd_lines(studio_lines, [], stem_dir=str(acapella_dir))
+    assert len(kept_ac) == len(studio_lines)
+    assert pruned_ac == []
+
+
+def test_rhythm_split_ignores_deformer_sfx_other_stem(tmp_path: Path) -> None:
+    """DeFormer stem dirs with sfx.wav/ac_guitar.wav must not blend crowd applause from other.wav into guitar."""
+    sr = 22050
+    dur = 8.0
+    n = int(dur * sr)
+    # Guitar plays 0..4s, silent 4..8s; other.wav (crowd/wind) roars 4..8s
+    ac = np.zeros(n, dtype=np.float32)
+    ac[: 4 * sr] = _make_plucked_burst(4 * sr, sr, 220.0, hits_per_sec=3.0, amp=0.14)[:, 0]
+    other = np.zeros(n, dtype=np.float32)
+    other[4 * sr :] = _make_plucked_burst(4 * sr, sr, 440.0, hits_per_sec=4.0, amp=0.22)[:, 0]
+    mix = np.clip(ac + other, -1.0, 1.0)
+
+    sf.write(str(tmp_path / "guitar.wav"), ac, sr)
+    sf.write(str(tmp_path / "ac_guitar.wav"), ac, sr)
+    sf.write(str(tmp_path / "sfx.wav"), other, sr)
+    sf.write(str(tmp_path / "other.wav"), other, sr)
+    sf.write(str(tmp_path / "mix.wav"), mix, sr)
+
+    bt = np.arange(0, 17, dtype=np.float64) * 0.5
+    btk = np.arange(0, 17, dtype=np.int64) * 480
+    upper, lower, _, _ = bc.extract_dual_guitar_rhythm_split(
+        guitar_wav=str(tmp_path / "guitar.wav"),
+        other_wav=str(tmp_path / "other.wav"),
+        mix_wav=str(tmp_path / "mix.wav"),
+        beat_times=bt,
+        beat_ticks=btk,
+    )
+    # Zero events should be emitted in the 4..8s silence tail (tick >= 3840)
+    assert all(int(ev["tick"]) < 3840 for ev in upper)
+    assert all(int(ev["tick"]) < 3840 for ev in lower)
+
+
+def test_smart_handoff_never_bridges_onto_silent_bar_and_rescues_short_silent_backbone_intro(
+    tmp_path: Path,
+) -> None:
+    """Regression (G1): 1-bar gap bridge must not mute an electric-only bar, 2-bar silent-electric intro is rescued, and outro tail is preserved."""
+    sr = 22050
+    bar_sec = 1.6
+    n_bars = 16
+    tail_samp = int(0.8 * sr)  # trailing half-bar outro past final barline
+    n_samp = int(n_bars * bar_sec * sr) + tail_samp
+    beat_times = np.arange(0, n_bars * 4 + 1, dtype=np.float64) * (bar_sec / 4.0)
+
+    eg = _make_plucked_burst(n_samp, sr, 330.0, hits_per_sec=4.0, amp=0.24)
+    ac = np.zeros((n_samp, 2), dtype=np.float32)
+
+    # Bars 1..2 (indices 0..1): electric silent, acoustic fingerpicked intro (< 4 bars!)
+    b2_end = int(2 * bar_sec * sr)
+    eg[:b2_end] = 0.0
+    ac[:b2_end] = _make_plucked_burst(b2_end, sr, 220.0, hits_per_sec=4.0, amp=0.07)
+
+    # Bars 4..5 and 7..8 (indices 3..4 and 6..7): acoustic loud, while Bar 6 (index 5) is ELECTRIC-ONLY (ac=0)!
+    for idx_b in (3, 4, 6, 7):
+        s0, s1 = int(idx_b * bar_sec * sr), int((idx_b + 1) * bar_sec * sr)
+        ac[s0:s1] = _make_plucked_burst(s1 - s0, sr, 196.0, hits_per_sec=4.0, amp=0.16)
+        eg[s0:s1] *= 0.25
+
+    # Bar 16 (index 15) + trailing tail: acoustic outro while electric drops out
+    s_last = int(15 * bar_sec * sr)
+    eg[s_last:] = 0.0
+    ac[s_last:] = _make_plucked_burst(n_samp - s_last, sr, 220.0, hits_per_sec=4.0, amp=0.10)
+
+    sf.write(str(tmp_path / "ac_guitar.wav"), ac, sr)
+    sf.write(str(tmp_path / "e_guitar.wav"), eg, sr)
+    sf.write(str(tmp_path / "guitar.wav"), np.clip(ac + eg, -1.0, 1.0), sr)
+
+    out_wav = tmp_path / "_deformer_smart_guitar.wav"
+    info = gc.build_deformer_smart_guitar_handoff_wav(str(tmp_path), beat_times, str(out_wav), beats_per_bar=4)
+    assert info["applied"] is True
+    assert info["mode"] == "e_backbone"
+
+    out_arr, _ = sf.read(str(out_wav), dtype="float32", always_2d=True)
+    # 1. 2-bar silent-electric intro (Bars 1..2) must be rescued onto acoustic
+    intro_rms = float(np.sqrt(np.mean(out_arr[int(0.2 * sr) : int(1.4 * bar_sec * sr)] ** 2)))
+    assert intro_rms > 0.008
+    # 2. Bar 6 (index 5) electric-only bar between two 2-bar acoustic spans must NOT be bridged/muted!
+    b6_mid_0 = int(5.2 * bar_sec * sr)
+    b6_mid_1 = int(5.8 * bar_sec * sr)
+    b6_rms = float(np.sqrt(np.mean(out_arr[b6_mid_0:b6_mid_1] ** 2)))
+    assert b6_rms > 0.025
+    # 3. Trailing outro samples past final barline (bt[-1]) must stay on handoff acoustic, not snap to 0!
+    tail_rms = float(np.sqrt(np.mean(out_arr[-tail_samp + int(0.1 * sr) :] ** 2)))
+    assert tail_rms > 0.010
+
+
+def test_piano_dominance_mask_two_frame_tail_and_sustain_floor_kwarg() -> None:
+    """Regression (G5 & G6): 2-frame final window must not crash np.dot, and sustain_floor kwarg works."""
+    sr = 22050
+    hop = 512
+    # 12 frames total with win_sec producing 10-frame windows -> final window has exactly 2 frames
+    n_frames = 12
+    win_sec = (10.0 * hop) / float(sr)
+    n_samp = n_frames * hop
+    t = np.arange(n_samp, dtype=np.float32) / float(sr)
+    y_g = (0.02 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    y_p = (0.25 * np.sin(2.0 * np.pi * 523.25 * t) * (1.0 + 0.8 * np.sin(2.0 * np.pi * 8.0 * t))).astype(np.float32)
+
+    mask, stats = gc.compute_piano_cross_bleed_dominance_mask(
+        y_g, y_p, sr=sr, hop_length=hop, win_sec=win_sec, dominance_ratio=2.2
+    )
+    assert len(mask) > 0
+    assert isinstance(stats["total_windows"], int)
+
+    rms_env = np.array([0.05, 0.20, 0.14, 0.08, 0.04, 0.02], dtype=np.float32)
+    pk, rel = gc.measure_rms_attack_and_release(rms_env, 0, 6, sustain_floor=0.09)
+    assert pk >= 0.19
+    assert 1 <= rel <= 6
+
+
+def test_deformer_keys_guard_skips_live_transkun_cli_invocation(tmp_path: Path, monkeypatch) -> None:
+    """Regression (G4): Synth-dominant DeFormer bypass must NOT invoke live transkun CLI even when installed."""
+    sr = 22050
+    n_samp = 3 * sr
+    pa = _make_flat_drone(n_samp, sr, 261.63, amp=0.001)
+    k_syn = _make_flat_drone(n_samp, sr, 523.25, amp=0.050)
+    sf.write(str(tmp_path / "piano_acoustic.wav"), pa, sr)
+    sf.write(str(tmp_path / "keys_synth.wav"), k_syn, sr)
+    sf.write(str(tmp_path / "piano.wav"), np.clip(pa + k_syn, -1.0, 1.0), sr)
+
+    called_cli = {"count": 0}
+
+    def _fake_find_tk():
+        called_cli["count"] += 1
+        return ["transkun_mock_should_never_run"]
+
+    monkeypatch.setattr(ks, "_find_transkun_cli", _fake_find_tk)
+    evs, meta = ks.load_or_run_transkun_piano_midi(
+        piano_wav=str(tmp_path / "piano.wav"),
+        time_to_tick_fn=lambda s: int(s * 960),
+        tick_to_bpm_fn=lambda _tk: 120.0,
+        run_if_missing=True,
+    )
+    assert evs == []
+    assert meta is None
+    assert called_cli["count"] == 0
+
+
+def test_ingest_deformer_pack_with_fold_keys_no_double_sum_and_excludes_sfx(tmp_path: Path) -> None:
+    """Regression (C1): fold_keys_and_other_into_guitar=True on DeFormer 12-stem pack avoids double-summing and excludes sfx.wav."""
+    import autocharter as ac
+
+    raw_dir = tmp_path / "raw_df"
+    out_dir = tmp_path / "stems_out"
+    mix_wav = tmp_path / "mix.wav"
+    raw_dir.mkdir()
+
+    sr = 44100
+    n = sr * 2
+    eg = _make_flat_drone(n, sr, 330.0, amp=0.10)
+    ag = _make_flat_drone(n, sr, 220.0, amp=0.10)
+    pa = _make_flat_drone(n, sr, 440.0, amp=0.08)
+    sfx_noise = _make_flat_drone(n, sr, 880.0, amp=0.25)
+    zeros = np.zeros((n, 2), dtype=np.float32)
+
+    sf.write(str(raw_dir / "drums.wav"), zeros, sr)
+    sf.write(str(raw_dir / "bass.wav"), zeros, sr)
+    sf.write(str(raw_dir / "vocals.wav"), zeros, sr)
+    sf.write(str(raw_dir / "e_guitar.wav"), eg, sr)
+    sf.write(str(raw_dir / "ac_guitar.wav"), ag, sr)
+    sf.write(str(raw_dir / "guitar.wav"), eg + ag, sr)
+    sf.write(str(raw_dir / "piano_acoustic.wav"), pa, sr)
+    sf.write(str(raw_dir / "keys_synth.wav"), zeros, sr)
+    sf.write(str(raw_dir / "piano.wav"), pa, sr)
+    sf.write(str(raw_dir / "wind.wav"), zeros, sr)
+    sf.write(str(raw_dir / "strings.wav"), zeros, sr)
+    sf.write(str(raw_dir / "sfx.wav"), sfx_noise, sr)
+    sf.write(str(raw_dir / "other.wav"), sfx_noise, sr)
+
+    ac.ingest_multistem_folder(
+        str(raw_dir), str(out_dir), str(mix_wav), fold_keys_and_other_into_guitar=True
+    )
+    # Granular DeFormer stems MUST still be preserved!
+    assert (out_dir / "e_guitar.wav").is_file()
+    assert (out_dir / "ac_guitar.wav").is_file()
+    # guitar.wav must equal (eg + ag + pa), NOT double-summed 2*(eg+ag) and NOT containing 880 Hz sfx_noise!
+    g_out, _ = sf.read(str(out_dir / "guitar.wav"), dtype="float32", always_2d=True)
+    expected = eg + ag + pa
+    diff_rms = float(np.sqrt(np.mean((g_out - expected) ** 2)))
+    assert diff_rms < 1e-3
+
+
+def test_remote_stemmer_env_override_and_bidirectional_modal_url(tmp_path: Path, monkeypatch) -> None:
+    """Regression (C4): AUTOCHARTER_REMOTE_STEM_MODEL overrides settings.json, and Modal URLs rewrite symmetrically."""
+    import json
+    import autocharter as ac
+    from desktop_app.src.seven_bit_rocker.backend.cloud_stem_client import (
+        resolve_remote_endpoint_for_model as resolve_client_url,
+    )
+    from ensemble_routing.stem_router import resolve_remote_endpoint_for_model as resolve_router_url
+
+    settings_p = tmp_path / "settings.json"
+    settings_p.write_text(
+        json.dumps(
+            {
+                "use_cloud_stem_endpoint": True,
+                "cloud_stem_endpoint_url": "https://demo--7br-stem-separate.modal.run",
+                "cloud_stem_auth_token": "wk-abc:ws-def",
+                "cloud_stem_model": "bs_roformer_sw",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("AUTOCHARTER_REMOTE_STEM_URL", raising=False)
+    monkeypatch.setenv("AUTOCHARTER_REMOTE_STEM_MODEL", "deformer_m")
+    cfg = ac.resolve_configured_remote_gpu_stemmer(settings_path=str(settings_p))
+    assert cfg is not None
+    assert cfg["model"] == "deformer_m"
+
+    for fn in (resolve_router_url, resolve_client_url):
+        u_df = fn("demo--7br-stem-separate.modal.run", "deformer_m")
+        assert u_df == "https://demo--7br-deformer-separate.modal.run"
+        u_bsr = fn("https://demo--7br-deformer-separate.modal.run", "bs_roformer_sw")
+        assert u_bsr == "https://demo--7br-stem-separate.modal.run"
+
+
+def test_live_banter_guard_preserves_studio_good_night_and_trust_lrc(tmp_path: Path) -> None:
+    """Regression (V1): Untimed studio lyrics ('Good night, little star') and trust_lrc lyrics are never deleted."""
+    plain = [
+        ("Twinkle twinkle little star", "", None),
+        ("How I wonder what you are", "", None),
+        ("Up above the world so high", "", None),
+        ("Like a diamond in the sky", "", None),
+        ("Don't be shy beneath the moon", "", None),
+        ("Good night, little star", "", None),
+    ]
+    _, kept_plain, pruned = vh.filter_live_stage_banter_and_crowd_lines([], plain, stem_dir=None)
+    assert len(kept_plain) == 6
+    assert pruned == []
+
+    # Even with a live banter phrase, trust_lrc must preserve 100% of lines
+    lrc = [
+        (0.5, 2.0, "Here's a song about stars", ""),
+        (8.0, 11.0, "Ooh ahh la la", ""),
+        (12.0, 15.0, "Good night everybody", ""),
+    ]
+    kept_trusted, _, pruned_trusted = vh.filter_live_stage_banter_and_crowd_lines(
+        lrc, [], stem_dir=str(tmp_path), lyrics_guard="trust_lrc"
+    )
+    assert len(kept_trusted) == 3
+    assert pruned_trusted == []
+
+
+def test_drum_assist_pro_tom_spans_no_same_pitch_overlaps_and_2_4_meter_bounds(tmp_path: Path) -> None:
+    """Regression (E1): Pro Tom span markers keep all covered gems as toms, fast rolls don't overlap, and 2/4 stays in-bar."""
+    from pytakt import NoteEvent, Pitch
+    from ensemble_routing.drum_assist import apply_group_play_drum_assist
+
+    sr = 22050
+    dur = 12.0
+    y_drm = np.zeros(int(dur * sr), dtype=np.float32)
+    y_mix = _make_plucked_burst(int(dur * sr), sr, 220.0, hits_per_sec=2.0, amp=0.12)[:, 0]
+    mix_p = tmp_path / "mix.wav"
+    sf.write(str(mix_p), y_mix, sr)
+
+    # 2/4 meter: 2 beats per bar = 960 ticks/bar at 120 BPM (0.5s/beat)
+    n_beats = 24
+    bt = np.arange(n_beats + 1, dtype=np.float64) * 0.5
+    btk = np.arange(n_beats + 1, dtype=np.int64) * 480
+
+    # Place a real drum bar at Bar 6 (ticks 5760..6720) with:
+    #   - 32nd-triplet snare roll at 5760, 5800, 5840 (40 ticks apart < 60!)
+    #   - Multi-hit spanned Yellow Pro Tom marker (110) covering 6000 and 6120 (L=240)
+    real_evs = [
+        NoteEvent(t=5760, n=Pitch(97), L=30, v=96, tk=1, ch=10),
+        NoteEvent(t=5800, n=Pitch(97), L=30, v=96, tk=1, ch=10),
+        NoteEvent(t=5840, n=Pitch(97), L=30, v=96, tk=1, ch=10),
+        NoteEvent(t=6000, n=Pitch(98), L=60, v=96, tk=1, ch=10),
+        NoteEvent(t=6120, n=Pitch(98), L=60, v=96, tk=1, ch=10),
+        NoteEvent(t=6000, n=Pitch(110), L=240, v=96, tk=1, ch=10),
+    ]
+    out_evs, _ = apply_group_play_drum_assist(
+        expert_events=real_evs,
+        y_drums=y_drm,
+        sr_drums=sr,
+        beat_times=bt,
+        beat_ticks=btk,
+        global_bpm=120.0,
+        tick_to_bpm_fn=lambda _t: 120.0,
+        bar_ticks=960,
+        mix_wav=str(mix_p),
+        drum_mode="orchestral_perc",
+        use_orchestral_drums=True,
+    )
+    # Both 6000 and 6120 must retain Yellow Pro Tom marker (110)!
+    tom_110_ticks = {int(e.t) for e in out_evs if int(e.n) == 110}
+    assert 6000 in tom_110_ticks
+    assert 6120 in tom_110_ticks
+    # Zero same-pitch overlaps across the entire output track (even on 40-tick rolls & 2/4 bar seams)!
+    by_p: dict[int, list[tuple[int, int]]] = {}
+    for e in out_evs:
+        by_p.setdefault(int(e.n), []).append((int(e.t), int(e.t + e.L)))
+    for p_k, spans in by_p.items():
+        spans.sort()
+        for (s0, e0), (s1, _e1) in zip(spans, spans[1:]):
+            assert e0 <= s1, f"Overlap on pitch {p_k}: ({s0},{e0}) vs {s1}"
+
+
+def test_rb3_rejects_part_rhythm_and_stitch_rejects_self_overwrite(tmp_path: Path) -> None:
+    """Regression (P1 & P2): auditor rejects PART RHYTHM on rb3, and stitch_album rejects output==input."""
+    import pytakt as pt
+    from pytakt import EventList, MetaEvent, NoteEvent, Pitch
+    import auditor
+    import stitch_album as sa
+
+    evs = list(pt.title("Test").stream())[:1] + [
+        pt.TempoEvent(0, 120.0, tk=0),
+        MetaEvent(0, pt.M_TRACKNAME, "PART GUITAR", tk=1),
+        NoteEvent(t=5760, n=Pitch(96), L=60, v=96, tk=1, ch=1),
+        MetaEvent(0, pt.M_TRACKNAME, "PART RHYTHM", tk=2),
+        NoteEvent(t=5760, n=Pitch(98), L=60, v=96, tk=2, ch=4),
+        MetaEvent(0, pt.M_TRACKNAME, "EVENTS", tk=3),
+        MetaEvent(5760, pt.M_TEXT, "[music_start]", tk=3),
+        MetaEvent(7680, pt.M_TEXT, "[music_end]", tk=3),
+        MetaEvent(9600, pt.M_TEXT, "[end]", tk=3),
+        MetaEvent(0, pt.M_TRACKNAME, "BEAT", tk=4),
+    ]
+    for b_i in range(20):
+        evs.append(NoteEvent(t=b_i * 480, n=Pitch(12 if b_i % 4 == 0 else 13), L=60, v=96, tk=4, ch=1))
+    sc = EventList(evs, duration=9600)
+
+    sc_rb3 = auditor.compute_carv_scorecard(sc, target="rb3")
+    assert sc_rb3["all_ok"] is False
+    assert any("PART RHYTHM" in err for err in sc_rb3["events_errors"])
+
+    sc_yarg = auditor.compute_carv_scorecard(sc, target="yarg")
+    assert not any("PART RHYTHM" in err for err in sc_yarg["events_errors"])
+
+    pkg_a = tmp_path / "Song A"
+    pkg_b = tmp_path / "Song B"
+    pkg_a.mkdir()
+    pkg_b.mkdir()
+    try:
+        sa.stitch_album([str(pkg_a), str(pkg_b)], out_dir=str(pkg_a))
+        raised = False
+    except ValueError:
+        raised = True
+    assert raised is True
+
+
+def test_desktop_intake_recognizes_15_file_deformer_stems_folder(tmp_path: Path) -> None:
+    """Regression (D2): Unmarked 15-WAV DeFormer folder classifies as stems_folder, not 15-song album_folder."""
+    from desktop_app.src.seven_bit_rocker.runtime.paths import inspect_input_path
+
+    sr = 11025
+    tiny = np.zeros((256, 2), dtype=np.float32)
+    for role in (
+        "drums",
+        "bass",
+        "guitar",
+        "piano",
+        "vocals",
+        "other",
+        "e_guitar",
+        "ac_guitar",
+        "piano_acoustic",
+        "keys_synth",
+        "wind",
+        "strings",
+        "pitched_perc",
+        "sitar",
+        "sfx",
+    ):
+        sf.write(str(tmp_path / f"{role}.wav"), tiny, sr)
+
+    info = inspect_input_path(tmp_path)
+    assert info.mode == "stems_folder"
+
+
+def test_chart_sheet_viewer_blocks_path_traversal_and_keys_hopos(tmp_path: Path) -> None:
+    """Regression (T1): resolve_stem_path enforces allowlist/containment and PART KEYS never emits HOPOs."""
+    from tools import chart_sheet_viewer as csv_mod
+
+    chart_dir = tmp_path / "My Song"
+    chart_dir.mkdir()
+    (chart_dir / "song.ogg").write_bytes(b"OggS")
+    secret = tmp_path / "secret.ogg"
+    secret.write_bytes(b"OggS")
+
+    assert csv_mod.resolve_stem_path(chart_dir, "song") == (chart_dir / "song.ogg").resolve()
+    assert csv_mod.resolve_stem_path(chart_dir, "../secret") is None
+    assert csv_mod.resolve_stem_path(chart_dir, str(secret.with_suffix(""))) is None
+    assert csv_mod.resolve_stem_path(chart_dir, "df_../../secret") is None

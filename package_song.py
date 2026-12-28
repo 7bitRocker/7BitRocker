@@ -1953,6 +1953,32 @@ def build_drum_fills_events_and_beat(
     total_measures = max(1, end_tick // bar_ticks)
 
     # 1. Discover track names and track numbers from base_score
+    #    On strict RB3 (`out_target == "rb3"`), strip any imported `PART RHYTHM` track and compact
+    #    remaining Stage-3 instrument track numbers contiguously (`1..K`) so Magma/CARV never sees `PART RHYTHM`.
+    raw_tk_names: dict[int, str] = {}
+    for ev in base_score.stream():
+        if getattr(ev, "mtype", None) == M_TRACKNAME:
+            raw_tk_names[int(getattr(ev, "tk", 0))] = str(getattr(ev, "value", "")).strip()
+    if out_target == "rb3" and any(v == "PART RHYTHM" for v in raw_tk_names.values()):
+        strip_rhy_tks = {tk_k for tk_k, nm_v in raw_tk_names.items() if nm_v == "PART RHYTHM"}
+        kept_stage_tks = sorted(
+            tk_k
+            for tk_k in {int(getattr(e, "tk", 0)) for e in base_score.stream()}
+            if tk_k > 0
+            and tk_k not in strip_rhy_tks
+            and raw_tk_names.get(tk_k, "") not in ("PART VOCALS", "HARM1", "HARM2", "HARM3", "EVENTS", "BEAT")
+        )
+        tk_remap_rb3 = {0: 0, **{old_tk: idx_new for idx_new, old_tk in enumerate(kept_stage_tks, start=1)}}
+        rebuilt_base_evs = []
+        for ev_orig in base_score.stream():
+            old_tk = int(getattr(ev_orig, "tk", 0))
+            if old_tk in strip_rhy_tks or old_tk not in tk_remap_rb3:
+                continue
+            ev_cp = ev_orig.copy() if hasattr(ev_orig, "copy") else ev_orig
+            ev_cp.tk = tk_remap_rb3[old_tk]
+            rebuilt_base_evs.append(ev_cp)
+        base_score = EventList(rebuilt_base_evs, duration=getattr(base_score, "duration", end_tick))
+
     track_name_by_tk = {}
     for ev in base_score.stream():
         if getattr(ev, "mtype", None) == M_TRACKNAME:
@@ -1960,6 +1986,7 @@ def build_drum_fills_events_and_beat(
             tk_num = int(getattr(ev, "tk", 0))
             if val in (
                 "PART GUITAR",
+                "PART RHYTHM",
                 "PART BASS",
                 "PART DRUMS",
                 "PART DRUMS_2X",
@@ -1981,12 +2008,12 @@ def build_drum_fills_events_and_beat(
     primary_inst_tks = {
         tk_num: name
         for tk_num, name in track_name_by_tk.items()
-        if name in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART KEYS")
+        if name in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART DRUMS", "PART KEYS")
     }
     inst_tks = {
         tk_num: name
         for tk_num, name in track_name_by_tk.items()
-        if name in ("PART GUITAR", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS")
+        if name in ("PART GUITAR", "PART RHYTHM", "PART BASS", "PART DRUMS", "PART DRUMS_2X", "PART KEYS")
     }
     pro_keys_tks = {
         tk_num: name
@@ -2296,6 +2323,9 @@ def build_drum_fills_events_and_beat(
         }
 
     for v_trk in vocal_tracks:
+        for ev_vt in v_trk.stream():
+            if getattr(ev_vt, "mtype", None) == M_TRACKNAME:
+                track_name_by_tk[int(getattr(ev_vt, "tk", 0))] = str(getattr(ev_vt, "value", "")).strip()
         out_score = out_score & v_trk
         next_tk += 1
 
@@ -3191,6 +3221,7 @@ def write_song_ini(
     beat_times: np.ndarray | None = None,
     beat_ticks: np.ndarray | None = None,
     diff_guitar_override: int | None = None,
+    diff_rhythm_override: int | None = None,
     diff_bass_override: int | None = None,
     version_label: str = PIPELINE_VERSION,
     provenance_id: str = "",
@@ -3355,6 +3386,16 @@ def write_song_ini(
     if eff_prov_id:
         provenance_lines += f"provenance_id = {eff_prov_id}\n"
 
+    has_rhythm = "PART RHYTHM" in active_tracks
+    if not has_rhythm:
+        diff_r_line = ""
+    elif diff_rhythm_override is not None:
+        diff_r_line = f"diff_rhythm = {int(diff_rhythm_override)}\n"
+    elif dynamic_tiers.get("diff_rhythm", -1) >= 0:
+        diff_r_line = f"diff_rhythm = {int(dynamic_tiers['diff_rhythm'])}\n"
+    else:
+        diff_r_line = f"diff_rhythm = {diff_g if diff_g >= 0 else 2}\n"
+
     pro_drums_str = "True" if diff_d >= 0 else "False"
     preview_start_ms = min(45000, max(0, int(song_length_ms) // 3))
     ini_path = os.path.join(out_dir, "song.ini")
@@ -3369,7 +3410,7 @@ song_length = {song_length_ms}
 preview_start_time = {preview_start_ms}
 pro_drums = {pro_drums_str}
 diff_guitar = {diff_g}
-diff_bass = {diff_b}
+{diff_r_line}diff_bass = {diff_b}
 diff_drums = {diff_d}
 diff_drums_real = {diff_dr}
 diff_keys = {diff_k}
@@ -3461,6 +3502,11 @@ def parse_args(argv: list[str] | None = None):
         default=False,
         help="Enable choral HARM2/HARM3 vibrato coalescing and string/flute bleed gate",
     )
+    parser.add_argument(
+        "--audio-stem-dir",
+        default="",
+        help="Optional clean canonical WAV stem directory for .ogg encoding (defaults to --stem-dir; used by Ensemble Mode so blended analysis stems never double-render in playback audio)",
+    )
     return parser.parse_args(argv)
 
 
@@ -3543,13 +3589,14 @@ def main(argv: list[str] | None = None) -> int:
 
     print("3. Converting separated stems to multi-track Ogg Vorbis files...", flush=True)
     active_trks = midi_summary["active_tracks"]
-    has_guitar = "PART GUITAR" in active_trks
+    has_guitar = ("PART GUITAR" in active_trks) or ("PART RHYTHM" in active_trks)
     has_bass = "PART BASS" in active_trks
     has_drums = "PART DRUMS" in active_trks
     has_keys = "PART KEYS" in active_trks
     has_vocals = (not effective_no_vocals) and ("PART VOCALS" in active_trks)
+    eff_audio_stem_dir = str(getattr(args, "audio_stem_dir", "") or "").strip() or args.stem_dir
     song_length_ms = convert_stems_to_ogg(
-        args.stem_dir,
+        eff_audio_stem_dir,
         args.out_dir,
         song_id=args.song_id,
         include_keys=has_keys,
@@ -3586,6 +3633,11 @@ def main(argv: list[str] | None = None) -> int:
     csc_g_tier, csc_g_info = compute_csc_5lane_difficulty(
         final_score, "PART GUITAR", beat_times=beat_times, beat_ticks=beat_ticks
     )
+    csc_r_tier = -1
+    if "PART RHYTHM" in midi_summary["active_tracks"]:
+        csc_r_tier, _ = compute_csc_5lane_difficulty(
+            final_score, "PART RHYTHM", beat_times=beat_times, beat_ticks=beat_ticks
+        )
     csc_b_tier, csc_b_info = compute_csc_5lane_difficulty(
         final_score, "PART BASS", beat_times=beat_times, beat_ticks=beat_ticks
     )
@@ -3609,6 +3661,7 @@ def main(argv: list[str] | None = None) -> int:
         beat_times=beat_times,
         beat_ticks=beat_ticks,
         diff_guitar_override=(csc_g_tier if csc_g_tier >= 0 else None),
+        diff_rhythm_override=(csc_r_tier if csc_r_tier >= 0 else None),
         diff_bass_override=(csc_b_tier if csc_b_tier >= 0 else None),
         version_label=eff_ver,
         provenance_id=str(midi_summary.get("provenance_id", "")),

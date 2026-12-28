@@ -46,6 +46,7 @@ Best for power charters who want **1-click stem separation right inside 7-Bit Ro
    * Enable **Use Custom Remote GPU Stem Endpoint for Full-Mix Songs**.
    * Paste your **`https://<workspace>--7br-stem-separate.<region>.modal.run`** URL and your **`wk-...:ws-...`** token, then click **TEST CONNECTION**.
    * Now whenever you drop an `.mp3`/`.flac` in **1. AUTO-CHARTER** and click **ROCK!**, 7-Bit Rocker separates the 6 lossless stems on your L4 GPU in ~20–30s, caches them locally, and runs all DSP charting & future difficulty dial tweaks locally!
+   * **Optional 12-Stem Orchestral Mode (`Meta DeFormer`):** Select **Meta DeFormer 12-Stem (`deformer_m`)** as your Remote Model in Settings to unlock isolated brass/wind, orchestral strings, acoustic vs electric guitar, acoustic piano vs synth, and pitched percussion stems. 7-Bit Rocker automatically routes your Modal `7br-stem-separate` URL to the dedicated H100 `7br-deformer-separate` worker deployed by `modal_stem_worker.py` (no URL edit required). Pair it with **Orchestral / Non-Traditional Ensemble Mode** in Step 3 (or `--ensemble-mode --deformer` on CLI) to chart holiday, orchestral, jazz, and film-score tracks across the full band.
 
 ---
 

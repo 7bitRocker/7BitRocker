@@ -49,7 +49,7 @@ from difficulty_reducer import (
     reduce_5lane_difficulties,
     compute_cat_sustain_duration,
 )
-from human_feel_coach import apply_auto_polish_pass
+from human_feel_coach import apply_auto_polish_pass, load_cached_audio_2d
 
 # ==========================================
 # DEFAULT CONSTANTS & PATHS (RB3 CUSTOMS SPEC)
@@ -640,11 +640,15 @@ def harmonic_sieve(mag_slice: np.ndarray) -> np.ndarray:
 
 
 def measure_rms_attack_and_release(
-    rms: np.ndarray, start_frame: int, limit_frame: int
+    rms: np.ndarray,
+    start_frame: int,
+    limit_frame: int,
+    sustain_floor: float | None = None,
 ) -> tuple[float, int]:
     """
     Measure peak attack RMS and note release frame between consecutive onsets
-    using the RMS envelope (releasing when energy drops below 30% of peak attack).
+    using the RMS envelope (releasing when energy drops below 30% of peak attack
+    or an optional local `sustain_floor`).
     """
     if limit_frame <= start_frame + 1:
         f_idx = min(start_frame, len(rms) - 1)
@@ -659,6 +663,8 @@ def measure_rms_attack_and_release(
         return 0.0, min(start_frame + 1, len(rms) - 1)
 
     threshold = 0.30 * peak_rms
+    if sustain_floor is not None:
+        threshold = max(threshold, float(sustain_floor))
     post_attack = seg[peak_rel + 1 :]
     below_idx = np.where(post_attack < threshold)[0]
 
@@ -1917,7 +1923,7 @@ def compute_piano_cross_bleed_dominance_mask(
 
     for f0 in range(0, n_f, win_f):
         f1 = min(n_f, f0 + win_f)
-        if f1 - f0 < 2:
+        if f1 - f0 < 3:
             continue
         total_wins += 1
         g_w = float(np.sqrt(np.mean(rms_g[f0:f1] ** 2)))
@@ -1928,7 +1934,7 @@ def compute_piano_cross_bleed_dominance_mask(
         og = oenv_g[f0:f1].astype(np.float64)
         op = oenv_p[f0:f1].astype(np.float64)
         # Allow +/- 1 frame tolerance via 3-tap smoothing before onset correlation
-        op_wide = np.convolve(op, np.array([0.35, 1.0, 0.35], dtype=np.float64), mode="same")
+        op_wide = np.convolve(op, np.array([0.35, 1.0, 0.35], dtype=np.float64), mode="same")[: len(og)]
         denom = float(np.linalg.norm(og) * np.linalg.norm(op_wide))
         onset_corr = float(np.dot(og, op_wide) / denom) if denom > 1e-9 else 1.0
 
@@ -3331,14 +3337,24 @@ def detect_macro_crescendo_arc(
             break
         else:
             # Inside the low dynamic valley: continue backward while bar_rms stays in the valley
-            # and stop right when the preceding measure was significantly louder (start of the valley drop)
+            # and stop right when the preceding measure rises out of the valley (start of the valley drop),
+            # without aborting on gentle clean-guitar swells that remain deep inside the quiet valley
+            # (`smooth_rms < 0.35 * p90_rms` keeps steady ~0.38-0.41x verses from being swallowed).
             if arr[m_b] < 0.35 * p90_rms:
                 build_start = m_b
-                if m_b > first_active_bar and arr[m_b - 1] >= arr[m_b] + 0.08 * p90_rms:
+                if (
+                    m_b > first_active_bar
+                    and arr[m_b - 1] >= arr[m_b] + 0.08 * p90_rms
+                    and (arr[m_b - 1] >= 0.42 * p90_rms or smooth_rms[m_b - 1] >= 0.35 * p90_rms)
+                ):
                     break
                 m_b -= 1
                 continue
             elif smooth_rms[m_b] < 0.55 * p90_rms and smooth_rms[m_b] <= smooth_rms[m_b + 1] + 0.01 * p90_rms:
+                build_start = m_b
+                m_b -= 1
+                continue
+            elif arr[m_b] < 0.42 * p90_rms and smooth_rms[m_b] < 0.35 * p90_rms:
                 build_start = m_b
                 m_b -= 1
                 continue
@@ -4432,6 +4448,7 @@ def build_stereo_spotlight_guitar_signal(
     win_samp = max(2048, int(round(float(win_sec) * float(sr))))
     fade_samp = min(win_samp // 4, max(64, int(round(0.050 * float(sr)))))
     w_L = np.full(n_samp, 0.50, dtype=np.float32)
+    rhy_mute = np.zeros(n_samp, dtype=bool) if gv == "rhythm_counter" else None
 
     for w0 in range(0, n_samp, win_samp):
         w1 = min(n_samp, w0 + win_samp)
@@ -4474,11 +4491,23 @@ def build_stereo_spotlight_guitar_signal(
             score_r = contrast_r
 
         if score_l >= 1.18 * max(score_r, 1e-7):
-            w_L[w0:w1] = 0.82
-            stats["left_wins"] += 1
+            if gv == "rhythm_counter":
+                w_L[w0:w1] = 0.0 if (r_r < max(0.004, 0.12 * r_l)) else 0.18
+                if rhy_mute is not None and r_r < max(0.004, 0.12 * r_l):
+                    rhy_mute[w0:w1] = True
+                stats["right_wins"] += 1
+            else:
+                w_L[w0:w1] = 0.82
+                stats["left_wins"] += 1
         elif score_r >= 1.18 * max(score_l, 1e-7):
-            w_L[w0:w1] = 0.18
-            stats["right_wins"] += 1
+            if gv == "rhythm_counter":
+                w_L[w0:w1] = 1.0 if (r_l < max(0.004, 0.12 * r_r)) else 0.82
+                if rhy_mute is not None and r_l < max(0.004, 0.12 * r_r):
+                    rhy_mute[w0:w1] = True
+                stats["left_wins"] += 1
+            else:
+                w_L[w0:w1] = 0.18
+                stats["right_wins"] += 1
 
     # Conservative whole-stem subtraction when one channel carries a strongly dominant panned lead,
     # with an inversion guard if raw energy/RMS caused a loud dark rhythm wall to win over a brighter melodic opposite channel.
@@ -4489,7 +4518,7 @@ def build_stereo_spotlight_guitar_signal(
     req_rms_ratio = 0.88 if gv == "lead_priority" else 0.95
     min_corr_iso = 0.35 if gv == "lead_priority" else 0.40
     if (
-        gv != "rhythm_pocket"
+        gv not in ("rhythm_pocket", "rhythm_counter")
         and stats["total_wins"] >= 20
         and corr < 0.85
         and (float(dom_wins) / float(stats["total_wins"])) >= req_dom_frac
@@ -4560,6 +4589,12 @@ def build_stereo_spotlight_guitar_signal(
         w_L = np.convolve(w_L, kernel, mode="same").astype(np.float32)
 
     y_spot = (w_L * y_L + (1.0 - w_L) * y_R).astype(np.float32)
+    if rhy_mute is not None and np.any(rhy_mute):
+        gain_gate = (~rhy_mute).astype(np.float32)
+        if fade_samp > 1 and n_samp > 2 * fade_samp:
+            kernel_g = np.ones(fade_samp, dtype=np.float32) / float(fade_samp)
+            gain_gate = np.convolve(gain_gate, kernel_g, mode="same").astype(np.float32)
+        y_spot = (y_spot * gain_gate).astype(np.float32)
     n_oe = min(len(oenv_L), len(oenv_R))
     if n_oe > 0:
         frame_samps = np.clip(np.arange(n_oe, dtype=np.int64) * HOP_LENGTH + (HOP_LENGTH // 2), 0, n_samp - 1)
@@ -4570,9 +4605,980 @@ def build_stereo_spotlight_guitar_signal(
             w_f * oenv_L[:n_oe] + (1.0 - w_f) * oenv_R[:n_oe],
             np.maximum(oenv_L[:n_oe], oenv_R[:n_oe]),
         ).astype(oenv_L.dtype)
+        if rhy_mute is not None and np.any(rhy_mute):
+            oenv_weighted = np.where(rhy_mute[frame_samps], 0.0, oenv_weighted).astype(oenv_L.dtype)
     else:
         oenv_weighted = np.maximum(oenv_L, oenv_R)
     return y_spot, oenv_weighted, stats
+
+
+def _lag_tolerant_env_corr(a: np.ndarray, b: np.ndarray, max_lag: int = 2) -> float:
+    """
+    Compute max Pearson correlation between two 1-D onset envelopes across lags
+    `[-max_lag, +max_lag]` frames (default +/- 2 frames ~= +/- 46 ms at 11 kHz / hop=256).
+    Neutralizes Haas stereo wideners, stereo mic arrival-time offsets, and short slapback
+    delays on a single guitar while preserving low correlation between independent guitar parts.
+    """
+    xa_all = np.asarray(a, dtype=np.float64)
+    xb_all = np.asarray(b, dtype=np.float64)
+    n = min(xa_all.size, xb_all.size)
+    if n < 8:
+        return 1.0
+    xa_all = xa_all[:n]
+    xb_all = xb_all[:n]
+    if float(np.std(xa_all)) < 1e-6 or float(np.std(xb_all)) < 1e-6:
+        return 1.0
+    best = -1.0
+    for lag in range(-int(max_lag), int(max_lag) + 1):
+        if lag == 0:
+            xa, xb = xa_all, xb_all
+        elif lag > 0:
+            xa, xb = xa_all[lag:], xb_all[:-lag]
+        else:
+            k = -lag
+            xa, xb = xa_all[:-k], xb_all[k:]
+        if xa.size >= 6 and float(np.std(xa)) > 1e-6 and float(np.std(xb)) > 1e-6:
+            c = float(np.corrcoef(xa, xb)[0, 1])
+            if np.isfinite(c) and c > best:
+                best = c
+    return float(best) if best > -1.0 else 1.0
+
+
+def _load_decimated_audio_2d(wav_path: str, target_sr: int = 11025) -> tuple[np.ndarray, int]:
+    """Load `wav_path` as float32 `(N, C)` via shared song cache and block-mean decimate near `target_sr`."""
+    data, sr_in = load_cached_audio_2d(wav_path)
+    arr = np.asarray(data, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    sr_i = max(1, int(sr_in))
+    step = max(1, int(round(float(sr_i) / float(max(2000, int(target_sr))))))
+    if step <= 1 or arr.shape[0] < step * 16:
+        return arr, sr_i
+    n_trim = (arr.shape[0] // step) * step
+    dec = arr[:n_trim].reshape((-1, step, arr.shape[1])).mean(axis=1).astype(np.float32)
+    return dec, max(1, sr_i // step)
+
+
+def _phase_safe_mono_2d(arr_2d: np.ndarray) -> np.ndarray:
+    """Downmix `(N, C)` stem without Haas comb-filtering when stereo L/R correlation < 0.15."""
+    if arr_2d.ndim == 1:
+        return arr_2d.astype(np.float32, copy=False)
+    if arr_2d.shape[1] >= 2 and arr_2d.shape[0] >= 256:
+        cL = arr_2d[:, 0].astype(np.float32, copy=False)
+        cR = arr_2d[:, 1].astype(np.float32, copy=False)
+        rL = float(np.sqrt(np.mean(cL * cL)))
+        rR = float(np.sqrt(np.mean(cR * cR)))
+        if rL > 1e-6 and rR > 1e-6:
+            c_lr = float(np.corrcoef(cL, cR)[0, 1])
+            if np.isfinite(c_lr) and c_lr < 0.15:
+                return cL if rL >= rR else cR
+        return (0.5 * (cL + cR)).astype(np.float32)
+    return arr_2d[:, 0].astype(np.float32, copy=False)
+
+
+def _analyze_guitar_pair_independence(
+    y_a: np.ndarray,
+    y_b: np.ndarray,
+    sr: int,
+    win_sec: float = 1.0,
+) -> dict:
+    """
+    Measure rhythmic, harmonic, and amplitude independence between two candidate guitar channels
+    (`L` vs `R` of `guitar.wav`, or `lead_guitar.wav` vs `rhythm_guitar.wav`) in 1.0s windows.
+    """
+    n = min(len(y_a), len(y_b))
+    if n < max(512, int(round(2.0 * sr))):
+        return {
+            "rms_a": 0.0,
+            "rms_b": 0.0,
+            "wav_corr": 1.0,
+            "onset_corr_lag": 1.0,
+            "onset_med_corr": 1.0,
+            "onset_div_frac": 0.0,
+            "chroma_med_sim": 1.0,
+            "chroma_div_frac": 0.0,
+            "asym_frac": 0.0,
+            "divergent_win_frac": 0.0,
+            "divergent_wins": 0,
+            "active_wins": 0,
+            "a_act_wins": 0,
+            "b_act_wins": 0,
+            "a_dom_wins": 0,
+            "b_dom_wins": 0,
+            "both_active_frac": 0.0,
+            "sim_when_a": 0.0,
+        }
+
+    ya = np.asarray(y_a[:n], dtype=np.float32)
+    yb = np.asarray(y_b[:n], dtype=np.float32)
+    rms_a = float(np.sqrt(np.mean(ya * ya)))
+    rms_b = float(np.sqrt(np.mean(yb * yb)))
+    if float(np.std(ya)) > 1e-6 and float(np.std(yb)) > 1e-6:
+        wav_corr = float(np.corrcoef(ya, yb)[0, 1])
+        if not np.isfinite(wav_corr):
+            wav_corr = 1.0
+    else:
+        wav_corr = 1.0
+
+    hop = max(128, int(round(256.0 * float(sr) / 11025.0)))
+    n_fft = 1024 if sr <= 16000 else 2048
+    hi_cut = min(3800.0, 0.42 * float(sr))
+    lo_cut = min(250.0, 0.25 * hi_cut)
+    ya_mel = bandpass_filter(ya, sr, lo_cut, hi_cut)
+    yb_mel = bandpass_filter(yb, sr, lo_cut, hi_cut)
+
+    o_a = librosa.onset.onset_strength(y=_safe_normalize(ya_mel), sr=sr, hop_length=hop)
+    o_b = librosa.onset.onset_strength(y=_safe_normalize(yb_mel), sr=sr, hop_length=hop)
+    f_rms_a = librosa.feature.rms(y=ya_mel, frame_length=n_fft, hop_length=hop)[0]
+    f_rms_b = librosa.feature.rms(y=yb_mel, frame_length=n_fft, hop_length=hop)[0]
+    nf = min(len(o_a), len(o_b), len(f_rms_a), len(f_rms_b))
+    if nf < 12:
+        return {
+            "rms_a": rms_a,
+            "rms_b": rms_b,
+            "wav_corr": wav_corr,
+            "onset_corr_lag": 1.0,
+            "onset_med_corr": 1.0,
+            "onset_div_frac": 0.0,
+            "chroma_med_sim": 1.0,
+            "chroma_div_frac": 0.0,
+            "asym_frac": 0.0,
+            "divergent_win_frac": 0.0,
+            "divergent_wins": 0,
+            "active_wins": 0,
+            "a_act_wins": 0,
+            "b_act_wins": 0,
+            "a_dom_wins": 0,
+            "b_dom_wins": 0,
+            "both_active_frac": 0.0,
+            "sim_when_a": 0.0,
+        }
+
+    o_a = o_a[:nf]
+    o_b = o_b[:nf]
+    f_rms_a = f_rms_a[:nf]
+    f_rms_b = f_rms_b[:nf]
+
+    # Full-band frame-level simultaneous activity (preserves low-register rhythm guitars < 250 Hz)
+    f_rms_raw_a = librosa.feature.rms(y=ya, frame_length=n_fft, hop_length=hop)[0][:nf]
+    f_rms_raw_b = librosa.feature.rms(y=yb, frame_length=n_fft, hop_length=hop)[0][:nf]
+    a_act_f = f_rms_raw_a >= max(0.012, 0.35 * float(np.percentile(f_rms_raw_a, 85)))
+    b_act_f = f_rms_raw_b >= max(0.012, 0.35 * float(np.percentile(f_rms_raw_b, 85)))
+    any_act_f = a_act_f | b_act_f
+    both_act_f = a_act_f & b_act_f
+    both_active_frac = float(np.sum(both_act_f)) / float(max(1, int(np.sum(any_act_f))))
+    sim_when_a = float(np.sum(both_act_f)) / float(max(1, int(np.sum(a_act_f))))
+
+    max_rms = np.maximum(f_rms_a, f_rms_b)
+    act_thr = max(0.004, 0.25 * float(np.percentile(max_rms, 75)))
+    act_mask = (f_rms_a >= act_thr) | (f_rms_b >= act_thr)
+    onset_corr_lag = _lag_tolerant_env_corr(o_a[act_mask], o_b[act_mask], max_lag=2) if int(np.sum(act_mask)) > 20 else 1.0
+
+    c_a = librosa.feature.chroma_stft(y=ya_mel, sr=sr, n_fft=n_fft, hop_length=hop)
+    c_b = librosa.feature.chroma_stft(y=yb_mel, sr=sr, n_fft=n_fft, hop_length=hop)
+    nf_c = min(nf, int(c_a.shape[1]), int(c_b.shape[1]))
+    win_f = max(4, int(round(float(win_sec) * float(sr) / float(hop))))
+
+    win_csims: list[float] = []
+    win_ocorrs: list[float] = []
+    win_asyms: list[float] = []
+    divergent_wins = 0
+    active_wins = 0
+    a_act_wins = 0
+    b_act_wins = 0
+    a_dom_wins = 0
+    b_dom_wins = 0
+
+    for f0 in range(0, nf_c - win_f + 1, win_f):
+        f1 = f0 + win_f
+        ra_w = float(np.sqrt(np.mean(f_rms_a[f0:f1] ** 2)))
+        rb_w = float(np.sqrt(np.mean(f_rms_b[f0:f1] ** 2)))
+        if max(ra_w, rb_w) < act_thr:
+            continue
+        active_wins += 1
+        if ra_w >= 0.60 * act_thr:
+            a_act_wins += 1
+        if rb_w >= 0.60 * act_thr:
+            b_act_wins += 1
+
+        win_asyms.append(max(ra_w, rb_w) / max(min(ra_w, rb_w), 1e-5))
+
+        oa_w = o_a[f0:f1]
+        ob_w = o_b[f0:f1]
+        ca_c = (float(np.percentile(oa_w, 85)) - float(np.median(oa_w))) * (ra_w ** 0.5)
+        cb_c = (float(np.percentile(ob_w, 85)) - float(np.median(ob_w))) * (rb_w ** 0.5)
+        if ca_c >= 1.18 * max(cb_c, 1e-7):
+            a_dom_wins += 1
+        elif cb_c >= 1.18 * max(ca_c, 1e-7):
+            b_dom_wins += 1
+
+        va = np.mean(c_a[:, f0:f1], axis=1)
+        vb = np.mean(c_b[:, f0:f1], axis=1)
+        na = float(np.linalg.norm(va))
+        nb = float(np.linalg.norm(vb))
+        csim = float(np.dot(va, vb) / (na * nb)) if (na > 1e-6 and nb > 1e-6) else 1.0
+        if not np.isfinite(csim):
+            csim = 1.0
+        win_csims.append(csim)
+
+        oc = _lag_tolerant_env_corr(oa_w, ob_w, max_lag=2)
+        win_ocorrs.append(oc)
+
+        if (ra_w >= 0.60 * act_thr and rb_w >= 0.60 * act_thr) and (oc < 0.62 or csim < 0.88):
+            divergent_wins += 1
+
+    return {
+        "rms_a": round(rms_a, 5),
+        "rms_b": round(rms_b, 5),
+        "wav_corr": round(wav_corr, 4),
+        "onset_corr_lag": round(onset_corr_lag, 4),
+        "onset_med_corr": round(float(np.median(win_ocorrs)) if win_ocorrs else 1.0, 4),
+        "onset_div_frac": round(float(np.mean([o < 0.60 for o in win_ocorrs])) if win_ocorrs else 0.0, 4),
+        "chroma_med_sim": round(float(np.median(win_csims)) if win_csims else 1.0, 4),
+        "chroma_div_frac": round(float(np.mean([c < 0.88 for c in win_csims])) if win_csims else 0.0, 4),
+        "asym_frac": round(float(np.mean([a >= 1.45 for a in win_asyms])) if win_asyms else 0.0, 4),
+        "divergent_win_frac": round(float(divergent_wins) / float(max(1, active_wins)), 4),
+        "divergent_wins": int(divergent_wins),
+        "active_wins": int(active_wins),
+        "a_act_wins": int(a_act_wins),
+        "b_act_wins": int(b_act_wins),
+        "a_dom_wins": int(a_dom_wins),
+        "b_dom_wins": int(b_dom_wins),
+        "both_active_frac": round(both_active_frac, 4),
+        "sim_when_a": round(sim_when_a, 4),
+    }
+
+
+def detect_dual_guitar_presence(
+    guitar_wav: str,
+    lead_guitar_wav: str | None = None,
+    rhythm_guitar_wav: str | None = None,
+    target_sr: int = 11025,
+    auto_discover_split_stems: bool = False,
+) -> dict:
+    """
+    Pure-DSP Dual-Guitar (Lead + Rhythm) Presence Gate:
+      Determines whether the song actually carries two distinct, separable guitar parts
+      before Stage 3 emits `PART RHYTHM`, preventing single-guitar songs (mono, narrow stereo,
+      Haas/reverb/EQ stereo FX, single-guitar trios with brief solos, or identical L/R
+      double-tracked single parts) from generating duplicate or bleed-amplified `PART RHYTHM` tracks.
+
+      1. When explicit `lead_guitar_wav` + `rhythm_guitar_wav` are supplied (e.g., from a
+         genuine multi-stem pack or DeFormer `e_guitar` / `ac_guitar` stems), requires BOTH stems
+         to carry genuine non-bleed energy (`>= 0.008` RMS, `min/max >= 0.18`), sustained
+         simultaneous frame presence (`both_active_frac >= 0.12`), low waveform correlation
+         (`|corr| < 0.65`), rhythmic/harmonic independence (`divergent_win_frac >= 0.18` or
+         `onset_corr_lag <= 0.72`), AND on mono/narrow-stereo `guitar.wav` (`lr_corr >= 0.85`)
+         requires strict rhythmic independence (`onset_corr_lag <= 0.30`).
+      2. Otherwise (the default pure-stereo path on `guitar.wav`), requires genuine stereo spread
+         (`lr_corr < 0.85`), balanced active L/R channels, and sustained lag-tolerant rhythmic
+         or chroma divergence (`divergent_win_frac >= 0.20` with `onset_corr_lag <= 0.88` or
+         `chroma_div_frac >= 0.18`, OR asymmetric call-and-response L/R panned guitars).
+    """
+    base_metrics: dict = {
+        "guitar_rms": 0.0,
+        "lr_corr": 1.0,
+        "onset_corr_lag": 1.0,
+        "onset_div_frac": 0.0,
+        "chroma_med_sim": 1.0,
+        "chroma_div_frac": 0.0,
+        "asym_frac": 0.0,
+        "divergent_win_frac": 0.0,
+        "divergent_wins": 0,
+        "active_wins": 0,
+        "both_active_frac": 0.0,
+        "split_stems_present": False,
+        "lead_rms": 0.0,
+        "rhythm_rms": 0.0,
+        "split_passed": False,
+    }
+    if not guitar_wav or not os.path.isfile(guitar_wav):
+        return {
+            "has_dual_guitars": False,
+            "source": "none",
+            "confidence": 0.0,
+            "reason": "missing guitar stem",
+            "metrics": base_metrics,
+        }
+
+    # Inspect guitar.wav first (cached decimated read) so both split-stem and stereo paths
+    # share exact guitar RMS and L/R stereo correlation (`lr_corr`).
+    try:
+        d_g, sr_g = _load_decimated_audio_2d(guitar_wav, target_sr=target_sr)
+    except Exception as exc:
+        return {
+            "has_dual_guitars": False,
+            "source": "none",
+            "confidence": 0.0,
+            "reason": f"guitar stem unreadable ({exc})",
+            "metrics": base_metrics,
+        }
+
+    if d_g.shape[0] < max(512, int(round(2.0 * sr_g))):
+        return {
+            "has_dual_guitars": False,
+            "source": "none",
+            "confidence": 0.0,
+            "reason": "guitar stem too short",
+            "metrics": base_metrics,
+        }
+
+    is_stereo_g = d_g.shape[1] >= 2
+    if is_stereo_g:
+        y_L = d_g[:, 0].astype(np.float32, copy=False)
+        y_R = d_g[:, 1].astype(np.float32, copy=False)
+        r_L = float(np.sqrt(np.mean(y_L * y_L)))
+        r_R = float(np.sqrt(np.mean(y_R * y_R)))
+        g_rms = float(np.sqrt(np.mean((0.5 * (y_L + y_R)) ** 2)))
+        g_rms_eff = max(g_rms, 0.707 * max(r_L, r_R))
+        if float(np.std(y_L)) < 1e-6 or float(np.std(y_R)) < 1e-6:
+            lr_corr = 1.0
+        else:
+            lr_corr = float(np.corrcoef(y_L, y_R)[0, 1])
+            if not np.isfinite(lr_corr):
+                lr_corr = 1.0
+    else:
+        y_L = d_g[:, 0].astype(np.float32, copy=False)
+        y_R = y_L
+        r_L = float(np.sqrt(np.mean(y_L * y_L)))
+        r_R = r_L
+        g_rms_eff = r_L
+        lr_corr = 1.0
+
+    base_metrics["guitar_rms"] = round(g_rms_eff, 5)
+    base_metrics["lr_corr"] = round(lr_corr, 4)
+
+    if g_rms_eff < 0.010:
+        return {
+            "has_dual_guitars": False,
+            "source": "none",
+            "confidence": 0.0,
+            "reason": f"near-silent guitar stem (rms={g_rms_eff:.4f})",
+            "metrics": base_metrics,
+        }
+
+    stem_dir_abs = os.path.dirname(os.path.abspath(guitar_wav))
+    if lead_guitar_wav is None and auto_discover_split_stems:
+        cand_l = os.path.join(stem_dir_abs, "lead_guitar.wav")
+        lead_guitar_wav = cand_l if (os.path.isfile(cand_l) and os.path.getsize(cand_l) > 4096) else ""
+    if rhythm_guitar_wav is None and auto_discover_split_stems:
+        cand_r = os.path.join(stem_dir_abs, "rhythm_guitar.wav")
+        rhythm_guitar_wav = cand_r if (os.path.isfile(cand_r) and os.path.getsize(cand_r) > 4096) else ""
+
+    has_split_files = bool(
+        lead_guitar_wav
+        and rhythm_guitar_wav
+        and os.path.isfile(lead_guitar_wav)
+        and os.path.isfile(rhythm_guitar_wav)
+        and os.path.getsize(lead_guitar_wav) > 4096
+        and os.path.getsize(rhythm_guitar_wav) > 4096
+    )
+    base_metrics["split_stems_present"] = has_split_files
+
+    split_reject_reason = ""
+    if has_split_files:
+        try:
+            d_l, sr_l = _load_decimated_audio_2d(str(lead_guitar_wav), target_sr=target_sr)
+            d_r, sr_r = _load_decimated_audio_2d(str(rhythm_guitar_wav), target_sr=target_sr)
+            if sr_l == sr_r and min(d_l.shape[0], d_r.shape[0]) >= max(512, int(round(2.0 * sr_l))):
+                y_l = _phase_safe_mono_2d(d_l)
+                y_r = _phase_safe_mono_2d(d_r)
+                m_lr = _analyze_guitar_pair_independence(y_l, y_r, sr_l)
+                l_rms = float(m_lr["rms_a"])
+                r_rms = float(m_lr["rms_b"])
+                both_f = float(m_lr.get("both_active_frac", 0.0))
+                o_lag_lr = float(m_lr["onset_corr_lag"])
+                base_metrics["lead_rms"] = round(l_rms, 5)
+                base_metrics["rhythm_rms"] = round(r_rms, 5)
+                base_metrics["both_active_frac"] = round(both_f, 4)
+
+                act_w = int(m_lr["active_wins"])
+                min_side_w = min(8, max(4, int(0.25 * max(1, act_w))))
+                min_div_w = min(8, max(4, int(0.18 * max(1, act_w))))
+                bal_ratio = min(l_rms, r_rms) / max(l_rms, r_rms, 1e-6)
+
+                energy_ok = (
+                    l_rms >= 0.008
+                    and r_rms >= 0.008
+                    and bal_ratio >= 0.18
+                    and int(m_lr["a_act_wins"]) >= min_side_w
+                    and int(m_lr["b_act_wins"]) >= min_side_w
+                )
+                # Require genuine simultaneous dual-guitar playing (>= 12% of active frames)
+                # so single-guitar trios with a brief solo (e.g., Rush 'Tom Sawyer' at ~6.3%) are skipped.
+                simultaneous_ok = both_f >= 0.12
+                wav_indep_ok = abs(float(m_lr["wav_corr"])) < 0.65
+                # On mono/narrow-stereo guitar.wav (lr_corr >= 0.85), neural splitters have zero
+                # spatial cues and tend to slice a single guitar's upper strings vs lower strings
+                # (oLag ~ 0.45-0.75). Require strict rhythmic independence (oLag <= 0.30) in mono,
+                # EXCEPT when evaluating timbrally distinct DeFormer e_guitar.wav + ac_guitar.wav.
+                is_deformer_timbral_split = {
+                    os.path.basename(str(lead_guitar_wav)).lower(),
+                    os.path.basename(str(rhythm_guitar_wav)).lower(),
+                } == {"e_guitar.wav", "ac_guitar.wav"}
+                mono_slicing_ok = is_deformer_timbral_split or (lr_corr < 0.85) or (o_lag_lr <= 0.30)
+                sim_div_ok = (
+                    float(m_lr["divergent_win_frac"]) >= 0.18
+                    and int(m_lr["divergent_wins"]) >= min_div_w
+                    and (
+                        o_lag_lr <= 0.85
+                        or (float(m_lr["chroma_div_frac"]) >= 0.22 and float(m_lr["chroma_med_sim"]) <= 0.92)
+                    )
+                )
+                rhy_indep_ok = (
+                    o_lag_lr <= 0.72
+                    and int(m_lr["a_act_wins"]) >= min_side_w
+                    and int(m_lr["b_act_wins"]) >= min_side_w
+                )
+
+                if energy_ok and simultaneous_ok and wav_indep_ok and mono_slicing_ok and (sim_div_ok or rhy_indep_ok):
+                    base_metrics.update(
+                        {
+                            "onset_corr_lag": m_lr["onset_corr_lag"],
+                            "onset_div_frac": m_lr["onset_div_frac"],
+                            "chroma_med_sim": m_lr["chroma_med_sim"],
+                            "chroma_div_frac": m_lr["chroma_div_frac"],
+                            "asym_frac": m_lr["asym_frac"],
+                            "divergent_win_frac": m_lr["divergent_win_frac"],
+                            "divergent_wins": m_lr["divergent_wins"],
+                            "active_wins": act_w,
+                            "both_active_frac": round(both_f, 4),
+                            "split_passed": True,
+                        }
+                    )
+                    conf = float(
+                        np.clip(
+                            0.55 * float(m_lr["divergent_win_frac"])
+                            + 0.45 * max(0.0, 1.0 - o_lag_lr),
+                            0.45,
+                            0.99,
+                        )
+                    )
+                    return {
+                        "has_dual_guitars": True,
+                        "source": "split_stems",
+                        "confidence": round(conf, 3),
+                        "reason": (
+                            f"independent lead/rhythm stems (lead_rms={l_rms:.3f}, rhy_rms={r_rms:.3f}, "
+                            f"both={both_f * 100:.0f}%, oLag={o_lag_lr:.2f}, "
+                            f"div={m_lr['divergent_win_frac'] * 100:.0f}%, "
+                            f"cDiv={m_lr['chroma_div_frac'] * 100:.0f}%)"
+                        ),
+                        "metrics": base_metrics,
+                    }
+                if not energy_ok:
+                    split_reject_reason = (
+                        f"split stems unbalanced/quiet (lead_rms={l_rms:.3f}, rhy_rms={r_rms:.3f}, "
+                        f"wins={m_lr['a_act_wins']}/{m_lr['b_act_wins']})"
+                    )
+                elif not simultaneous_ok:
+                    split_reject_reason = (
+                        f"split stems rarely simultaneous (both={both_f * 100:.1f}% < 12%, "
+                        f"lead_rms={l_rms:.3f}, rhy_rms={r_rms:.3f})"
+                    )
+                elif not mono_slicing_ok:
+                    split_reject_reason = (
+                        f"mono/narrow-stereo single-guitar register split "
+                        f"(lr_corr={lr_corr:+.3f}, oLag={o_lag_lr:.2f} > 0.30)"
+                    )
+                else:
+                    split_reject_reason = (
+                        f"split stems correlated (wavC={m_lr['wav_corr']:+.2f}, oLag={o_lag_lr:.2f}, "
+                        f"div={m_lr['divergent_win_frac'] * 100:.0f}%, cMed={m_lr['chroma_med_sim']:.2f})"
+                    )
+        except Exception:
+            split_reject_reason = "split stems unreadable"
+
+    # Stereo guitar.wav analysis (local offline path or fallback when split stems didn't qualify)
+    if not is_stereo_g:
+        return {
+            "has_dual_guitars": False,
+            "source": "none",
+            "confidence": 0.0,
+            "reason": "mono guitar stem" + (f"; {split_reject_reason}" if split_reject_reason else ""),
+            "metrics": base_metrics,
+        }
+
+    if lr_corr >= 0.85:
+        return {
+            "has_dual_guitars": False,
+            "source": "none",
+            "confidence": 0.0,
+            "reason": (
+                f"mono/narrow-stereo guitar (lr_corr={lr_corr:+.3f} >= 0.85)"
+                + (f"; {split_reject_reason}" if split_reject_reason else "")
+            ),
+            "metrics": base_metrics,
+        }
+
+    if min(r_L, r_R) < 0.20 * max(r_L, r_R, 1e-6):
+        return {
+            "has_dual_guitars": False,
+            "source": "none",
+            "confidence": 0.0,
+            "reason": (
+                f"single one-sided panned guitar (rms_L={r_L:.4f}, rms_R={r_R:.4f})"
+                + (f"; {split_reject_reason}" if split_reject_reason else "")
+            ),
+            "metrics": base_metrics,
+        }
+
+    m_st = _analyze_guitar_pair_independence(y_L, y_R, sr_g)
+    base_metrics.update(
+        {
+            "onset_corr_lag": m_st["onset_corr_lag"],
+            "onset_div_frac": m_st["onset_div_frac"],
+            "chroma_med_sim": m_st["chroma_med_sim"],
+            "chroma_div_frac": m_st["chroma_div_frac"],
+            "asym_frac": m_st["asym_frac"],
+            "divergent_win_frac": m_st["divergent_win_frac"],
+            "divergent_wins": m_st["divergent_wins"],
+            "active_wins": m_st["active_wins"],
+        }
+    )
+
+    act_w = int(m_st["active_wins"])
+    if act_w < 8:
+        return {
+            "has_dual_guitars": False,
+            "source": "none",
+            "confidence": 0.0,
+            "reason": f"too few active guitar windows ({act_w})",
+            "metrics": base_metrics,
+        }
+
+    min_side_w = min(10, max(4, int(0.30 * act_w)))
+    min_div_w = min(12, max(4, int(0.18 * act_w)))
+    min_dom_w = min(8, max(3, int(0.15 * act_w)))
+
+    both_sides_active = int(m_st["a_act_wins"]) >= min_side_w and int(m_st["b_act_wins"]) >= min_side_w
+    sim_dual_ok = (
+        both_sides_active
+        and int(m_st["divergent_wins"]) >= min_div_w
+        and (
+            (
+                float(m_st["divergent_win_frac"]) >= 0.20
+                and (float(m_st["onset_corr_lag"]) <= 0.88 or float(m_st["chroma_div_frac"]) >= 0.18)
+            )
+            or (
+                float(m_st["onset_corr_lag"]) <= 0.78
+                and float(m_st["divergent_win_frac"]) >= 0.15
+            )
+        )
+    )
+    alt_dual_ok = (
+        both_sides_active
+        and float(m_st["asym_frac"]) >= 0.45
+        and float(m_st["onset_corr_lag"]) <= 0.82
+        and min(int(m_st["a_dom_wins"]), int(m_st["b_dom_wins"])) >= min_dom_w
+    )
+
+    if sim_dual_ok or alt_dual_ok:
+        conf = float(
+            np.clip(
+                0.55 * float(m_st["divergent_win_frac"])
+                + 0.30 * max(0.0, 1.0 - float(m_st["onset_corr_lag"]))
+                + 0.15 * float(m_st["chroma_div_frac"]),
+                0.35,
+                0.98,
+            )
+        )
+        mode_tag = "simultaneous stereo counterpoint" if sim_dual_ok else "alternating panned dual guitars"
+        return {
+            "has_dual_guitars": True,
+            "source": "stereo_guitar",
+            "confidence": round(conf, 3),
+            "reason": (
+                f"{mode_tag} (lr_corr={lr_corr:+.2f}, oLag={m_st['onset_corr_lag']:.2f}, "
+                f"div={m_st['divergent_win_frac'] * 100:.0f}% [{m_st['divergent_wins']}/{act_w}], "
+                f"cDiv={m_st['chroma_div_frac'] * 100:.0f}%)"
+            ),
+            "metrics": base_metrics,
+        }
+
+    return {
+        "has_dual_guitars": False,
+        "source": "none",
+        "confidence": 0.0,
+        "reason": (
+            f"single/unison stereo guitar (lr_corr={lr_corr:+.2f}, oLag={m_st['onset_corr_lag']:.2f}, "
+            f"cMed={m_st['chroma_med_sim']:.2f}, div={m_st['divergent_win_frac'] * 100:.0f}%)"
+            + (f"; {split_reject_reason}" if split_reject_reason else "")
+        ),
+        "metrics": base_metrics,
+    }
+
+
+def has_raw_deformer_granular_stems(stem_dir: str | None) -> bool:
+    """
+    Return True when `stem_dir` holds raw non-Ensemble Meta DeFormer 12-stem granular WAVs
+    (`e_guitar.wav`, `ac_guitar.wav`, or `sfx.wav`). Returns False inside `_ensemble_analysis`
+    (`.stem_mode` starting with `'ensemble_'`), preserving Ensemble Mode's intentional routing.
+    """
+    if not stem_dir or not os.path.isdir(stem_dir):
+        return False
+    mode_p = os.path.join(stem_dir, ".stem_mode")
+    if os.path.isfile(mode_p):
+        try:
+            with open(mode_p, "r", encoding="utf-8") as mf:
+                if mf.read().strip().lower().startswith("ensemble_"):
+                    return False
+        except OSError:
+            pass
+    return any(
+        os.path.isfile(os.path.join(stem_dir, fn))
+        for fn in ("e_guitar.wav", "ac_guitar.wav", "sfx.wav")
+    )
+
+
+def resolve_deformer_guitar_pair_mode(stem_dir: str) -> dict:
+    """
+    Inspect DeFormer's `e_guitar.wav` and `ac_guitar.wav` in `stem_dir` and report
+    their active RMS / activity balance for Smart Handoff or Dual-Guitar routing.
+    """
+    import soundfile as sf
+
+    eg_p = os.path.join(stem_dir, "e_guitar.wav")
+    ag_p = os.path.join(stem_dir, "ac_guitar.wav")
+    if not (os.path.isfile(eg_p) and os.path.isfile(ag_p)):
+        return {"available": False}
+
+    try:
+        eg, sr_e = sf.read(eg_p, dtype="float32", always_2d=True)
+        ag, sr_a = sf.read(ag_p, dtype="float32", always_2d=True)
+    except Exception:
+        return {"available": False}
+    if sr_e != sr_a or min(len(eg), len(ag)) < max(512, sr_e):
+        return {"available": False}
+
+    n = min(len(eg), len(ag))
+    em = _phase_safe_mono_2d(eg[:n])
+    am = _phase_safe_mono_2d(ag[:n])
+    rms_e = float(np.sqrt(np.mean(em * em)))
+    rms_a = float(np.sqrt(np.mean(am * am)))
+    n_sec = max(1, n // sr_e)
+    blk_e = np.sqrt(np.mean(em[: n_sec * sr_e].reshape(n_sec, sr_e) ** 2, axis=1))
+    blk_a = np.sqrt(np.mean(am[: n_sec * sr_e].reshape(n_sec, sr_e) ** 2, axis=1))
+    act_e = float(np.mean(blk_e >= 0.010))
+    act_a = float(np.mean(blk_a >= 0.010))
+
+    # Acoustic-only fallback for dual mode (e.g. More Than Words, MTV Unplugged, Fun Fun Fun)
+    ac_only = bool(rms_a >= 0.015 and (rms_e < 0.008 or rms_a >= 3.0 * max(rms_e, 1e-6)))
+    no_guitar = bool(max(rms_e, rms_a) < 0.004)
+    return {
+        "available": True,
+        "e_guitar_wav": eg_p,
+        "ac_guitar_wav": ag_p,
+        "rms_e": round(rms_e, 5),
+        "rms_a": round(rms_a, 5),
+        "act_e": round(100.0 * act_e, 1),
+        "act_a": round(100.0 * act_a, 1),
+        "ac_only": ac_only,
+        "no_guitar": no_guitar,
+    }
+
+
+def build_deformer_smart_guitar_handoff_wav(
+    stem_dir: str,
+    beat_times: np.ndarray,
+    out_wav: str,
+    beats_per_bar: int = 4,
+) -> dict:
+    """
+    v8.0.0 DeFormer Adaptive Smart Single-Guitar Backbone + Bar-Boundary Handoff.
+
+    Composes a single clean analysis WAV from isolated `e_guitar.wav` and `ac_guitar.wav`
+    with 25 ms crossfades on barline boundaries so `PART GUITAR` never suffers from
+    simultaneous reverb/pad smear or traveling-instrument swaps between Lead & Rhythm:
+      1. Quiet / No Guitar (`max(rms_e, rms_a) < 0.004`): passthrough canonical `guitar.wav`.
+      2. Acoustic-Dominant (`rms_a >= 1.35 * rms_e` or `act_e < 25% & act_a >= 40%`):
+         `ac_guitar.wav` backbone + bar-boundary `e_guitar.wav` handoff ONLY on genuine
+         acoustic dropouts or active rhythmic/melodic electric leads (rejecting flat drones).
+      3. Electric-Dominant or Balanced:
+         `e_guitar.wav` backbone + bar-boundary `ac_guitar.wav` handoff on `>= 4`-bar
+         acoustic-led sections OR immediate 1+ bar handoff when `e_guitar.wav` is silent
+         (`< 0.0035` RMS) while `ac_guitar.wav` carries an audible intro/break (`>= 0.008` RMS).
+    """
+    import soundfile as sf
+
+    eg_p = os.path.join(stem_dir, "e_guitar.wav")
+    ag_p = os.path.join(stem_dir, "ac_guitar.wav")
+    g_canon = os.path.join(stem_dir, "guitar.wav")
+    if not (os.path.isfile(eg_p) and os.path.isfile(ag_p)):
+        return {"applied": False, "mode": "missing_deformer_stems", "out_wav": g_canon, "spans": []}
+
+    try:
+        eg, sr = sf.read(eg_p, dtype="float32", always_2d=True)
+        ag, sr_a = sf.read(ag_p, dtype="float32", always_2d=True)
+    except Exception:
+        return {"applied": False, "mode": "decode_error", "out_wav": g_canon, "spans": []}
+    if sr != sr_a or min(len(eg), len(ag)) < max(512, sr):
+        return {"applied": False, "mode": "sr_or_len_mismatch", "out_wav": g_canon, "spans": []}
+
+    n = min(len(eg), len(ag))
+    eg, ag = eg[:n], ag[:n]
+    em, am = _phase_safe_mono_2d(eg), _phase_safe_mono_2d(ag)
+
+    rms_e = float(np.sqrt(np.mean(em * em)))
+    rms_a = float(np.sqrt(np.mean(am * am)))
+    n_sec = max(1, n // sr)
+    blk_e = np.sqrt(np.mean(em[: n_sec * sr].reshape(n_sec, sr) ** 2, axis=1))
+    blk_a = np.sqrt(np.mean(am[: n_sec * sr].reshape(n_sec, sr) ** 2, axis=1))
+    act_e = float(np.mean(blk_e >= 0.010))
+    act_a = float(np.mean(blk_a >= 0.010))
+
+    if max(rms_e, rms_a) < 0.004:
+        return {
+            "applied": False,
+            "mode": "passthrough_quiet",
+            "out_wav": g_canon,
+            "rms_e": round(rms_e, 4),
+            "rms_a": round(rms_a, 4),
+            "spans": [],
+        }
+
+    bpb = max(2, int(beats_per_bar))
+    bt = np.asarray(beat_times, dtype=np.float64) if beat_times is not None else np.array([], dtype=np.float64)
+    n_bars = max(0, (len(bt) - 1) // bpb)
+    handoff = np.zeros(n_bars, dtype=bool)
+    re_bars = np.zeros(n_bars, dtype=np.float64)
+    ra_bars = np.zeros(n_bars, dtype=np.float64)
+
+    if rms_a >= 1.35 * max(rms_e, 1e-6) or (act_e < 0.25 and act_a >= 0.40):
+        mode = "ac_backbone"
+        oe_e = librosa.onset.onset_strength(y=em, sr=sr, hop_length=512)
+        oe_a = librosa.onset.onset_strength(y=am, sr=sr, hop_length=512)
+        eg_peaks = librosa.onset.onset_detect(
+            onset_envelope=oe_e, sr=sr, hop_length=512, units="time", backtrack=False
+        )
+        cand_drop = np.zeros(n_bars, dtype=bool)
+        cand_lead = np.zeros(n_bars, dtype=bool)
+        e_strong = np.zeros(n_bars, dtype=bool)
+        for m in range(n_bars):
+            t0, t1 = float(bt[m * bpb]), float(bt[(m + 1) * bpb])
+            s0, s1 = max(0, int(t0 * sr)), min(n, int(t1 * sr))
+            f0, f1 = max(0, int(t0 * sr / 512)), min(len(oe_e), int(t1 * sr / 512))
+            if s1 <= s0 + 100 or f1 <= f0 + 2:
+                continue
+            re_m = float(np.sqrt(np.mean(em[s0:s1] ** 2)))
+            ra_m = float(np.sqrt(np.mean(am[s0:s1] ** 2)))
+            re_bars[m], ra_bars[m] = re_m, ra_m
+            fe_m = float(np.mean(oe_e[f0:f1]))
+            fa_m = float(np.mean(oe_a[f0:f1]))
+            n_epk = int(np.sum((eg_peaks >= t0) & (eg_peaks < t1)))
+            if (ra_m < 0.0035 and re_m >= 0.008) or (
+                re_m >= 0.018 and (ra_m < 0.014 or (re_m >= 1.80 * ra_m and ra_m < 0.022))
+            ):
+                cand_drop[m] = True
+            if re_m >= 0.025 and re_m >= 1.25 * ra_m and n_epk >= 3 and fe_m >= 1.15 * fa_m:
+                cand_lead[m] = True
+            if re_m >= 0.020 and re_m >= 1.15 * ra_m and n_epk >= 2:
+                e_strong[m] = True
+
+        handoff = cand_drop.copy()
+        raw_lead = cand_lead.copy()
+        for m in range(1, n_bars - 1):
+            if (not raw_lead[m]) and raw_lead[m - 1] and raw_lead[m + 1] and e_strong[m]:
+                raw_lead[m] = True
+        run = 0
+        for m in range(n_bars + 1):
+            if m < n_bars and raw_lead[m]:
+                run += 1
+            else:
+                if run >= 2:
+                    handoff[m - run : m] = True
+                run = 0
+        # Only bridge a 1-bar gap when the alternate electric stem is actually audible (never mute an acoustic-only bar)
+        for m in range(1, n_bars - 1):
+            if (not handoff[m]) and handoff[m - 1] and handoff[m + 1] and re_bars[m] >= 0.006 and re_bars[m] >= 0.45 * max(ra_bars[m], 1e-6):
+                handoff[m] = True
+        base_sig, alt_sig = ag, eg
+    else:
+        mode = "e_backbone"
+        ac_pref = np.zeros(n_bars, dtype=bool)
+        e_dropout = np.zeros(n_bars, dtype=bool)
+        for m in range(n_bars):
+            t0, t1 = float(bt[m * bpb]), float(bt[(m + 1) * bpb])
+            s0, s1 = max(0, int(t0 * sr)), min(n, int(t1 * sr))
+            if s1 <= s0 + 100:
+                continue
+            re_m = float(np.sqrt(np.mean(em[s0:s1] ** 2)))
+            ra_m = float(np.sqrt(np.mean(am[s0:s1] ** 2)))
+            re_bars[m], ra_bars[m] = re_m, ra_m
+            if re_m < 0.0035 and ra_m >= 0.008:
+                e_dropout[m] = True
+            if ra_m >= 0.020 and ra_m >= 1.25 * max(re_m, 1e-6):
+                ac_pref[m] = True
+        # Require audible acoustic energy before bridging a 1-bar gap (never mute an electric-only bar!)
+        for m in range(1, n_bars - 1):
+            if (not ac_pref[m]) and ac_pref[m - 1] and ac_pref[m + 1] and ra_bars[m] >= 0.006 and ra_bars[m] >= 0.45 * max(re_bars[m], 1e-6):
+                ac_pref[m] = True
+        handoff = e_dropout.copy()
+        run = 0
+        for m in range(n_bars + 1):
+            if m < n_bars and ac_pref[m]:
+                run += 1
+            else:
+                if run >= 4:
+                    handoff[m - run : m] = True
+                run = 0
+        base_sig, alt_sig = eg, ag
+
+    mask = np.zeros(n, dtype=np.float32)
+    spans: list[tuple[int, int]] = []
+    for m in range(n_bars):
+        if handoff[m]:
+            t0, t1 = float(bt[m * bpb]), float(bt[(m + 1) * bpb])
+            s0, s1 = max(0, int(t0 * sr)), min(n, int(t1 * sr))
+            mask[s0:s1] = 1.0
+            b1 = m + 1
+            if spans and b1 == spans[-1][1] + 1:
+                spans[-1] = (spans[-1][0], b1)
+            else:
+                spans.append((b1, b1))
+
+    # Preserve pre-beat-0 pickups when bar 1 starts on handoff and trailing sustain/outro past the final barline
+    if n_bars > 0:
+        if handoff[0]:
+            s0_first = max(0, min(n, int(float(bt[0]) * sr)))
+            mask[:s0_first] = 1.0
+        if handoff[n_bars - 1]:
+            s1_last = max(0, min(n, int(float(bt[n_bars * bpb]) * sr)))
+            mask[s1_last:] = 1.0
+
+    xf = max(1, int(round(0.025 * sr)))
+    if xf > 1 and np.any(mask > 0.0):
+        kernel = np.ones(xf, dtype=np.float32) / float(xf)
+        mask = np.clip(np.convolve(mask, kernel, mode="same").astype(np.float32), 0.0, 1.0)
+
+    out_sig = (1.0 - mask[:, None]) * base_sig + mask[:, None] * alt_sig
+    tmp_out = f"{out_wav}.{os.getpid()}.tmp.wav"
+    try:
+        sf.write(tmp_out, np.clip(out_sig, -1.0, 1.0).astype(np.float32), sr, subtype="PCM_16")
+        os.replace(tmp_out, str(out_wav))
+    except Exception:
+        if os.path.exists(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except OSError:
+                pass
+        return {"applied": False, "mode": "write_error", "out_wav": g_canon, "spans": []}
+    return {
+        "applied": True,
+        "mode": mode,
+        "out_wav": str(out_wav),
+        "rms_e": round(rms_e, 4),
+        "rms_a": round(rms_a, 4),
+        "act_e": round(100.0 * act_e, 1),
+        "act_a": round(100.0 * act_a, 1),
+        "spans": spans,
+    }
+
+
+def evaluate_rhythm_guitar_divergence(
+    lead_events: list[dict],
+    rhythm_events: list[dict],
+    tick_tol: int = 60,
+) -> dict:
+    """
+    Post-extraction safety gate comparing extracted `PART RHYTHM` events against `PART GUITAR`
+    events. Vetoes `PART RHYTHM` if it is too sparse or is effectively a near-duplicate clone
+    of `PART GUITAR` (`onset_match_sym >= 0.82` AND `pitch_match_rate >= 0.80`).
+    """
+    n_lead = len(lead_events or [])
+    n_rhy = len(rhythm_events or [])
+    min_req_rhy = min(20, max(8, int(round(0.15 * max(1, n_lead)))))
+    if n_rhy == 0 or (n_lead > 0 and n_rhy < min_req_rhy):
+        return {
+            "is_distinct": False,
+            "reason": f"rhythm chart too sparse ({n_rhy} onsets vs {n_lead} lead onsets, min={min_req_rhy})",
+            "lead_onsets": n_lead,
+            "rhythm_onsets": n_rhy,
+            "matched_onsets": 0,
+            "onset_match_sym": 0.0,
+            "onset_match_rhy": 0.0,
+            "pitch_match_rate": 0.0,
+            "clone_score": 0.0,
+        }
+    if n_lead == 0:
+        return {
+            "is_distinct": True,
+            "reason": f"distinct rhythm chart ({n_rhy} onsets, lead empty)",
+            "lead_onsets": 0,
+            "rhythm_onsets": n_rhy,
+            "matched_onsets": 0,
+            "onset_match_sym": 0.0,
+            "onset_match_rhy": 0.0,
+            "pitch_match_rate": 0.0,
+            "clone_score": 0.0,
+        }
+
+    lead_sorted = sorted(lead_events, key=lambda e: int(e.get("tick", 0)))
+    rhy_sorted = sorted(rhythm_events, key=lambda e: int(e.get("tick", 0)))
+    tol = max(0, int(tick_tol))
+
+    matched = 0
+    pitch_matches = 0
+    j = 0
+    used_lead: set[int] = set()
+    for ev_r in rhy_sorted:
+        tr = int(ev_r.get("tick", 0))
+        while j < n_lead and int(lead_sorted[j].get("tick", 0)) < tr - tol:
+            j += 1
+        best_idx = -1
+        best_dt = tol + 1
+        k = j
+        while k < n_lead:
+            tl = int(lead_sorted[k].get("tick", 0))
+            if tl > tr + tol:
+                break
+            if k not in used_lead:
+                dt = abs(tl - tr)
+                if dt < best_dt:
+                    best_dt = dt
+                    best_idx = k
+            k += 1
+        if best_idx >= 0:
+            used_lead.add(best_idx)
+            matched += 1
+            pl = sorted(int(p) for p in (lead_sorted[best_idx].get("pitches") or []))
+            pr = sorted(int(p) for p in (ev_r.get("pitches") or []))
+            if pl and pr:
+                same_bounds = abs(pl[0] - pr[0]) <= 1 and abs(pl[-1] - pr[-1]) <= 1
+                pcs_l = {p % 12 for p in pl}
+                pcs_r = {p % 12 for p in pr}
+                pc_jacc = float(len(pcs_l & pcs_r)) / float(max(1, len(pcs_l | pcs_r)))
+                if same_bounds or (pc_jacc >= 0.75 and abs(pl[-1] - pr[-1]) <= 2):
+                    pitch_matches += 1
+
+    onset_match_rhy = float(matched) / float(max(1, n_rhy))
+    onset_match_sym = (2.0 * float(matched)) / float(max(1, n_lead + n_rhy))
+    pitch_match_rate = float(pitch_matches) / float(max(1, matched)) if matched > 0 else 0.0
+    clone_score = onset_match_sym * pitch_match_rate
+
+    is_clone = bool(
+        (onset_match_sym >= 0.82 and pitch_match_rate >= 0.80)
+        or (onset_match_rhy >= 0.90 and pitch_match_rate >= 0.85 and n_rhy <= int(1.15 * n_lead))
+    )
+    return {
+        "is_distinct": not is_clone,
+        "reason": (
+            f"near-duplicate of PART GUITAR (onset_match={onset_match_sym * 100:.0f}%, "
+            f"pitch_match={pitch_match_rate * 100:.0f}%, clone_score={clone_score:.2f})"
+            if is_clone
+            else (
+                f"distinct from PART GUITAR (onset_match={onset_match_sym * 100:.0f}%, "
+                f"pitch_match={pitch_match_rate * 100:.0f}%, {n_rhy} vs {n_lead} onsets)"
+            )
+        ),
+        "lead_onsets": n_lead,
+        "rhythm_onsets": n_rhy,
+        "matched_onsets": matched,
+        "onset_match_sym": round(onset_match_sym, 4),
+        "onset_match_rhy": round(onset_match_rhy, 4),
+        "pitch_match_rate": round(pitch_match_rate, 4),
+        "clone_score": round(clone_score, 4),
+    }
 
 
 def align_guitar_onsets_to_pick_rising_edge(
@@ -4736,8 +5742,9 @@ def _prepare_guitar_composite_audio(
                 if panned_lead_isolated
                 else ""
             )
+            sp_lbl = "PART RHYTHM" if str(guitar_voice or "").strip().lower() == "rhythm_counter" else "PART GUITAR"
             print(
-                f"  [StereoSpotlight] PART GUITAR: L-R corr={st_stats['lr_corr']:.3f} -> "
+                f"  [StereoSpotlight] {sp_lbl}: L-R corr={st_stats['lr_corr']:.3f} -> "
                 f"spotlighted {st_stats['left_wins']} Left / {st_stats['right_wins']} Right "
                 f"(of {st_stats['total_wins']}) 1.0s riff windows{lead_iso_suffix}",
                 flush=True,
@@ -4764,10 +5771,15 @@ def _prepare_guitar_composite_audio(
     y_piano_probe = None
     y_other_probe = None
     if role_name == "guitar":
+        has_deformer_granular = has_raw_deformer_granular_stems(stem_dir_abs)
+        if has_deformer_granular and blend_piano_path is None:
+            reclaim_ghost_piano = False
         cand_piano_file = blend_piano_path or os.path.join(stem_dir_abs, "piano.wav")
+        # On DeFormer 12-stem folders, `other.wav` sums `wind + strings + pitched_perc + sitar + sfx`
+        # (brass, orchestral strings, live crowd cheering/singing) — never blend it into PART GUITAR!
         cand_other_file = (
             None
-            if suppress_other_rescue
+            if (suppress_other_rescue or has_deformer_granular)
             else (other_hook_path or banjo_other_path or os.path.join(stem_dir_abs, "other.wav"))
         )
         if cand_piano_file and os.path.exists(cand_piano_file):
@@ -4784,7 +5796,7 @@ def _prepare_guitar_composite_audio(
             except Exception:
                 y_other_probe = None
 
-        if not reclaim_ghost_piano and cand_piano_file and os.path.exists(cand_piano_file):
+        if not reclaim_ghost_piano and not has_deformer_granular and cand_piano_file and os.path.exists(cand_piano_file):
             gp_check = ghost_detector_fn(stem_dir_abs) if ghost_detector_fn is not None else {}
             reclaim_ghost_piano = bool(gp_check.get("is_ghost_piano", False))
 
@@ -4844,9 +5856,19 @@ def _prepare_guitar_composite_audio(
             if min_gp > 0:
                 y_raw[:min_gp] = y_raw[:min_gp] + y_ghost_piano_raw[:min_gp]
         elif piano_dominance_gate and y_piano_probe is not None:
+            # DeFormer 12-stem guard: canonical `piano.wav` sums `piano_acoustic + keys_synth`,
+            # where ambient synth pads can play alongside real acoustic guitar without bleeding
+            # into `ac_guitar.wav`. Prefer `piano_acoustic.wav` for cross-bleed muting when present.
+            y_piano_dom = y_piano_probe
+            cand_pa_file = os.path.join(stem_dir_abs, "piano_acoustic.wav")
+            if blend_piano_path is None and os.path.exists(cand_pa_file):
+                try:
+                    y_piano_dom, _ = librosa.load(cand_pa_file, sr=CQT_SR, mono=True)
+                except Exception:
+                    y_piano_dom = y_piano_probe
             # Upgrade 5.1: Piano Cross-Bleed Dominance Gate (0.5s windows where piano_rms >= 2.2 * guitar_rms)
             piano_muted_mask, pdom_stats = compute_piano_cross_bleed_dominance_mask(
-                y_raw, y_piano_probe, sr=sr, hop_length=HOP_LENGTH, win_sec=0.5, dominance_ratio=2.2
+                y_raw, y_piano_dom, sr=sr, hop_length=HOP_LENGTH, win_sec=0.5, dominance_ratio=2.2
             )
             if pdom_stats["muted_windows"] > 0:
                 print(
@@ -5109,7 +6131,8 @@ def _rescue_contrast_masked_soft_guitar_onsets(
     if pos_rms.size == 0:
         return onset_frames, empty_stats
     med_active_rms = float(np.median(pos_rms))
-    if med_active_rms < 1e-4:
+    p90_active_rms = float(np.percentile(pos_rms, 90))
+    if med_active_rms < 1e-4 or p90_active_rms < 1e-4:
         return onset_frames, empty_stats
 
     pos_oenv = onset_env[onset_env > 1e-6]
@@ -5224,6 +6247,379 @@ def _rescue_contrast_masked_soft_guitar_onsets(
                 win_kept.append(gf)
 
         max_add = max(0, int(round(2.2 * dur)) - len(cur_in_win))
+        if len(win_kept) > max_add:
+            win_kept = sorted(
+                sorted(win_kept, key=lambda x: (float(onset_env[x]), -x), reverse=True)[:max_add]
+            )
+        if win_kept:
+            added_frames.extend(win_kept)
+            rescued_windows += 1
+
+    if not added_frames:
+        return onset_frames, empty_stats
+
+    merged = np.array(sorted(set(existing_frames + added_frames)), dtype=np.int64)
+    return merged, {"rescued_onsets": len(added_frames), "rescued_windows": rescued_windows}
+
+
+def _rescue_starved_bar_strums(
+    onset_frames: np.ndarray,
+    onset_env: np.ndarray,
+    rms: np.ndarray,
+    y_raw: np.ndarray | None,
+    cqt_mag: np.ndarray,
+    beat_times: np.ndarray | None,
+    mix_rms: np.ndarray | None,
+    mix_floor: float,
+    stem_floor: float,
+    piano_muted_mask: np.ndarray | None = None,
+    crescendo_plateau_climax_mask: np.ndarray | None = None,
+    sr: int = CQT_SR,
+    hop_length: int = HOP_LENGTH,
+    beats_per_bar: int = 4,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """
+    Recover real acoustic/clean guitar strums inside individual starved bars (<= 1 existing onset)
+    that were missed by a chorus-calibrated global `delta` — preventing both bar dropouts and
+    phantom 3–6 beat `SWALLOWED_STRUMS` sustains from the preceding bar.
+
+    Strict guards ensure true sustained holds / ambient pads (no sharp CQT fresh attacks) and
+    silent / piano-muted bars are never falsely populated.
+    """
+    empty_stats = {"rescued_onsets": 0, "rescued_bars": 0}
+    bpb = max(2, int(beats_per_bar))
+    if (
+        len(onset_env) <= 16
+        or cqt_mag.shape[1] <= 4
+        or len(rms) == 0
+        or beat_times is None
+        or len(beat_times) < bpb + 1
+    ):
+        return onset_frames, empty_stats
+
+    pos_rms = rms[rms > 1e-4]
+    pos_oenv = onset_env[onset_env > 1e-6]
+    if pos_rms.size == 0 or pos_oenv.size == 0:
+        return onset_frames, empty_stats
+    med_active_rms = float(np.median(pos_rms))
+    global_oenv_p95 = float(np.percentile(pos_oenv, 95))
+    if med_active_rms < 1e-4 or global_oenv_p95 <= 1e-6:
+        return onset_frames, empty_stats
+
+    n_total = min(len(onset_env), len(rms), int(cqt_mag.shape[1]))
+    existing_frames = [int(f) for f in onset_frames]
+    added_frames: list[int] = []
+    rescued_bars = 0
+    audible_stem_floor = max(float(stem_floor), 0.30 * med_active_rms)
+
+    for b_i in range(0, len(beat_times) - bpb, bpb):
+        s0 = float(beat_times[b_i])
+        s1 = float(beat_times[b_i + bpb])
+        dur = s1 - s0
+        if dur < 0.6 or s1 < FIRST_GEM_MIN_SEC + 0.3:
+            continue
+
+        f0 = max(0, int(librosa.time_to_frames(s0, sr=sr, hop_length=hop_length)))
+        f1 = min(n_total, int(librosa.time_to_frames(s1, sr=sr, hop_length=hop_length)))
+        win_frames = f1 - f0
+        if win_frames < 8:
+            continue
+
+        # Only touch genuinely starved bars (0 or 1 onset already detected in this bar)
+        cur_in_bar = [f for f in existing_frames if f0 <= f < f1]
+        if len(cur_in_bar) > 1:
+            continue
+
+        if crescendo_plateau_climax_mask is not None:
+            pc_slice = crescendo_plateau_climax_mask[f0 : min(len(crescendo_plateau_climax_mask), f1)]
+            if pc_slice.size > 0 and float(np.mean(pc_slice)) >= 0.20:
+                continue
+
+        if piano_muted_mask is not None:
+            pm_slice = piano_muted_mask[f0 : min(len(piano_muted_mask), f1)]
+            unm = ~pm_slice
+            if len(unm) < win_frames:
+                unm = np.pad(unm, (0, win_frames - len(unm)), constant_values=True)
+            if float(np.mean(unm)) < 0.60:
+                continue
+        else:
+            unm = np.ones(win_frames, dtype=bool)
+
+        r_unm = rms[f0:f1][unm]
+        seg_rms = float(np.sqrt(np.mean(r_unm ** 2)))
+        if seg_rms < max(0.0080, 0.35 * med_active_rms):
+            continue
+
+        if y_raw is not None and len(y_raw) > 0:
+            i0 = max(0, int(round(s0 * sr)))
+            i1 = min(len(y_raw), int(round(s1 * sr)))
+            if i1 > i0 and float(np.sqrt(np.mean(y_raw[i0:i1] ** 2))) < 0.0085:
+                continue
+
+        seg_o = onset_env[f0:f1].astype(np.float64, copy=True)
+        seg_o[~unm] = 0.0
+        loc_max_o = float(np.max(seg_o))
+        loc_med_o = float(np.median(seg_o[unm])) if np.any(unm) else 0.0
+        # Require distinct strum/pick peaks (rejects flat sustained pads or E-bow drones)
+        if loc_max_o < max(0.32 * global_oenv_p95, 2.1 * max(loc_med_o, 0.05)):
+            continue
+
+        seg_o_norm = seg_o / max(loc_max_o, 1e-8)
+        cands = librosa.onset.onset_detect(
+            onset_envelope=seg_o_norm,
+            sr=sr,
+            hop_length=hop_length,
+            backtrack=False,
+            delta=0.12,
+            wait=5,
+            units="frames",
+        )
+        bar_kept: list[int] = []
+        for cf in cands:
+            gf = f0 + int(cf)
+            if gf < 0 or gf >= n_total:
+                continue
+            if piano_muted_mask is not None and gf < len(piano_muted_mask) and bool(piano_muted_mask[gf]):
+                continue
+            if any(abs(gf - ex_f) <= 5 for ex_f in existing_frames):
+                continue
+            if any(abs(gf - kf) <= 5 for kf in added_frames) or any(abs(gf - kf) <= 5 for kf in bar_kept):
+                continue
+            t_gf = float(librosa.frames_to_time(gf, sr=sr, hop_length=hop_length))
+            if t_gf < FIRST_GEM_MIN_SEC:
+                continue
+            if not is_onset_audible(t_gf, sr, mix_rms, mix_floor, rms, audible_stem_floor):
+                continue
+            if float(onset_env[gf]) < max(0.22 * global_oenv_p95, 1.5 * max(loc_med_o, 0.05)):
+                continue
+
+            sl_cur = np.mean(cqt_mag[:, gf : min(n_total, gf + 4)], axis=1)
+            sl_pre = np.mean(cqt_mag[:, max(0, gf - 4) : max(1, gf)], axis=1)
+            sv_cur = harmonic_sieve(sl_cur)
+            sv_pre = harmonic_sieve(sl_pre)
+            fr_cur = harmonic_sieve(np.maximum(sv_cur - 0.72 * sv_pre, 0.0))
+            max_sv_cur = float(np.max(sv_cur))
+            if max_sv_cur > 1e-6 and float(np.max(fr_cur)) >= 0.34 * max_sv_cur:
+                bar_kept.append(gf)
+
+        # Require at least 2 total strums in the starved bar so a lone harmonic ripple never breaks a true hold,
+        # while allowing a 1-onset bar (Beat 1 detected) to recover its missing Beat 3 half-note strum.
+        if len(cur_in_bar) + len(bar_kept) < 2:
+            continue
+        max_add = max(0, 6 - len(cur_in_bar))
+        if len(bar_kept) > max_add:
+            bar_kept = sorted(
+                sorted(bar_kept, key=lambda x: (float(onset_env[x]), -x), reverse=True)[:max_add]
+            )
+        if bar_kept:
+            added_frames.extend(bar_kept)
+            rescued_bars += 1
+
+    if not added_frames:
+        return onset_frames, empty_stats
+
+    merged = np.array(sorted(set(existing_frames + added_frames)), dtype=np.int64)
+    return merged, {"rescued_onsets": len(added_frames), "rescued_bars": rescued_bars}
+
+
+def _rescue_compressed_loud_guitar_onsets(
+    onset_frames: np.ndarray,
+    onset_env: np.ndarray,
+    rms: np.ndarray,
+    y_raw: np.ndarray | None,
+    cqt_mag: np.ndarray,
+    beat_times: np.ndarray | None,
+    mix_rms: np.ndarray | None,
+    mix_floor: float,
+    stem_floor: float,
+    piano_muted_mask: np.ndarray | None = None,
+    crescendo_plateau_climax_mask: np.ndarray | None = None,
+    sr: int = CQT_SR,
+    hop_length: int = HOP_LENGTH,
+    beats_per_bar: int = 4,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """
+    Recover compressed/distorted wall-of-sound guitar strums in starved peak-section 4-bar windows
+    (`seg_rms >= 0.90 * med_active_rms`, `seg_rms >= 0.82 * p90_active_rms`, `cur_nps < 0.65`,
+    sustained RMS envelope `p50/p90 >= 0.72` & `p25/p90 >= 0.50`, compressed waveform
+    `raw_seg_rms >= 0.055` & `crest <= 5.5`) where earlier clean-guitar spikes pushed global onset
+    max-normalization far above the wall-of-sound flux ceiling (`p98(seg_o) < 0.40 * global_oenv_max`).
+    Complements `_rescue_contrast_masked_soft_guitar_onsets` while skipping macro-crescendo bars,
+    sparse uncompressed acoustic/ballad passages, and flat held drones/feedback tails.
+    """
+    empty_stats = {"rescued_onsets": 0, "rescued_windows": 0}
+    b_step = max(2, int(beats_per_bar))
+    if (
+        len(onset_env) <= 16
+        or cqt_mag.shape[1] <= 4
+        or len(rms) == 0
+        or beat_times is None
+        or len(beat_times) < b_step + 1
+    ):
+        return onset_frames, empty_stats
+
+    pos_rms = rms[rms > 1e-4]
+    if pos_rms.size == 0:
+        return onset_frames, empty_stats
+    med_active_rms = float(np.median(pos_rms))
+    p90_active_rms = float(np.percentile(pos_rms, 90))
+    if med_active_rms < 1e-4 or p90_active_rms < 1e-4:
+        return onset_frames, empty_stats
+
+    pos_oenv = onset_env[onset_env > 1e-6]
+    if pos_oenv.size == 0:
+        return onset_frames, empty_stats
+    global_oenv_p95 = float(np.percentile(pos_oenv, 95))
+    global_oenv_max = float(np.max(pos_oenv))
+    if global_oenv_p95 <= 1e-6 or global_oenv_max <= 1e-6:
+        return onset_frames, empty_stats
+
+    n_total = min(len(onset_env), len(rms), int(cqt_mag.shape[1]))
+    existing_frames = [int(f) for f in onset_frames]
+    added_frames: list[int] = []
+    rescued_windows = 0
+    audible_stem_floor = max(float(stem_floor), 0.75 * med_active_rms)
+    win_beats = 4 * b_step
+
+    for b_i in range(0, len(beat_times) - b_step, win_beats):
+        b_end = min(b_i + win_beats, len(beat_times) - 1)
+        s0 = float(beat_times[b_i])
+        s1 = float(beat_times[b_end])
+        dur = s1 - s0
+        if dur < 1.0 or s1 < FIRST_GEM_MIN_SEC + 0.5:
+            continue
+
+        f0 = max(0, int(librosa.time_to_frames(s0, sr=sr, hop_length=hop_length)))
+        f1 = min(n_total, int(librosa.time_to_frames(s1, sr=sr, hop_length=hop_length)))
+        win_frames = f1 - f0
+        if win_frames < 8:
+            continue
+
+        if crescendo_plateau_climax_mask is not None:
+            pc_slice = crescendo_plateau_climax_mask[f0 : min(len(crescendo_plateau_climax_mask), f1)]
+            if pc_slice.size > 0 and float(np.mean(pc_slice)) >= 0.20:
+                continue
+
+        if piano_muted_mask is not None:
+            pm_slice = piano_muted_mask[f0 : min(len(piano_muted_mask), f1)]
+            unm = ~pm_slice
+            if len(unm) < win_frames:
+                unm = np.pad(unm, (0, win_frames - len(unm)), constant_values=True)
+            if float(np.mean(unm)) < 0.35:
+                continue
+        else:
+            unm = np.ones(win_frames, dtype=bool)
+
+        r_unm = rms[f0:f1][unm]
+        seg_rms = float(np.sqrt(np.mean(r_unm ** 2)))
+        seg_p25_rms, seg_med_rms, seg_p90_rms = (float(v) for v in np.percentile(r_unm, [25, 50, 90]))
+        if (
+            seg_rms < 0.90 * med_active_rms
+            or seg_med_rms < 0.80 * med_active_rms
+            or seg_rms < 0.82 * p90_active_rms
+        ):
+            continue
+        # Require a genuinely sustained wall-of-sound RMS envelope (reject sparse plucked/ballad chords
+        # that decay to silence between hits)
+        if (
+            seg_p90_rms <= 1e-6
+            or seg_med_rms < 0.72 * seg_p90_rms
+            or seg_p25_rms < 0.50 * seg_p90_rms
+        ):
+            continue
+
+        if y_raw is not None and len(y_raw) > 0:
+            i0 = max(0, int(round(s0 * sr)))
+            i1 = min(len(y_raw), int(round(s1 * sr)))
+            if i1 > i0:
+                y_seg = y_raw[i0:i1]
+                raw_seg_rms = float(np.sqrt(np.mean(y_seg ** 2)))
+                if raw_seg_rms < 0.055:
+                    continue
+                seg_crest = float(np.max(np.abs(y_seg))) / max(raw_seg_rms, 1e-6)
+                if seg_crest > 5.5:
+                    continue
+
+        cur_in_win = [f for f in existing_frames if f0 <= f < f1]
+        cur_nps = float(len(cur_in_win)) / dur
+        if cur_nps >= 0.65:
+            continue
+
+        seg_o_unm = onset_env[f0:f1][unm].astype(np.float64)
+        loc_oenv_p95 = float(np.percentile(seg_o_unm, 95))
+        loc_oenv_max = float(np.max(seg_o_unm))
+        loc_oenv_med = float(np.median(seg_o_unm))
+        base_o = float(np.percentile(seg_o_unm, 20))
+        top_o = float(np.percentile(seg_o_unm, 98))
+        if top_o >= 0.40 * global_oenv_max:
+            continue
+
+        # Require genuine rhythmic flux modulation (avoid chopping static held chords / feedback tails)
+        span_o = top_o - base_o
+        if (
+            loc_oenv_p95 < 1.25 * max(loc_oenv_med, 1e-6)
+            or loc_oenv_max < 1.50 * max(loc_oenv_med, 1e-6)
+            or span_o < 0.35 * max(loc_oenv_med, 1e-6)
+        ):
+            continue
+
+        seg_o = onset_env[f0:f1].astype(np.float64, copy=True)
+        seg_o_norm = np.clip((seg_o - base_o) / max(span_o, 1e-6), 0.0, 1.0)
+        seg_o_norm[~unm] = 0.0
+
+        beat_sec_w = float(np.clip(dur / max(1.0, float(b_end - b_i)), 0.22, 1.40))
+        wait_frames = max(6, int(round(0.42 * beat_sec_w * float(sr) / float(hop_length))))
+        min_sep = max(6, wait_frames - 1)
+
+        cands = librosa.onset.onset_detect(
+            onset_envelope=seg_o_norm,
+            sr=sr,
+            hop_length=hop_length,
+            backtrack=False,
+            delta=0.22,
+            wait=wait_frames,
+            units="frames",
+        )
+        win_kept: list[int] = []
+        for cf in cands:
+            gf = f0 + int(cf)
+            if gf < 0 or gf >= n_total:
+                continue
+            if (
+                crescendo_plateau_climax_mask is not None
+                and gf < len(crescendo_plateau_climax_mask)
+                and bool(crescendo_plateau_climax_mask[gf])
+            ):
+                continue
+            if piano_muted_mask is not None and gf < len(piano_muted_mask) and bool(piano_muted_mask[gf]):
+                continue
+            if any(abs(gf - ex_f) <= min_sep for ex_f in existing_frames):
+                continue
+            if any(abs(gf - kf) <= min_sep for kf in added_frames) or any(abs(gf - kf) <= min_sep for kf in win_kept):
+                continue
+            t_gf = float(librosa.frames_to_time(gf, sr=sr, hop_length=hop_length))
+            if t_gf < FIRST_GEM_MIN_SEC:
+                continue
+            if not is_onset_audible(t_gf, sr, mix_rms, mix_floor, rms, audible_stem_floor):
+                continue
+
+            o_gf = float(onset_env[gf])
+            if o_gf < 1.25 * max(loc_oenv_med, 1e-6):
+                continue
+
+            sl_cur = np.mean(cqt_mag[:, gf : min(n_total, gf + 4)], axis=1)
+            sl_pre = np.mean(cqt_mag[:, max(0, gf - 4) : max(1, gf)], axis=1)
+            sv_cur = harmonic_sieve(sl_cur)
+            sv_pre = harmonic_sieve(sl_pre)
+            fr_cur = harmonic_sieve(np.maximum(sv_cur - 0.72 * sv_pre, 0.0))
+            max_sv_cur = float(np.max(sv_cur))
+            if max_sv_cur <= 1e-6:
+                continue
+            fr_rat = float(np.max(fr_cur)) / max_sv_cur
+            if fr_rat >= 0.30 or (o_gf >= 1.55 * max(loc_oenv_med, 1e-6) and fr_rat >= 0.16):
+                win_kept.append(gf)
+
+        max_add = max(0, int(round(2.6 * dur)) - len(cur_in_win))
         if len(win_kept) > max_add:
             win_kept = sorted(
                 sorted(win_kept, key=lambda x: (float(onset_env[x]), -x), reverse=True)[:max_add]
@@ -6366,7 +7762,7 @@ def _extract_guitar_cqt_and_onsets(
             role_name == "guitar"
             and not banjo_mode
             and not is_panned_lead_iso
-            and str(audio_ctx.get("guitar_voice", "auto")).strip().lower() != "rhythm_pocket"
+            and str(audio_ctx.get("guitar_voice", "auto")).strip().lower() not in ("rhythm_pocket", "rhythm_counter")
         ):
             stereo_solo_info = _detect_and_isolate_stereo_solo_bars(
                 y_L=audio_ctx.get("y_stereo_L"),
@@ -6699,6 +8095,50 @@ def _extract_guitar_cqt_and_onsets(
                 f"contrast-masked soft onsets across {soft_stats['rescued_windows']} starved 4-bar window(s)",
                 flush=True,
             )
+        onset_frames, starved_stats = _rescue_starved_bar_strums(
+            onset_frames=onset_frames,
+            onset_env=onset_env,
+            rms=rms,
+            y_raw=y_raw,
+            cqt_mag=cqt_mag,
+            beat_times=beat_times,
+            mix_rms=mix_rms,
+            mix_floor=mix_floor,
+            stem_floor=stem_floor,
+            piano_muted_mask=piano_muted_mask,
+            crescendo_plateau_climax_mask=crescendo_plateau_climax_mask,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+            beats_per_bar=int(audio_ctx.get("beats_per_bar", 4)),
+        )
+        if starved_stats["rescued_onsets"] > 0:
+            print(
+                f"  [StarvedBarStrumRescue] PART GUITAR: rescued +{starved_stats['rescued_onsets']} "
+                f"pick/strum onsets across {starved_stats['rescued_bars']} starved bar(s)",
+                flush=True,
+            )
+        onset_frames, loud_stats = _rescue_compressed_loud_guitar_onsets(
+            onset_frames=onset_frames,
+            onset_env=onset_env,
+            rms=rms,
+            y_raw=y_raw,
+            cqt_mag=cqt_mag,
+            beat_times=beat_times,
+            mix_rms=mix_rms,
+            mix_floor=mix_floor,
+            stem_floor=stem_floor,
+            piano_muted_mask=piano_muted_mask,
+            crescendo_plateau_climax_mask=crescendo_plateau_climax_mask,
+            sr=sr,
+            hop_length=HOP_LENGTH,
+            beats_per_bar=int(audio_ctx.get("beats_per_bar", 4)),
+        )
+        if loud_stats["rescued_onsets"] > 0:
+            print(
+                f"  [LoudWallGuitarRescue] PART GUITAR: rescued +{loud_stats['rescued_onsets']} "
+                f"compressed loud-wall onsets across {loud_stats['rescued_windows']} starved 4-bar window(s)",
+                flush=True,
+            )
         lr_corr_val = float(audio_ctx.get("lr_corr", 1.0))
         gv_val = str(audio_ctx.get("guitar_voice", "auto") or "auto").strip().lower()
         onset_frames, solo_stats = _rescue_spotlight_lead_guitar_solo_onsets(
@@ -6865,7 +8305,8 @@ def _extract_guitar_cqt_and_onsets(
     cqt_banjo_mag = None
     if banjo_mode and polyphonic_chords and fmin_note is None:
         y_banjo = bandpass_filter(y, sr, 600.0, 5000.0)
-        if banjo_other_path and os.path.exists(banjo_other_path):
+        _banjo_df_raw = has_raw_deformer_granular_stems(os.path.dirname(os.path.abspath(wav_path)))
+        if banjo_other_path and os.path.exists(banjo_other_path) and not _banjo_df_raw:
             yo_b, _ = librosa.load(banjo_other_path, sr=CQT_SR, mono=True)
             min_b = min(len(y_banjo), len(yo_b))
             y_banjo = y_banjo[:min_b] + 0.40 * bandpass_filter(yo_b[:min_b], sr, 600.0, 4800.0)
@@ -7975,12 +9416,14 @@ def _assemble_and_hygiene_guitar_events(
 
     # Symbolic Lead Dominance Routing for PART GUITAR: splice melodic hook notes from piano.wav / other.wav
     if polyphonic_chords and fmin_note is None and not bass_emphasis:
-        if suppress_other_rescue:
+        _sym_stem_dir = os.path.dirname(os.path.abspath(wav_path))
+        _sym_df_raw = has_raw_deformer_granular_stems(_sym_stem_dir)
+        if suppress_other_rescue or _sym_df_raw:
             cand_other = None
         else:
             cand_other = other_hook_path or banjo_other_path
             if cand_other is None:
-                cand_other = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "other.wav")
+                cand_other = os.path.join(_sym_stem_dir, "other.wav")
         cand_piano = blend_piano_path
         if cand_piano is None:
             cand_piano = os.path.join(os.path.dirname(os.path.abspath(wav_path)), "piano.wav")

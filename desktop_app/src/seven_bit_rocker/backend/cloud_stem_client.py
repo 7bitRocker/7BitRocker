@@ -23,9 +23,38 @@ COLAB_STEMMER_GITHUB_URL = (
 )
 REMOTE_STEM_MODELS: tuple[tuple[str, str], ...] = (
     ("bs_roformer_sw", "BS-Roformer-SW (Studio 6-Stem Quality — Recommended)"),
+    ("deformer_m", "Meta DeFormer 12-Stem (Smart Guitar Handoff / Orchestral / Brass — Modal H100 / LAN)"),
     ("htdemucs_6s", "HTDemucs 6-Stem (Fastest GPU Turnaround)"),
 )
-VALID_REMOTE_STEM_MODEL_KEYS: frozenset[str] = frozenset(k for k, _ in REMOTE_STEM_MODELS)
+VALID_REMOTE_STEM_MODEL_KEYS: frozenset[str] = frozenset(k for k, _ in REMOTE_STEM_MODELS) | {
+    "deformer_paper_adv",
+    "deformer_s",
+}
+
+
+def resolve_remote_endpoint_for_model(endpoint_url: str, model_key: str) -> str:
+    """
+    Route `.modal.run` endpoints symmetrically between the 6-stem L4 worker and H100 DeFormer worker:
+      - `deformer_*`: `...7br-stem-separate...modal.run` -> `...7br-deformer-separate...modal.run`
+      - `bs_roformer_sw` / `htdemucs_6s`: `...7br-deformer-separate...modal.run` -> `...7br-stem-separate...modal.run`
+    LAN `/separate` URLs are returned unchanged.
+    """
+    clean_url = (endpoint_url or "").strip()
+    if not clean_url:
+        return clean_url
+    probe_url = clean_url if "://" in clean_url else f"https://{clean_url}"
+    parsed = urlparse(probe_url)
+    host_low = (parsed.hostname or parsed.netloc or "").lower()
+    if not host_low.endswith(".modal.run"):
+        return clean_url
+    m_low = str(model_key or "").strip().lower()
+    is_df = m_low.startswith("deformer_")
+    rebuilt = parsed.netloc
+    if is_df and "7br-stem-separate" in rebuilt.lower():
+        rebuilt = re.sub(r"7br-stem-separate", "7br-deformer-separate", rebuilt, flags=re.IGNORECASE)
+    elif (not is_df) and m_low and "7br-deformer-separate" in rebuilt.lower():
+        rebuilt = re.sub(r"7br-deformer-separate", "7br-stem-separate", rebuilt, flags=re.IGNORECASE)
+    return parsed._replace(netloc=rebuilt).geturl()
 
 
 def local_colab_notebook_path() -> Path:
@@ -98,11 +127,13 @@ def probe_remote_stem_endpoint(
     endpoint_url: str,
     auth_token: str,
     timeout: float = 35.0,
+    model_key: str = "",
 ) -> dict[str, Any]:
     """Probe the remote GPU stemmer's health endpoint and return status details."""
     import requests
 
-    health_url = derive_health_url(endpoint_url)
+    eff_ep = resolve_remote_endpoint_for_model(validate_remote_endpoint_url(endpoint_url), model_key) if model_key else validate_remote_endpoint_url(endpoint_url)
+    health_url = derive_health_url(eff_ep)
     headers = build_remote_stem_auth_headers(auth_token)
     resp = requests.get(health_url, headers=headers, timeout=timeout)
     if resp.status_code in (401, 403):
@@ -322,7 +353,8 @@ def fetch_remote_stems_for_audio(
     endpoint_url: str,
     auth_token: str = "",
     model_key: str = "bs_roformer_sw",
-    timeout_seconds: float = 480.0,
+    timeout_seconds: float = 840.0,
+    hybrid_bass_rescue: bool = True,
     is_cancelled: CancelCheck | None = None,
 ) -> dict[str, Any]:
     """
@@ -335,19 +367,23 @@ def fetch_remote_stems_for_audio(
     if is_cancelled is not None and is_cancelled():
         raise ChartCancelledError("Charting cancelled by user.")
 
-    clean_url = validate_remote_endpoint_url(endpoint_url)
+    eff_model = model_key if model_key in VALID_REMOTE_STEM_MODEL_KEYS else "bs_roformer_sw"
+    clean_url = validate_remote_endpoint_url(
+        resolve_remote_endpoint_for_model(validate_remote_endpoint_url(endpoint_url), eff_model)
+    )
     resolved_audio = audio_path.resolve()
     if not resolved_audio.is_file():
         raise FileNotFoundError(f"Input audio file not found: {resolved_audio}")
-
-    eff_model = model_key if model_key in VALID_REMOTE_STEM_MODEL_KEYS else "bs_roformer_sw"
     src_stat = resolved_audio.stat()
-    expected_fp = {
+    base_fp = {
         "source_name": resolved_audio.name,
         "source_size": int(src_stat.st_size),
         "source_sha256": _file_sha256_short(resolved_audio),
         "model": eff_model,
+        "hybrid_bass_rescue": bool(hybrid_bass_rescue) if eff_model == "bs_roformer_sw" else False,
     }
+    expected_fp = dict(base_fp)
+    min_expected_stems = 10 if eff_model.startswith("deformer_") else 4
     manifest_file = dest_dir / ".remote_stem_cache.json"
     if dest_dir.is_dir() and manifest_file.is_file():
         try:
@@ -355,11 +391,11 @@ def fetch_remote_stems_for_audio(
             cached_audio = [
                 p for p in dest_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
             ]
-            if (
-                isinstance(cached_meta, dict)
-                and cached_meta.get("fingerprint") == expected_fp
-                and len(cached_audio) >= 4
-            ):
+            cached_fp = cached_meta.get("fingerprint") if isinstance(cached_meta, dict) else None
+            base_matches = isinstance(cached_fp, dict) and all(
+                cached_fp.get(k) == v for k, v in base_fp.items()
+            )
+            if base_matches and len(cached_audio) >= min_expected_stems:
                 return {
                     "cached": True,
                     "stem_dir": dest_dir,
@@ -376,9 +412,12 @@ def fetch_remote_stems_for_audio(
     retry_delays = (2.0, 4.0)
     max_attempts = 1 + len(retry_delays)
     resp = None
-    with _MultipartAudioUpload(
-        resolved_audio, {"model": eff_model, "stem_format": "flac"}
-    ) as upload_body:
+    form_fields = {
+        "model": eff_model,
+        "stem_format": "flac",
+        "hybrid_bass_rescue": "1" if hybrid_bass_rescue else "0",
+    }
+    with _MultipartAudioUpload(resolved_audio, form_fields) as upload_body:
         post_headers = {
             **headers,
             "Content-Type": upload_body.content_type,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-7-Bit Rocker (`v7.0.0`) -- Unified CLI Entry Point (`7br.py`).
+7-Bit Rocker (`v8.0.0`) -- Unified CLI Entry Point (`7br.py`).
 
 Subcommands:
   - `python 7br.py chart "<song>" [--dial N] [--no-keys] [--instrumental] [--no-auto-dial] [--no-auto-polish] [--verbose]`
@@ -299,7 +299,15 @@ def cmd_chart(args: argparse.Namespace) -> int:
         auto_dial=bool(args.auto_dial),
         keep_versions=(2 if getattr(args, "keep_versions", None) is None else int(getattr(args, "keep_versions"))),
         orchestral_drums=bool(getattr(args, "orchestral_drums", False)),
-        choral_harmonies=bool(getattr(args, "choral_harmonies", False) or getattr(args, "orchestral_drums", False)),
+        choral_harmonies=bool(
+            getattr(args, "choral_harmonies", False)
+            or getattr(args, "orchestral_drums", False)
+            or getattr(args, "ensemble_mode", False)
+        ),
+        ensemble_mode=bool(getattr(args, "ensemble_mode", False)),
+        group_play_drums=bool(
+            getattr(args, "group_play_drums", False) or getattr(args, "ensemble_mode", False)
+        ),
         split_stereo_stems=bool(getattr(args, "split_stereo_stems", False)),
         version_suffix=raw_vsuf,
     )
@@ -332,12 +340,18 @@ def cmd_chart(args: argparse.Namespace) -> int:
         explicit_cli_flags.add("orchestral_drums")
     if bool(getattr(args, "choral_harmonies", False)):
         explicit_cli_flags.add("choral_harmonies")
+    if bool(getattr(args, "ensemble_mode", False)):
+        explicit_cli_flags.add("ensemble_mode")
+    if bool(getattr(args, "group_play_drums", False)):
+        explicit_cli_flags.add("group_play_drums")
     if getattr(args, "dial", None) is not None:
         explicit_cli_flags.add("dial")
 
     all_ok = True
     req_stem_mode = str(getattr(args, "stem_mode", "auto") or "auto").strip().lower()
     req_stem_explicit = req_stem_mode != "auto"
+    use_deformer_cli = bool(getattr(args, "deformer", False))
+    deformer_gtr_mode = str(getattr(args, "deformer_guitar_mode", "smart_handoff") or "smart_handoff").strip().lower()
     for s in matched:
         stem_dir, mix_wav = ac.ensure_stems_and_mix(
             s,
@@ -348,6 +362,7 @@ def cmd_chart(args: argparse.Namespace) -> int:
             profile=prof_arg,
             is_benchmark=bool(s.get("bench_idx")),
             split_stereo_stems=(True if getattr(args, "split_stereo_stems", False) else None),
+            remote_stem_model=("deformer_m" if use_deformer_cli else ""),
         )
         song_job = job
         song_insts: list[str] | None = req_insts
@@ -473,6 +488,9 @@ def cmd_chart(args: argparse.Namespace) -> int:
             audit_override=True,
             no_cache_override=bool(getattr(args, "no_cache", False)),
             no_keys=song_no_keys,
+            bass_companion_mode=str(getattr(args, "bass_companion_mode", "auto") or "auto"),
+            rhythm_track=bool(getattr(args, "rhythm_track", False)),
+            deformer_guitar_mode=deformer_gtr_mode,
             precomputed_stems=(stem_dir, mix_wav),
         )
         if args.verbose:
@@ -516,7 +534,7 @@ def cmd_chart(args: argparse.Namespace) -> int:
 
 
 def cmd_benchmark(args: argparse.Namespace) -> int:
-    """Run the 13-song official benchmark (`SCOREBOARD.md`)."""
+    """Run the 20-song official benchmark (`SCOREBOARD.md`)."""
     cmd = [
         PYTHON_EXE,
         os.path.join(ROOT_DIR, "autocharter.py"),
@@ -531,6 +549,11 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
         cmd.extend(["--tag", str(args.tag)])
     if getattr(args, "target", ""):
         cmd.extend(["--target", normalize_output_target(args.target)])
+    if getattr(args, "rhythm_track", False):
+        cmd.append("--rhythm-track")
+    bm_val = str(getattr(args, "bass_companion_mode", "auto") or "auto").strip().lower()
+    if bm_val != "auto":
+        cmd.extend(["--bass-companion-mode", bm_val])
     res = subprocess.run(cmd, check=False)
     return int(res.returncode)
 
@@ -604,6 +627,11 @@ def cmd_queue(args: argparse.Namespace) -> int:
             cmd.append("--no-cache")
         if getattr(args, "target", ""):
             cmd.extend(["--target", normalize_output_target(args.target)])
+        if getattr(args, "rhythm_track", False):
+            cmd.append("--rhythm-track")
+        bm_q = str(getattr(args, "bass_companion_mode", "auto") or "auto").strip().lower()
+        if bm_q != "auto":
+            cmd.extend(["--bass-companion-mode", bm_q])
         res = subprocess.run(cmd, check=False)
         if res.returncode != 0:
             return int(res.returncode)
@@ -963,11 +991,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "auditor",
         "scoreboard_reporter",
         "stitch_album",
+        "ensemble_routing.stem_router",
+        "ensemble_routing.drum_assist",
     )
     mod_set = set(core_modules)
     adj: dict[str, set[str]] = {m: set() for m in core_modules}
     for m in core_modules:
-        mp = os.path.join(ROOT_DIR, f"{m}.py")
+        mp = os.path.join(ROOT_DIR, *m.split(".")) + ".py"
         if not os.path.isfile(mp):
             core_ok = False
             print(f"[FAIL] Root Module Missing  : {mp}")
@@ -977,13 +1007,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    top = alias.name.split(".")[0]
-                    if top in mod_set and top != m:
-                        adj[m].add(top)
+                    cand_full = alias.name if alias.name in mod_set else alias.name.split(".")[0]
+                    if cand_full in mod_set and cand_full != m:
+                        adj[m].add(cand_full)
             elif isinstance(node, ast.ImportFrom) and node.module:
-                top = node.module.split(".")[0]
-                if top in mod_set and top != m:
-                    adj[m].add(top)
+                cand_full = node.module if node.module in mod_set else node.module.split(".")[0]
+                if cand_full in mod_set and cand_full != m:
+                    adj[m].add(cand_full)
 
     visiting: set[str] = set()
     visited: set[str] = set()
@@ -1006,7 +1036,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         core_ok = False
         print(f"[FAIL] AST Import DAG       : Cyclic imports detected: {cycles}")
     else:
-        print(f"[PASS] AST Import DAG       : 0 cyclic imports across all {len(core_modules)} modules (full ast.walk)")
+        root_mod_cnt = sum(1 for m in core_modules if "." not in m)
+        print(
+            f"[PASS] AST Import DAG       : 0 cyclic imports across all {root_mod_cnt} modules "
+            f"(+ {len(core_modules) - root_mod_cnt} ensemble_routing modules, full ast.walk)"
+        )
 
     print("====================================================================================================")
     return 0 if core_ok else 1
@@ -1653,10 +1687,52 @@ def build_parser() -> argparse.ArgumentParser:
         help="Opt-in choral HARM2/HARM3 vibrato coalescing and string/flute bleed gate",
     )
     p_chart.add_argument(
+        "--ensemble-mode",
+        "--orchestral-ensemble",
+        dest="ensemble_mode",
+        action="store_true",
+        default=False,
+        help="Opt-in Orchestral / Non-Traditional Ensemble Mode (routes brass, strings, winds & chimes to Guitar/Bass/Keys + Group-Play Percussion Assist + clean canonical .ogg stems)",
+    )
+    p_chart.add_argument(
+        "--group-play-drums",
+        action="store_true",
+        default=False,
+        help="Opt-in Group-Play Percussion Assist & Pro-Drums Groove Smoother for sparse/orchestral/ballad tracks",
+    )
+    p_chart.add_argument(
+        "--deformer",
+        action="store_true",
+        default=False,
+        help="Request Meta DeFormer 12-stem separation (`deformer_m`) when a BYO Remote GPU Stem Endpoint is configured",
+    )
+    p_chart.add_argument(
+        "--deformer-guitar-mode",
+        default="smart_handoff",
+        choices=["smart_handoff", "dual", "combined"],
+        help=(
+            "Guitar routing mode when DeFormer 12-stem granular WAVs are present: "
+            "'smart_handoff' (default, clean single-guitar bar-boundary handoff), "
+            "'dual' (e_guitar lead + ac_guitar rhythm), or 'combined'"
+        ),
+    )
+    p_chart.add_argument(
         "--split-stereo-stems",
         action="store_true",
         default=False,
         help="Split stereo audio into independent Left and Right mono stems via htdemucs_ft (for hard-panned 1960s stereo)",
+    )
+    p_chart.add_argument(
+        "--bass-companion-mode",
+        default="auto",
+        choices=["auto", "mid_only", "off"],
+        help="PART BASS Long-Drought Companion mode: 'auto' (default), 'mid_only' (rest through intro), or 'off' (authentic bass + sub-105Hz recovery only)",
+    )
+    p_chart.add_argument(
+        "--rhythm-track",
+        action="store_true",
+        default=False,
+        help="Opt-in native Clone Hero / YARG PART RHYTHM second-guitar 5-fret track (ignored on --target rb3)",
     )
     p_chart.add_argument("--keep-versions", type=int, default=2, help="Rolling N-version Output/ retention (default=2)")
     p_chart.add_argument("--ai-advise", action="store_true", help="Opt-in pre-flight AI Song Advisor hints (requires addons/ai_song_advisor)")
@@ -1698,7 +1774,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_chart.set_defaults(func=cmd_chart)
 
     # 2. benchmark
-    p_bench = sub.add_parser("benchmark", help="Run the 13-song official benchmark (SCOREBOARD.md)")
+    p_bench = sub.add_parser("benchmark", help="Run the 20-song official benchmark (SCOREBOARD.md)")
     p_bench.add_argument("--workers", type=int, default=4, help="Parallel worker processes (default=4)")
     p_bench.add_argument("--no-cache", action="store_true", help="Force full recompilation")
     p_bench.add_argument("--tag", default="", help="Optional benchmark snapshot tag")
@@ -1707,6 +1783,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_OUTPUT_TARGET,
         choices=list(VALID_OUTPUT_TARGETS),
         help="MIDI output target ecosystem ('rb3' default, 'yarg', 'clonehero')",
+    )
+    p_bench.add_argument(
+        "--rhythm-track",
+        action="store_true",
+        default=False,
+        help="Opt-in auto-gated Clone Hero / YARG PART RHYTHM track (auto-skips single-guitar songs; ignored on rb3)",
+    )
+    p_bench.add_argument(
+        "--bass-companion-mode",
+        default="auto",
+        choices=["auto", "mid_only", "off"],
+        help="PART BASS Long-Drought Companion mode ('auto', 'mid_only', or 'off')",
     )
     p_bench.set_defaults(func=cmd_benchmark)
 
@@ -1721,6 +1809,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_OUTPUT_TARGET,
         choices=list(VALID_OUTPUT_TARGETS),
         help="MIDI output target ecosystem ('rb3' default, 'yarg', 'clonehero')",
+    )
+    p_queue.add_argument(
+        "--rhythm-track",
+        action="store_true",
+        default=False,
+        help="Opt-in auto-gated Clone Hero / YARG PART RHYTHM track (auto-skips single-guitar songs; ignored on rb3)",
+    )
+    p_queue.add_argument(
+        "--bass-companion-mode",
+        default="auto",
+        choices=["auto", "mid_only", "off"],
+        help="PART BASS Long-Drought Companion mode ('auto', 'mid_only', or 'off')",
     )
     p_queue.set_defaults(func=cmd_queue)
 

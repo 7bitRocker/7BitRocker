@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import re
 import struct
 import time
 from pathlib import Path
 
-from ..runtime.paths import INSTRUMENT_LABELS
-from .exporters import apply_export_format, normalize_export_format
+from ..runtime.paths import INSTRUMENT_LABELS, STITCHED_ALBUM_MARKER
+from .exporters import (
+    apply_export_format,
+    normalize_export_format,
+    parse_song_ini,
+    read_sng_metadata,
+)
 from .interface import (
+    AlbumStitchConfig,
     CancelCheck,
     ChartCancelledError,
     ChartJobConfig,
@@ -27,7 +34,11 @@ def _vlq(val: int) -> bytes:
     return bytes(reversed(out))
 
 
-def _build_minimal_preview_midi(instruments: tuple[str, ...]) -> bytes:
+def _build_minimal_preview_midi(
+    instruments: tuple[str, ...],
+    *,
+    include_rhythm: bool = False,
+) -> bytes:
     """Construct a valid Format-1 480-PPQN Standard MIDI File for preview & exporter tests."""
     tracks: list[bytes] = []
 
@@ -49,11 +60,15 @@ def _build_minimal_preview_midi(instruments: tuple[str, ...]) -> bytes:
 
     name_map = {
         "guitar": b"PART GUITAR",
+        "rhythm": b"PART RHYTHM",
         "bass": b"PART BASS",
         "drums": b"PART DRUMS",
         "keys": b"PART KEYS",
     }
-    for inst in instruments:
+    ordered_insts = list(instruments)
+    if include_rhythm and "guitar" in ordered_insts and "rhythm" not in ordered_insts:
+        ordered_insts.insert(ordered_insts.index("guitar") + 1, "rhythm")
+    for inst in ordered_insts:
         t_name = name_map.get(inst)
         if not t_name:
             continue
@@ -100,6 +115,7 @@ class MockDSPEngine:
         started = time.monotonic()
         instruments = config.instruments or ("guitar",)
         fmt_spec = normalize_export_format(config.export_format)
+        eff_rhythm_track, eff_bass_mode = config.resolved_guitar_bass_routing()
 
         mode_label = (
             "Pre-Split Stems Folder" if config.input_mode == "stems_folder" else "Full Mix Audio"
@@ -153,9 +169,13 @@ class MockDSPEngine:
         ini_path = output_dir / "song.ini"
         notes_md_path = output_dir / "CHARTER_NOTES.md"
 
-        midi_path.write_bytes(_build_minimal_preview_midi(instruments))
+        midi_path.write_bytes(
+            _build_minimal_preview_midi(instruments, include_rhythm=eff_rhythm_track)
+        )
         ini_path.write_text(
-            self._build_preview_song_ini(song_title, instruments, config),
+            self._build_preview_song_ini(
+                song_title, instruments, config, include_rhythm=eff_rhythm_track
+            ),
             encoding="utf-8",
         )
         notes_md_path.write_text(
@@ -163,7 +183,9 @@ class MockDSPEngine:
                 f"# 7-Bit Rocker Charter Notes — {song_title}\n\n"
                 "- **Mode:** UI Preview Simulator\n"
                 f"- **Export Format:** {fmt_spec.label}\n"
-                f"- **Instruments:** {', '.join(INSTRUMENT_LABELS.get(i, i) for i in instruments)}\n"
+                f"- **Instruments:** {', '.join(INSTRUMENT_LABELS.get(i, i) for i in instruments)}"
+                f"{' (+ Rhythm Guitar)' if eff_rhythm_track else ''}\n"
+                f"- **Bass Companion Mode:** `{eff_bass_mode}`\n"
             ),
             encoding="utf-8",
         )
@@ -199,6 +221,8 @@ class MockDSPEngine:
         song_title: str,
         instruments: tuple[str, ...],
         config: ChartJobConfig,
+        *,
+        include_rhythm: bool = False,
     ) -> str:
         lines = [
             "[song]",
@@ -207,10 +231,116 @@ class MockDSPEngine:
             "album = Preview Build",
             "charter = 7-Bit Rocker",
             f"diff_guitar = {config.difficulty_for('guitar') if 'guitar' in instruments else -1}",
-            f"diff_bass = {config.difficulty_for('bass') if 'bass' in instruments else -1}",
-            f"diff_drums = {config.difficulty_for('drums') if 'drums' in instruments else -1}",
-            f"diff_keys = {config.difficulty_for('keys') if 'keys' in instruments else -1}",
-            f"diff_vocals = {config.difficulty_for('vocals') if 'vocals' in instruments else -1}",
-            "loading_phrase = Chart Less, Rock More — The Last Bit is Up to You!",
         ]
+        if include_rhythm:
+            lines.append(f"diff_rhythm = {config.difficulty_for('guitar')}")
+        lines.extend(
+            [
+                f"diff_bass = {config.difficulty_for('bass') if 'bass' in instruments else -1}",
+                f"diff_drums = {config.difficulty_for('drums') if 'drums' in instruments else -1}",
+                f"diff_keys = {config.difficulty_for('keys') if 'keys' in instruments else -1}",
+                f"diff_vocals = {config.difficulty_for('vocals') if 'vocals' in instruments else -1}",
+                "loading_phrase = Chart Less, Rock More — The Last Bit is Up to You!",
+            ]
+        )
         return "\n".join(lines) + "\n"
+
+    def stitch_album(
+        self,
+        config: AlbumStitchConfig,
+        on_progress: ProgressCallback,
+        is_cancelled: CancelCheck,
+    ) -> ChartResult:
+        started = time.monotonic()
+        if is_cancelled():
+            raise ChartCancelledError("Album stitching cancelled by user.")
+        if len(config.package_paths) < 2:
+            raise ValueError("Select at least 2 charted song packages to stitch a continuous album.")
+
+        fmt_spec = normalize_export_format(config.export_format)
+        first_meta: dict[str, str] = {}
+        for pkg in config.package_paths:
+            p = Path(pkg)
+            if p.is_dir() and (p / "song.ini").is_file():
+                first_meta = parse_song_ini(p / "song.ini")
+            elif p.is_file() and p.suffix.lower() == ".sng":
+                try:
+                    first_meta = read_sng_metadata(p)
+                except ValueError:
+                    first_meta = {}
+            elif p.is_dir():
+                sngs = sorted(p.glob("*.sng"))
+                if sngs:
+                    try:
+                        first_meta = read_sng_metadata(sngs[0])
+                    except ValueError:
+                        first_meta = {}
+            if first_meta:
+                break
+
+        out_clean = re.sub(r"\s*\[7BR\]\s*$", "", config.output_dir.name.strip(), flags=re.IGNORECASE)
+        out_clean = re.sub(r"\s*\(full album\)\s*$", "", out_clean.strip(), flags=re.IGNORECASE).strip()
+        album = str(config.album or "").strip() or first_meta.get("album", "").strip() or out_clean or "Full Album"
+        name = str(config.name or "").strip() or f"{album} (Full Album)"
+        artist = str(config.artist or "").strip() or first_meta.get("artist", "").strip() or "Various Artists"
+        genre = str(config.genre or "").strip() or first_meta.get("genre", "").strip() or "Rock"
+        year = str(config.year or "").strip() or first_meta.get("year", "").strip()
+
+        stages = [
+            (15, "Preparing Album Tracks…", f"Reading {len(config.package_paths)} charted package(s)…"),
+            (55, "Stitching Continuous Album Audio & MIDI…", f"Combining into '{name}'…"),
+            (92, f"Exporting {fmt_spec.short_label}…", f"Saving preview album to {config.output_dir.name}"),
+        ]
+        for pct, stage_text, detail_text in stages:
+            if is_cancelled():
+                raise ChartCancelledError("Album stitching cancelled by user.")
+            print(f"[7BR STITCH {pct:3d}%] {stage_text} ({detail_text})")
+            on_progress(ProgressUpdate(percent=pct, stage=stage_text, detail=detail_text))
+            self._sleep_or_cancel(self._step_delay, is_cancelled)
+
+        output_dir = config.output_dir
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "notes.mid").write_bytes(_build_minimal_preview_midi(("guitar", "bass", "drums")))
+        ini_lines = [
+            "[song]",
+            f"name = {name}",
+            f"artist = {artist}",
+            f"album = {album}",
+            f"genre = {genre}",
+        ]
+        if year:
+            ini_lines.append(f"year = {year}")
+        ini_lines.extend(
+            [
+                "charter = 7-Bit Rocker",
+                "diff_guitar = 3",
+                "diff_bass = 2",
+                "diff_drums = 3",
+                "loading_phrase = Chart Less, Rock More — The Last Bit is Up to You!",
+            ]
+        )
+        (output_dir / "song.ini").write_text("\n".join(ini_lines) + "\n", encoding="utf-8")
+        (output_dir / STITCHED_ALBUM_MARKER).write_text("stitched_album\n", encoding="utf-8")
+
+        primary_artifact = apply_export_format(output_dir, fmt_spec.key)
+        generated = tuple(sorted(p for p in output_dir.iterdir() if p.is_file() and not p.name.startswith(".")))
+        on_progress(ProgressUpdate(percent=100, stage="Stage Clear!", detail="Full album preview ready."))
+        elapsed = time.monotonic() - started
+        summary = (
+            f"Stitched {len(config.package_paths)} tracks into '{name}' -> "
+            f"{fmt_spec.short_label} in {elapsed:.1f}s."
+        )
+        return ChartResult(
+            output_dir=output_dir,
+            chart_file=primary_artifact,
+            generated_files=generated,
+            instruments_charted=("guitar", "bass", "drums"),
+            elapsed_seconds=elapsed,
+            summary=summary,
+            export_format=fmt_spec.key,
+            bpm=120.0,
+            carv_passed=True,
+            human_flow_pct=95.0,
+            is_mock_preview=True,
+            stitched_output_dir=output_dir,
+        )

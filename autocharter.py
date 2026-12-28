@@ -488,6 +488,8 @@ def ingest_multistem_folder(
         "percussion": zero_stem.copy(),
         "bass": zero_stem.copy(),
         "guitar": zero_stem.copy(),
+        "lead_guitar": zero_stem.copy(),
+        "rhythm_guitar": zero_stem.copy(),
         "keyboard": zero_stem.copy(),
         "synth": zero_stem.copy(),
         "strings": zero_stem.copy(),
@@ -498,9 +500,179 @@ def ingest_multistem_folder(
 
     has_lead_vox = False
     has_backing_vox = False
+    has_main_gtr = False
+    has_lead_gtr = False
+    has_rhy_gtr = False
+
+    # Fast lossless passthrough for Meta DeFormer 12-stem folders (6 canonical + up to 9 granular WAVs):
+    # Avoid double-summing `guitar + e_guitar + ac_guitar` or `piano + piano_acoustic + keys_synth`,
+    # and preserve all granular DeFormer WAVs in `stem_dir` for Stage 3 & Ensemble Mode routing.
+    _df_canon_roles = ("drums", "bass", "guitar", "piano", "vocals", "other")
+    _df_aux_roles = (
+        "e_guitar",
+        "ac_guitar",
+        "piano_acoustic",
+        "keys_synth",
+        "wind",
+        "strings",
+        "pitched_perc",
+        "sitar",
+        "sfx",
+    )
+    _df_role_aliases = {
+        "guitar_electric": "e_guitar",
+        "electric_guitar": "e_guitar",
+        "guitar_acoustic": "ac_guitar",
+        "acoustic_guitar": "ac_guitar",
+        "keys": "keys_synth",
+        "winds": "wind",
+    }
+    _decoded_by_role: dict[str, np.ndarray] = {}
+    for fn, arr in decoded.items():
+        raw_r = os.path.splitext(fn.lower())[0].strip()
+        norm_r = _df_role_aliases.get(raw_r, raw_r)
+        if norm_r in _decoded_by_role and norm_r != raw_r:
+            _decoded_by_role[norm_r] = _decoded_by_role[norm_r] + _pad(arr)
+        else:
+            _decoded_by_role[norm_r] = _pad(arr)
+    _has_df_vox = any(r in _decoded_by_role for r in ("vocals", "vocals_lead"))
+    _has_df_gtr = any(r in _decoded_by_role for r in ("guitar", "e_guitar", "ac_guitar"))
+    _is_deformer_pack = (
+        all(r in _decoded_by_role for r in ("drums", "bass"))
+        and _has_df_vox
+        and _has_df_gtr
+        and any(
+            r in _decoded_by_role
+            for r in ("e_guitar", "ac_guitar", "piano_acoustic", "keys_synth", "wind", "strings", "pitched_perc")
+        )
+    )
+    if _is_deformer_pack:
+        def _safe_peak_df(arr: np.ndarray, ceiling: float = 0.95) -> np.ndarray:
+            pk = float(np.max(np.abs(arr))) if arr.size > 0 else 0.0
+            return (arr * (ceiling / pk)).astype(np.float32) if pk > ceiling else arr.astype(np.float32)
+
+        canon_map_df: dict[str, np.ndarray] = {
+            "drums": _decoded_by_role.get("drums", zero_stem).copy(),
+            "bass": _decoded_by_role.get("bass", zero_stem).copy(),
+            "vocals": (
+                _decoded_by_role["vocals"].copy()
+                if "vocals" in _decoded_by_role
+                else (
+                    _decoded_by_role.get("vocals_lead", zero_stem)
+                    + 0.85 * _decoded_by_role.get("vocals_backing", zero_stem)
+                ).astype(np.float32)
+            ),
+            "guitar": (
+                _decoded_by_role["guitar"].copy()
+                if "guitar" in _decoded_by_role
+                else (
+                    _decoded_by_role.get("e_guitar", zero_stem)
+                    + _decoded_by_role.get("ac_guitar", zero_stem)
+                ).astype(np.float32)
+            ),
+            "piano": (
+                _decoded_by_role["piano"].copy()
+                if "piano" in _decoded_by_role
+                else (
+                    _decoded_by_role.get("piano_acoustic", zero_stem)
+                    + _decoded_by_role.get("keys_synth", zero_stem)
+                ).astype(np.float32)
+            ),
+        }
+        other_musical_df = (
+            _decoded_by_role.get("wind", zero_stem)
+            + _decoded_by_role.get("strings", zero_stem)
+            + _decoded_by_role.get("pitched_perc", zero_stem)
+            + _decoded_by_role.get("sitar", zero_stem)
+        ).astype(np.float32)
+        sfx_only_df = _decoded_by_role.get("sfx", zero_stem)
+        if "other" in _decoded_by_role:
+            canon_map_df["other"] = _decoded_by_role["other"].copy()
+        else:
+            canon_map_df["other"] = (other_musical_df + sfx_only_df).astype(np.float32)
+
+        full_mix_df = sum((canon_map_df[r] for r in _df_canon_roles), zero_stem.copy())
+        if fold_keys_and_other_into_guitar:
+            # Fold musical keyboard & melodic non-SFX instruments cleanly into canonical guitar.wav
+            # without double-summing granular guitar stems and NEVER folding sfx.wav applause into guitar!
+            has_gran_other = any(
+                r in _decoded_by_role for r in ("wind", "strings", "pitched_perc", "sitar")
+            )
+            fold_other_part = (
+                other_musical_df
+                if (has_gran_other or "sfx" in _decoded_by_role)
+                else canon_map_df["other"]
+            )
+            canon_map_df["guitar"] = (
+                canon_map_df["guitar"] + canon_map_df["piano"] + fold_other_part
+            ).astype(np.float32)
+            canon_map_df["piano"] = zero_stem.copy()
+            canon_map_df["other"] = sfx_only_df.copy() if "sfx" in _decoded_by_role else zero_stem.copy()
+
+        os.makedirs(stem_dir, exist_ok=True)
+        for r_name in _df_canon_roles:
+            arr_r = canon_map_df.get(r_name, zero_stem)
+            sub_t = "FLOAT" if r_name == "vocals" else "PCM_16"
+            sf.write(os.path.join(stem_dir, f"{r_name}.wav"), _safe_peak_df(arr_r), target_sr, subtype=sub_t)
+        for aux_name in _df_aux_roles:
+            aux_p = os.path.join(stem_dir, f"{aux_name}.wav")
+            if aux_name in _decoded_by_role:
+                sf.write(
+                    aux_p,
+                    _safe_peak_df(_decoded_by_role[aux_name]),
+                    target_sr,
+                    subtype="PCM_16",
+                )
+            elif os.path.isfile(aux_p):
+                try:
+                    os.remove(aux_p)
+                except OSError:
+                    pass
+        for v_opt in ("vocals_lead", "vocals_backing"):
+            vp = os.path.join(stem_dir, f"{v_opt}.wav")
+            if v_opt in _decoded_by_role:
+                sf.write(
+                    vp,
+                    _safe_peak_df(_decoded_by_role[v_opt]),
+                    target_sr,
+                    subtype="FLOAT",
+                )
+            elif os.path.isfile(vp):
+                try:
+                    os.remove(vp)
+                except OSError:
+                    pass
+        for stale_g_split in ("lead_guitar.wav", "rhythm_guitar.wav", "_deformer_smart_guitar.wav"):
+            sgp = os.path.join(stem_dir, stale_g_split)
+            if os.path.isfile(sgp):
+                try:
+                    os.remove(sgp)
+                except OSError:
+                    pass
+        mpk = float(np.max(np.abs(full_mix_df))) if full_mix_df.size > 0 else 0.0
+        if mpk > 1e-6:
+            full_mix_df = (full_mix_df * (0.92 / mpk)).astype(np.float32)
+        os.makedirs(os.path.dirname(os.path.abspath(mix_wav)), exist_ok=True)
+        sf.write(mix_wav, full_mix_df, target_sr, subtype="PCM_16")
+        import shutil as _sh_df
+        for f in os.listdir(raw_stems_dir):
+            if f.lower().endswith((".lrc", ".txt")):
+                src_l = os.path.join(raw_stems_dir, f)
+                dst_l = os.path.join(stem_dir, f)
+                if os.path.isfile(src_l) and os.path.abspath(src_l) != os.path.abspath(dst_l):
+                    _sh_df.copy2(src_l, dst_l)
+        inferred_df_mode = _infer_raw_stems_mode(raw_stems_dir)
+        with open(os.path.join(stem_dir, ".stem_mode"), "w", encoding="utf-8") as f_sm:
+            f_sm.write(inferred_df_mode)
+        with open(os.path.join(stem_dir, "_multistem_ingest_manifest.json"), "w", encoding="utf-8") as f_mm:
+            import json as _df_json
+            _df_json.dump(_compute_multistem_ingest_manifest(raw_stems_dir, bool(fold_keys_and_other_into_guitar)), f_mm, indent=2)
+        return
+
     for fname, arr in decoded.items():
         s = _pad(arr)
         low = fname.lower()
+        stem_base_low = os.path.splitext(low)[0].strip()
         if "lead vocal" in low or low.startswith("0 lead vocal") or ("lead" in low and "vocal" in low):
             buckets["lead_vocals"] += s
             has_lead_vox = True
@@ -520,8 +692,25 @@ def ingest_multistem_folder(
             buckets["percussion"] += s
         elif "bass" in low:
             buckets["bass"] += s
+        elif (
+            stem_base_low in ("lead_guitar", "guitar_lead")
+            or "lead_guitar" in low
+            or "lead guitar" in low
+            or "lead-guitar" in low
+        ):
+            buckets["lead_guitar"] += s
+            has_lead_gtr = True
+        elif (
+            stem_base_low in ("rhythm_guitar", "guitar_rhythm")
+            or "rhythm_guitar" in low
+            or "rhythm guitar" in low
+            or "rhythm-guitar" in low
+        ):
+            buckets["rhythm_guitar"] += s
+            has_rhy_gtr = True
         elif "guitar" in low:
             buckets["guitar"] += s
+            has_main_gtr = True
         elif "keyboard" in low or "piano" in low or "keys" in low:
             buckets["keyboard"] += s
         elif "synth" in low:
@@ -534,6 +723,11 @@ def ingest_multistem_folder(
             buckets["woodwinds"] += s
         else:
             buckets["other"] += s
+
+    # If a multistem folder supplies only lead_guitar + rhythm_guitar without a combined guitar stem,
+    # synthesize the combined guitar bus cleanly without double-counting when guitar.wav/flac already exists.
+    if not has_main_gtr and (has_lead_gtr or has_rhy_gtr):
+        buckets["guitar"] = buckets["lead_guitar"] + buckets["rhythm_guitar"]
 
     # 1. drums.wav: 2 Drums + 0.75 * 6 Percussion
     out_drums = buckets["drums"] + 0.75 * buckets["percussion"]
@@ -627,6 +821,38 @@ def ingest_multistem_folder(
             target_sr,
             subtype="FLOAT",
         )
+    # Save isolated lead & rhythm guitar stems for Stage 3 Lead/Rhythm Split (PART GUITAR + PART RHYTHM)
+    if has_lead_gtr:
+        sf.write(
+            os.path.join(stem_dir, "lead_guitar.wav"),
+            _safe_peak(buckets["lead_guitar"]),
+            target_sr,
+            subtype="PCM_16",
+        )
+    if has_rhy_gtr:
+        sf.write(
+            os.path.join(stem_dir, "rhythm_guitar.wav"),
+            _safe_peak(buckets["rhythm_guitar"]),
+            target_sr,
+            subtype="PCM_16",
+        )
+    elif os.path.isfile(os.path.join(stem_dir, "rhythm_guitar.wav")):
+        try:
+            os.remove(os.path.join(stem_dir, "rhythm_guitar.wav"))
+        except OSError:
+            pass
+    if not has_lead_gtr and os.path.isfile(os.path.join(stem_dir, "lead_guitar.wav")):
+        try:
+            os.remove(os.path.join(stem_dir, "lead_guitar.wav"))
+        except OSError:
+            pass
+    for stale_aux_ms in (*_df_aux_roles, "_deformer_smart_guitar"):
+        sap = os.path.join(stem_dir, f"{stale_aux_ms}.wav")
+        if os.path.isfile(sap):
+            try:
+                os.remove(sap)
+            except OSError:
+                pass
 
     stem_outputs = {
         "drums.wav": _safe_peak(out_drums),
@@ -1008,6 +1234,17 @@ def ensure_universal_lead_in_pad(
             "other.wav",
             "vocals_lead.wav",
             "vocals_backing.wav",
+            "lead_guitar.wav",
+            "rhythm_guitar.wav",
+            "e_guitar.wav",
+            "ac_guitar.wav",
+            "piano_acoustic.wav",
+            "keys_synth.wav",
+            "wind.wav",
+            "strings.wav",
+            "pitched_perc.wav",
+            "sitar.wav",
+            "sfx.wav",
         )
         stem_targets = [
             os.path.join(stem_dir, w_name)
@@ -1247,7 +1484,10 @@ def separate_split_stereo_stems(
     return True
 
 
-def resolve_configured_remote_gpu_stemmer(settings_path: str = "") -> dict[str, str] | None:
+def resolve_configured_remote_gpu_stemmer(
+    settings_path: str = "",
+    override_model: str = "",
+) -> dict[str, str] | None:
     """
     Resolve an opt-in BYO Remote / Modal GPU stemmer endpoint configured either via environment
     variables (`AUTOCHARTER_REMOTE_STEM_URL` + `AUTOCHARTER_REMOTE_STEM_TOKEN`) or via the user's
@@ -1259,11 +1499,14 @@ def resolve_configured_remote_gpu_stemmer(settings_path: str = "") -> dict[str, 
     if os.environ.get("AUTOCHARTER_DISABLE_REMOTE_GPU", "").strip().lower() in ("1", "true", "yes"):
         return None
 
+    _valid_rem_models = ("bs_roformer_sw", "htdemucs_6s", "deformer_m", "deformer_paper_adv", "deformer_s")
+    req_mdl = str(override_model or os.environ.get("AUTOCHARTER_REMOTE_STEM_MODEL", "")).strip().lower()
+    if req_mdl not in _valid_rem_models:
+        req_mdl = ""
+
     env_url = os.environ.get("AUTOCHARTER_REMOTE_STEM_URL", "").strip()
     if env_url:
-        mdl = os.environ.get("AUTOCHARTER_REMOTE_STEM_MODEL", "bs_roformer_sw").strip().lower() or "bs_roformer_sw"
-        if mdl not in ("bs_roformer_sw", "htdemucs_6s"):
-            mdl = "bs_roformer_sw"
+        mdl = req_mdl or "bs_roformer_sw"
         return {
             "url": env_url,
             "token": os.environ.get("AUTOCHARTER_REMOTE_STEM_TOKEN", "").strip(),
@@ -1291,9 +1534,10 @@ def resolve_configured_remote_gpu_stemmer(settings_path: str = "") -> dict[str, 
         url = str(raw.get("cloud_stem_endpoint_url") or "").strip()
         if not url:
             return None
-        mdl = str(raw.get("cloud_stem_model") or "bs_roformer_sw").strip().lower()
-        if mdl not in ("bs_roformer_sw", "htdemucs_6s"):
-            mdl = "bs_roformer_sw"
+        saved_mdl = str(raw.get("cloud_stem_model") or "bs_roformer_sw").strip().lower()
+        if saved_mdl not in _valid_rem_models:
+            saved_mdl = "bs_roformer_sw"
+        mdl = req_mdl or saved_mdl
         return {
             "url": url,
             "token": str(raw.get("cloud_stem_auth_token") or "").strip(),
@@ -1410,7 +1654,8 @@ def separate_remote_gpu_stems(
     endpoint_url: str,
     auth_token: str = "",
     model_key: str = "bs_roformer_sw",
-    timeout_seconds: float = 540.0,
+    timeout_seconds: float = 840.0,
+    hybrid_bass_rescue: bool = True,
 ) -> str:
     """
     Separate `src_audio` on the user's opt-in BYO Modal / LAN GPU stemmer endpoint, unpack
@@ -1426,11 +1671,19 @@ def separate_remote_gpu_stems(
     if not src_audio or not os.path.isfile(src_audio):
         raise FileNotFoundError(f"Audio source not found for Remote GPU separation: '{src_audio}'")
 
-    eff_model = "htdemucs_6s" if str(model_key or "").strip().lower() == "htdemucs_6s" else "bs_roformer_sw"
+    raw_model = str(model_key or "bs_roformer_sw").strip().lower()
+    allowed_remote_models = ("bs_roformer_sw", "htdemucs_6s", "deformer_m", "deformer_paper_adv", "deformer_s")
+    eff_model = raw_model if raw_model in allowed_remote_models else "bs_roformer_sw"
     headers = _build_remote_gpu_auth_headers(auth_token)
-    clean_url = endpoint_url.strip()
+    from ensemble_routing.stem_router import resolve_remote_endpoint_for_model
+
+    clean_url = resolve_remote_endpoint_for_model(endpoint_url.strip(), eff_model)
+    opt_tags: list[str] = []
+    if eff_model == "bs_roformer_sw" and hybrid_bass_rescue:
+        opt_tags.append("hybrid_bass_rescue=on")
+    opt_str = f", {', '.join(opt_tags)}" if opt_tags else ""
     print(
-        f"Running Remote GPU 6-stem separation (model='{eff_model}', endpoint='{clean_url}') on '{src_audio}'...",
+        f"Running Remote GPU 6-stem separation (model='{eff_model}'{opt_str}, endpoint='{clean_url}') on '{src_audio}'...",
         flush=True,
     )
     # Pre-warm cold `.modal.run` containers before streaming the audio payload.
@@ -1458,7 +1711,12 @@ def separate_remote_gpu_stems(
     retry_delays = (2.0, 4.0)
     max_attempts = 1 + len(retry_delays)
     resp = None
-    with _RemoteMultipartUpload(src_audio, {"model": eff_model, "stem_format": "flac"}) as upload_body:
+    form_fields = {
+        "model": eff_model,
+        "stem_format": "flac",
+        "hybrid_bass_rescue": "1" if hybrid_bass_rescue else "0",
+    }
+    with _RemoteMultipartUpload(src_audio, form_fields) as upload_body:
         post_headers = {
             **headers,
             "Content-Type": upload_body.content_type,
@@ -1496,9 +1754,26 @@ def separate_remote_gpu_stems(
         detail = resp.text[:240].strip() if resp.text else f"HTTP {resp.status_code}"
         raise RuntimeError(f"Remote GPU stem endpoint error ({resp.status_code}): {detail}")
 
+    if not zipfile.is_zipfile(io.BytesIO(resp.content)):
+        preview = resp.text[:200].strip() if getattr(resp, "text", "") else f"{len(resp.content)} bytes"
+        raise RuntimeError(f"Remote GPU stem endpoint returned a non-ZIP payload: {preview}")
+
     os.makedirs(stem_dir, exist_ok=True)
     canon_roles = ("vocals", "drums", "bass", "guitar", "piano", "other")
+    aux_roles = (
+        "e_guitar",
+        "ac_guitar",
+        "piano_acoustic",
+        "keys_synth",
+        "wind",
+        "strings",
+        "pitched_perc",
+        "sitar",
+        "sfx",
+    )
+    all_allowed_roles = canon_roles + aux_roles
     saved_roles: set[str] = set()
+    saved_aux: set[str] = set()
     ref_frames = 0
 
     with zipfile.ZipFile(io.BytesIO(resp.content), "r") as zf:
@@ -1508,7 +1783,7 @@ def separate_remote_gpu_stems(
             leaf = os.path.basename(zi.filename.replace("\\", "/"))
             stem_base, stem_ext = os.path.splitext(leaf)
             role_low = stem_base.strip().lower()
-            if role_low not in canon_roles or stem_ext.lower() not in (".flac", ".wav", ".ogg"):
+            if role_low not in all_allowed_roles or stem_ext.lower() not in (".flac", ".wav", ".ogg"):
                 continue
             raw_bytes = zf.read(zi)
             data, sr_in = _sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=True)
@@ -1523,12 +1798,29 @@ def separate_remote_gpu_stems(
                 data = np.column_stack([data[:, 0], data[:, 0]])
             elif data.shape[1] > 2:
                 data = data[:, :2]
-            ref_frames = max(ref_frames, int(data.shape[0]))
+            pk_d = float(np.max(np.abs(data))) if data.size > 0 else 0.0
+            if pk_d > 0.985:
+                data = (data * (0.985 / pk_d)).astype(np.float32)
+            if role_low in canon_roles:
+                ref_frames = max(ref_frames, int(data.shape[0]))
             dst_wav = os.path.join(stem_dir, f"{role_low}.wav")
             tmp_wav = f"{dst_wav}.{os.getpid()}.tmp.wav"
-            _sf.write(tmp_wav, data, 44100, subtype="PCM_16")
+            _sf.write(tmp_wav, data, 44100, subtype=("FLOAT" if role_low == "vocals" else "PCM_16"))
             os.replace(tmp_wav, dst_wav)
-            saved_roles.add(role_low)
+            if role_low in canon_roles:
+                saved_roles.add(role_low)
+            else:
+                saved_aux.add(role_low)
+
+    # Purge any stale DeFormer auxiliary or split guitar WAVs not returned in this separation run
+    for stale_role in (*aux_roles, "lead_guitar", "rhythm_guitar", "_deformer_smart_guitar"):
+        if stale_role not in saved_aux:
+            stale_p = os.path.join(stem_dir, f"{stale_role}.wav")
+            if os.path.isfile(stale_p):
+                try:
+                    os.remove(stale_p)
+                except OSError:
+                    pass
 
     if len(saved_roles) < 4 or "drums" not in saved_roles:
         raise RuntimeError(
@@ -1545,11 +1837,23 @@ def separate_remote_gpu_stems(
 
     dev_hdr = resp.headers.get("X-7BR-Device", "Remote GPU")
     el_hdr = resp.headers.get("X-7BR-Elapsed", "?")
+    hb_hdr = resp.headers.get("X-7BR-Hybrid-Bass-Sec", "0.0")
+    extra_notes: list[str] = []
+    try:
+        if float(hb_hdr) >= 3.0:
+            extra_notes.append(f"hybrid_bass_rescue=+{float(hb_hdr):.1f}s")
+    except Exception:
+        pass
+    if saved_aux:
+        extra_notes.append(f"+{', '.join(sorted(saved_aux))}")
+    extra_sfx = f" [{', '.join(extra_notes)}]" if extra_notes else ""
     print(
-        f"  [RemoteGPU] Imported {len(saved_roles)}/6 lossless stems from {dev_hdr} ({el_hdr}s GPU) -> '{stem_dir}'",
+        f"  [RemoteGPU] Imported {len(saved_roles)}/6 lossless stems{extra_sfx} from {dev_hdr} ({el_hdr}s GPU) -> '{stem_dir}'",
         flush=True,
     )
-    return "6s" if eff_model == "htdemucs_6s" else "bs_roformer_sw"
+    if eff_model == "htdemucs_6s":
+        return "6s"
+    return eff_model
 
 
 def separate_bs_roformer_sw_stems(
@@ -1713,6 +2017,7 @@ def ensure_stems_and_mix(
     sync_bridge: bool = False,
     is_benchmark: bool = False,
     split_stereo_stems: bool | None = None,
+    remote_stem_model: str = "",
 ) -> tuple[str, str]:
     """Ensure 44.1kHz stereo mix WAV and 6-stem separation (`auto`, `bs_roformer_sw`, `6s`, `hybrid`, or `split_stereo_ft`) exist for `song_entry`."""
     stem_mode, stem_mode_explicit = resolve_effective_local_stem_mode(
@@ -1791,6 +2096,30 @@ def ensure_stems_and_mix(
         "other_with_piano.wav.meta.json",
         "other_with_folded_stems.wav",
         "other_with_folded_stems.wav.meta.json",
+        "_deformer_smart_guitar.wav",
+    )
+    _stale_deformer_aux_wavs = (
+        "e_guitar.wav",
+        "ac_guitar.wav",
+        "piano_acoustic.wav",
+        "keys_synth.wav",
+        "wind.wav",
+        "strings.wav",
+        "pitched_perc.wav",
+        "sitar.wav",
+        "sfx.wav",
+        "lead_guitar.wav",
+        "rhythm_guitar.wav",
+    )
+
+    remote_cfg_early = resolve_configured_remote_gpu_stemmer(override_model=remote_stem_model)
+    explicit_remote_mdl = str(
+        remote_stem_model or os.environ.get("AUTOCHARTER_REMOTE_STEM_MODEL", "")
+    ).strip().lower()
+    wants_remote_deformer = bool(
+        remote_cfg_early is not None
+        and not (stem_mode_explicit and stem_mode in ("6s", "hybrid", "split_stereo_ft", "bs_roformer_sw"))
+        and str(remote_cfg_early.get("model") or "").startswith("deformer_")
     )
 
     bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
@@ -1799,6 +2128,7 @@ def ensure_stems_and_mix(
     if (
         not (raw_stems_dir and os.path.isdir(raw_stems_dir))
         and split_stereo_stems is not True
+        and not wants_remote_deformer
         and not (stem_mode_explicit and stem_mode in ("6s", "hybrid", "split_stereo_ft"))
     ):
         roformer_dir = _find_bridge_roformer_sw_dir(
@@ -1819,7 +2149,7 @@ def ensure_stems_and_mix(
                     tmp_r = f"{r_dst}.{os.getpid()}.tmp.wav"
                     _sh_ro.copy2(r_src, tmp_r)
                     os.replace(tmp_r, r_dst)
-                for stale_fn in _stale_stem_sidecars:
+                for stale_fn in (*_stale_stem_sidecars, *_stale_deformer_aux_wavs):
                     stale_p = os.path.join(stem_dir, stale_fn)
                     if os.path.isfile(stale_p):
                         try:
@@ -1861,6 +2191,24 @@ def ensure_stems_and_mix(
             )
             for f in os.listdir(raw_stems_dir)
         )
+        has_lead_gtr_src = any(
+            (
+                os.path.splitext(f.lower())[0].strip() in ("lead_guitar", "guitar_lead")
+                or "lead_guitar" in f.lower()
+                or "lead guitar" in f.lower()
+                or "lead-guitar" in f.lower()
+            )
+            for f in os.listdir(raw_stems_dir)
+        )
+        has_rhy_gtr_src = any(
+            (
+                os.path.splitext(f.lower())[0].strip() in ("rhythm_guitar", "guitar_rhythm")
+                or "rhythm_guitar" in f.lower()
+                or "rhythm guitar" in f.lower()
+                or "rhythm-guitar" in f.lower()
+            )
+            for f in os.listdir(raw_stems_dir)
+        )
         expected_ms_manifest = _compute_multistem_ingest_manifest(
             raw_stems_dir, bool(fold_keys_and_other_into_guitar)
         )
@@ -1882,6 +2230,8 @@ def ensure_stems_and_mix(
             or not os.path.exists(os.path.join(stem_dir, "drums.wav"))
             or not os.path.exists(mix_wav)
             or (has_lead_src and not os.path.exists(os.path.join(stem_dir, "vocals_lead.wav")))
+            or (has_lead_gtr_src and not os.path.exists(os.path.join(stem_dir, "lead_guitar.wav")))
+            or (has_rhy_gtr_src and not os.path.exists(os.path.join(stem_dir, "rhythm_guitar.wav")))
         ):
             ingest_multistem_folder(
                 raw_stems_dir,
@@ -1926,8 +2276,14 @@ def ensure_stems_and_mix(
     split_mode_mismatch = (prev_mode is not None) and (
         (prev_mode == "split_stereo_ft") != (stem_mode == "split_stereo_ft")
     )
-    mode_changed = split_mode_mismatch or (
-        (prev_mode is not None) and (prev_mode != stem_mode) and bool(stem_mode_explicit)
+    target_compare_mode = (
+        str(remote_cfg_early["model"])
+        if (wants_remote_deformer and remote_cfg_early is not None)
+        else stem_mode
+    )
+    mode_changed = (
+        split_mode_mismatch
+        or ((prev_mode is not None) and (prev_mode != target_compare_mode) and bool(stem_mode_explicit or explicit_remote_mdl or wants_remote_deformer))
     )
     bridge_stems_root = os.path.join(bridge_root, "stems_demucs", "htdemucs_6s")
     bridge_song_dir = os.path.join(bridge_stems_root, song_id)
@@ -1975,17 +2331,26 @@ def ensure_stems_and_mix(
                 demucs_src = precond_demucs_wav
             except Exception:
                 demucs_src = src_audio
-        remote_cfg = resolve_configured_remote_gpu_stemmer()
+        remote_cfg = remote_cfg_early or resolve_configured_remote_gpu_stemmer(override_model=remote_stem_model)
         use_remote_for_job = bool(
             remote_cfg is not None
             and stem_mode not in ("hybrid", "split_stereo_ft")
             and not (stem_mode_explicit and stem_mode == "6s")
-            and detect_local_torch_accelerator()[0] != "cuda"
+            and (
+                bool(explicit_remote_mdl)
+                or str(remote_cfg.get("model") or "").startswith("deformer_")
+                or detect_local_torch_accelerator()[0] != "cuda"
+            )
         )
+        ran_remote_job = False
         try:
             if use_remote_for_job and remote_cfg is not None:
                 remote_in = src_audio if os.path.isfile(src_audio) else demucs_src
-                req_rem_model = "bs_roformer_sw" if stem_mode == "bs_roformer_sw" else remote_cfg["model"]
+                req_rem_model = (
+                    "bs_roformer_sw"
+                    if (stem_mode_explicit and stem_mode == "bs_roformer_sw")
+                    else remote_cfg["model"]
+                )
                 stem_mode = separate_remote_gpu_stems(
                     remote_in,
                     stem_dir,
@@ -1993,6 +2358,7 @@ def ensure_stems_and_mix(
                     auth_token=remote_cfg["token"],
                     model_key=req_rem_model,
                 )
+                ran_remote_job = True
             elif stem_mode == "bs_roformer_sw":
                 roformer_in = src_audio if os.path.isfile(src_audio) else demucs_src
                 separate_bs_roformer_sw_stems(roformer_in, stem_dir)
@@ -2043,7 +2409,12 @@ def ensure_stems_and_mix(
                 except Exception:
                     pass
         os.makedirs(stem_dir, exist_ok=True)
-        for stale_fn in _stale_stem_sidecars:
+        stale_cleanup_list = (
+            _stale_stem_sidecars
+            if ran_remote_job
+            else (*_stale_stem_sidecars, *_stale_deformer_aux_wavs)
+        )
+        for stale_fn in stale_cleanup_list:
             stale_p = os.path.join(stem_dir, stale_fn)
             if os.path.isfile(stale_p):
                 try:
@@ -2562,17 +2933,23 @@ def run_pipeline_for_job(
     no_keys: bool | None = None,
     stem_mode_explicit: bool = False,
     no_bass_drought_companion: bool = False,
+    bass_companion_mode: str = "auto",
+    rhythm_track: bool = False,
     ogg_threads: int = 6,
     sync_bridge: bool = False,
     precomputed_stems: tuple[str, str] | None = None,
     _deferred_audit_rows: list | None = None,
     orchestral_drums: bool | None = None,
     choral_harmonies: bool | None = None,
+    ensemble_mode: bool | None = None,
+    group_play_drums: bool | None = None,
     version_suffix: str = "",
     guitar_voice: str | None = None,
     mute_keys_audio: bool = False,
     split_stereo_stems: bool | None = None,
     explicit_out_dir: str = "",
+    audio_stem_dir: str = "",
+    deformer_guitar_mode: str = "",
     skip_scoreboard_record: bool = False,
     progress_callback: Callable[[int, str, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
@@ -2653,6 +3030,8 @@ def run_pipeline_for_job(
         no_keys=eff_no_keys,
         stem_mode_explicit=stem_mode_explicit,
         no_bass_drought_companion=no_bass_drought_companion,
+        bass_companion_mode=bass_companion_mode,
+        rhythm_track=bool(rhythm_track),
         ogg_threads=ogg_threads,
         sync_bridge=sync_bridge,
         target=job.target,
@@ -2661,6 +3040,12 @@ def run_pipeline_for_job(
         job=job,
         orchestral_drums=bool(job.orchestral_drums) if orchestral_drums is None else bool(orchestral_drums),
         choral_harmonies=bool(job.choral_harmonies or job.orchestral_drums) if choral_harmonies is None else bool(choral_harmonies),
+        ensemble_mode=bool(getattr(job, "ensemble_mode", False)) if ensemble_mode is None else bool(ensemble_mode),
+        group_play_drums=(
+            (True if bool(getattr(job, "group_play_drums", False)) else None)
+            if group_play_drums is None
+            else bool(group_play_drums)
+        ),
         version_suffix=str(version_suffix or getattr(job, "version_suffix", "") or ""),
         guitar_voice=eff_guitar_voice,
         mute_keys_audio=bool(mute_keys_audio),
@@ -2670,6 +3055,8 @@ def run_pipeline_for_job(
             else bool(split_stereo_stems)
         ),
         explicit_out_dir=explicit_out_dir,
+        audio_stem_dir=audio_stem_dir,
+        deformer_guitar_mode=deformer_guitar_mode,
         skip_scoreboard_record=skip_scoreboard_record,
         progress_callback=progress_callback,
         cancel_check=cancel_check,
@@ -2712,6 +3099,8 @@ def _run_pipeline_for_song_impl(
     no_keys: bool = False,
     stem_mode_explicit: bool = False,
     no_bass_drought_companion: bool = False,
+    bass_companion_mode: str = "auto",
+    rhythm_track: bool = False,
     ogg_threads: int = 6,
     sync_bridge: bool = False,
     target: str = DEFAULT_OUTPUT_TARGET,
@@ -2720,11 +3109,15 @@ def _run_pipeline_for_song_impl(
     job: SongChartJob | None = None,
     orchestral_drums: bool = False,
     choral_harmonies: bool = False,
+    ensemble_mode: bool = False,
+    group_play_drums: bool | None = None,
     version_suffix: str = "",
     guitar_voice: str = "auto",
     mute_keys_audio: bool = False,
     split_stereo_stems: bool | None = None,
     explicit_out_dir: str = "",
+    audio_stem_dir: str = "",
+    deformer_guitar_mode: str = "",
     skip_scoreboard_record: bool = False,
     progress_callback: Callable[[int, str, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
@@ -2754,6 +3147,10 @@ def _run_pipeline_for_song_impl(
             orchestral_drums = True
         if not choral_harmonies and bool(getattr(job, "choral_harmonies", False)):
             choral_harmonies = True
+        if not ensemble_mode and bool(getattr(job, "ensemble_mode", False)):
+            ensemble_mode = True
+        if group_play_drums is None and bool(getattr(job, "group_play_drums", False)):
+            group_play_drums = True
         if not version_suffix and getattr(job, "version_suffix", ""):
             version_suffix = str(job.version_suffix or "")
         if not tag:
@@ -2963,9 +3360,53 @@ def _run_pipeline_for_song_impl(
         else bool(resolved_song_hints.get("split_stereo_stems", False))
     )
     orchestral_drums = bool(orchestral_drums or resolved_song_hints.get("orchestral_drums", False))
-    choral_harmonies = bool(
-        choral_harmonies or orchestral_drums or resolved_song_hints.get("choral_harmonies", False)
+    ensemble_mode = bool(ensemble_mode or resolved_song_hints.get("ensemble_mode", False))
+    eff_group_play_drums = (
+        bool(group_play_drums)
+        if group_play_drums is not None
+        else bool(resolved_song_hints.get("group_play_drums", False) or ensemble_mode)
     )
+    choral_harmonies = bool(
+        choral_harmonies or orchestral_drums or ensemble_mode or resolved_song_hints.get("choral_harmonies", False)
+    )
+    canonical_audio_stem_dir = str(audio_stem_dir or "").strip() or stem_dir
+    ensemble_meta: dict[str, Any] = {}
+    ensemble_disable_transkun = False
+    if ensemble_mode:
+        from ensemble_routing.stem_router import prepare_ensemble_analysis_stems
+
+        _emit_stage(
+            24,
+            "Routing Orchestral / Ensemble Stems…",
+            f"Building non-traditional Guitar/Bass/Keys analysis stems for '{song_id}'",
+        )
+        stem_dir, ensemble_meta = prepare_ensemble_analysis_stems(
+            canonical_audio_stem_dir,
+            force_rebuild=bool(reseparate or no_cache_override),
+        )
+        if not orchestral_drums and bool(ensemble_meta.get("use_orchestral_drums", False)):
+            orchestral_drums = True
+        if (
+            drums_dial is None
+            and "DRUMS" not in set(resolved_song_hints.get("explicit_dials", []))
+            and ensemble_meta.get("drums_dial_eff")
+        ):
+            drums_dial = int(ensemble_meta["drums_dial_eff"])
+            resolved_song_hints["drums_dial"] = drums_dial
+        if not bool(ensemble_meta.get("use_transkun", True)):
+            ensemble_disable_transkun = True
+        auto_skip_empty = False
+        # Isolate Ensemble Mode beat grid & drums cache from standard rock-mode cache
+        if grid_npz.endswith("_beat_grid.npz") and not grid_npz.endswith("_ensemble_beat_grid.npz"):
+            grid_npz = grid_npz[: -len("_beat_grid.npz")] + "_ensemble_beat_grid.npz"
+        elif not grid_npz.endswith("_ensemble_beat_grid.npz"):
+            grid_npz = os.path.splitext(grid_npz)[0] + "_ensemble_beat_grid.npz"
+        print(
+            f"  [EnsembleMode] source={ensemble_meta.get('source_mode')} | "
+            f"drum_mode={ensemble_meta.get('drum_mode')} (orch={orchestral_drums}, gp_drums={eff_group_play_drums}, dial={drums_dial}) | "
+            f"transkun={not ensemble_disable_transkun} | trust_lrc={ensemble_meta.get('trust_lrc')}",
+            flush=True,
+        )
     if job is not None and job.vocals is True and not no_vocals:
         effective_no_vocals = False
     else:
@@ -3003,6 +3444,9 @@ def _run_pipeline_for_song_impl(
         "auditor.py",
         "scoreboard_reporter.py",
         "stitch_album.py",
+        os.path.join("ensemble_routing", "__init__.py"),
+        os.path.join("ensemble_routing", "stem_router.py"),
+        os.path.join("ensemble_routing", "drum_assist.py"),
     )
     _module_hashes = {
         m_fn: _file_sha256_short(os.path.join(ROOT_DIR, m_fn))
@@ -3030,6 +3474,21 @@ def _run_pipeline_for_song_impl(
         except Exception:
             _resolved_lyric_hash = ""
 
+    eff_df_gtr_mode = str(
+        deformer_guitar_mode
+        or os.environ.get("AUTOCHARTER_DEFORMER_GUITAR_MODE", "smart_handoff")
+        or "smart_handoff"
+    ).strip().lower()
+    if eff_df_gtr_mode not in ("smart_handoff", "dual", "combined"):
+        eff_df_gtr_mode = "smart_handoff"
+    _on_disk_stem_mode = ""
+    if os.path.isfile(os.path.join(stem_dir, ".stem_mode")):
+        try:
+            with open(os.path.join(stem_dir, ".stem_mode"), "r", encoding="utf-8") as _sm_f:
+                _on_disk_stem_mode = _sm_f.read().strip()
+        except OSError:
+            _on_disk_stem_mode = ""
+
     cur_build_opts = {
         "pipeline_version": eff_version,
         "target": out_target,
@@ -3044,11 +3503,15 @@ def _run_pipeline_for_song_impl(
         "auto_skip_empty": bool(auto_skip_empty),
         "intensity": str(intensity),
         "stem_mode": str(stem_mode),
+        "on_disk_stem_mode": _on_disk_stem_mode,
+        "deformer_guitar_mode": eff_df_gtr_mode,
         "ai_mode": str(ai_mode),
         "force_keys": bool(force_keys),
         "no_keys": bool(no_keys),
         "no_vocals": bool(effective_no_vocals),
         "no_bass_drought_companion": bool(no_bass_drought_companion),
+        "bass_companion_mode": str(bass_companion_mode or "auto"),
+        "rhythm_track": bool(rhythm_track),
         "use_whisper": bool(use_whisper),
         "lyrics_path": os.path.abspath(lyrics_path) if lyrics_path else "",
         "profile": str(profile or ""),
@@ -3067,6 +3530,8 @@ def _run_pipeline_for_song_impl(
         "auto_dial": bool(auto_dial),
         "orchestral_drums": bool(orchestral_drums),
         "choral_harmonies": bool(choral_harmonies or orchestral_drums),
+        "ensemble_mode": bool(ensemble_mode),
+        "group_play_drums": bool(eff_group_play_drums),
         "job_routing": (
             {
                 "guitar": getattr(job, "guitar", "auto"),
@@ -3120,6 +3585,17 @@ def _run_pipeline_for_song_impl(
                 "other.wav",
                 "vocals_lead.wav",
                 "vocals_backing.wav",
+                "e_guitar.wav",
+                "ac_guitar.wav",
+                "piano_acoustic.wav",
+                "keys_synth.wav",
+                "wind.wav",
+                "strings.wav",
+                "pitched_perc.wav",
+                "sitar.wav",
+                "sfx.wav",
+                "lead_guitar.wav",
+                "rhythm_guitar.wav",
                 "_adtof_drums.mid",
                 "_drumscript_drums.mid",
                 "drums.mid",
@@ -3127,6 +3603,8 @@ def _run_pipeline_for_song_impl(
                 "piano.mid",
             ):
                 dep_paths.append(os.path.join(stem_dir, s_fn))
+            if canonical_audio_stem_dir and os.path.abspath(canonical_audio_stem_dir) != os.path.abspath(stem_dir):
+                dep_paths.append(os.path.join(canonical_audio_stem_dir, "sfx.wav"))
             if os.path.isfile(grid_npz):
                 dep_paths.append(grid_npz)
             if lyrics_path and os.path.isfile(lyrics_path):
@@ -3386,7 +3864,10 @@ def _run_pipeline_for_song_impl(
 
     ran_stage2_just_now = False
     if force_stage2 or not is_cached_beat_grid_current(
-        grid_npz, expected_duration_sec=_expected_grid_dur, stem_dir=stem_dir
+        grid_npz,
+        expected_duration_sec=_expected_grid_dur,
+        stem_dir=stem_dir,
+        group_play_drums=bool(eff_group_play_drums),
     ):
         import tempo_and_drums
 
@@ -3406,6 +3887,8 @@ def _run_pipeline_for_song_impl(
             args_stage2.extend(["--drums-dial", str(int(resolved_song_hints["drums_dial"]))])
         if orchestral_drums:
             args_stage2.append("--orchestral-drums")
+        if eff_group_play_drums:
+            args_stage2.append("--group-play-drums")
         _exec_stage(
             stage_label="Stage 2 Beat Grid & Drums",
             stage_main=tempo_and_drums.main,
@@ -3440,6 +3923,7 @@ def _run_pipeline_for_song_impl(
             if (job is not None and str(getattr(job, "lyrics_guard", "default") or "default").lower() != "default")
             else ""
         )
+        or ("trust_lrc" if ensemble_meta.get("trust_lrc") else "")
         or ""
     ).strip()
 
@@ -3561,6 +4045,14 @@ def _run_pipeline_for_song_impl(
             args_stage3.append("--refresh-drums")
         if no_bass_drought_companion:
             args_stage3.append("--no-bass-drought-companion")
+        if str(bass_companion_mode or "auto").strip().lower() != "auto":
+            args_stage3.extend(["--bass-companion-mode", str(bass_companion_mode).strip().lower()])
+        if rhythm_track:
+            args_stage3.append("--rhythm-track")
+        if eff_df_gtr_mode != "smart_handoff":
+            args_stage3.extend(["--deformer-guitar-mode", eff_df_gtr_mode])
+        if ensemble_disable_transkun:
+            args_stage3.append("--disable-transkun")
         if dial is not None:
             args_stage3.extend(["--dial", str(int(dial))])
         if guitar_dial is not None:
@@ -3581,6 +4073,8 @@ def _run_pipeline_for_song_impl(
             args_stage3.append("--auto-dial")
         if orchestral_drums:
             args_stage3.append("--orchestral-drums")
+        if eff_group_play_drums:
+            args_stage3.append("--group-play-drums")
         if bench_idx:
             args_stage3.append("--benchmark")
 
@@ -3800,6 +4294,8 @@ def _run_pipeline_for_song_impl(
         args_stage4.append("--orchestral-drums")
     if choral_harmonies or orchestral_drums:
         args_stage4.append("--choral-harmonies")
+    if canonical_audio_stem_dir and os.path.abspath(canonical_audio_stem_dir) != os.path.abspath(stem_dir):
+        args_stage4.extend(["--audio-stem-dir", canonical_audio_stem_dir])
 
     _rc4, stage4_stdout_str, stage4_stderr_str = _exec_stage(
         stage_label="Stage 4 Package Song",
@@ -4236,6 +4732,18 @@ def parse_args():
         help="Disable smooth rhythm-guitar-to-bass companion handoff during extended bass droughts",
     )
     parser.add_argument(
+        "--bass-companion-mode",
+        default="auto",
+        choices=["auto", "mid_only", "off"],
+        help="PART BASS Long-Drought Companion mode: 'auto' (default), 'mid_only' (rest through intro), or 'off' (authentic bass + sub-105Hz recovery only)",
+    )
+    parser.add_argument(
+        "--rhythm-track",
+        action="store_true",
+        default=False,
+        help="Opt-in native Clone Hero / YARG PART RHYTHM second-guitar 5-fret track (ignored on --target rb3)",
+    )
+    parser.add_argument(
         "--sync-bridge",
         action="store_true",
         help="Opt-in mirroring of separated stems/MIDI to Google Drive AutoCharter_Bridge (default: False)",
@@ -4257,6 +4765,20 @@ def parse_args():
         action="store_true",
         default=False,
         help="Opt-in choral HARM2/HARM3 vibrato coalescing and string/flute bleed gate",
+    )
+    parser.add_argument(
+        "--ensemble-mode",
+        "--orchestral-ensemble",
+        dest="ensemble_mode",
+        action="store_true",
+        default=False,
+        help="Opt-in Orchestral / Non-Traditional Ensemble Mode: routes brass, strings, woodwinds & chimes to Guitar/Bass/Keys while keeping canonical .ogg audio clean and enabling Group-Play Percussion Assist",
+    )
+    parser.add_argument(
+        "--group-play-drums",
+        action="store_true",
+        default=False,
+        help="Opt-in Group-Play Percussion Assist & Pro-Drums Groove Smoother for sparse/orchestral/ballad tracks",
     )
     parser.add_argument(
         "--version-suffix",
@@ -4326,6 +4848,8 @@ def _run_song_worker(payload: dict) -> tuple[str, bool, list[dict]]:
         no_keys=bool(payload.get("no_keys", False)),
         stem_mode_explicit=bool(payload.get("stem_mode_explicit", False)),
         no_bass_drought_companion=bool(payload.get("no_bass_drought_companion", False)),
+        bass_companion_mode=str(payload.get("bass_companion_mode", "auto") or "auto"),
+        rhythm_track=bool(payload.get("rhythm_track", False)),
         ogg_threads=int(payload.get("ogg_threads", 6)),
         sync_bridge=bool(payload.get("sync_bridge", False)),
         target=str(payload.get("target", DEFAULT_OUTPUT_TARGET)),
@@ -4333,6 +4857,10 @@ def _run_song_worker(payload: dict) -> tuple[str, bool, list[dict]]:
         _deferred_audit_rows=deferred_rows,
         orchestral_drums=bool(payload.get("orchestral_drums", False)),
         choral_harmonies=bool(payload.get("choral_harmonies", False) or payload.get("orchestral_drums", False)),
+        ensemble_mode=bool(payload.get("ensemble_mode", False)),
+        group_play_drums=(
+            True if payload.get("group_play_drums", False) else None
+        ),
         version_suffix=str(payload.get("version_suffix", "") or ""),
         guitar_voice=str(payload.get("guitar_voice", "auto") or "auto"),
         split_stereo_stems=(True if payload.get("split_stereo_stems", False) else None),
@@ -4405,11 +4933,15 @@ def _execute_song_batch(
                 "auto_polish": bool(getattr(args, "auto_polish", True)),
                 "auto_dial": bool(getattr(args, "auto_dial", True)),
                 "no_bass_drought_companion": bool(getattr(args, "no_bass_drought_companion", False)),
+                "bass_companion_mode": str(getattr(args, "bass_companion_mode", "auto") or "auto"),
+                "rhythm_track": bool(getattr(args, "rhythm_track", False)),
                 "ogg_threads": worker_ogg_threads,
                 "sync_bridge": sync_bridge_flag,
                 "target": normalize_output_target(getattr(args, "target", DEFAULT_OUTPUT_TARGET)),
                 "orchestral_drums": bool(getattr(args, "orchestral_drums", False)),
                 "choral_harmonies": bool(getattr(args, "choral_harmonies", False) or getattr(args, "orchestral_drums", False)),
+                "ensemble_mode": bool(getattr(args, "ensemble_mode", False)),
+                "group_play_drums": bool(getattr(args, "group_play_drums", False) or getattr(args, "ensemble_mode", False)),
                 "version_suffix": str(getattr(args, "version_suffix", "") or ""),
                 "guitar_voice": normalize_guitar_voice(getattr(args, "guitar_voice", "auto")),
                 "split_stereo_stems": bool(getattr(args, "split_stereo_stems", False)),

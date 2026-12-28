@@ -10,7 +10,7 @@ APP_TITLE_DISPLAY = "7-BIT ROCKER"
 APP_TAGLINE = "Chart Less, Rock More"
 APP_ATTRIBUTION = "The Last Bit is Up to You"
 APP_VERSION = "1.0.0"
-ENGINE_VERSION = "7.0.0"
+ENGINE_VERSION = "8.0.0"
 
 GITHUB_REPO = "aeburger30/7BitRocker"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"

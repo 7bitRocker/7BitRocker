@@ -36,7 +36,8 @@ This repository contains **zero bundled neural network weights or checkpoints**.
 | Component | Role in Pipeline | Upstream Code / Weights License | Commercial / Clean-Room Status |
 | :--- | :--- | :--- | :--- |
 | **`Demucs`** (`htdemucs_6s` / `htdemucs_ft`) | Optional Stage 1 stem separation | MIT code; third-party model weights | Downloaded at runtime if user runs Demucs; unbundled |
-| **`BS-Roformer-SW`** (`AutoCharter_BS_Roformer_SW.ipynb`) | Optional Colab 6-stem separation | Third-party `audio-separator` / model weights | User-run externally on Colab; unbundled |
+| **`BS-Roformer-SW`** (`modal_stem_worker.py` / Colab) | Optional 6-stem separation | Third-party `audio-separator` / model weights | User-run externally on BYO GPU / Colab; unbundled |
+| **`Meta DeFormer`** (`deformer_m` / `deformer_paper_adv`) | Optional BYO Remote GPU 12-stem separation | **CC-BY-NC 4.0** (Meta FAIR code & weights) | **Strictly opt-in & unbundled**; user-hosted on private Modal/LAN GPU; disabled in Commercial Edition |
 | **`torchaudio` `MMS_FA`** | Optional Stage 5 CTC lyric alignment | BSD code; **CC-BY-NC 4.0** weights | Non-commercial weights; commercial licensees use `.lrc`/DSP or cleared aligners |
 | **`ADTOF-PyTorch`** (`adtof-pytorch`) | Optional drum MIDI pre-transcriber | Derivative of ADTOF (**CC-BY-NC-SA 4.0** dataset/weights) | **Strictly optional & unbundled** (`AUTOCHARTER_USE_ADTOF=0` disables; pure-DSP drum engine active) |
 | **`DrumScript` / `Transkun`** | Optional external drum / piano MIDI tools | External third-party tools | Strictly optional subprocesses; pure-DSP compilers work without them |
