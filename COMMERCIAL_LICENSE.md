@@ -72,6 +72,6 @@ To preserve the ability to offer `7-Bit Rocker` under both **GNU GPLv3** and **C
 
 To request a commercial/enterprise license, OEM integration terms, or custom DSP charting support, contact:
 * **Entity:** Second Chance Audio LLC
-* **Project:** `7-Bit Rocker` (`AutoCharter`) — <https://github.com/aeburger30/7BitRocker>
+* **Project:** `7-Bit Rocker` (`AutoCharter`) — <https://github.com/7bitRocker/7BitRocker>
 
 *(Disclaimer: This document describes the project's licensing policy and technical dependency boundaries and does not constitute formal legal advice.)*

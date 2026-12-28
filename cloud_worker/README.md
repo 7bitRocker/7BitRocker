@@ -1,4 +1,4 @@
-# 7-Bit Rocker (`v7.0.0`) — Optional Cloud & LAN GPU Stem Separation
+# 7-Bit Rocker (`v8.0.0`) — Optional Cloud & LAN GPU Stem Separation
 
 **7-Bit Rocker is 100% local and offline by default.** Once stems exist, the pure-DSP charting compilers (`tempo_and_drums`, `guitar_charter`, `bass_charter`, `keys_and_synths`, `human_feel_coach`) finish in seconds on any modern CPU.
 
@@ -68,4 +68,4 @@ Have a gaming desktop with an NVIDIA RTX GPU in another room and want to chart f
 
 * **Zero Company Servers:** Second Chance Audio LLC operates zero cloud audio servers and collects zero telemetry. Your audio only travels to an endpoint *you* explicitly configure and control.
 * **Ephemeral Audio:** `modal_stem_worker.py` processes uploaded audio strictly in ephemeral container `/tmp` storage and deletes all audio files immediately before returning the response.
-* **Unbundled Third-Party Weights:** No neural checkpoints are distributed with 7-Bit Rocker. Community checkpoints (`BS-Roformer-SW.ckpt`, `htdemucs_6s.yaml`) downloaded by a hobbyist's personal container are for **personal, non-commercial use only**. Commercial Edition licensees must point the remote stem connector at commercially licensed stem-separation models or APIs.
+* **Unbundled Third-Party Weights:** No neural checkpoints are distributed with 7-Bit Rocker. Community checkpoints (`BS-Roformer-SW.ckpt`, `htdemucs_6s.yaml`) and Meta DeFormer 12-stem checkpoints (`deformer_m.pt`, `deformer_paper_adv.pt`, `CC-BY-NC 4.0`) downloaded by a hobbyist's personal container are for **personal, non-commercial use only**. Commercial Edition licensees must point the remote stem connector at commercially licensed stem-separation models or APIs.

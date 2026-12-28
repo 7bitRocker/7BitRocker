@@ -147,7 +147,7 @@ CancelCheck = Callable[[], bool]
 
 
 class ChartEngine(Protocol):
-    """Protocol satisfied by both `AutoCharterEngine` (`v7.0.0`) and `MockDSPEngine`."""
+    """Protocol satisfied by both `AutoCharterEngine` (`v8.0.0`) and `MockDSPEngine`."""
 
     engine_name: str
     is_mock: bool

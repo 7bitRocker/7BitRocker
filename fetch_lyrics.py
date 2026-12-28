@@ -27,7 +27,7 @@ BENCHMARK_SONGS_DIR = os.path.join(ROOT_DIR, "Benchmark Songs")
 
 LRCLIB_GET_URL = "https://lrclib.net/api/get"
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
-USER_AGENT = f"AutoCharter-7BitRocker/{PIPELINE_VERSION.lstrip('v')} (https://github.com/aeburger30/7BitRocker)"
+USER_AGENT = f"AutoCharter-7BitRocker/{PIPELINE_VERSION.lstrip('v')} (https://github.com/7bitRocker/7BitRocker)"
 
 INSTRUMENTAL_BENCHMARK_SKIP = {
     "05 - fresh snow",

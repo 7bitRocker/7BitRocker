@@ -18,7 +18,7 @@ from ..runtime.paths import SUPPORTED_AUDIO_EXTENSIONS, autocharter_repo_root
 from .interface import CancelCheck, ChartCancelledError
 
 COLAB_STEMMER_GITHUB_URL = (
-    "https://colab.research.google.com/github/aeburger30/7BitRocker/"
+    "https://colab.research.google.com/github/7bitRocker/7BitRocker/"
     "blob/main/cloud_worker/7Bit_Rocker_Colab_GPU_Stemmer.ipynb"
 )
 REMOTE_STEM_MODELS: tuple[tuple[str, str], ...] = (

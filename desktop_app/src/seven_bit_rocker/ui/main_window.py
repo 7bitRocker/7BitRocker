@@ -229,7 +229,7 @@ class MainWindow(QMainWindow):
             self.update_banner.show_update(
                 UpdateInfo(
                     version="1.1.0",
-                    download_url="https://github.com/aeburger30/7BitRocker/releases",
+                    download_url="https://github.com/7bitRocker/7BitRocker/releases",
                     notes="Preview update banner",
                 )
             )

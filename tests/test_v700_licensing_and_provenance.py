@@ -215,5 +215,5 @@ def test_provenance_metadata_midi_song_ini_and_carv_compliance(tmp_path: Path) -
         )
         ini_txt = Path(ini_p).read_text(encoding="utf-8")
         assert f"generator = 7-Bit Rocker ({PIPELINE_VERSION})\n" in ini_txt
-        assert "generator_url = https://github.com/aeburger30/7BitRocker\n" in ini_txt
+        assert "generator_url = https://github.com/7bitRocker/7BitRocker\n" in ini_txt
         assert f"provenance_id = {prov_id}\n" in ini_txt

@@ -107,7 +107,7 @@ def main() -> None:
         win.update_banner.show_update(
             UpdateInfo(
                 version="1.2.0",
-                download_url="https://github.com/aeburger30/7BitRocker/releases",
+                download_url="https://github.com/7bitRocker/7BitRocker/releases",
             )
         )
         win.auto_charter_tab.load_audio_path(stems)

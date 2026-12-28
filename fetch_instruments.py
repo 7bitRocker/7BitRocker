@@ -62,7 +62,7 @@ CACHE_DIR = os.environ.get("AUTOCHARTER_CACHE_ROOT", "").strip() or os.path.join
 INSTRUMENT_CACHE_PATH = os.path.join(CACHE_DIR, "instrument_lookup_cache.json")
 CHART_HINTS_PATH = os.path.join(ROOT_DIR, "chart_hints.json")
 
-USER_AGENT = f"AutoCharter-7BitRocker/{PIPELINE_VERSION.lstrip('v')} (https://github.com/aeburger30/7BitRocker)"
+USER_AGENT = f"AutoCharter-7BitRocker/{PIPELINE_VERSION.lstrip('v')} (https://github.com/7bitRocker/7BitRocker)"
 FAST_API_TIMEOUT = (3.5, 4.0)
 MUSICBRAINZ_MIN_INTERVAL_SEC = 1.1
 _LAST_MB_REQUEST_TS: float = 0.0

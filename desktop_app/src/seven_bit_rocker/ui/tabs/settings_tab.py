@@ -601,7 +601,7 @@ class SettingsTab(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(guide)))
         else:
             QDesktopServices.openUrl(
-                QUrl("https://github.com/aeburger30/7BitRocker/tree/main/cloud_worker")
+                QUrl("https://github.com/7bitRocker/7BitRocker/tree/main/cloud_worker")
             )
 
     def _on_control_changed(self, *_args) -> None:

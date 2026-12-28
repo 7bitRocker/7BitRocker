@@ -1,7 +1,7 @@
 # AutoCharter Workspace Rules (Google Antigravity & GitHub Jules)
 
 ## 1. Project Overview & Philosophy
-AutoCharter (**7-Bit Rocker**, `v7.0.0`) is an automated Python rhythm-game charting pipeline in `C:\AutoCharter` targeting **Rock Band 3 Customs (Magma/CARV)** (default `--target rb3`), **YARG** (`--target yarg`), and **Clone Hero** (`--target clonehero`) Format-1 Standard MIDI Files (`notes.mid` at `480` ticks per quarter note).
+AutoCharter (**7-Bit Rocker**, `v8.0.0`) is an automated Python rhythm-game charting pipeline in `C:\AutoCharter` targeting **Rock Band 3 Customs (Magma/CARV)** (default `--target rb3`), **YARG** (`--target yarg`), and **Clone Hero** (`--target clonehero`) Format-1 Standard MIDI Files (`notes.mid` at `480` ticks per quarter note).
 Our primary engineering goal is **ergonomic human playability and strict RB3/C3 authoring compliance**, never naive 1-to-1 acoustic transcription.
 
 **Mandatory Domain & Architecture Reference:**
@@ -33,10 +33,10 @@ Always consult @[AutoCharter Playability & RB3/C3 Authoring Reference](research_
 
 ## 2. Active 17-Module Acyclic Architecture (Root Directory)
 Keep all `17` active pipeline, discovery, reporting, auditing, album-stitching, and CLI modules in `C:\AutoCharter` (see [`ARCHITECTURE_MAP.md`](ARCHITECTURE_MAP.md)):
-1. **`charting_rules_and_profiles.py`:** Pure stdlib leaf (`PIPELINE_VERSION = "v7.0.0"`, `TPQN = 480`, `EXPERT_CHARTING_RULES`, `DIFFICULTY_REDUCTION_PROFILES`, `1..10` dial resolvers, `SongChartJob`).
+1. **`charting_rules_and_profiles.py`:** Pure stdlib leaf (`PIPELINE_VERSION = "v8.0.0"`, `TPQN = 480`, `EXPERT_CHARTING_RULES`, `DIFFICULTY_REDUCTION_PROFILES`, `1..10` dial resolvers, `SongChartJob`).
 2. **`human_feel_coach.py`:** Shared meter-aware `compute_bar_synchronous_chroma`, bounded per-song audio cache scope, Stage 3.5 / 4.5 Auto-Polish (`lock_repeating_riffs`, `smooth_biomechanical_micro_stutters`), Track-0 conductor-synced `calibrate_instrument_dial_closed_loop`, honest `Human Flow %` / coverage reporting (`unavailable` / `insufficient_data` / `evaluation_failed`), `CHARTER_NOTES.md`, and `PLAYTEST_TRIAGE.md`.
 3. **`difficulty_reducer.py`:** Unified RBN/C3/CAT EMHX reducer across Guitar/Bass, meter-aware Drums, 5-Lane Keys, and sustain-aware 25-Key Pro Keys.
-4. **`tempo_and_drums.py`:** Stage 2 causal rising-edge beat grid (`extract_beat_grid`, `BEAT_GRID_VERSION = "v5.7.0"`, dynamic pure-DSP meter/downbeat detection `4/4|3/4|6/8|2/4`, exact-tempo bar-aligned count-in, native `2x` re-tracking, centered `[0.25, 0.50, 0.25]` period smoothing + clamped trusted-anchor pinning + single-beat dropout repair), dynamic `CONDUCTOR` with tempo coalescing, and 3-Way Pro Drums + `PART DRUMS_2X` (`DRUM_ENGINE_VERSION = "v6.0.0"`, optional `ADTOF-PyTorch` / `DrumScript` symbolic ingestion gated by DSP audio checks).
+4. **`tempo_and_drums.py`:** Stage 2 causal rising-edge beat grid (`extract_beat_grid`, `BEAT_GRID_VERSION = "v5.8.0"`, dynamic pure-DSP meter/downbeat detection `4/4|3/4|6/8|2/4`, exact-tempo bar-aligned count-in, native `2x` re-tracking, centered `[0.25, 0.50, 0.25]` period smoothing + clamped trusted-anchor pinning + single-beat dropout repair), dynamic `CONDUCTOR` with tempo coalescing, and 3-Way Pro Drums + `PART DRUMS_2X` (`DRUM_ENGINE_VERSION = "v6.0.1"`, optional `ADTOF-PyTorch` / `DrumScript` symbolic ingestion gated by DSP audio checks).
 5. **`guitar_charter.py`:** Stage 3a pure-DSP `PART GUITAR` compiler, pick-attack rising-edge phase lock, cluster-safe `enforce_riff_consistency`, Viterbi 5-lane solver, ergonomic fast-transition guardrails, and `MIDI 40–59` fret-hand animations.
 6. **`bass_charter.py`:** Stage 3a pure-DSP `PART BASS` compiler, vectorized `< 180 Hz` fundamental-gated extraction, `enrich_bass_long_sustain_chords`, `rhythm_split` acoustic duo split, and Velvet Handoff companion bass.
 7. **`keys_and_synths.py`:** Stage 3b sustain-aware 25-Key Pro Keys (`PART REAL_KEYS_X/H/M/E` + `PART KEYS_ANIM_RH/LH`) & decoupled 25-state Viterbi 5-Lane `PART KEYS` compiler (`Transkun` + CQT fallback).
@@ -52,6 +52,7 @@ Keep all `17` active pipeline, discovery, reporting, auditing, album-stitching, 
 17. **`7br.py`:** Unified CLI (`chart`, `benchmark`, `queue --wave 1..4`, `triage`, `drum-audit`, `drum-preview`, `fret-audit`, `instruments`, `lyrics`, `clean`, `map`, `doctor`, `diff`, `stitch-album`, `advise`).
 
 * **Automated Playability QA Suites (`drum_qa/` & `fret_keys_qa/`):** Standalone sticking/groove/audio-fidelity drum auditor & preview synthesizer (`drum_qa/`) and virtual guitarist/bassist/keyboardist biomechanics & triad-voicing auditor (`fret_keys_qa/`).
+* **Ensemble Routing & Inspection Tools (`ensemble_routing/` & `tools/`):** Orchestral / Ensemble Mode isolated stem routing (`stem_router.py`) and Group-Play Drum Assist (`drum_assist.py`), plus standalone HTML5 Canvas Chart Sheet Viewer (`tools/chart_sheet_viewer.py`).
 * **Optional Add-On (`addons/ai_song_advisor/`):** Decoupled LLM-assisted routing/metadata advisor (`--ai-advise` / `7br.py advise`).
 * **Ignored Legacy Folder (`legacy/`):** Do not modify or import from `legacy/` unless explicitly instructed.
 

@@ -9,7 +9,7 @@ from typing import Any
 import requests
 
 FAST_HTTP_TIMEOUT = (3.5, 4.0)
-HTTP_USER_AGENT = "AutoCharter-AISongAdvisor/0.1.0 (https://github.com/aeburger30/7BitRocker)"
+HTTP_USER_AGENT = "AutoCharter-AISongAdvisor/0.1.0 (https://github.com/7bitRocker/7BitRocker)"
 
 
 def query_wikipedia_song_summary(

@@ -2,7 +2,7 @@
 
 **"Chart Less, Rock More"** — *"The Last Bit is Up to You"*
 
-PySide6 retro 16-bit desktop frontend for **AutoCharter `v7.0.0`**, featuring multi-platform exports (**YARG Folder**, **Clone Hero + Moonscraper `.chart`**, **Single-File `.sng`**, and **Rock Band 3 Authoring Pack**), closed-loop Auto-Dial, windowed console & subprocess guards, and instant-boot `onedir` Windows packaging.
+PySide6 retro 16-bit desktop frontend for **AutoCharter `v8.0.0`**, featuring multi-platform exports (**YARG Folder**, **Clone Hero + Moonscraper `.chart`**, **Single-File `.sng`**, and **Rock Band 3 Authoring Pack**), closed-loop Auto-Dial, windowed console & subprocess guards, and instant-boot `onedir` Windows packaging.
 
 ## Quick Start
 

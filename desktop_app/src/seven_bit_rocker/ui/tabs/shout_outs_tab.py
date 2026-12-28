@@ -145,6 +145,16 @@ class ShoutOutsTab(QWidget):
         )
         self._add_entry(
             c3_lay,
+            title="DeFormer (12-Stem Latent Music Source Separation) — Meta FAIR / Or Tal & Yossi Adi",
+            description=(
+                "Powers optional 12-stem separation (electric vs. acoustic guitar, piano vs. synth, "
+                "brass, strings, sfx) in the BYO Modal H100 and LAN GPU workflows."
+            ),
+            citation="Meta FAIR DeFormer weights: CC-BY-NC 4.0 (personal / non-commercial research use only); unbundled.",
+            url="https://github.com/facebookresearch/DeFormer",
+        )
+        self._add_entry(
+            c3_lay,
             title="python-audio-separator & BS-Roformer-SW — Nomad Karaoke (Andrew Beveridge) & Researchers",
             description=(
                 "Powers optional studio-grade 6-stem separation in the Google Colab, BYO Modal, "

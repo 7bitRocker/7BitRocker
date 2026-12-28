@@ -116,7 +116,7 @@ def test_main_window_start_screen_settings_help_and_charter_workflow(
     # Update banner hidden by default, displays exact retro gold text on UpdateInfo
     assert win.update_banner.isHidden() is True
     win.update_banner.show_update(
-        UpdateInfo(version="1.2.0", download_url="https://github.com/aeburger30/7BitRocker/releases")
+        UpdateInfo(version="1.2.0", download_url="https://github.com/7bitRocker/7BitRocker/releases")
     )
     assert win.update_banner.isHidden() is False
     assert "NEW CARTRIDGE AVAILABLE (v1.2.0) — CLICK TO DOWNLOAD" in win.update_banner._link_btn.text()

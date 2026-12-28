@@ -9,7 +9,7 @@ Zero third-party Python dependencies required (runs on standard library Python 3
 
 Usage:
     python tools/chart_sheet_viewer.py
-    python tools/chart_sheet_viewer.py "Output/Current Charts/02 - Bird's Eye (v7.1.0)" ...
+    python tools/chart_sheet_viewer.py "Output/Current Charts/02 - Bird's Eye (v8.0.0)" ...
     python tools/chart_sheet_viewer.py --port 8765 --no-browser
 """
 

@@ -1761,7 +1761,7 @@ def build_musical_crowd_and_sections(
 
 PROVENANCE_ENGINE_NAME: str = "7-Bit Rocker"
 PROVENANCE_COPYRIGHT_OWNER: str = "Second Chance Audio LLC"
-PROVENANCE_REPO_URL: str = "https://github.com/aeburger30/7BitRocker"
+PROVENANCE_REPO_URL: str = "https://github.com/7bitRocker/7BitRocker"
 
 
 def compute_chart_provenance_fingerprint(
