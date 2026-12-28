@@ -2,6 +2,8 @@
 
 **Playability-First Automated Rhythm-Game Charting Pipeline & Desktop App for Rock Band 3 Customs (Magma/CARV), YARG, and Clone Hero**
 
+**Website:** <https://7bitrocker.com> &middot; **Downloads:** [GitHub Releases](https://github.com/7bitRocker/7BitRocker/releases/latest)
+
 7-Bit Rocker (`AutoCharter v8.0.0`) transforms full-mix songs or multi-stem folders into ergonomic, human-playable, 4-difficulty (`EMHX`) multi-instrument rhythm-game packages (`notes.mid` at `480` PPQN, synchronized Moonscraper `notes.chart`, single-file `.sng` archives, multi-track `.ogg` Vorbis stems, cover art `album.png`, `CHARTER_NOTES.md`, and `song.ini`) via either the retro 16-bit desktop GUI (`python 7br.py gui`) or the unified CLI (`--target rb3|yarg|clonehero`).
 
 > **How Charts Are Built:** 7-Bit Rocker generates notes directly from your song's audio transients, harmonic pitch contours, Viterbi fretboard pathing, and official RB3/RBN/CARV authoring rules — **it was not built by scraping or training on community-authored charts**. Optional audio helpers (such as `Demucs` stem separation or `MMS_FA` lyric alignment) operate strictly on audio waveforms and remain unbundled under their upstream licenses.
@@ -158,6 +160,7 @@ pytest -q
 
 ## Repository Layout
 
+* [`site/`](site/) — Zero-build retro 16-bit static website for [`7bitrocker.com`](https://7bitrocker.com) (Cloudflare Pages).
 * [`desktop_app/`](desktop_app/) — Integrated PySide6 retro SNES desktop shell (`app_main.py`, `exporters.py`, `autochart_engine.py`, `cloud_stem_client.py`, built-in `converter/`, PyInstaller `onedir` spec, and `38`-test UI/backend suite).
 * [`ensemble_routing/`](ensemble_routing/) — Orchestral / Ensemble Mode isolated stem routing (`stem_router.py`) and RB3-safe Group-Play Drum Assist (`drum_assist.py`).
 * [`tools/`](tools/) — Standalone zero-dependency HTML5 Canvas Chart Sheet Viewer & multi-chart comparator ([`chart_sheet_viewer.py`](tools/chart_sheet_viewer.py), [`chart_sheet_viewer.html`](tools/chart_sheet_viewer.html), [`Launch Chart Sheet Viewer.bat`](tools/Launch%20Chart%20Sheet%20Viewer.bat)).

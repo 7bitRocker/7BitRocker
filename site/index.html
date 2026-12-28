@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>7-Bit Rocker — Chart Less, Rock More | YARG, Clone Hero &amp; RB3 Auto-Charter</title>
+  <meta name="description" content="Free, open-source, playability-first rhythm-game auto-charter and format converter for YARG, Clone Hero, and Rock Band 3. 100% deterministic pure-DSP charting with retro 16-bit desktop UI.">
+  <link rel="canonical" href="https://7bitrocker.com/">
+
+  <!-- Icons -->
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="assets/icons/7br_icon_256.png">
+  <link rel="apple-touch-icon" href="assets/icons/7br_icon_256.png">
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://7bitrocker.com/">
+  <meta property="og:title" content="7-Bit Rocker — Chart Less, Rock More">
+  <meta property="og:description" content="Playability-first automated rhythm-game charting &amp; format conversion for YARG, Clone Hero, and Rock Band 3.">
+  <meta property="og:image" content="https://7bitrocker.com/assets/screenshots/01_start_screen.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="7-Bit Rocker — Chart Less, Rock More">
+  <meta name="twitter:description" content="Free, open-source rhythm-game auto-charter and format converter for YARG, Clone Hero, and Rock Band 3.">
+  <meta name="twitter:image" content="https://7bitrocker.com/assets/screenshots/01_start_screen.png">
+  <meta name="theme-color" content="#14141f">
+
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Sticky Top Arcade Header -->
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#top">
+        <img class="brand-icon pixelated" src="assets/icons/7br_icon_256.png" alt="7-Bit Rocker emblem" width="40" height="40">
+        <span class="brand-text">
+          <span class="brand-title">7-BIT ROCKER</span>
+          <span class="brand-tag">"Chart Less, Rock More"</span>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="#screenshots">SCREENSHOTS</a>
+        <a href="#features">FEATURES</a>
+        <a href="#cloud-gpu">CLOUD GPU</a>
+        <a href="#about">ABOUT &amp; DONATE</a>
+        <a href="https://github.com/7bitRocker/7BitRocker" target="_blank" rel="noopener">GITHUB</a>
+        <a class="nav-cta" href="#download">DOWNLOAD</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Cartridge -->
+    <section class="hero-wrap">
+      <div class="container">
+        <div class="panel hero-card">
+          <div class="hero-badge-row">
+            <span class="pixel-pill gold" id="release-version-badge">LATEST: v1.0.0</span>
+            <span class="pixel-pill cyan">ENGINE v8.0.0</span>
+            <span class="pixel-pill green">★ 100% LOCAL &amp; OFFLINE ★</span>
+          </div>
+
+          <img class="hero-logo pixelated" src="assets/sprites/7br_logo.png" alt="7-Bit Rocker pixel logo" width="290" height="290">
+
+          <h1 class="hero-title">7-BIT ROCKER</h1>
+          <p class="hero-tagline">"Chart Less, Rock More" &middot; The Last Bit is Up to You</p>
+
+          <p class="hero-summary">
+            Free, open-source, <strong>playability-first</strong> rhythm-game auto-charter &amp; format converter for
+            <strong>YARG</strong>, <strong>Clone Hero</strong>, and <strong>Rock Band 3</strong>.
+            Drop in an MP3, FLAC, album, or stem folder — get playable <strong>EMHX</strong> full-band charts in minutes.
+          </p>
+
+          <div class="cta-row">
+            <a id="dl-installer-btn" class="btn btn-gold" href="https://github.com/7bitRocker/7BitRocker/releases/download/v1.0.0/7-Bit-Rocker-Setup-v1.0.0-win64.exe">
+              ★ DOWNLOAD FOR WINDOWS (v1.0.0 INSTALLER) ★
+            </a>
+            <a id="dl-zip-btn" class="btn btn-cyan" href="https://github.com/7bitRocker/7BitRocker/releases/download/v1.0.0/7-Bit-Rocker-v1.0.0-win64.zip">
+              PORTABLE ZIP (v1.0.0)
+            </a>
+            <a class="btn" href="https://github.com/7bitRocker/7BitRocker" target="_blank" rel="noopener">
+              SOURCE ON GITHUB
+            </a>
+          </div>
+
+          <p class="hero-note">
+            100% deterministic pure-DSP charting compilers &mdash; built from audio transients, harmonic contours,
+            Viterbi fretboard pathing, and official RB3/RBN/CARV authoring rules.
+            <strong>Zero scraped community charts.</strong>
+          </p>
+
+          <!-- Verified Quality Strip -->
+          <div class="stats-strip" aria-label="Verified quality metrics">
+            <div class="panel-sunken stat-box">
+              <div class="stat-val">20 / 20 (100%)</div>
+              <div class="stat-lbl">Benchmark 2.0 CARV Pass</div>
+            </div>
+            <div class="panel-sunken stat-box">
+              <div class="stat-val gold">98.61%</div>
+              <div class="stat-lbl">Mean Familiarity Score</div>
+            </div>
+            <div class="panel-sunken stat-box">
+              <div class="stat-val cyan">372 / 372</div>
+              <div class="stat-lbl">Automated Tests Passing</div>
+            </div>
+            <div class="panel-sunken stat-box">
+              <div class="stat-val">0 ACCOUNTS</div>
+              <div class="stat-lbl">Offline &amp; Telemetry-Free</div>
+            </div>
+          </div>
+
+          <!-- Animated 7-Member Band Stage -->
+          <div class="panel-sunken band-stage-wrap">
+            <div class="band-stage-bar">
+              <span class="band-stage-label">MEET THE 7-BIT ROCKER BAND</span>
+              <button type="button" id="band-toggle" class="btn btn-compact" aria-pressed="false">PAUSE BAND</button>
+            </div>
+            <div class="band-row">
+              <div class="band-member">
+                <img class="pixelated" src="assets/band/keys_anim.gif" data-anim="assets/band/keys_anim.gif" data-still="assets/band/keys.png" alt="Synthia on Keys">
+                <span class="band-name">SYNTHIA</span>
+                <span class="band-role">Keys &amp; Synths</span>
+              </div>
+              <div class="band-member">
+                <img class="pixelated" src="assets/band/bass_anim.gif" data-anim="assets/band/bass_anim.gif" data-still="assets/band/bass.png" alt="Buck on Bass">
+                <span class="band-name">BUCK</span>
+                <span class="band-role">Bass Groove</span>
+              </div>
+              <div class="band-member">
+                <img class="pixelated" src="assets/band/guitar_lead_anim.gif" data-anim="assets/band/guitar_lead_anim.gif" data-still="assets/band/guitar_lead.png" alt="Axel on Lead Guitar">
+                <span class="band-name">AXEL</span>
+                <span class="band-role">Lead Guitar</span>
+              </div>
+              <div class="band-member">
+                <img class="pixelated" src="assets/band/drums_anim.gif" data-anim="assets/band/drums_anim.gif" data-still="assets/band/drums.png" alt="7BR Drums">
+                <span class="band-name">7BR DRUMS</span>
+                <span class="band-role">Pro Drums &amp; 2x</span>
+              </div>
+              <div class="band-member">
+                <img class="pixelated" src="assets/band/vocals_pop_anim.gif" data-anim="assets/band/vocals_pop_anim.gif" data-still="assets/band/vocals_pop.png" alt="Melody on Harmonies">
+                <span class="band-name">MELODY</span>
+                <span class="band-role">Harmonies</span>
+              </div>
+              <div class="band-member">
+                <img class="pixelated" src="assets/band/vocals_punk_anim.gif" data-anim="assets/band/vocals_punk_anim.gif" data-still="assets/band/vocals_punk.png" alt="Riot on Lead Vocals">
+                <span class="band-name">RIOT</span>
+                <span class="band-role">Lead Vocals</span>
+              </div>
+              <div class="band-member">
+                <img class="pixelated" src="assets/band/guitar_rhythm_anim.gif" data-anim="assets/band/guitar_rhythm_anim.gif" data-still="assets/band/guitar_rhythm.png" alt="Chord on Rhythm Guitar">
+                <span class="band-name">CHORD</span>
+                <span class="band-role">Rhythm Guitar</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screenshots Gallery -->
+    <section id="screenshots" class="section">
+      <div class="container">
+        <div class="section-header">
+          <img class="section-star pixelated" src="assets/sprites/stage_clear_star.png" alt="">
+          <h2 class="section-title">INSIDE THE 16-BIT DESKTOP APP</h2>
+        </div>
+        <p class="section-sub">Instant-boot Windows desktop shell built with PySide6. Click any screen to zoom.</p>
+
+        <div class="shots-grid">
+          <figure class="panel shot-card" tabindex="0" role="button" data-lightbox data-caption="Start Screen — 7BR Cartridge &amp; 7-Member Band">
+            <div class="shot-frame">
+              <img src="assets/screenshots/01_start_screen.png" alt="7-Bit Rocker retro SNES start screen with logo and 7-member band">
+              <span class="shot-zoom-hint">ZOOM +</span>
+            </div>
+            <figcaption>
+              <div class="shot-title">START SCREEN</div>
+              <div class="shot-desc">Retro SNES boot screen with animated 7-member band, quick manual (F1), and settings.</div>
+            </figcaption>
+          </figure>
+
+          <figure class="panel shot-card" tabindex="0" role="button" data-lightbox data-caption="1. AUTO-CHARTER — Drag &amp; Drop Songs, Albums, or Stems">
+            <div class="shot-frame">
+              <img src="assets/screenshots/02_auto_charter.png" alt="7-Bit Rocker Auto-Charter tab with stems cartridge loaded">
+              <span class="shot-zoom-hint">ZOOM +</span>
+            </div>
+            <figcaption>
+              <div class="shot-title">1. AUTO-CHARTER</div>
+              <div class="shot-desc">Drop MP3/FLAC/WAV files, stem folders, albums, or Colab stem ZIPs and pick your target format.</div>
+            </figcaption>
+          </figure>
+
+          <figure class="panel shot-card" tabindex="0" role="button" data-lightbox data-caption="3. CONVERTER — Offline 7-Bit Mixer (CON / SNG / CH / YARG)">
+            <div class="shot-frame">
+              <img src="assets/screenshots/03_converter.png" alt="7-Bit Rocker built-in offline Format Converter tab">
+              <span class="shot-zoom-hint">ZOOM +</span>
+            </div>
+            <figcaption>
+              <div class="shot-title">3. CONVERTER (7-BIT MIXER)</div>
+              <div class="shot-desc">Batch-convert between YARG, Clone Hero, single-file .sng, and RB3 Single CON packages offline.</div>
+            </figcaption>
+          </figure>
+
+          <figure class="panel shot-card" tabindex="0" role="button" data-lightbox data-caption="4. SETTINGS — Local Preferences &amp; Opt-In GPU Stemmer">
+            <div class="shot-frame">
+              <img src="assets/screenshots/04_settings.png" alt="7-Bit Rocker Settings tab showing offline defaults and workflow options">
+              <span class="shot-zoom-hint">ZOOM +</span>
+            </div>
+            <figcaption>
+              <div class="shot-title">4. SETTINGS</div>
+              <div class="shot-desc">Customize export defaults, Auto-Dial, SFX, cache paths, or connect your own Cloud/LAN GPU stemmer.</div>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Section -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <img class="section-star pixelated" src="assets/sprites/stage_clear_star.png" alt="">
+          <h2 class="section-title">CORE FEATURES</h2>
+        </div>
+        <p class="section-sub">Engineered for human playability and strict RB3/C3/CARV authoring compliance.</p>
+
+        <div class="features-grid">
+          <article class="panel feature-card">
+            <span class="feature-tag">FULL BAND &middot; EMHX</span>
+            <h3>Every Instrument, All 4 Difficulties</h3>
+            <p>Charts Guitar, Bass, 3-Way Pro Drums &amp; 2X Bass Pedal, 5-Lane &amp; 25-Key Pro Keys, and 3-part Vocal Harmonies (<code>PART VOCALS</code>, <code>HARM1</code>, <code>HARM2</code>) with deterministic CAT EMHX reductions.</p>
+          </article>
+
+          <article class="panel feature-card">
+            <span class="feature-tag">MULTI-PLATFORM EXPORT</span>
+            <h3>YARG, Clone Hero, .SNG &amp; RB3</h3>
+            <p>Outputs ready-to-play YARG song folders, Clone Hero folders with synchronized Moonscraper <code>.chart</code> + <code>notes.mid</code>, single-file <code>.sng</code> archives, and Magma-ready RB3 packs.</p>
+          </article>
+
+          <article class="panel feature-card">
+            <span class="feature-tag">7-BIT MIXER</span>
+            <h3>Built-In Offline Format Converter</h3>
+            <p>Convert whole batches between YARG Folder, Clone Hero (<code>.chart</code>/<code>.mid</code>/<code>.zip</code>), single-file <code>.sng</code>, and RB3 Single CON packages using unencrypted <code>0x0A</code> MOGG or raw Ogg Vorbis.</p>
+          </article>
+
+          <article class="panel feature-card">
+            <span class="feature-tag">PURE-DSP COMPILERS</span>
+            <h3>Playability Over Raw Transcription</h3>
+            <p>Causal rising-edge beat grids, dynamic meter detection (<code>4/4</code>, <code>3/4</code>, <code>6/8</code>, <code>2/4</code>), Viterbi 5-lane fretboard pathing, progression-aware triads, and bar-chroma riff locking.</p>
+          </article>
+
+          <article class="panel feature-card">
+            <span class="feature-tag">12-STEM &amp; ORCHESTRAL</span>
+            <h3>Meta DeFormer &amp; Ensemble Mode</h3>
+            <p>Optional 12-stem routing unlocks electric vs. acoustic guitar, piano vs. synth, brass, strings, and pitched percussion with smart bar-boundary guitar handoffs and RB3-safe Drum Assist.</p>
+          </article>
+
+          <article class="panel feature-card">
+            <span class="feature-tag">POWER TOOLS</span>
+            <h3>Album Stitcher &amp; Chart Sheet Viewer</h3>
+            <p>Stitch full gapless album charts in zero-drift sync, inspect results in the zero-dependency HTML5 Canvas 5-line staff viewer, and polish "the last bit" in Moonscraper or REAPER.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download & Quick Start -->
+    <section id="download" class="section">
+      <div class="container">
+        <div class="section-header">
+          <img class="section-star pixelated" src="assets/sprites/stage_clear_star.png" alt="">
+          <h2 class="section-title">QUICK START &amp; DOWNLOAD</h2>
+        </div>
+
+        <div class="steps-grid">
+          <div class="panel step-card">
+            <div class="step-num">STEP 01</div>
+            <h3>Install or Extract</h3>
+            <p>Run <code>7-Bit-Rocker-Setup-v1.0.0-win64.exe</code> for a one-click install (recommended), or unzip the portable archive anywhere.</p>
+          </div>
+          <div class="panel step-card">
+            <div class="step-num">STEP 02</div>
+            <h3>Drop Your Audio</h3>
+            <p>Drag an MP3/FLAC/WAV, full album folder, pre-separated stem pack, or Colab <code>.zip</code> onto <strong>1. AUTO-CHARTER</strong>.</p>
+          </div>
+          <div class="panel step-card">
+            <div class="step-num">STEP 03</div>
+            <h3>Click ROCK!</h3>
+            <p>Pick YARG, Clone Hero, <code>.sng</code>, or RB3 and hit <strong>ROCK!</strong> — drop the output straight into your game's Songs folder.</p>
+          </div>
+        </div>
+
+        <div class="panel info-panel">
+          <div class="smartscreen-note">
+            <strong>Windows SmartScreen Note:</strong> Because this is an unsigned indie open-source release, Windows may show
+            <em>"Windows protected your PC"</em>. Click <strong>More info &rarr; Run anyway</strong> &mdash; you can verify both downloads with the SHA-256 checksums below.
+          </div>
+
+          <div class="checksum-table">
+            <div class="panel-sunken checksum-row">
+              <div class="checksum-meta">
+                <span class="checksum-file">7-Bit-Rocker-Setup-v1.0.0-win64.exe (403.44 MB)</span>
+                <span class="checksum-hash">14CEFA951E60A18443E90DA9898A12217DD1F565AAFA1AA11F94B375A5A79E58</span>
+              </div>
+              <button type="button" class="btn btn-compact" data-copy-hash="14CEFA951E60A18443E90DA9898A12217DD1F565AAFA1AA11F94B375A5A79E58">COPY SHA-256</button>
+            </div>
+            <div class="panel-sunken checksum-row">
+              <div class="checksum-meta">
+                <span class="checksum-file">7-Bit-Rocker-v1.0.0-win64.zip (468.22 MB)</span>
+                <span class="checksum-hash">7DAA1C41929E660A957435E6ACDC9B0BBF93C97CBB250C5376F2FF9FD456E72D</span>
+              </div>
+              <button type="button" class="btn btn-compact" data-copy-hash="7DAA1C41929E660A957435E6ACDC9B0BBF93C97CBB250C5376F2FF9FD456E72D">COPY SHA-256</button>
+            </div>
+          </div>
+
+          <p style="margin:18px 0 6px;color:var(--text-secondary);">Prefer running from source (Python 3.10+ CLI &amp; GUI)?</p>
+          <pre class="panel-sunken code-block">git clone https://github.com/7bitRocker/7BitRocker.git
+cd 7BitRocker
+conda create -n autocharter python=3.10 -y &amp;&amp; conda activate autocharter
+pip install -r requirements.txt
+python 7br.py gui</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Optional Cloud / LAN GPU Stemming -->
+    <section id="cloud-gpu" class="section">
+      <div class="container">
+        <div class="section-header">
+          <img class="section-star pixelated" src="assets/sprites/stage_clear_star.png" alt="">
+          <h2 class="section-title">OPTIONAL $0 CLOUD &amp; LAN GPU STEMMER</h2>
+        </div>
+        <p class="section-sub">7-Bit Rocker runs 100% offline by default. No discrete NVIDIA GPU? Offload only Stage 1 stem separation in seconds while keeping all charting local.</p>
+
+        <div class="cloud-grid">
+          <article class="panel cloud-card">
+            <h3>Google Colab T4 GPU</h3>
+            <p>Zero credit card, browser-based. Upload a song, separate 6 lossless FLAC stems in ~30–60s, and drag the downloaded <code>.zip</code> straight onto Step 1.</p>
+            <a class="btn btn-cyan btn-compact" href="https://colab.research.google.com/github/7bitRocker/7BitRocker/blob/main/cloud_worker/7Bit_Rocker_Colab_GPU_Stemmer.ipynb" target="_blank" rel="noopener">OPEN COLAB NOTEBOOK</a>
+          </article>
+
+          <article class="panel cloud-card">
+            <h3>BYO Modal GPU Worker</h3>
+            <p>Deploy your own private <code>BS-Roformer-SW</code> (L4) or <code>Meta DeFormer</code> 12-stem (H100) worker using Modal's free monthly credit tier — wired directly into <strong>4. SETTINGS</strong>.</p>
+            <a class="btn btn-compact" href="https://github.com/7bitRocker/7BitRocker/blob/main/cloud_worker/README.md" target="_blank" rel="noopener">VIEW SETUP GUIDE</a>
+          </article>
+
+          <article class="panel cloud-card">
+            <h3>Home Gaming PC (LAN)</h3>
+            <p>Run <code>modal_stem_worker.py --serve-local</code> on a desktop RTX rig and chart from any thin laptop over your home Wi-Fi with zero cloud uploads.</p>
+            <a class="btn btn-compact" href="https://github.com/7bitRocker/7BitRocker/blob/main/cloud_worker/README.md#option-c-self-hosted-home-gaming-pc-over-wi-fi---serve-local" target="_blank" rel="noopener">LAN WORKER DOCS</a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- About / Donate / Licensing -->
+    <section id="about" class="section">
+      <div class="container">
+        <div class="section-header">
+          <img class="section-star pixelated" src="assets/sprites/stage_clear_star.png" alt="">
+          <h2 class="section-title">MEET THE CREATOR &amp; LICENSE</h2>
+        </div>
+
+        <div class="about-grid">
+          <div class="panel creator-card">
+            <div class="panel-sunken portrait-box">
+              <img class="pixelated" src="assets/sprites/creator_portrait.jpg" alt="Creator pixel portrait from 2009">
+              <div class="portrait-caption">Rockin' Out in 2009</div>
+            </div>
+            <div class="creator-copy">
+              <h3>SECOND CHANCE AUDIO LLC</h3>
+              <p class="creator-sub">"Chart Less, Rock More" &middot; Free &amp; Open-Source</p>
+              <p>
+                I built 7-Bit Rocker because I love playing Rock Band, Clone Hero, and YARG with friends — and had way too many favorite songs to hand-chart from scratch. It gets the beat grid, grooves, harmonies, and all four difficulties 90%+ of the way there automatically, leaving "the last bit" to you.
+              </p>
+              <p>
+                Donations help keep updates rolling, cover testing costs, and fund a Windows code-signing certificate so that SmartScreen popup finally goes away!
+              </p>
+              <a class="btn btn-gold" href="https://www.paypal.com/ncp/payment/5FH8QPEUENC9U" target="_blank" rel="noopener">
+                ★ INSERT COIN — DONATE (PAYPAL / VENMO) ★
+              </a>
+            </div>
+          </div>
+
+          <div class="panel license-card">
+            <h3>DUAL-LICENSED (GPLv3 + COMMERCIAL)</h3>
+            <p><strong>Copyright &copy; 2026 Second Chance Audio LLC.</strong></p>
+            <ul class="license-list">
+              <li><strong>Community Tier (GNU GPLv3):</strong> Free to use, study, modify, and share.</li>
+              <li><strong>Commercial / OEM Tier:</strong> Separate closed-source license for embedding the pure-DSP engine.</li>
+              <li><strong>Zero Bundled Neural Weights:</strong> Optional tools (<code>Demucs</code>, <code>BS-Roformer-SW</code>, <code>Meta DeFormer</code>, <code>MMS_FA</code>, <code>ADTOF-PyTorch</code>, <code>Transkun</code>, <code>faster-whisper</code>) remain separate under their upstream licenses.</li>
+            </ul>
+            <div class="cta-row" style="justify-content:flex-start;margin-top:4px;">
+              <a class="btn btn-compact" href="https://github.com/7bitRocker/7BitRocker/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPLv3</a>
+              <a class="btn btn-compact" href="https://github.com/7bitRocker/7BitRocker/blob/main/COMMERCIAL_LICENSE.md" target="_blank" rel="noopener">COMMERCIAL LICENSE</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Retro Footer -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span class="footer-badge">★ 7-BIT ROCKER &middot; 100% LOCAL &amp; OFFLINE</span>
+      <span class="footer-meta">&copy; 2026 Second Chance Audio LLC &middot; v1.0.0 (Engine v8.0.0)</span>
+      <div class="footer-links">
+        <a href="https://github.com/7bitRocker/7BitRocker" target="_blank" rel="noopener">GITHUB</a>
+        <a href="https://github.com/7bitRocker/7BitRocker/releases" target="_blank" rel="noopener">RELEASES</a>
+        <a href="https://github.com/7bitRocker/7BitRocker/issues" target="_blank" rel="noopener">ISSUES</a>
+        <a href="https://github.com/7bitRocker/7BitRocker/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a>
+        <a href="https://github.com/7bitRocker/7BitRocker/blob/main/COMMERCIAL_LICENSE.md" target="_blank" rel="noopener">COMMERCIAL</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Screenshot Lightbox Modal -->
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Screenshot preview">
+    <div class="panel lightbox-inner">
+      <div class="lightbox-top">
+        <span id="lightbox-caption" class="lightbox-caption"></span>
+        <button type="button" id="lightbox-close" class="btn btn-compact">CLOSE [ESC]</button>
+      </div>
+      <img id="lightbox-img" class="lightbox-img" src="" alt="">
+    </div>
+  </div>
+
+  <script src="script.js" defer></script>
+</body>
+</html>
