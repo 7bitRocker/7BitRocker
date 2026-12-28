@@ -1,4 +1,4 @@
-"""Tab 4: ABOUT / DONATE! — Creator portrait, story, and PayPal/Venmo Insert Coin button."""
+"""Tab 5: ABOUT / DONATE! — Creator portrait, story, and PayPal/Venmo Insert Coin button."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from ..theme import Colors
 
 
 class AboutDonateTab(QWidget):
-    """Retro SNES Tab 4 featuring the creator's pixel portrait, story, and donation link."""
+    """Retro SNES Tab 5 featuring the creator's pixel portrait, story, and donation link."""
 
     def __init__(self, sfx: SoundEffects, parent=None) -> None:
         super().__init__(parent)

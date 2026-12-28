@@ -1,4 +1,4 @@
-"""Tab 5: SHOUT OUTS — Credits, community tools, source materials & license citations."""
+"""Tab 6: SHOUT OUTS — Credits, community tools, source materials & license citations."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from ..theme import Colors
 
 
 class ShoutOutsTab(QWidget):
-    """Retro SNES Tab 5 honoring the charting book, creators, tools, and licenses."""
+    """Retro SNES Tab 6 honoring the charting book, creators, tools, and licenses."""
 
     def __init__(self, sfx: SoundEffects, parent=None) -> None:
         super().__init__(parent)

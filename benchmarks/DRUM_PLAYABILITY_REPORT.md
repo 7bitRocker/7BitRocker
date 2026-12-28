@@ -1,6 +1,6 @@
-# 7-Bit Rocker (`v7.0.0`) — Automated Drum Playability & Audio-Fidelity Report
+# 7-Bit Rocker (`v8.0.0`) — Automated Drum Playability & Audio-Fidelity Report
 
-Generated on `2026-12-04 00:05` across `16` drum-active song(s) in `C:\AutoCharter\Output`.
+Generated on `2026-12-27 17:58` across `16` drum-active song(s) in `C:\AutoCharter\Output`.
 
 > **Drum Library Health Banner:** **Songs Audited:** `16` | **Mean Drum Flow %:** `92.7%` | **Mean Sticking:** `99.9%` | **Mean Groove:** `87.6%` | **Mean Audio Fidelity:** `79.1%` | **Crossovers / Whips / Teleports:** `0 / 5 / 3` | **Crash-Spam Flagged:** `0`
 

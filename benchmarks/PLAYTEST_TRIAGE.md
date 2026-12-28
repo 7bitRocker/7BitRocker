@@ -1,189 +1,191 @@
-# 7-Bit Rocker (`v6.2.0`) — Human-Feel Playtest Triage & Friction Ranking
+# 7-Bit Rocker (`v8.0.0`) — Human-Feel Playtest Triage & Friction Ranking
 
-Generated on `2026-11-29 20:56` across `181` packaged song folder(s).
+Generated on `2026-12-27 18:03` across `183` packaged song folder(s).
 
 ## 1. Songs Ranked by Review Priority (Lowest Human Flow % / Highest Friction First)
 
 | Rank | Song | Human Flow % | Riff Lock | Top Friction Checkpoint | Recommended Adjustment |
 | :---: | :--- | :---: | :---: | :--- | :--- |
-| 1 | **Carpenters - Christmas Portrait (Full Album)** | `84.1% (Riff: 68.9%)` | `0 locked / 0 smoothed (Clean)` | [Bar 1313–1316 | 36:19 | PART KEYS] Phantom Grind (3.7 NPS while stem RMS < 0.30x median) | `--guitar-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 2 | **02 Overture- Ten Christmas Songs** | `88.4% (Riff: 74.5%)` | `1 locked / 0 smoothed` | [Bar 29–32 | 00:53 | PART GUITAR] Phantom Grind (3.5 NPS while stem RMS < 0.30x median) | `--guitar-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 3 | **05 - Bend And Not Break** | `89.1% (Riff: 76.2%)` | `14 locked / 3 smoothed` | [Bar 5–8 | 00:07 | PART GUITAR] Phantom Grind (4.2 NPS while stem RMS < 0.30x median) | `--guitar-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 4 | **B2.0 10 - House Of The Rising Sun** | `89.2% (Riff: 81.5%)` | `11 locked / 12 smoothed` | [Bar 41–44 | 00:42 | PART KEYS] Phantom Grind (5.6 NPS while stem RMS < 0.30x median) | `--keys-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 5 | **24 This Christmas** | `89.3% (Riff: 75.0%)` | `6 locked / 6 smoothed` | [Bar 149–152 | 03:10 | PART KEYS] Phantom Grind (4.1 NPS while stem RMS < 0.30x median) | `--keys-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 6 | **21 There's Trouble Brewin'** | `90.0% (Riff: 76.7%)` | `13 locked / 21 smoothed` | [Bar 137–140 | 02:23 | PART KEYS] Phantom Grind (4.3 NPS while stem RMS < 0.30x median) | `--keys-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 7 | **03 - Change Song** | `90.7% (Riff: 78.4%)` | `29 locked / 3 smoothed` | [Bar 77–80 | 01:54 | PART GUITAR] Phantom Grind (4.8 NPS while stem RMS < 0.30x median) | `--guitar-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 8 | **25 Step Into Christmas** | `90.8% (Riff: 78.8%)` | `12 locked / 8 smoothed` | [Bar 93–96 | 02:37 | PART KEYS] Phantom Grind (4.4 NPS while stem RMS < 0.30x median) | `--keys-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 9 | **05 - Cry** | `91.0% (Riff: 81.0%)` | `10 locked / 0 smoothed` | [Bar 29–32 | 01:03 | PART KEYS] Phantom Grind (3.6 NPS while stem RMS < 0.30x median) | `--keys-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 10 | **03 - Landvetter** | `91.4% (Riff: 81.9%)` | `33 locked / 30 smoothed` | [Bar 13–16 | 00:13 | PART BASS] Phantom Grind (3.6 NPS while stem RMS < 0.30x median) | `--bass-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 11 | **08 Jingle Bells** | `91.4% (Riff: 80.1%)` | `3 locked / 0 smoothed` | [Bar 33–36 | 01:17 | PART BASS] High hand-shift density (15 wide jumps, 0 anchor whiplash) | `No dial changes needed (all tracks balanced at current dials).` |
-| 12 | **05 My Favorite Things** | `92.9% (Riff: 85.7%)` | `1 locked / 15 smoothed` | [Bar 49–52 | 00:55 | PART KEYS] Phantom Grind (3.9 NPS while stem RMS < 0.30x median) | `--keys-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 13 | **08 - Morning Calls** | `93.5% (Riff: 88.8%)` | `14 locked / 2 smoothed` | [Bar 13–16 | 00:20 | PART GUITAR] Phantom Grind (4.5 NPS while stem RMS < 0.30x median) | `--guitar-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 14 | **B2.0 16 - Superstition** | `94.3% (Riff: 87.4%)` | `14 locked / 29 smoothed` | [Bar 145–148 | 02:52 | PART KEYS] Phantom Grind (3.8 NPS while stem RMS < 0.30x median) | `--keys-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 15 | **B2.0 05 - Fun, Fun, Fun** | `96.5% (Riff: 92.9%)` | `15 locked / 0 smoothed` | [Bar 105–108 | 03:17 | PART KEYS] Phantom Grind (4.6 NPS while stem RMS < 0.30x median) | `--keys-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
-| 16 | **09 Christmas Song (Chestnuts Roasting On An Open Fire)** | `Ergo: 98.8% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | [Bar 121–124 | 03:28 | PART GUITAR] Missing Hook (other.ogg RMS 1.94x median while guitar rests) | `No dial changes needed (all tracks balanced at current dials).` |
-| 17 | **04 - Hakuna Matata** | `99.1% (Riff: 100.0%)` | `1 locked / 27 smoothed` | [Bar 49–52 | 01:10 | PART GUITAR] Missing Hook (other.ogg RMS 1.84x median while guitar rests) | `No dial changes needed (all tracks balanced at current dials).` |
-| 18 | **07 - The Places You Come to Fear the Most (MTV Unplugged)** | `85.0% (Riff: 62.5%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 19 | **14 Rockin' around the Christmas Tree** | `85.5% (Riff: 63.9%)` | `1 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 20 | **21 Silent Night** | `86.2% (Riff: 65.5%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 21 | **11 - Dear Wormwood** | `88.2% (Riff: 70.5%)` | `9 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 22 | **04 - The Good Fight (MTV Unplugged)** | `88.4% (Riff: 71.0%)` | `0 locked / 7 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 23 | **11 Someday at Christmas** | `88.4% (Riff: 71.1%)` | `1 locked / 19 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 24 | **07 - Along the Road (Remastered)** | `88.7% (Riff: 71.6%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 25 | **08 - Turpentine Chaser (MTV Unplugged)** | `89.4% (Riff: 73.4%)` | `5 locked / 7 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 26 | **03 - Remember to Breathe (MTV Unplugged)** | `89.4% (Riff: 73.5%)` | `9 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 27 | **02 - Night Stroll** | `89.4% (Riff: 73.5%)` | `17 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 28 | **01 - Someone To You** | `89.5% (Riff: 73.8%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 29 | **01 - Flowers In Your Hair** | `89.6% (Riff: 74.0%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 30 | **B2.0 06 - Get Back 4 Pizza (TMNT)** | `89.8% (Riff: 74.4%)` | `5 locked / 5 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 31 | **14 - Noah Kahan - The View Between Villages** | `89.8% (Riff: 74.5%)` | `2 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 32 | **04 - Carry This Picture** | `89.9% (Riff: 74.8%)` | `5 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 33 | **18 Selections from ''Nutcracker''** | `89.9% (Riff: 74.8%)` | `4 locked / 6 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 34 | **03 - Earls Court** | `90.0% (Riff: 75.0%)` | `5 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 35 | **05 Sleigh Ride** | `90.0% (Riff: 75.0%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 36 | **06 - So Impossible (MTV Unplugged)** | `90.1% (Riff: 75.2%)` | `13 locked / 6 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 37 | **07 - The Cheers On The Parade** | `90.3% (Riff: 75.6%)` | `20 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 38 | **01 - A Footprint Of Feelings** | `90.4% (Riff: 75.9%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 39 | **03 Merry Christmas Baby** | `90.5% (Riff: 76.3%)` | `16 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 40 | **04 - Dead Sea** | `90.6% (Riff: 76.5%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 41 | **06 - A Week Without Sunlight** | `90.7% (Riff: 76.7%)` | `30 locked / 6 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 42 | **14 Home For The Holidays** | `90.8% (Riff: 76.9%)` | `8 locked / 11 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 43 | **10 - So Beautiful** | `90.8% (Riff: 77.1%)` | `9 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 44 | **B05- 05 - More Than Words** | `91.2% (Riff: 78.0%)` | `19 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 45 | **16 Winter Wonderland,Silver Bells,White Christmas** | `91.2% (Riff: 78.1%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 46 | **08 - 1994** | `91.3% (Riff: 78.2%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 47 | **B06- 05 - Stolen (Single Version)** | `91.3% (Riff: 78.2%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 48 | **B2.0 14 - Run, Rudolph, Run** | `91.3% (Riff: 78.2%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 49 | **16 It's Christmas** | `91.3% (Riff: 78.3%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 50 | **24 - Noah Kahan - Call Your Mom** | `91.3% (Riff: 78.3%)` | `12 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 51 | **11 - Water and Bridges (Re-Record)** | `91.3% (Riff: 78.3%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 52 | **11 - Water And Bridges** | `91.3% (Riff: 78.8%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 53 | **B2.0 07 - Go Tell It on the Mountain** | `91.4% (Riff: 78.5%)` | `17 locked / 16 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 54 | **05 - Could This Be Love_** | `91.5% (Riff: 78.7%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 55 | **01 - Albert's Shuffle** | `91.6% (Riff: 79.0%)` | `26 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 56 | **04 Go Tell It on the Mountain** | `91.6% (Riff: 79.0%)` | `20 locked / 14 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 57 | **05 - Fresh Snow** | `91.6% (Riff: 79.0%)` | `21 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 58 | **11 - The Brilliant Dance (MTV Unplugged)** | `91.7% (Riff: 79.3%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 59 | **01 - Swiss Army Romance (MTV Unplugged)** | `91.8% (Riff: 79.5%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 60 | **04 - New Zealand** | `91.9% (Riff: 79.8%)` | `24 locked / 7 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 61 | **08 Santa Claus Is Comin' To Town** | `92.0% (Riff: 80.0%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 62 | **22 Merry, Merry Christmas Baby** | `92.0% (Riff: 80.0%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 63 | **07 The Man with All the Toys** | `92.1% (Riff: 80.2%)` | `3 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 64 | **B2.0 13 - More Than Words** | `92.1% (Riff: 80.2%)` | `26 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 65 | **06 - Yes** | `92.1% (Riff: 80.3%)` | `11 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 66 | **02 Run, Rudolph, Run** | `92.2% (Riff: 80.4%)` | `9 locked / 8 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 67 | **B2.0 04 - Fresh Snow** | `92.2% (Riff: 80.4%)` | `22 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 68 | **03 - As Lovers Go** | `92.2% (Riff: 80.6%)` | `8 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 69 | **17 - Along the Road (Live)** | `92.4% (Riff: 81.0%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 70 | **09 - Living in Your Letters (MTV Unplugged)** | `92.4% (Riff: 81.0%)` | `5 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 71 | **15 Medley of 4 Songs** | `92.4% (Riff: 81.0%)` | `5 locked / 5 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 72 | **04 - The Fog Is Lifting** | `92.5% (Riff: 81.1%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 73 | **11 - Hey Girl** | `92.5% (Riff: 81.2%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 74 | **11 - Morning Song** | `92.5% (Riff: 81.2%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 75 | **12 Frosty the Snow Man** | `92.5% (Riff: 81.4%)` | `1 locked / 5 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 76 | **01 - Hands Down** | `92.6% (Riff: 81.4%)` | `5 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 77 | **04 - Glory (Remastered)** | `92.6% (Riff: 81.5%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 78 | **13 - Ben Folds - Still Fighting It (Extended Version-previously unreleased)** | `92.7% (Riff: 81.8%)` | `12 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 79 | **10 Gee Whiz, It's Christmas** | `92.7% (Riff: 81.8%)` | `11 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 80 | **12 - If You Can't Leave It Be, Might As Well Make It Bleed** | `92.8% (Riff: 81.9%)` | `12 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 81 | **01 Jingle Bell Rock** | `92.9% (Riff: 82.3%)` | `8 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 82 | **13 - Saints and Sailors (MTV Unplugged)** | `92.9% (Riff: 82.3%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 83 | **01-01 Sleigh Ride** | `93.0% (Riff: 82.5%)` | `15 locked / 10 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 84 | **06 - Just Can't Get Enough (from _A Minecraft Movie_) [Instrumental Version]** | `93.2% (Riff: 82.9%)` | `9 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 85 | **09 - Just What to Say (feat. Chrissy Costanza)** | `93.2% (Riff: 83.1%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 86 | **06 - Slow It Down** | `93.3% (Riff: 83.2%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 87 | **Sleigh Ride 1965 LR (v6.0.1-lr)** | `93.3% (Riff: 83.2%)` | `11 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 88 | **03 - Loved Ones** | `93.3% (Riff: 83.3%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 89 | **13 The Christmas Song** | `93.3% (Riff: 83.3%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 90 | **13 - Several Ways To Die Trying** | `93.4% (Riff: 83.4%)` | `18 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 91 | **03 - Submarines** | `93.4% (Riff: 83.5%)` | `9 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 92 | **B2.0 08 - Go Your Own Way** | `93.4% (Riff: 83.5%)` | `10 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 93 | **B2.0 11 - I Disappear** | `93.4% (Riff: 83.6%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 94 | **19 Christmas Ain't Christmas without the One You Love** | `93.5% (Riff: 84.7%)` | `17 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 95 | **23 Winter Wonderland** | `93.5% (Riff: 83.7%)` | `9 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 96 | **11 Merry Christmas Darling** | `93.5% (Riff: 83.9%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 97 | **18 Sleigh Ride** | `93.6% (Riff: 84.0%)` | `12 locked / 8 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 98 | **02 - Rapid Hope Loss** | `93.6% (Riff: 84.1%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 99 | **B01- Bear's Den - Agape** | `93.8% (Riff: 84.4%)` | `1 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 100 | **01 It Came Upon a Midnight Clear - Overture** | `94.0% (Riff: 85.0%)` | `3 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 101 | **09 - Waiting For Nothing** | `94.0% (Riff: 85.1%)` | `13 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 102 | **01 - I Feel Alive** | `94.1% (Riff: 85.2%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 103 | **10 - Flapper Girl** | `94.1% (Riff: 85.3%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 104 | **07 - Once We Were Children** | `94.2% (Riff: 85.5%)` | `29 locked / 13 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 105 | **02 - Classy Girls** | `94.2% (Riff: 85.6%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 106 | **10 Carol Of The Bells** | `94.3% (Riff: 85.8%)` | `1 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 107 | **12 - Ben Folds - Gracie (Album Version)** | `94.4% (Riff: 86.0%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 108 | **05 - Ho Hey** | `94.4% (Riff: 86.0%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 109 | **KorokRockLegendofZelda** | `94.5% (Riff: 86.1%)` | `7 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 110 | **17 My Christmas Tree** | `94.6% (Riff: 86.5%)` | `13 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 111 | **08 - Big Parade** | `94.6% (Riff: 86.6%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 112 | **09 - Carve Your Heart Out Yourself** | `94.8% (Riff: 86.9%)` | `11 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 113 | **02 - Hope** | `94.8% (Riff: 87.0%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 114 | **02 - Noah Kahan - Stick Season** | `94.9% (Riff: 87.2%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 115 | **01-01 I Feel Alive (from _A Minecraft Movie_)** | `95.0% (Riff: 87.5%)` | `11 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 116 | **15 - Hands Down (MTV Unplugged)** | `95.0% (Riff: 87.5%)` | `2 locked / 10 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 117 | **B2.0 12 - I Feel Alive** | `95.1% (Riff: 87.7%)` | `11 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 118 | **01 - I Feel Alive (from “A Minecraft Movie”)** | `95.1% (Riff: 87.8%)` | `9 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 119 | **B2.0 15 - Sleigh Ride (1965)** | `95.2% (Riff: 88.1%)` | `14 locked / 10 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 120 | **10 - For You to Notice (MTV Unplugged)** | `95.3% (Riff: 88.3%)` | `7 locked / 14 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 121 | **07 - Steve's Lava Chicken** | `95.4% (Riff: 88.4%)` | `1 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 122 | **fun. - 11. Stitch Me Up** | `95.4% (Riff: 88.5%)` | `8 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 123 | **06 White Christmas** | `95.4% (Riff: 88.5%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 124 | **12 - Screaming Infidelities (MTV Unplugged)** | `95.5% (Riff: 88.8%)` | `1 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 125 | **B2.0 02 - Blinding Lights** | `95.6% (Riff: 88.9%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 126 | **20 I Saw Mommy Kissing Santa Claus** | `95.6% (Riff: 89.0%)` | `4 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 127 | **B07- 06 - Campus** | `95.6% (Riff: 89.0%)` | `5 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 128 | **05 - Noah Kahan - Maine** | `95.6% (Riff: 89.1%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 129 | **Goron Strength (Tribal) (Legend of Zelda) (Remix)** | `95.7% (Riff: 89.2%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 130 | **06 It's Christmas Time** | `95.8% (Riff: 89.6%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 131 | **B03- 01 - Move on Up (Single Edit)** | `95.9% (Riff: 90.4%)` | `2 locked / 19 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 132 | **06 - The Crooked Kind** | `96.0% (Riff: 90.0%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 133 | **04 - Zero to Hero** | `96.1% (Riff: 90.2%)` | `7 locked / 9 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 134 | **06 - Ghost Of A Good Thing** | `96.1% (Riff: 90.3%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 135 | **15 Medley- Deck the Halls-Bring a Torch** | `96.2% (Riff: 90.6%)` | `3 locked / 6 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 136 | **05 - The Sharp Hint of New Tears (MTV Unplugged)** | `96.4% (Riff: 91.0%)` | `5 locked / 6 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 137 | **B02- 01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `96.5% (Riff: 91.2%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 138 | **02 - Bird's Eye** | `96.5% (Riff: 91.4%)` | `5 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 139 | **UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity** | `96.6% (Riff: 91.4%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 140 | **05 - Waterfall** | `96.6% (Riff: 91.5%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 141 | **01 - Sunbeams** | `96.8% (Riff: 91.9%)` | `8 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 142 | **05 - Lower the Heavens** | `96.9% (Riff: 92.3%)` | `9 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 143 | **18 Sleigh Ride LR (v6.0.1-lr-d7)** | `97.0% (Riff: 92.4%)` | `9 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 144 | **B2.0 20 - Tom Sawyer** | `97.0% (Riff: 92.6%)` | `3 locked / 10 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 145 | **07 - Am I Missing** | `97.2% (Riff: 92.9%)` | `13 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 146 | **06 - Alter The Ending** | `97.2% (Riff: 93.0%)` | `5 locked / 5 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 147 | **B2.0 19 - The Luckiest** | `97.5% (Riff: 93.8%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 148 | **B2.0 18 - The Distance** | `97.6% (Riff: 94.1%)` | `8 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 149 | **09 - Ode to Dennis** | `Ergo: 97.9% (Riff: insufficient_data)` | `0 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 150 | **03 - The World Has Turned And Left Me Here** | `98.1% (Riff: 95.2%)` | `3 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 151 | **02 - The Best Deceptions (MTV Unplugged)** | `98.4% (Riff: 96.0%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 152 | **B2.0 17 - The Best Deceptions (MTV Unplugged)** | `98.4% (Riff: 96.0%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 153 | **09 Rudolph the Red-Nosed Reindeer** | `98.6% (Riff: 96.4%)` | `7 locked / 23 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 154 | **02 - When I'm Gone (_A Minecraft Movie_ Version)** | `98.6% (Riff: 96.5%)` | `5 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 155 | **B08- 07 - Still Breathing** | `98.6% (Riff: 96.5%)` | `13 locked / 6 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 156 | **07 - Dance With Everybody** | `98.6% (Riff: 96.6%)` | `8 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 157 | **B2.0 01 - Agape** | `98.7% (Riff: 96.7%)` | `4 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 158 | **01 - Good to Be Alive** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 159 | **01 - I See A Dreamer** | `100.0% (Riff: 100.0%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 160 | **01 - Permanent** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 161 | **01 It Came Upon a Midnight Clear** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 162 | **02 - Waking Up** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 6 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 163 | **03 - Broken Headlights** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 164 | **03 An Old-Fashioned Christmas** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 165 | **04 - The Funeral** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 166 | **04 Christmas Waltz** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 167 | **05 - About Today** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 11 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 168 | **07 - Stubborn Love** | `100.0% (Riff: 100.0%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 169 | **07 Have Yourself A Merry Little Christmas** | `Ergo: 100.0% (Riff: insufficient_data)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 170 | **08 - Birthday Rap** | `100.0% (Riff: 100.0%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 171 | **09 - Charlie Boy** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 172 | **12 Christ Is Born** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 173 | **13 O Holy Night** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 174 | **14 - Again I Go Unnoticed (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 175 | **17 Ave Maria** | `100.0% (Riff: 100.0%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 176 | **19 Little Altar Boy** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 177 | **20 I'll Be Home For Christmas** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 178 | **23 - Homesick (Piano)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 179 | **B09- 08 - All Alright** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 180 | **B2.0 03 - Christmas Waltz** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
-| 181 | **B2.0 09 - Have Yourself A Merry Little Christmas** | `100.0% (Riff: 100.0%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 1 | **B2.0 10 - House Of The Rising Sun** | `86.2% (Riff: 74.1%)` | `12 locked / 0 smoothed` | [Bar 45-48 | 00:46 | PART REAL_KEYS_X] Pro Keys friction (LEAP=3) | `Space out rapid G+O chord walls and overlapping inner-finger holds on PART KEYS` |
+| 2 | **02 Overture- Ten Christmas Songs** | `86.3% (Riff: 74.5%)` | `1 locked / 0 smoothed` | [Bar 29–32 | 00:53 | PART GUITAR] Phantom Grind (3.5 NPS while stem RMS < 0.30x median) | `Space out rapid G+O chord walls and overlapping inner-finger holds on PART KEYS` |
+| 3 | **01 It Came Upon a Midnight Clear - Overture** | `86.6% (Riff: 68.3%)` | `3 locked / 0 smoothed` | [Bar 209–212 | 06:57 | PART KEYS] Phantom Grind (3.5 NPS while stem RMS < 0.30x median) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 4 | **11 Someday at Christmas** | `87.1% (Riff: 71.1%)` | `1 locked / 0 smoothed` | [Bar 77-80 | 01:23 | PART REAL_KEYS_X] Pro Keys friction (LEAP=2) | `Smooth fast wide G<->O leaps/whiplash on PART BASS` |
+| 5 | **21 There's Trouble Brewin'** | `87.2% (Riff: 76.7%)` | `13 locked / 3 smoothed` | [Bar 69-72 | 01:14 | PART REAL_KEYS_X] Pro Keys friction (LEAP=5) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 6 | **Novo Amor - Anchor** | `87.3% (Riff: 73.4%)` | `5 locked / 0 smoothed` | [Bar 41–44 | 01:22 | PART DRUMS] Missing Drum Groove (drums.ogg RMS 1.21x median while drums rest) | `No dial changes needed (all tracks balanced at current dials).` |
+| 7 | **Carpenters - Christmas Portrait (Full Album)** | `87.4% (Riff: 77.0%)` | `0 locked / 0 smoothed (Clean)` | [Bar 569-572 | 16:06 | PART REAL_KEYS_X] Pro Keys friction (LEAP=5, XING=1) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 8 | **04 - The Good Fight (MTV Unplugged)** | `87.7% (Riff: 71.0%)` | `0 locked / 3 smoothed` | [Bar 101–104 | 02:21 | PART DRUMS] Sticking friction (FSH=3, TELE=1) | `No dial changes needed (all tracks balanced at current dials).` |
+| 9 | **02 - Classy Girls** | `87.9% (Riff: 71.5%)` | `1 locked / 0 smoothed` | [Bar 70–73 | 02:17 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 10 | **10 - So Beautiful** | `88.6% (Riff: 76.6%)` | `8 locked / 3 smoothed` | [Bar 101–104 | 02:38 | PART DRUMS] Sticking friction (FSH=2, WHIP=1) | `No dial changes needed (all tracks balanced at current dials).` |
+| 11 | **B2.0 06 - Get Back 4 Pizza (TMNT)** | `88.6% (Riff: 76.7%)` | `7 locked / 3 smoothed` | [Bar 43–46 | 00:57 | PART DRUMS] 4/4 backbeat snare dropout (8 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 12 | **12 Frosty the Snow Man** | `88.7% (Riff: 73.5%)` | `0 locked / 1 smoothed` | [Bar 53–56 | 01:07 | PART DRUMS] Missing Drum Groove (drums.ogg RMS 0.93x median while drums rest) | `No dial changes needed (all tracks balanced at current dials).` |
+| 13 | **01 - Albert's Shuffle** | `88.8% (Riff: 75.4%)` | `38 locked / 7 smoothed` | [Bar 257-260 | 03:55 | PART REAL_KEYS_X] Pro Keys friction (LEAP=3) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 14 | **25 Step Into Christmas** | `89.1% (Riff: 77.9%)` | `11 locked / 3 smoothed` | [Bar 137-140 | 03:55 | PART KEYS (Expert)] 5-lane keys friction (RPTR=9) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 15 | **05 - Bend And Not Break** | `89.3% (Riff: 82.3%)` | `11 locked / 0 smoothed` | [Bar 13–16 | 00:21 | PART DRUMS] Drum Phantom Grind (4.1 NPS while drums.ogg RMS < 0.25x median) | `--guitar-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
+| 16 | **05 Sleigh Ride** | `89.5% (Riff: 75.5%)` | `2 locked / 0 smoothed` | [Bar 73-76 | 01:28 | PART REAL_KEYS_X] Pro Keys friction (LEAP=2) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 17 | **06 - Yes** | `89.5% (Riff: 79.5%)` | `12 locked / 27 smoothed` | [Bar 29–32 | 00:45 | PART DRUMS] Drum Phantom Grind (3.7 NPS while drums.ogg RMS < 0.25x median) | `No dial changes needed (all tracks balanced at current dials).` |
+| 18 | **05 - Fresh Snow** | `89.6% (Riff: 75.7%)` | `15 locked / 0 smoothed` | [Bar 70–73 | 02:34 | PART DRUMS] 4/4 backbeat snare dropout (4 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 19 | **B2.0 14 - Run, Rudolph, Run** | `89.6% (Riff: 75.8%)` | `5 locked / 0 smoothed` | [Full Song | 00:00 | PART DRUMS] Low Crash acoustic verification (26% verified across 50 crashes) | `No dial changes needed (all tracks balanced at current dials).` |
+| 20 | **01 - A Footprint Of Feelings** | `89.8% (Riff: 76.2%)` | `6 locked / 0 smoothed` | [Bar 42–45 | 01:37 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 21 | **03 - Change Song** | `89.8% (Riff: 76.2%)` | `29 locked / 0 smoothed` | [Bar 77–80 | 01:54 | PART GUITAR] Phantom Grind (4.8 NPS while stem RMS < 0.30x median) | `--guitar-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
+| 22 | **12 - If You Can't Leave It Be, Might As Well Make It Bleed** | `89.8% (Riff: 80.5%)` | `11 locked / 0 smoothed` | [Bar 53–56 | 01:25 | PART DRUMS] Drum Phantom Grind (4.9 NPS while drums.ogg RMS < 0.25x median) | `No dial changes needed (all tracks balanced at current dials).` |
+| 23 | **Sleigh Ride 1965 LR (v6.0.1-lr)** | `89.8% (Riff: 83.2%)` | `11 locked / 4 smoothed` | [Bar 13-16 | 00:20 | PART GUITAR (Expert)] Playability friction (HBRK=1, TELE=1) | `Smooth fast wide G<->O leaps/whiplash on PART GUITAR` |
+| 24 | **14 Home For The Holidays** | `90.0% (Riff: 76.6%)` | `8 locked / 0 smoothed` | [Bar 42–45 | 01:00 | PART DRUMS] 4/4 backbeat snare dropout (6 isolated bar(s)) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 25 | **01 - I Feel Alive (from “A Minecraft Movie”)** | `90.0% (Riff: 76.7%)` | `6 locked / 1 smoothed` | [Bar 51–54 | 01:36 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 26 | **06 - A Week Without Sunlight** | `90.1% (Riff: 76.9%)` | `41 locked / 18 smoothed` | [Bar 13–16 | 00:13 | PART GUITAR] Phantom Grind (3.7 NPS while stem RMS < 0.30x median) | `--guitar-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
+| 27 | **01 - Sunbeams** | `90.1% (Riff: 77.1%)` | `15 locked / 0 smoothed` | [Bar 20–23 | 00:39 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 28 | **11 - The Brilliant Dance (MTV Unplugged)** | `90.4% (Riff: 79.3%)` | `2 locked / 0 smoothed` | [Bar 53-56 | 02:04 | PART REAL_KEYS_X] Pro Keys friction (IMPS=1) | `Reduce 3 anatomically impossible chord(s) on PART REAL_KEYS_X` |
+| 29 | **11 - Dear Wormwood** | `90.4% (Riff: 77.7%)` | `4 locked / 0 smoothed` | [Bar 34–37 | 01:39 | PART DRUMS] 4/4 backbeat snare dropout (5 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 30 | **03 - Landvetter** | `90.5% (Riff: 79.7%)` | `36 locked / 14 smoothed` | [Bar 269–272 | 04:53 | PART DRUMS] 4/4 backbeat snare dropout (5 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 31 | **01 - Someone To You** | `90.6% (Riff: 78.1%)` | `12 locked / 0 smoothed` | [Bar 55–58 | 01:27 | PART DRUMS] 4/4 backbeat snare dropout (5 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 32 | **18 Selections from ''Nutcracker''** | `90.6% (Riff: 79.9%)` | `4 locked / 5 smoothed` | [Bar 21-24 | 00:25 | PART REAL_KEYS_X] Pro Keys friction (LEAP=4) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 33 | **08 Jingle Bells** | `90.7% (Riff: 80.1%)` | `3 locked / 0 smoothed` | [Bar 33–36 | 01:17 | PART BASS] High hand-shift density (15 wide jumps, 0 anchor whiplash) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 34 | **04 Go Tell It on the Mountain** | `90.7% (Riff: 78.6%)` | `20 locked / 0 smoothed` | [Bar 20–23 | 00:21 | PART DRUMS] 4/4 backbeat snare dropout (4 isolated bar(s)) | `Smooth fast wide G<->O leaps/whiplash on PART BASS` |
+| 35 | **02 Run, Rudolph, Run** | `91.0% (Riff: 81.0%)` | `10 locked / 0 smoothed` | [Bar 9–12 | 00:12 | PART DRUMS] 4/4 backbeat snare dropout (5 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 36 | **15 Medley of 4 Songs** | `91.0% (Riff: 81.0%)` | `5 locked / 0 smoothed` | [Bar 149-152 | 03:18 | PART REAL_KEYS_X] Pro Keys friction (LEAP=2) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 37 | **B2.0 04 - Fresh Snow** | `91.1% (Riff: 79.5%)` | `21 locked / 0 smoothed` | [Bar 70–73 | 02:34 | PART DRUMS] 4/4 backbeat snare dropout (4 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 38 | **07 - Still Breathing** | `91.1% (Riff: 83.0%)` | `14 locked / 0 smoothed` | [Bar 117–120 | 03:08 | PART DRUMS] Sticking friction (TELE=1) | `No dial changes needed (all tracks balanced at current dials).` |
+| 39 | **13 - Ben Folds - Still Fighting It (Extended Version-previously unreleased)** | `91.2% (Riff: 81.8%)` | `12 locked / 3 smoothed` | [Bar 109-112 | 03:11 | PART REAL_KEYS_X] Pro Keys friction (LEAP=1, XING=1) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 40 | **10 Gee Whiz, It's Christmas** | `91.2% (Riff: 83.1%)` | `14 locked / 0 smoothed` | [Bar 17-20 | 00:40 | PART REAL_KEYS_X] Pro Keys friction (LEAP=2) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 41 | **05 - Cry** | `91.2% (Riff: 81.4%)` | `11 locked / 0 smoothed` | [Bar 29–32 | 01:03 | PART KEYS] Phantom Grind (3.6 NPS while stem RMS < 0.30x median) | `--keys-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
+| 42 | **01-01 I Feel Alive (from _A Minecraft Movie_)** | `91.5% (Riff: 80.5%)` | `10 locked / 1 smoothed` | [Bar 51–54 | 01:36 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 43 | **B2.0 08 - Go Your Own Way** | `91.7% (Riff: 83.1%)` | `8 locked / 0 smoothed` | [Bar 84–87 | 02:26 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 44 | **11 - Hey Girl** | `91.8% (Riff: 81.2%)` | `4 locked / 0 smoothed` | [Bar 49–52 | 01:41 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 45 | **08 - Morning Calls** | `91.9% (Riff: 88.8%)` | `14 locked / 4 smoothed` | [Bar 31–34 | 00:49 | PART DRUMS] 4/4 backbeat snare dropout (26 isolated bar(s)) | `--guitar-dial 4 (raise onset threshold to suppress quiet-stem grind)` |
+| 46 | **01-01 Sleigh Ride** | `92.1% (Riff: 83.6%)` | `16 locked / 0 smoothed` | [Full Song | 00:00 | PART DRUMS] Low Crash acoustic verification (26% verified across 43 crashes) | `No dial changes needed (all tracks balanced at current dials).` |
+| 47 | **05 My Favorite Things** | `92.2% (Riff: 85.7%)` | `1 locked / 27 smoothed` | [Bar 49–52 | 00:55 | PART KEYS] Phantom Grind (3.9 NPS while stem RMS < 0.30x median) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 48 | **01 Jingle Bell Rock** | `92.2% (Riff: 82.3%)` | `8 locked / 0 smoothed` | [Bar 21-24 | 00:41 | PART REAL_KEYS_X] Pro Keys friction (IMPS=1) | `Reduce 1 anatomically impossible chord(s) on PART REAL_KEYS_X` |
+| 49 | **13 - Several Ways To Die Trying** | `92.4% (Riff: 83.1%)` | `18 locked / 1 smoothed` | [Bar 68–71 | 01:40 | PART DRUMS] 4/4 backbeat snare dropout (5 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 50 | **24 This Christmas** | `92.5% (Riff: 88.1%)` | `6 locked / 0 smoothed` | [Bar 101-104 | 02:10 | PART REAL_KEYS_X] Pro Keys friction (LEAP=3) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 51 | **04 - New Zealand** | `92.6% (Riff: 83.1%)` | `18 locked / 9 smoothed` | [Bar 169–172 | 03:01 | PART DRUMS] Sticking friction (WHIP=1) | `Smooth fast wide G<->O leaps/whiplash on PART BASS` |
+| 52 | **Goron Strength (Tribal) (Legend of Zelda) (Remix)** | `92.7% (Riff: 87.0%)` | `3 locked / 0 smoothed` | [Bar 13-16 | 00:30 | PART REAL_KEYS_X] Pro Keys friction (LEAP=2) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 53 | **B2.0 11 - I Disappear** | `92.7% (Riff: 83.6%)` | `6 locked / 0 smoothed` | [Bar 22–25 | 00:42 | PART DRUMS] 4/4 backbeat snare dropout (3 isolated bar(s)) | `Smooth fast wide G<->O leaps/whiplash on PART GUITAR` |
+| 54 | **09 - Just What to Say (feat. Chrissy Costanza)** | `92.8% (Riff: 83.8%)` | `7 locked / 0 smoothed` | [Bar 141–144 | 03:21 | PART GUITAR] Missing Hook (other.ogg RMS 2.28x median while guitar rests) | `No dial changes needed (all tracks balanced at current dials).` |
+| 55 | **18 Sleigh Ride** | `92.9% (Riff: 84.0%)` | `12 locked / 2 smoothed` | [Full Song | 00:00 | PART DRUMS] Low Crash acoustic verification (35% verified across 49 crashes) | `No dial changes needed (all tracks balanced at current dials).` |
+| 56 | **15 - Hands Down (MTV Unplugged)** | `92.9% (Riff: 87.5%)` | `2 locked / 2 smoothed` | [Bar 57–60 | 01:12 | PART DRUMS] Sticking friction (EXIT=1, FSH=4, WHIP=1) | `No dial changes needed (all tracks balanced at current dials).` |
+| 57 | **10 Carol Of The Bells** | `93.0% (Riff: 85.8%)` | `1 locked / 0 smoothed` | [Bar 25-28 | 00:21 | PART REAL_KEYS_X] Pro Keys friction (LEAP=4) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 58 | **B01- Bear's Den - Agape** | `93.1% (Riff: 84.4%)` | `1 locked / 3 smoothed` | [Bar 53–56 | 01:23 | PART DRUMS] Crash spam (90 crashes, 23.7/min, 27.5% of hands, 0 rapid clusters) | `--drums-dial 4 (raise cymbal/crash threshold to curb false Green Crash triggers)` |
+| 59 | **06 It's Christmas Time** | `93.1% (Riff: 86.2%)` | `2 locked / 0 smoothed` | [Bar 5-8 | 00:05 | PART REAL_KEYS_X] Pro Keys friction (LEAP=5, XING=1) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 60 | **03 - As Lovers Go** | `93.1% (Riff: 84.5%)` | `9 locked / 0 smoothed` | [Bar 31–34 | 01:03 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 61 | **19 Christmas Ain't Christmas without the One You Love** | `93.2% (Riff: 84.7%)` | `17 locked / 0 smoothed` | [Bar 25-28 | 00:51 | PART REAL_KEYS_X] Pro Keys friction (LEAP=4) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 62 | **09 - Waiting For Nothing** | `93.2% (Riff: 86.5%)` | `10 locked / 0 smoothed` | [Bar 161–164 | 05:29 | PART DRUMS] Sticking friction (TELE=1) | `No dial changes needed (all tracks balanced at current dials).` |
+| 63 | **04 - Zero to Hero** | `93.3% (Riff: 90.7%)` | `4 locked / 5 smoothed` | [Bar 81-84 | 02:18 | PART REAL_KEYS_X] Pro Keys friction (LEAP=2) | `Space out rapid G+O chord walls and overlapping inner-finger holds on PART KEYS` |
+| 64 | **01 - I Feel Alive** | `93.5% (Riff: 85.5%)` | `4 locked / 0 smoothed` | [Bar 89–92 | 02:47 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 65 | **04 - Glory (Remastered)** | `93.6% (Riff: 85.6%)` | `28 locked / 0 smoothed` | [Bar 133–136 | 05:26 | PART DRUMS] 4/4 backbeat snare dropout (3 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 66 | **B2.0 15 - Sleigh Ride (1965)** | `93.7% (Riff: 87.8%)` | `16 locked / 0 smoothed` | [Full Song | 00:00 | PART DRUMS] Low Crash acoustic verification (26% verified across 43 crashes) | `No dial changes needed (all tracks balanced at current dials).` |
+| 67 | **08 - 1994** | `93.8% (Riff: 86.2%)` | `10 locked / 0 smoothed` | [Bar 49–52 | 01:42 | PART DRUMS] Sticking friction (WHIP=1) | `No dial changes needed (all tracks balanced at current dials).` |
+| 68 | **08 - Big Parade** | `93.8% (Riff: 86.3%)` | `10 locked / 2 smoothed` | [Bar 96–99 | 03:07 | PART DRUMS] 4/4 backbeat snare dropout (3 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 69 | **B2.0 16 - Superstition** | `93.8% (Riff: 88.1%)` | `14 locked / 0 smoothed` | [Bar 145–148 | 02:52 | PART KEYS] Phantom Grind (3.8 NPS while stem RMS < 0.30x median) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 70 | **11 - Morning Song** | `93.9% (Riff: 86.5%)` | `4 locked / 0 smoothed` | [Full Song | 00:00 | PART DRUMS] Low Crash acoustic verification (38% verified across 21 crashes) | `No dial changes needed (all tracks balanced at current dials).` |
+| 71 | **01 - Move on Up (Single Edit)** | `93.9% (Riff: 90.0%)` | `3 locked / 1 smoothed` | [Bar 77–80 | 02:13 | PART DRUMS] Sticking friction (TELE=2) | `Review flagged drum sticking hotspots (arm crossovers / cymbal-tom whips)` |
+| 72 | **06 - Alter The Ending** | `94.5% (Riff: 88.3%)` | `3 locked / 9 smoothed` | [Bar 25–28 | 00:36 | PART DRUMS] Drum Phantom Grind (3.4 NPS while drums.ogg RMS < 0.25x median) | `No dial changes needed (all tracks balanced at current dials).` |
+| 73 | **B2.0 12 - I Feel Alive** | `94.5% (Riff: 88.0%)` | `11 locked / 1 smoothed` | [Bar 51–54 | 01:36 | PART DRUMS] 4/4 backbeat snare dropout (3 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 74 | **B2.0 20 - Tom Sawyer** | `94.8% (Riff: 92.6%)` | `3 locked / 6 smoothed` | [Bar 129–132 | 02:57 | PART DRUMS] Sticking friction (FSH=7, WHIP=1) | `Review flagged drum sticking hotspots (arm crossovers / cymbal-tom whips)` |
+| 75 | **06 - Campus** | `94.8% (Riff: 88.8%)` | `6 locked / 3 smoothed` | [Bar 6–9 | 00:08 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 76 | **15 Medley- Deck the Halls-Bring a Torch** | `94.8% (Riff: 90.6%)` | `3 locked / 0 smoothed` | [Bar 133-136 | 02:38 | PART REAL_KEYS_X] Pro Keys friction (LEAP=2) | `Smooth fast wide G<->O leaps/whiplash on PART BASS` |
+| 77 | **18 Sleigh Ride LR (v6.0.1-lr-d7)** | `94.9% (Riff: 92.4%)` | `9 locked / 4 smoothed` | [Bar 61–64 | 01:29 | PART DRUMS] Sticking friction (FSH=1, WHIP=2) | `Review flagged drum sticking hotspots (arm crossovers / cymbal-tom whips)` |
+| 78 | **B2.0 05 - Fun, Fun, Fun** | `95.0% (Riff: 92.7%)` | `15 locked / 0 smoothed` | [Bar 105-108 | 03:18 | PART REAL_KEYS_X] Pro Keys friction (LEAP=5) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 79 | **07 - Dance With Everybody** | `95.1% (Riff: 91.2%)` | `11 locked / 0 smoothed` | [Bar 33-36 | 01:04 | PART REAL_KEYS_X] Pro Keys friction (LEAP=2) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 80 | **10 - For You to Notice (MTV Unplugged)** | `95.6% (Riff: 94.2%)` | `7 locked / 0 smoothed` | [Bar 6–9 | 00:06 | PART DRUMS] 4/4 backbeat snare dropout (28 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 81 | **05 - The Sharp Hint of New Tears (MTV Unplugged)** | `95.7% (Riff: 91.0%)` | `6 locked / 3 smoothed` | [Full Song | 00:00 | PART DRUMS] Low Crash acoustic verification (53% verified across 19 crashes) | `No dial changes needed (all tracks balanced at current dials).` |
+| 82 | **10 - Flapper Girl** | `96.0% (Riff: 91.8%)` | `7 locked / 0 smoothed` | [Bar 9-12 | 00:17 | PART REAL_KEYS_X] Pro Keys friction (LEAP=2) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 83 | **05 - Lower the Heavens** | `96.1% (Riff: 92.0%)` | `8 locked / 0 smoothed` | [Bar 15–18 | 00:28 | PART DRUMS] 4/4 backbeat snare dropout (6 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 84 | **07 - Am I Missing** | `96.5% (Riff: 92.9%)` | `13 locked / 2 smoothed` | [Bar 22–25 | 00:34 | PART DRUMS] 4/4 backbeat snare dropout (6 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 85 | **01 - I See A Dreamer** | `Ergo: 96.5% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | [Bar 57-60 | 01:45 | PART REAL_KEYS_X] Pro Keys friction (IMPS=1) | `Reduce 1 anatomically impossible chord(s) on PART REAL_KEYS_X` |
+| 86 | **09 Rudolph the Red-Nosed Reindeer** | `96.8% (Riff: 95.5%)` | `6 locked / 0 smoothed` | [Bar 113-116 | 02:25 | PART REAL_KEYS_X] Pro Keys friction (LEAP=3) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 87 | **02 - When I'm Gone (_A Minecraft Movie_ Version)** | `97.0% (Riff: 94.3%)` | `4 locked / 2 smoothed` | [Bar 27–30 | 00:34 | PART DRUMS] 4/4 backbeat snare dropout (5 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 88 | **04 - Hakuna Matata** | `97.9% (Riff: 100.0%)` | `1 locked / 5 smoothed` | [Bar 33–36 | 00:47 | PART DRUMS] Missing Drum Groove (drums.ogg RMS 0.88x median while drums rest) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 89 | **B2.0 01 - Agape** | `98.0% (Riff: 96.7%)` | `4 locked / 0 smoothed` | [Bar 66–69 | 01:44 | PART DRUMS] 4/4 backbeat snare dropout (3 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 90 | **01 - Good to Be Alive** | `98.6% (Riff: 100.0%)` | `5 locked / 0 smoothed` | [Bar 69-72 | 01:51 | PART REAL_KEYS_X] Pro Keys friction (IMPS=1) | `Reduce 1 anatomically impossible chord(s) on PART REAL_KEYS_X` |
+| 91 | **04 - The Funeral** | `Ergo: 98.8% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | [Bar 71–74 | 03:16 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 92 | **09 Christmas Song (Chestnuts Roasting On An Open Fire)** | `Ergo: 98.8% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | [Bar 121–124 | 03:28 | PART GUITAR] Missing Hook (other.ogg RMS 1.94x median while guitar rests) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 93 | **13 O Holy Night** | `Ergo: 98.8% (Riff: insufficient_data)` | `0 locked / 4 smoothed` | [Bar 89-92 | 02:03 | PART REAL_KEYS_X] Pro Keys friction (LEAP=3) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 94 | **23 - Homesick (Piano)** | `Ergo: 98.8% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | [Bar 117-120 | 03:30 | PART REAL_KEYS_X] Pro Keys friction (IMPS=1) | `Reduce 1 anatomically impossible chord(s) on PART REAL_KEYS_X` |
+| 95 | **UrbosasFuryLegendofZeldaBreathoftheWildAgeofCalamity** | `Ergo: 98.8% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | [Bar 58–61 | 02:16 | PART DRUMS] 4/4 backbeat snare dropout (2 isolated bar(s)) | `No dial changes needed (all tracks balanced at current dials).` |
+| 96 | **07 - The Places You Come to Fear the Most (MTV Unplugged)** | `85.0% (Riff: 62.5%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 97 | **14 Rockin' around the Christmas Tree** | `85.5% (Riff: 63.9%)` | `1 locked / 2 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 98 | **21 Silent Night** | `86.2% (Riff: 65.5%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 99 | **02 - Waking Up** | `86.4% (Riff: 66.1%)` | `0 locked / 6 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 100 | **08 - Turpentine Chaser (MTV Unplugged)** | `89.4% (Riff: 73.4%)` | `5 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 101 | **03 - Remember to Breathe (MTV Unplugged)** | `89.4% (Riff: 73.5%)` | `8 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 102 | **01 - Flowers In Your Hair** | `89.6% (Riff: 74.0%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 103 | **06 - So Impossible (MTV Unplugged)** | `90.1% (Riff: 75.2%)` | `13 locked / 3 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 104 | **03 Merry Christmas Baby** | `90.5% (Riff: 76.3%)` | `17 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 105 | **04 - Dead Sea** | `90.5% (Riff: 76.3%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 106 | **01 - Permanent** | `91.1% (Riff: 77.6%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 107 | **B05- 05 - More Than Words** | `91.2% (Riff: 78.0%)` | `19 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 108 | **16 Winter Wonderland,Silver Bells,White Christmas** | `91.2% (Riff: 78.1%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 109 | **14 - Noah Kahan - The View Between Villages** | `91.3% (Riff: 78.2%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 110 | **07 - The Cheers On The Parade** | `91.3% (Riff: 78.3%)` | `22 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 111 | **16 It's Christmas** | `91.3% (Riff: 78.4%)` | `5 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 112 | **22 Merry, Merry Christmas Baby** | `91.4% (Riff: 78.4%)` | `5 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 113 | **24 - Noah Kahan - Call Your Mom** | `91.4% (Riff: 78.5%)` | `12 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 114 | **17 - Along the Road (Live)** | `91.4% (Riff: 78.6%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 115 | **05 - Could This Be Love_** | `91.5% (Riff: 78.7%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 116 | **B2.0 07 - Go Tell It on the Mountain** | `91.6% (Riff: 79.0%)` | `17 locked / 0 smoothed` | None (Clean) | `Wrap fast B<->O trills in MIDI 127 or reduce Orange pinky jackhammers on PART KEYS` |
+| 117 | **02 - Night Stroll** | `91.7% (Riff: 79.3%)` | `13 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 118 | **11 - Water and Bridges (Re-Record)** | `91.7% (Riff: 79.4%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 119 | **01 - Swiss Army Romance (MTV Unplugged)** | `91.8% (Riff: 79.5%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 120 | **05 - Stolen (Single Version)** | `92.0% (Riff: 80.0%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 121 | **B2.0 13 - More Than Words** | `92.1% (Riff: 80.2%)` | `26 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 122 | **02 - Bird's Eye (v7.1.0-df-v2)** | `92.1% (Riff: 80.2%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `Space out rapid G+O chord walls and overlapping inner-finger holds on PART KEYS` |
+| 123 | **04 - The Fog Is Lifting** | `92.3% (Riff: 80.8%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 124 | **09 - Carve Your Heart Out Yourself** | `92.4% (Riff: 81.1%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 125 | **03 - The World Has Turned And Left Me Here** | `92.5% (Riff: 81.4%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 126 | **08 Santa Claus Is Comin' To Town** | `92.7% (Riff: 81.7%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 127 | **01 - Hands Down** | `92.7% (Riff: 81.7%)` | `5 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 128 | **11 - Water And Bridges** | `92.7% (Riff: 81.8%)` | `6 locked / 4 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 129 | **03 - Broken Headlights** | `92.7% (Riff: 81.8%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 130 | **13 - Saints and Sailors (MTV Unplugged)** | `92.9% (Riff: 82.3%)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 131 | **03 - Earls Court** | `93.1% (Riff: 82.7%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 132 | **07 The Man with All the Toys** | `93.1% (Riff: 82.8%)` | `3 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 133 | **06 - Just Can't Get Enough (from _A Minecraft Movie_) [Instrumental Version]** | `93.2% (Riff: 82.9%)` | `9 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 134 | **06 - Slow It Down** | `93.3% (Riff: 83.2%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 135 | **03 - Submarines** | `93.4% (Riff: 83.5%)` | `9 locked / 0 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 136 | **05 - Waterfall** | `93.5% (Riff: 83.7%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 137 | **13 The Christmas Song** | `93.5% (Riff: 83.7%)` | `8 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 138 | **07 - Along the Road (Remastered)** | `93.5% (Riff: 83.8%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 139 | **11 Merry Christmas Darling** | `93.5% (Riff: 83.9%)` | `2 locked / 0 smoothed` | None (Clean) | `Space out rapid G+O chord walls and overlapping inner-finger holds on PART KEYS` |
+| 140 | **02 - Rapid Hope Loss** | `93.6% (Riff: 84.1%)` | `11 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 141 | **09 - Living in Your Letters (MTV Unplugged)** | `93.7% (Riff: 84.2%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 142 | **01 - Great Fairy Fountain (From _The Legend of Zelda_ Skyward Sword_) [Cover]** | `94.0% (Riff: 84.9%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 143 | **07 - Once We Were Children** | `94.0% (Riff: 85.0%)` | `31 locked / 17 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 144 | **fun. - 11. Stitch Me Up** | `94.3% (Riff: 85.7%)` | `8 locked / 0 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 145 | **12 - Ben Folds - Gracie (Album Version)** | `94.4% (Riff: 86.0%)` | `10 locked / 0 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 146 | **17 My Christmas Tree** | `94.6% (Riff: 86.5%)` | `13 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 147 | **02 - Noah Kahan - Stick Season** | `94.9% (Riff: 87.2%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 148 | **06 - The Crooked Kind** | `95.3% (Riff: 88.3%)` | `13 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 149 | **07 - Steve's Lava Chicken** | `95.4% (Riff: 88.4%)` | `1 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 150 | **06 White Christmas** | `95.4% (Riff: 88.5%)` | `7 locked / 0 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 151 | **01-01 My Heroes Have Always Been Cowboys** | `95.4% (Riff: 88.5%)` | `5 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 152 | **12 - Screaming Infidelities (MTV Unplugged)** | `95.5% (Riff: 88.8%)` | `1 locked / 0 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 153 | **20 I Saw Mommy Kissing Santa Claus** | `95.5% (Riff: 88.8%)` | `4 locked / 1 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 154 | **B2.0 02 - Blinding Lights** | `95.6% (Riff: 88.9%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 155 | **03 - Loved Ones** | `95.8% (Riff: 89.5%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 156 | **06 - Ghost Of A Good Thing** | `96.1% (Riff: 90.3%)` | `6 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 157 | **23 Winter Wonderland** | `96.1% (Riff: 90.3%)` | `7 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 158 | **05 - Noah Kahan - Maine** | `96.4% (Riff: 91.0%)` | `2 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 159 | **05 - Ho Hey** | `96.5% (Riff: 91.3%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 160 | **KorokRockLegendofZelda** | `97.4% (Riff: 93.5%)` | `10 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 161 | **B2.0 18 - The Distance** | `97.5% (Riff: 93.7%)` | `9 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 162 | **B2.0 19 - The Luckiest** | `97.5% (Riff: 93.8%)` | `3 locked / 0 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 163 | **02 - Hope** | `97.8% (Riff: 94.5%)` | `9 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 164 | **02 - The Best Deceptions (MTV Unplugged)** | `98.4% (Riff: 96.0%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 165 | **B2.0 17 - The Best Deceptions (MTV Unplugged)** | `98.4% (Riff: 96.0%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 166 | **04 - Carry This Picture** | `98.5% (Riff: 96.3%)` | `8 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 167 | **05 - About Today** | `98.9% (Riff: 100.0%)` | `1 locked / 45 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 168 | **01 It Came Upon a Midnight Clear** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 169 | **03 An Old-Fashioned Christmas** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 1 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 170 | **04 Christmas Waltz** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 171 | **07 - Stubborn Love** | `100.0% (Riff: 100.0%)` | `3 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 172 | **07 Have Yourself A Merry Little Christmas** | `Ergo: 100.0% (Riff: insufficient_data)` | `1 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 173 | **08 - All Alright** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 174 | **08 - Birthday Rap** | `100.0% (Riff: 100.0%)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 175 | **09 - Charlie Boy** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 176 | **09 - Ode to Dennis** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 177 | **12 Christ Is Born** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 178 | **14 - Again I Go Unnoticed (MTV Unplugged)** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 179 | **17 Ave Maria** | `100.0% (Riff: 100.0%)` | `1 locked / 0 smoothed` | None (Clean) | `Smooth fast >1-octave hand leaps and sustained-note traps on PART REAL_KEYS_X` |
+| 180 | **19 Little Altar Boy** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `Space out rapid G+O chord walls and overlapping inner-finger holds on PART KEYS` |
+| 181 | **20 I'll Be Home For Christmas** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 182 | **B2.0 03 - Christmas Waltz** | `Ergo: 100.0% (Riff: insufficient_data)` | `0 locked / 0 smoothed (Clean)` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |
+| 183 | **B2.0 09 - Have Yourself A Merry Little Christmas** | `100.0% (Riff: 100.0%)` | `4 locked / 0 smoothed` | None (Clean) | `No dial changes needed (all tracks balanced at current dials).` |

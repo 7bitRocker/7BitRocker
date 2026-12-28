@@ -2,7 +2,7 @@
 
 Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_architecture_map_md()` / `python 7br.py map`).
 - **Active Root Modules:** `17` (Topological Leaf -> Orchestrator -> CLI Order)
-- **Total Pipeline Source Lines:** `69,575` lines
+- **Total Pipeline Source Lines:** `69,729` lines
 - **Internal Import Graph Verification:** **`0` import cycles (`100%` Strictly Acyclic DAG)**
 
 ---
@@ -180,18 +180,18 @@ Auto-generated via Python `ast` inspection (`scoreboard_reporter.generate_archit
 - **`L2180-L3333`** `audit_instrument_chart_and_difficulties(score_or_path, beat_times, beat_ticks, rbn_strict_pro_keys, allow_yarg_ld_range_shift, drums_dial, ...)` — Comprehensive per-instrument & EMHX difficulty validator checking generated charts against
 - **`L3336-L3352`** `main(argv)` — Top-level function `main`.
 
-## 15. [`autocharter.py`](autocharter.py) (`5,218` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `fetch_lyrics`, `guitar_and_bass`, `human_feel_coach`, `package_song`, `scoreboard_reporter`, `tempo_and_drums`, `vocals_and_harmonies` *(showing `11/43` top-level defs)*
+## 15. [`autocharter.py`](autocharter.py) (`5,372` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `fetch_lyrics`, `guitar_and_bass`, `human_feel_coach`, `package_song`, `scoreboard_reporter`, `tempo_and_drums`, `vocals_and_harmonies` *(showing `11/45` top-level defs)*
 - **`L109-L110`** `class PipelineCancelledError` — Raised when an external caller (such as the Desktop GUI) cancels an active pipeline run.
 - **`L335-L915`** `ingest_multistem_folder(raw_stems_dir, stem_dir, mix_wav, fold_keys_and_other_into_guitar)` — Decode a multi-stem export folder (e.g., Suno 12-stem MP3/WAV or UVR5/Colab folder) via `ffmpeg`
 - **`L1124-L1355`** `ensure_universal_lead_in_pad(stem_dir, mix_wav, target_start_sec, reseparate, grid_npz)` — Universal Multiplatform Lead-In Normalizer (RB3 Xbox 360 / Magma / YARG / Clone Hero):
 - **`L1565-L1648`** `class _RemoteMultipartUpload` — Streaming RFC 7578 multipart body for `autocharter.py` remote GPU separation. (methods: `content_type, reset, read, close`)
 - **`L1651-L1856`** `separate_remote_gpu_stems(src_audio, stem_dir, endpoint_url, auth_token, model_key, timeout_seconds, ...)` — Separate `src_audio` on the user's opt-in BYO Modal / LAN GPU stemmer endpoint, unpack
-- **`L2009-L2480`** `ensure_stems_and_mix(song_entry, stem_mode, reseparate, fold_keys_and_other_into_guitar, no_keys, profile, ...)` — Ensure 44.1kHz stereo mix WAV and 6-stem separation (`auto`, `bs_roformer_sw`, `6s`, `hybrid`, or `split_stereo_ft`) exist for `so`...
-- **`L2483-L2649`** `batch_preseparate_stems(songs, stem_mode, reseparate, split_stereo_stems)` — When running a multi-song batch in 6-stem Demucs mode, stage each pending track under an
-- **`L2705-L2737`** `class _ThreadScopedStream` — Thread-aware stream proxy so concurrent stage/vocal worker threads capture isolated stdout/stderr. (methods: `push, pop, _active, write, writelines`)
-- **`L2909-L3063`** `run_pipeline_for_job(job, song_entry, genre_key, instruments, auto_skip_empty, intensity, ...)` — Execute the AutoCharter Stage 2-4 pipeline directly from a canonical `SongChartJob`
-- **`L4493-L4794`** `parse_args()` — Top-level function `parse_args`.
-- **`L5067-L5214`** `main()` — Top-level function `main`.
+- **`L2121-L2634`** `ensure_stems_and_mix(song_entry, stem_mode, reseparate, fold_keys_and_other_into_guitar, no_keys, profile, ...)` — Ensure 44.1kHz stereo mix WAV and 6-stem separation (`auto`, `bs_roformer_sw`, `6s`, `hybrid`, or `split_stereo_ft`) exist for `so`...
+- **`L2637-L2803`** `batch_preseparate_stems(songs, stem_mode, reseparate, split_stereo_stems)` — When running a multi-song batch in 6-stem Demucs mode, stage each pending track under an
+- **`L2859-L2891`** `class _ThreadScopedStream` — Thread-aware stream proxy so concurrent stage/vocal worker threads capture isolated stdout/stderr. (methods: `push, pop, _active, write, writelines`)
+- **`L3063-L3217`** `run_pipeline_for_job(job, song_entry, genre_key, instruments, auto_skip_empty, intensity, ...)` — Execute the AutoCharter Stage 2-4 pipeline directly from a canonical `SongChartJob`
+- **`L4647-L4948`** `parse_args()` — Top-level function `parse_args`.
+- **`L5221-L5368`** `main()` — Top-level function `main`.
 
 ## 16. [`stitch_album.py`](stitch_album.py) (`2,420` lines) — Internal Imports: `auditor`, `charting_rules_and_profiles`, `package_song` *(showing `8/19` top-level defs)*
 - **`L103-L159`** `discover_album_packages(album_dir, output_root, packages)` — Resolve ordered compiled song package folders (`notes.mid` + `song.ogg`):

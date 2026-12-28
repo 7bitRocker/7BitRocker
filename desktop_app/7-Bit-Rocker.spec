@@ -39,7 +39,17 @@ datas: list[tuple[str, str]] = [
     (str(ASSETS_DIR), "assets"),
 ]
 binaries: list[tuple[str, str]] = []
-hiddenimports: list[str] = collect_submodules("seven_bit_rocker")
+hiddenimports: list[str] = collect_submodules("seven_bit_rocker") + [
+    # Explicit Pillow image plugins for Converter cover-art / png_xbox encoding
+    # (avoid collect_submodules("PIL") so excluded tkinter/PyQt adapters are not pulled in).
+    "PIL",
+    "PIL.Image",
+    "PIL.ImageDraw",
+    "PIL.PngImagePlugin",
+    "PIL.JpegImagePlugin",
+    "PIL.BmpImagePlugin",
+    "PIL.WebPImagePlugin",
+]
 
 # Explicitly collect essential PySide6 Qt plugins (Conda-forge ICU shadowing can cause
 # PyInstaller's isolated hook subprocess to miss QLibraryInfo.PluginsPath).

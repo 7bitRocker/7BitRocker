@@ -1,4 +1,4 @@
-"""Tab 3: SETTINGS — Local retro preferences for startup, audio, export format & cache."""
+"""Tab 4: SETTINGS — Local retro preferences for startup, audio, export format & cache."""
 
 from __future__ import annotations
 

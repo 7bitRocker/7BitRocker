@@ -1,4 +1,4 @@
-# 7-Bit Rocker / AutoCharter (v7.0.0) -- Python Dependencies
+# 7-Bit Rocker / AutoCharter (v8.0.0) -- Python Dependencies
 # Recommended environment: Python 3.10+ (Conda env `autocharter`) plus system `ffmpeg` on PATH.
 
 # Core MIR, Signal Processing & Symbolic MIDI

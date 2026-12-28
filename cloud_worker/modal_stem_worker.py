@@ -32,7 +32,7 @@ Quick Modal Deploy (3 commands):
        modal setup
        modal deploy cloud_worker/modal_stem_worker.py
   4. Paste the printed HTTPS endpoint URL and `wk-...:ws-...` token into
-     7-Bit Rocker -> 3. SETTINGS -> Cloud / Remote GPU Stemmer.
+     7-Bit Rocker -> 4. SETTINGS -> Cloud / Remote GPU Stemmer.
 """
 
 from __future__ import annotations

@@ -1952,6 +1952,118 @@ def separate_bs_roformer_sw_stems(
     return True
 
 
+_DEFORMER_CANON_ROLES = ("vocals", "drums", "bass", "guitar", "piano", "other")
+_DEFORMER_AUX_ROLES = (
+    "e_guitar",
+    "ac_guitar",
+    "piano_acoustic",
+    "keys_synth",
+    "wind",
+    "strings",
+    "pitched_perc",
+    "sitar",
+    "sfx",
+)
+_DEFORMER_REQUIRED_GRANULAR = ("e_guitar", "ac_guitar", "piano_acoustic", "keys_synth")
+
+
+def _find_bridge_deformer_dir(
+    bridge_root: str,
+    song_id: str,
+    audio_path: str = "",
+    stem_dir: str = "",
+) -> str | None:
+    """
+    Locate a complete Meta DeFormer 12-stem directory (`<Song>_DeFormer12`) under
+    `<bridge_root>/Stems_Output/`. Accepts lossless `.flac` (`> 1 KB`) or `.wav` (`> 44 KB`).
+    Enforces the same `AUTOCHARTER_BRIDGE_ROOT` / `DEMUCS_OUT_ROOT` containment guard as
+    `_find_bridge_roformer_sw_dir()` so isolated unit tests never pull from Google Drive.
+    """
+    if not bridge_root:
+        return None
+    if not os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() and stem_dir:
+        try:
+            abs_stem = os.path.normcase(os.path.abspath(stem_dir))
+            abs_demucs = os.path.normcase(os.path.abspath(DEMUCS_OUT_ROOT))
+            if os.path.commonpath([abs_stem, abs_demucs]) != abs_demucs:
+                return None
+        except Exception:
+            return None
+
+    stems_out_root = os.path.join(bridge_root, "Stems_Output")
+    if not os.path.isdir(stems_out_root):
+        return None
+
+    cands = [f"{song_id}_deformer12".lower()]
+    if audio_path:
+        base_name = os.path.splitext(os.path.basename(audio_path))[0]
+        cand_a = f"{base_name}_deformer12".lower()
+        if cand_a not in cands:
+            cands.append(cand_a)
+
+    try:
+        entries = {d.lower(): d for d in os.listdir(stems_out_root)}
+    except Exception:
+        return None
+
+    req_roles = (*_DEFORMER_CANON_ROLES, *_DEFORMER_REQUIRED_GRANULAR)
+
+    def _role_file_ok(folder: str, role: str) -> tuple[bool, int]:
+        for ext, min_sz in ((".wav", 44_000), (".flac", 1_000)):
+            fp = os.path.join(folder, f"{role}{ext}")
+            if os.path.isfile(fp):
+                sz = os.path.getsize(fp)
+                if sz > min_sz:
+                    return True, sz
+        return False, 0
+
+    for key in cands:
+        folder_name = entries.get(key)
+        if not folder_name:
+            continue
+        full_dir = os.path.join(stems_out_root, folder_name)
+        if not os.path.isdir(full_dir):
+            continue
+        sizes: dict[str, int] = {}
+        ok = True
+        for role in req_roles:
+            found, sz = _role_file_ok(full_dir, role)
+            if not found:
+                ok = False
+                break
+            sizes[role] = sz
+        if ok and max(sizes.get(r, 0) for r in ("drums", "vocals", "guitar", "bass", "piano")) > 20_000:
+            return full_dir
+    return None
+
+
+def _import_bridge_deformer_stems(src_dir: str, stem_dir: str) -> list[str]:
+    """
+    Atomically import all 15 DeFormer 12-stem files (`.wav` copied, `.flac` decoded to
+    `PCM_16` `.wav`) from `src_dir` into `stem_dir`.
+    """
+    import shutil as _sh_df
+    import soundfile as _sf_df
+
+    os.makedirs(stem_dir, exist_ok=True)
+    imported: list[str] = []
+    for role in (*_DEFORMER_CANON_ROLES, *_DEFORMER_AUX_ROLES):
+        src_wav = os.path.join(src_dir, f"{role}.wav")
+        src_flac = os.path.join(src_dir, f"{role}.flac")
+        dst_wav = os.path.join(stem_dir, f"{role}.wav")
+        tmp_wav = f"{dst_wav}.{os.getpid()}.tmp.wav"
+        if os.path.isfile(src_wav):
+            _sh_df.copy2(src_wav, tmp_wav)
+            os.replace(tmp_wav, dst_wav)
+            imported.append(role)
+        elif os.path.isfile(src_flac):
+            data, sr = _sf_df.read(src_flac, dtype="float32", always_2d=True)
+            _sf_df.write(tmp_wav, data, int(sr), subtype="PCM_16")
+            os.replace(tmp_wav, dst_wav)
+            imported.append(role)
+    return sorted(imported)
+
+
 def _find_bridge_roformer_sw_dir(
     bridge_root: str,
     song_id: str,
@@ -2125,8 +2237,50 @@ def ensure_stems_and_mix(
     bridge_root = os.environ.get("AUTOCHARTER_BRIDGE_ROOT", "").strip() or r"G:\My Drive\AutoCharter_Bridge"
     src_audio_hint = song_entry.get("audio_path") or mix_wav or ""
 
+    deformer_bridge_dir: str | None = None
     if (
         not (raw_stems_dir and os.path.isdir(raw_stems_dir))
+        and split_stereo_stems is not True
+        and not (stem_mode_explicit and stem_mode in ("6s", "hybrid", "split_stereo_ft", "bs_roformer_sw"))
+    ):
+        deformer_bridge_dir = _find_bridge_deformer_dir(
+            bridge_root, song_id, src_audio_hint, stem_dir=stem_dir
+        )
+        if deformer_bridge_dir is not None:
+            if (
+                prev_mode != "deformer_m"
+                or reseparate
+                or not os.path.isfile(os.path.join(stem_dir, "e_guitar.wav"))
+                or not os.path.isfile(os.path.join(stem_dir, "drums.wav"))
+            ):
+                imported = _import_bridge_deformer_stems(deformer_bridge_dir, stem_dir)
+                for stale_fn in _stale_stem_sidecars:
+                    stale_p = os.path.join(stem_dir, stale_fn)
+                    if os.path.isfile(stale_p):
+                        try:
+                            os.remove(stale_p)
+                        except Exception:
+                            pass
+                if grid_npz and os.path.isfile(grid_npz):
+                    try:
+                        os.remove(grid_npz)
+                    except Exception:
+                        pass
+                with open(mode_file, "w", encoding="utf-8") as f:
+                    f.write("deformer_m")
+                prev_mode = "deformer_m"
+                reseparate = False
+                print(
+                    f"  [DeFormer-12Stem] Imported {len(imported)} stems from '{deformer_bridge_dir}' -> '{stem_dir}' (cleared stale sidecars & beat grid)",
+                    flush=True,
+                )
+            stem_mode = "deformer_m"
+            stem_mode_explicit = False
+            wants_remote_deformer = False
+
+    if (
+        deformer_bridge_dir is None
+        and not (raw_stems_dir and os.path.isdir(raw_stems_dir))
         and split_stereo_stems is not True
         and not wants_remote_deformer
         and not (stem_mode_explicit and stem_mode in ("6s", "hybrid", "split_stereo_ft"))
@@ -2175,7 +2329,7 @@ def ensure_stems_and_mix(
     if (
         eff_split_stereo
         and not (raw_stems_dir and os.path.isdir(raw_stems_dir))
-        and (split_stereo_stems is True or prev_mode != "bs_roformer_sw")
+        and (split_stereo_stems is True or prev_mode not in ("bs_roformer_sw", "deformer_m"))
     ):
         stem_mode = "split_stereo_ft"
         stem_mode_explicit = True

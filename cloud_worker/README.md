@@ -42,7 +42,7 @@ Best for power charters who want **1-click stem separation right inside 7-Bit Ro
    ```
    Modal will print two URLs ending in `--7br-stem-separate.<region>.modal.run` and `--7br-stem-health.<region>.modal.run`.
 4. **Connect Inside 7-Bit Rocker:**
-   * Open **7-Bit Rocker → `3. SETTINGS` → `CLOUD & REMOTE GPU STEMMER (OPT-IN)`**.
+   * Open **7-Bit Rocker → `4. SETTINGS` → `CLOUD & REMOTE GPU STEMMER (OPT-IN)`**.
    * Enable **Use Custom Remote GPU Stem Endpoint for Full-Mix Songs**.
    * Paste your **`https://<workspace>--7br-stem-separate.<region>.modal.run`** URL and your **`wk-...:ws-...`** token, then click **TEST CONNECTION**.
    * Now whenever you drop an `.mp3`/`.flac` in **1. AUTO-CHARTER** and click **ROCK!**, 7-Bit Rocker separates the 6 lossless stems on your L4 GPU in ~20–30s, caches them locally, and runs all DSP charting & future difficulty dial tweaks locally!
@@ -58,7 +58,7 @@ Have a gaming desktop with an NVIDIA RTX GPU in another room and want to chart f
    ```powershell
    python cloud_worker/modal_stem_worker.py --serve-local --host 0.0.0.0 --port 8765 --token my-home-lan-secret-123
    ```
-2. On your laptop in **7-Bit Rocker → `3. SETTINGS`**:
+2. On your laptop in **7-Bit Rocker → `4. SETTINGS`**:
    * Endpoint URL: `http://<GAMING-PC-LAN-IP>:8765/separate`
    * Auth Token: `my-home-lan-secret-123`
 

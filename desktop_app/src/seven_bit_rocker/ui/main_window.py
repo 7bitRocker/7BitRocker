@@ -33,7 +33,14 @@ from ..version import (
 from .manual_window import ManualBookletWindow
 from .splash_screen import ArcadeSplashDialog
 from .start_screen import StartScreenWidget
-from .tabs import AboutDonateTab, AutoCharterTab, ChartStudioTab, SettingsTab, ShoutOutsTab
+from .tabs import (
+    AboutDonateTab,
+    AutoCharterTab,
+    ChartStudioTab,
+    ConverterTab,
+    SettingsTab,
+    ShoutOutsTab,
+)
 from .widgets import UpdateBanner
 
 
@@ -42,9 +49,10 @@ class MainWindow(QMainWindow):
 
     TAB_AUTO_CHARTER = 0
     TAB_CHART_STUDIO = 1
-    TAB_SETTINGS = 2
-    TAB_ABOUT_DONATE = 3
-    TAB_SHOUT_OUTS = 4
+    TAB_CONVERTER = 2
+    TAB_SETTINGS = 3
+    TAB_ABOUT_DONATE = 4
+    TAB_SHOUT_OUTS = 5
 
     def __init__(
         self,
@@ -166,6 +174,11 @@ class MainWindow(QMainWindow):
             settings_path=self._settings_path,
         )
         self.chart_studio_tab = ChartStudioTab(sfx=self._sfx)
+        self.converter_tab = ConverterTab(
+            sfx=self._sfx,
+            settings=self._settings,
+            settings_path=self._settings_path,
+        )
         self.settings_tab = SettingsTab(
             settings=self._settings,
             sfx=self._sfx,
@@ -177,9 +190,10 @@ class MainWindow(QMainWindow):
 
         self.tabs.addTab(self.auto_charter_tab, "1. AUTO-CHARTER")
         self.tabs.addTab(self.chart_studio_tab, "2. CHART STUDIO")
-        self.tabs.addTab(self.settings_tab, "3. SETTINGS")
-        self.tabs.addTab(self.about_donate_tab, "4. ABOUT / DONATE!")
-        self.tabs.addTab(self.shout_outs_tab, "5. SHOUT OUTS")
+        self.tabs.addTab(self.converter_tab, "3. CONVERTER")
+        self.tabs.addTab(self.settings_tab, "4. SETTINGS")
+        self.tabs.addTab(self.about_donate_tab, "5. ABOUT / DONATE!")
+        self.tabs.addTab(self.shout_outs_tab, "6. SHOUT OUTS")
         self.tabs.currentChanged.connect(lambda _: self._sfx.play("button_blip"))
 
         self._f1_shortcut = QShortcut(QKeySequence("F1"), self)
@@ -255,6 +269,13 @@ class MainWindow(QMainWindow):
     def open_auto_charter(self) -> None:
         self.tabs.blockSignals(True)
         self.tabs.setCurrentIndex(self.TAB_AUTO_CHARTER)
+        self.tabs.blockSignals(False)
+        self.screen_stack.setCurrentIndex(1)
+        self._menu_btn.show()
+
+    def open_converter(self) -> None:
+        self.tabs.blockSignals(True)
+        self.tabs.setCurrentIndex(self.TAB_CONVERTER)
         self.tabs.blockSignals(False)
         self.screen_stack.setCurrentIndex(1)
         self._menu_btn.show()
@@ -342,6 +363,7 @@ class MainWindow(QMainWindow):
         self._sfx_btn.setText("SFX: ON" if updated.sfx_enabled else "SFX: OFF")
         self._refresh_privacy_footer_badge()
         self.auto_charter_tab.apply_settings(updated)
+        self.converter_tab.apply_settings(updated)
 
     def open_credits_dialog(self) -> None:
         """Open the Arcade Credits & Classic DSP Engine info modal."""
@@ -363,6 +385,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.auto_charter_tab.shutdown_worker()
+        self.converter_tab.shutdown_worker()
         self.settings_tab.shutdown_probe_worker()
         self.chart_studio_tab._stop_coin_jam()
         if self._manual_window is not None:

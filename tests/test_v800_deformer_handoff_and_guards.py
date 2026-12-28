@@ -555,3 +555,60 @@ def test_chart_sheet_viewer_blocks_path_traversal_and_keys_hopos(tmp_path: Path)
     assert csv_mod.resolve_stem_path(chart_dir, "../secret") is None
     assert csv_mod.resolve_stem_path(chart_dir, str(secret.with_suffix(""))) is None
     assert csv_mod.resolve_stem_path(chart_dir, "df_../../secret") is None
+
+
+def test_bridge_deformer_auto_import_prefers_df12_and_honors_explicit_bsr(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Bridge DF12 `<Song>_DeFormer12` FLAC packs auto-import ahead of BSR and respect explicit override."""
+    import autocharter as ac
+
+    bridge = tmp_path / "Bridge"
+    stems_out = bridge / "Stems_Output"
+    df_dir = stems_out / "Test Song_DeFormer12"
+    bsr_dir = stems_out / "Test Song_BS-Roformer-SW"
+    df_dir.mkdir(parents=True)
+    bsr_dir.mkdir(parents=True)
+
+    sr = 44100
+    rng = np.random.default_rng(42)
+    sig = (0.2 * rng.standard_normal((sr // 2, 2))).astype(np.float32)
+    roles = (
+        "vocals", "drums", "bass", "guitar", "piano", "other",
+        "e_guitar", "ac_guitar", "piano_acoustic", "keys_synth",
+        "wind", "strings", "pitched_perc", "sitar", "sfx",
+    )
+    for role in roles:
+        sf.write(str(df_dir / f"{role}.flac"), sig, sr, format="FLAC", subtype="PCM_16")
+    for role in ("vocals", "drums", "bass", "guitar", "piano", "other"):
+        sf.write(str(bsr_dir / f"{role}.wav"), sig, sr, subtype="PCM_16")
+
+    # Without AUTOCHARTER_BRIDGE_ROOT, isolated stem_dir outside DEMUCS_OUT_ROOT must return None.
+    isolated_stem = tmp_path / "isolated_stems"
+    isolated_stem.mkdir()
+    monkeypatch.delenv("AUTOCHARTER_BRIDGE_ROOT", raising=False)
+    assert ac._find_bridge_deformer_dir(str(bridge), "Test Song", stem_dir=str(isolated_stem)) is None
+
+    # With AUTOCHARTER_BRIDGE_ROOT, DF12 FLAC pack is found and preferred over BSR.
+    monkeypatch.setenv("AUTOCHARTER_BRIDGE_ROOT", str(bridge))
+    monkeypatch.setattr(ac, "resolve_configured_remote_gpu_stemmer", lambda **_kw: None)
+    assert ac._find_bridge_deformer_dir(str(bridge), "Test Song", stem_dir=str(isolated_stem)) == str(df_dir)
+
+    mix_wav = tmp_path / "Test Song.wav"
+    sf.write(str(mix_wav), sig, sr, subtype="PCM_16")
+    entry = {
+        "id": "Test Song",
+        "audio_path": str(mix_wav),
+        "mix_wav": str(mix_wav),
+        "stem_dir": str(isolated_stem),
+        "grid_npz": str(tmp_path / "Test Song_beat_grid.npz"),
+    }
+    ac.ensure_stems_and_mix(entry, stem_mode="auto", stem_mode_explicit=False)
+    assert (isolated_stem / ".stem_mode").read_text(encoding="utf-8").strip() == "deformer_m"
+    for role in roles:
+        assert (isolated_stem / f"{role}.wav").is_file()
+
+    # Explicit `bs_roformer_sw` override bypasses DF12 and imports BSR while clearing stale aux WAVs.
+    ac.ensure_stems_and_mix(entry, stem_mode="bs_roformer_sw", stem_mode_explicit=True)
+    assert (isolated_stem / ".stem_mode").read_text(encoding="utf-8").strip() == "bs_roformer_sw"
+    assert not (isolated_stem / "e_guitar.wav").exists()

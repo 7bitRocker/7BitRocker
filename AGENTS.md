@@ -89,7 +89,7 @@ Every code change must preserve and enforce these non-negotiable specifications 
 ---
 
 ## 4. Verification, Batch Execution & Handoff Workflow
-* Always run Python and `pytest` inside the `autocharter` Conda environment (`C:\Users\aebur\miniconda3\envs\autocharter\python.exe`).
+* Always run Python and `pytest` inside the `autocharter` Conda environment (`%USERPROFILE%\miniconda3\envs\autocharter\python.exe`).
 * Run `python 7br.py doctor`, `python 7br.py map`, and `pytest -q` (`185+` tests across `tests/test_*.py`) before running benchmarks.
 * **Separate Background Batch Runs:** Never chain `7br.py benchmark` and `7br.py queue` in a single blocking command; run `7br.py queue --wave 1..4` in chunked waves (`15–21` songs/wave).
 * **Milestone State Baton:** Keep `STATE.md` and `requirements-lock.txt` synchronized with the active `PIPELINE_VERSION`, `SCOREBOARD.md`, and `PLAYTEST_TRIAGE.md` tables at the close of each milestone.
