@@ -531,6 +531,7 @@ def detect_preflight_stem_routing(
     resolved_hints: dict | None = None,
     orchestral_drums: bool = False,
     group_play_drums: bool = False,
+    bass_companion_mode: str = "auto",
 ) -> dict:
     """
     Upgrade 1.2 & 1.3 (Pre-Flight Stem Ratio Detection & Disabled-Part Energy Re-Routing):
@@ -719,7 +720,11 @@ def detect_preflight_stem_routing(
                             is_poly_gtr = (lo_r >= 0.0025) and (hi_r >= 0.0025)
                     except Exception:
                         is_poly_gtr = g_rms >= 0.025
-                if near_zero_sub180 and is_poly_gtr:
+                if (
+                    near_zero_sub180
+                    and is_poly_gtr
+                    and str(bass_companion_mode or "auto").strip().lower() != "off"
+                ):
                     bass_mode = "rhythm_split"
                     auto_acoustic_duo = True
 
@@ -1128,7 +1133,37 @@ def detect_ghost_piano_bleed(
 
     # Compute frame-level RMS envelope correlation, +/- 45ms onset coincidence, polyphonic chord stacks,
     # and independent harmonic sustain when audio is available
+    _has_raw_df = bool(
+        (stem_dir and has_raw_deformer_granular_stems(stem_dir))
+        or p_info.get("deformer_granular", False)
+    )
+    pa_rms = float(p_info.get("piano_acoustic_rms", -1.0))
+    ks_rms = float(p_info.get("keys_synth_rms", -1.0))
+    if _has_raw_df and stem_dir and (pa_rms < 0.0 or ks_rms < 0.0):
+        import soundfile as _sf_df
+
+        def _fast_df_rms(wav_name: str) -> float:
+            w_p = os.path.join(stem_dir, wav_name)
+            if not os.path.isfile(w_p):
+                return -1.0
+            try:
+                y_raw, _ = _sf_df.read(w_p, dtype="float32")
+                if y_raw.size == 0:
+                    return 0.0
+                if y_raw.ndim > 1:
+                    y_raw = y_raw.mean(axis=1)
+                y_ds = y_raw[::4]
+                return float(np.sqrt(np.mean(y_ds * y_ds))) if y_ds.size > 0 else 0.0
+            except Exception:
+                return -1.0
+
+        if pa_rms < 0.0:
+            pa_rms = _fast_df_rms("piano_acoustic.wav")
+        if ks_rms < 0.0:
+            ks_rms = _fast_df_rms("keys_synth.wav")
+
     need_audio_metrics = ("env_corr" not in p_info and "onset_coincidence" not in p_info)
+    need_indep_check = ("has_independent_sustain" not in p_info) and _has_raw_df
     need_poly_check = (
         ("has_polyphonic_chords" not in p_info and "has_independent_sustain" not in p_info)
         and (y_piano is not None or (stem_dir and max(env_corr, onset_coincidence) >= 0.55))
@@ -1138,7 +1173,7 @@ def detect_ghost_piano_bleed(
         and p_active
         and g_rms >= 0.01
         and p_rms < 0.45 * g_rms
-        and (need_audio_metrics or need_poly_check)
+        and (need_audio_metrics or need_poly_check or need_indep_check)
     ):
         yg_arr = y_guitar
         yp_arr = y_piano
@@ -1204,7 +1239,7 @@ def detect_ghost_piano_bleed(
                 p95_p = float(np.percentile(rp[:nf], 95))
                 p95_g = float(np.percentile(rg[:nf], 95))
                 act_mask = rp[:nf] >= max(0.0015, 0.18 * p95_p)
-                if int(np.sum(act_mask)) >= 8 and p95_p > 1e-6 and p95_g > 1e-6:
+                if "has_independent_sustain" not in p_info and int(np.sum(act_mask)) >= 8 and p95_p > 1e-6 and p95_g > 1e-6:
                     rp_norm = rp[:nf] / p95_p
                     rg_norm = rg[:nf] / p95_g
                     indep_frames = (rp_norm[act_mask] >= 0.28) & (
@@ -1258,50 +1293,66 @@ def detect_ghost_piano_bleed(
                             )
 
     rms_ratio = p_rms / max(g_rms, 1e-6)
-    # Do not treat piano.wav as ghost guitar bleed if other.wav carries a major synth/orchestral lead (>= 65% of guitar RMS and >= 0.025)
-    has_strong_other_keys = (o_rms >= 0.025) and (o_rms >= 0.65 * g_rms)
-    is_ai_mode = bool((stem_info.get("ai_profile") or {}).get("ai_mode", False))
-    ai_faint_piano_bleed = bool(is_ai_mode and p_active and (p_rms < 0.0045) and not has_strong_other_keys)
-
-    # Part 1A: Do NOT flag piano.wav as ghost guitar bleed from correlated rhythm/onsets
-    # when piano.wav (>= 0.0050 RMS) exhibits genuine polyphonic chord stacks or independent harmonic sustain.
-    is_independent_sectional_keys = bool(
-        p_rms >= 0.012
-        and has_polyphonic_chords
-        and has_independent_sustain
-        and env_corr < 0.15
-        and onset_coincidence < 0.30
-    )
-    rule1_low_energy = (
-        (p_rms < 0.22 * g_rms)
-        and (p_bar_ratio <= 0.50 or g_pluck >= 1.25)
-        and not is_independent_sectional_keys
-    )
-    rule2_correlated_bleed = (
-        (p_rms < 0.45 * g_rms)
-        and ((p_rms < 0.0050) or not (has_polyphonic_chords or has_independent_sustain))
-        and (max(env_corr, onset_coincidence) >= 0.55)
-    )
-
-    is_ghost = bool(
-        ai_faint_piano_bleed
-        or (
+    if _has_raw_df:
+        # On DeFormer 12-stem folders, `other.wav` is wind+strings+pitched_perc+sitar+sfx (never keyboard),
+        # so do NOT apply `has_strong_other_keys`. Reject guitar-locked `keys_synth` residuals when
+        # `piano_acoustic` is near-silent and `keys_synth` lacks independent sustain.
+        is_df_synth_only = bool(pa_rms >= 0.0 and pa_rms < 0.0060 and ks_rms >= 2.0 * max(pa_rms, 1e-6))
+        is_ghost = bool(
             mode_str != "multistem"
             and p_active
-            and g_rms >= 0.01
-            and not has_strong_other_keys
-            and (rule1_low_energy or rule2_correlated_bleed)
+            and is_df_synth_only
+            and g_rms >= 0.015
+            and p_rms < 0.45 * g_rms
+            and not has_independent_sustain
+            and (p_rms < 0.22 * g_rms or max(env_corr, onset_coincidence) >= 0.65)
         )
-    )
-    reason_str = (
-        "ai_faint_guitar_bleed"
-        if (is_ghost and ai_faint_piano_bleed)
-        else (
-            "correlated_guitar_bleed"
-            if (is_ghost and rule2_correlated_bleed and not rule1_low_energy)
-            else ("low_energy_guitar_bleed" if is_ghost else "independent_keys")
+        reason_str = "deformer_keys_synth_bleed" if is_ghost else "independent_keys"
+    else:
+        # Do not treat piano.wav as ghost guitar bleed if other.wav carries a major synth/orchestral lead (>= 65% of guitar RMS and >= 0.025)
+        has_strong_other_keys = (o_rms >= 0.025) and (o_rms >= 0.65 * g_rms)
+        is_ai_mode = bool((stem_info.get("ai_profile") or {}).get("ai_mode", False))
+        ai_faint_piano_bleed = bool(is_ai_mode and p_active and (p_rms < 0.0045) and not has_strong_other_keys)
+
+        # Part 1A: Do NOT flag piano.wav as ghost guitar bleed from correlated rhythm/onsets
+        # when piano.wav (>= 0.0050 RMS) exhibits genuine polyphonic chord stacks or independent harmonic sustain.
+        is_independent_sectional_keys = bool(
+            p_rms >= 0.012
+            and has_polyphonic_chords
+            and has_independent_sustain
+            and env_corr < 0.15
+            and onset_coincidence < 0.30
         )
-    )
+        rule1_low_energy = (
+            (p_rms < 0.22 * g_rms)
+            and (p_bar_ratio <= 0.50 or g_pluck >= 1.25)
+            and not is_independent_sectional_keys
+        )
+        rule2_correlated_bleed = (
+            (p_rms < 0.45 * g_rms)
+            and ((p_rms < 0.0050) or not (has_polyphonic_chords or has_independent_sustain))
+            and (max(env_corr, onset_coincidence) >= 0.55)
+        )
+
+        is_ghost = bool(
+            ai_faint_piano_bleed
+            or (
+                mode_str != "multistem"
+                and p_active
+                and g_rms >= 0.01
+                and not has_strong_other_keys
+                and (rule1_low_energy or rule2_correlated_bleed)
+            )
+        )
+        reason_str = (
+            "ai_faint_guitar_bleed"
+            if (is_ghost and ai_faint_piano_bleed)
+            else (
+                "correlated_guitar_bleed"
+                if (is_ghost and rule2_correlated_bleed and not rule1_low_energy)
+                else ("low_energy_guitar_bleed" if is_ghost else "independent_keys")
+            )
+        )
     return {
         "is_ghost_piano": is_ghost,
         "reason": reason_str,
@@ -1315,6 +1366,9 @@ def detect_ghost_piano_bleed(
         "onset_coincidence": onset_coincidence,
         "has_polyphonic_chords": has_polyphonic_chords,
         "has_independent_sustain": has_independent_sustain,
+        "piano_acoustic_rms": pa_rms,
+        "keys_synth_rms": ks_rms,
+        "is_deformer_keys_synth_bleed": bool(_has_raw_df and is_ghost),
     }
 
 
@@ -2457,12 +2511,12 @@ def parse_args(argv: list[str] | None = None):
     )
     parser.add_argument(
         "--bass-companion-mode",
-        default="auto",
+        default="off",
         choices=["auto", "mid_only", "off"],
         help=(
-            "Controls PART BASS Long-Drought Companion behavior: 'auto' (default, respects solo_guitar_intro_guard), "
-            "'mid_only' (Option 3: zero intro borrowing, rest until real bass enters, mid-song companion only), "
-            "or 'off' (authentic bass + sub-105Hz misroute recovery only, zero guitar borrowing)"
+            "Controls PART BASS Long-Drought Companion behavior: 'off' (default, authentic bass + upper-neck & sub-105Hz "
+            "misroute recovery only, zero guitar borrowing), 'mid_only' (zero intro borrowing, mid-song companion only), "
+            "or 'auto' (intro + mid-song companion, respects solo_guitar_intro_guard)"
         ),
     )
     parser.add_argument(
@@ -2964,6 +3018,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
     b_dial = ctx["b_dial"]
     use_ai_mode = ctx["use_ai_mode"]
     is_ghost_piano = ctx["is_ghost_piano"]
+    reclaim_ghost_into_guitar = bool(ctx.get("reclaim_ghost_into_guitar", is_ghost_piano))
     is_acoustic_thumb_bass = ctx["is_acoustic_thumb_bass"]
     use_banjo_mode = ctx["use_banjo_mode"]
     use_piano_blend = ctx["use_piano_blend"]
@@ -3039,7 +3094,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                         if routing["fold_disabled_keys_into_guitar"]
                         else (
                             "Reclaimed Ghost-Piano + Guitar Stem"
-                            if is_ghost_piano
+                            if reclaim_ghost_into_guitar
                             else ("Gap-Gated Piano Hook Blend" if use_piano_blend else "Pure Guitar Stem")
                         )
                     )
@@ -3083,7 +3138,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                 "intensity": args.intensity,
                 "other_hook_path": gtr_other_hook,
                 "ai_mode": use_ai_mode,
-                "reclaim_ghost_piano": is_ghost_piano,
+                "reclaim_ghost_piano": reclaim_ghost_into_guitar,
                 "reclaim_thumb_bass": is_acoustic_thumb_bass,
                 "guitar_merge_other": routing["guitar_merge_other"] and not ctx["stereo_other_lead_transcribed"],
                 "fold_disabled_keys": routing["fold_disabled_keys_into_guitar"],
@@ -3110,7 +3165,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                     mix_wav=args.mix_wav,
                     intensity=args.intensity,
                     kick_ticks=kick_ticks_arr,
-                    reclaim_ghost_piano=is_ghost_piano,
+                    reclaim_ghost_piano=reclaim_ghost_into_guitar,
                 )
                 guitar_events, pocket_cnt, pocket_bars = synthesize_ai_rhythm_pocket(
                     guitar_events,
@@ -3230,7 +3285,7 @@ def _compile_stage3_guitar(ctx: dict, build_headers_fn) -> None:
                                 mix_wav=args.mix_wav,
                                 intensity=args.intensity,
                                 kick_ticks=kick_ticks_arr,
-                                reclaim_ghost_piano=is_ghost_piano,
+                                reclaim_ghost_piano=reclaim_ghost_into_guitar,
                             )
                         )
                         guitar_events, pocket_cnt_re, pocket_bars_re = synthesize_ai_rhythm_pocket(
@@ -3407,6 +3462,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
         b_tk, b_ch = tk_lookup["bass"]
         bass_ctx: dict = {}
         raw_bass_stem_count = 0
+        bass_comp_mode = str(getattr(args, "bass_companion_mode", "off") or "off").strip().lower()
         if rhythm_split_lower_events is not None:
             print(
                 f"Transcribing PART BASS (tk={b_tk}, ch={b_ch} | Dual-Guitar Lower Voice Rhythm/Thumb Split, Intensity={args.intensity})...",
@@ -3477,14 +3533,13 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                         f"({len(misroute_stats['recovered_bar_spans'])} span(s))",
                         flush=True,
                     )
-            # v5.4.3/v5.4.4: True Bass First + Upper-Neck Recovery + Long-Drought Companion (with rescued guitar+other composite)
-            bass_comp_mode = str(getattr(args, "bass_companion_mode", "auto") or "auto").strip().lower()
+            # v5.4.3/v5.4.4: True Bass First + Upper-Neck Recovery + optional Long-Drought Companion
             allow_comp_pass = (
                 not getattr(args, "no_bass_drought_companion", False)
                 and not getattr(args, "allow_bass_guitar_crossover", False)
-                and bass_comp_mode != "off"
             )
             allow_intro_comp = bass_comp_mode != "mid_only"
+            allow_comp_fill = bass_comp_mode != "off"
             if allow_comp_pass:
                 bass_events, drought_stats = integrate_long_drought_bass_companion(
                     bass_events=bass_events,
@@ -3500,6 +3555,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                     y_guitar_composite=rescued_gtr_box.get("y_guitar_composite"),
                     exclude_intro_bars=bp_solo_intro_bars,
                     allow_intro_drought=allow_intro_comp,
+                    allow_companion_fill=allow_comp_fill,
                 )
                 companion_bass_bar_spans = [
                     (int(s[0]), int(s[1])) for s in drought_stats.get("companion_bar_spans", [])
@@ -3591,6 +3647,7 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                 ),
             )
             and rhythm_split_lower_events is None
+            and bass_comp_mode != "off"
             and not routing.get("bass_explicit", False)
             and guitar_playable_gems is not None
             and guitar_playable_gems >= 150
@@ -4465,6 +4522,7 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
         resolved_hints=resolved_hints,
         orchestral_drums=use_orch_drums,
         group_play_drums=use_group_play_drums,
+        bass_companion_mode=str(getattr(args, "bass_companion_mode", "off") or "off").strip().lower(),
     )
     if (
         routing["matched_patterns"]
@@ -4493,20 +4551,26 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
     stem_info["ai_profile"] = ai_prof
     use_ai_mode = bool(ai_prof["ai_mode"])
     _has_raw_df_stage3 = has_raw_deformer_granular_stems(args.stem_dir)
-    ghost_info = {} if _has_raw_df_stage3 else detect_ghost_piano_bleed(args.stem_dir, stem_info)
+    ghost_info = detect_ghost_piano_bleed(args.stem_dir, stem_info)
     piano_rms_val = float(stem_info.get("piano", {}).get("rms", 0.0))
     other_rms_val = float(stem_info.get("other", {}).get("rms", 0.0))
     guitar_rms_val = float(stem_info.get("guitar", {}).get("rms", 0.0))
     has_strong_other_keys_gate = (other_rms_val >= 0.025) and (other_rms_val >= 0.65 * guitar_rms_val)
     force_keys_active = bool(args.force_keys or (routing["keys_enabled"] is True))
     is_ghost_piano = bool(
-        not _has_raw_df_stage3
-        and (
+        (
             bool(ghost_info.get("is_ghost_piano", False))
-            or (use_ai_mode and piano_rms_val < 0.0045 and not has_strong_other_keys_gate)
+            or (not _has_raw_df_stage3 and use_ai_mode and piano_rms_val < 0.0045 and not has_strong_other_keys_gate)
         )
         and not force_keys_active
     )
+    reclaim_ghost_into_guitar = bool(is_ghost_piano and not _has_raw_df_stage3)
+    if is_ghost_piano and detected_genre == "keys_indie":
+        detected_genre = (
+            "classic_rock"
+            if (guitar_rms_val >= 1.65 * max(other_rms_val, 1e-6) and piano_rms_val < 0.005)
+            else "indie_rock"
+        )
     acoustic_bleed_info = detect_acoustic_guitar_percussion_and_bass_bleed(args.stem_dir, stem_info)
     is_acoustic_slap_drums = bool(acoustic_bleed_info.get("is_acoustic_slap_drums", False))
     is_acoustic_thumb_bass = bool(
@@ -4523,7 +4587,7 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
     preset = GENRE_PRESETS[genre_key]
 
     use_banjo_mode = bool(args.banjo_mode or preset["banjo_mode"])
-    use_piano_blend = bool(args.lead_blend_piano or preset["lead_blend_piano"] or is_ghost_piano)
+    use_piano_blend = bool(args.lead_blend_piano or preset["lead_blend_piano"] or reclaim_ghost_into_guitar)
     medium_mode = preset["medium_mode"]
 
     print(f"Loading beat grid from '{args.grid_out}'...", flush=True)
@@ -4802,14 +4866,24 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
                     )
                     continue
         if inst == "keys" and is_ghost_piano and not args.no_auto_skip_empty and not force_keys_active:
-            ghost_skipped_msg = (
-                f"Auto-skipped ghost piano stem (reclaimed into PART GUITAR): "
-                f"PART KEYS (piano_rms={ghost_info['piano_rms']:.4f} = "
-                f"{ghost_info['rms_ratio']*100.0:.1f}% of guitar_rms={ghost_info['guitar_rms']:.4f}, "
-                f"active_bars={ghost_info['piano_active_bar_ratio']*100.0:.0f}%, "
-                f"env_corr={ghost_info.get('env_corr', 0.0):.2f}, "
-                f"onset_coin={ghost_info.get('onset_coincidence', 0.0)*100.0:.0f}%)"
-            )
+            if ghost_info.get("reason") == "deformer_keys_synth_bleed":
+                ghost_skipped_msg = (
+                    f"Auto-skipped DeFormer keys_synth bleed (preserved in song.ogg without polluting guitar): "
+                    f"PART KEYS (piano_rms={ghost_info['piano_rms']:.4f} [ac={ghost_info.get('piano_acoustic_rms', 0.0):.4f}, "
+                    f"ks={ghost_info.get('keys_synth_rms', 0.0):.4f}] = "
+                    f"{ghost_info['rms_ratio']*100.0:.1f}% of guitar_rms={ghost_info['guitar_rms']:.4f}, "
+                    f"env_corr={ghost_info.get('env_corr', 0.0):.2f}, "
+                    f"onset_coin={ghost_info.get('onset_coincidence', 0.0)*100.0:.0f}%)"
+                )
+            else:
+                ghost_skipped_msg = (
+                    f"Auto-skipped ghost piano stem (reclaimed into PART GUITAR): "
+                    f"PART KEYS (piano_rms={ghost_info['piano_rms']:.4f} = "
+                    f"{ghost_info['rms_ratio']*100.0:.1f}% of guitar_rms={ghost_info['guitar_rms']:.4f}, "
+                    f"active_bars={ghost_info['piano_active_bar_ratio']*100.0:.0f}%, "
+                    f"env_corr={ghost_info.get('env_corr', 0.0):.2f}, "
+                    f"onset_coin={ghost_info.get('onset_coincidence', 0.0)*100.0:.0f}%)"
+                )
             continue
         if (
             not args.no_auto_skip_empty
@@ -4986,6 +5060,7 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
         "canon_guitar_wav": canon_guitar_wav,
         "use_ai_mode": use_ai_mode,
         "is_ghost_piano": is_ghost_piano,
+        "reclaim_ghost_into_guitar": reclaim_ghost_into_guitar,
         "is_acoustic_thumb_bass": is_acoustic_thumb_bass,
         "use_banjo_mode": use_banjo_mode,
         "use_piano_blend": use_piano_blend,

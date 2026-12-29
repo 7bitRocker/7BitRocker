@@ -423,3 +423,77 @@ def test_bass_companion_mid_only_and_part_rhythm_audit_and_song_ini(tmp_path):
         target="rb3",
     )
     assert "diff_rhythm" not in open(ini_p2, "r", encoding="utf-8").read()
+
+
+def test_authentic_bass_mode_disables_companion_fill_and_auto_rhythm_split(tmp_path):
+    """Authentic-bass mode (`allow_companion_fill=False` / `bass_companion_mode='off'`) adds zero guitar
+    companion notes and prevents auto-inventing `rhythm_split` on bassless acoustic tracks."""
+    import soundfile as sf
+
+    bar_ticks = 1920
+    n_bars = 40
+    beat_times = 4.0 + np.arange(0, n_bars * 4 + 1, dtype=np.float64) * 0.5
+    beat_ticks = np.arange(0, n_bars * 4 + 1, dtype=np.int64) * 480
+
+    real_bass = [
+        {"tick": m * bar_ticks + b * 480, "tick_raw": float(m * bar_ticks + b * 480), "pitches": [40], "raw_dur": 360, "attack_rms": 0.6, "is_true_bass": True}
+        for m in list(range(10, 16)) + list(range(28, 36))
+        for b in (0, 2)
+    ]
+    guitar_evs = [
+        {"tick": m * bar_ticks + b * 480, "tick_raw": float(m * bar_ticks + b * 480), "pitches": [52, 59], "raw_dur": 360, "attack_rms": 0.6}
+        for m in range(2, n_bars)
+        for b in range(4)
+    ]
+
+    # Confirm baseline with allow_companion_fill=True does add companion notes
+    _, st_on = bc.integrate_long_drought_bass_companion(
+        bass_events=real_bass,
+        guitar_events=guitar_evs,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        guitar_gem_count=400,
+        allow_companion_fill=True,
+    )
+    assert st_on["companion_notes"] > 0
+
+    # With allow_companion_fill=False, zero companion notes are invented
+    out_off, st_off = bc.integrate_long_drought_bass_companion(
+        bass_events=real_bass,
+        guitar_events=guitar_evs,
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        guitar_gem_count=400,
+        allow_companion_fill=False,
+    )
+    assert st_off["companion_notes"] == 0
+    assert not any(e.get("is_guitar_crossover", False) for e in out_off)
+
+    # Bassless polyphonic acoustic stem: 'off' keeps standard (auto-skips silent bass), 'auto' splits
+    sr = 11025
+    t = np.arange(sr * 4, dtype=np.float32) / float(sr)
+    y_gtr = (0.08 * np.sin(2.0 * np.pi * 165.0 * t) + 0.08 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    y_zero = np.zeros_like(y_gtr)
+    sf.write(str(tmp_path / "guitar.wav"), y_gtr, sr, subtype="PCM_16")
+    sf.write(str(tmp_path / "bass.wav"), y_zero, sr, subtype="PCM_16")
+    sf.write(str(tmp_path / "drums.wav"), y_zero, sr, subtype="PCM_16")
+    sf.write(str(tmp_path / "piano.wav"), y_zero, sr, subtype="PCM_16")
+    sf.write(str(tmp_path / "other.wav"), y_zero, sr, subtype="PCM_16")
+    sf.write(str(tmp_path / "vocals.wav"), y_zero, sr, subtype="PCM_16")
+    sf.write(str(tmp_path / "mix_padded.wav"), y_gtr, sr, subtype="PCM_16")
+
+    si = {
+        "guitar": {"rms": float(np.sqrt(np.mean(y_gtr * y_gtr))), "active": True},
+        "bass": {"rms": 0.0, "active": False},
+        "drums": {"rms": 0.0, "active": False},
+        "piano": {"rms": 0.0, "active": False},
+        "other": {"rms": 0.0, "active": False},
+        "vocals": {"rms": 0.0, "active": False},
+    }
+    r_off = gab.detect_preflight_stem_routing(str(tmp_path), stem_info=si, resolved_hints={}, bass_companion_mode="off")
+    assert r_off["bass_mode"] == "standard"
+    assert r_off["auto_acoustic_duo"] is False
+
+    r_auto = gab.detect_preflight_stem_routing(str(tmp_path), stem_info=si, resolved_hints={}, bass_companion_mode="auto")
+    assert r_auto["bass_mode"] == "rhythm_split"
+    assert r_auto["auto_acoustic_duo"] is True

@@ -810,14 +810,24 @@ def test_ui_platform_switch_syncs_lead_rhythm_and_rb3_combined_bass_defaults(
     assert cfg_ch is not None
     assert cfg_ch.resolved_guitar_bass_routing() == (True, "off")
 
-    # Switching to RB3 disables PART RHYTHM and routes Combined Bass automatically
+    # Switching to RB3 disables PART RHYTHM and defaults to Authentic Bass
     tab1.set_export_format("rb3_authoring")
     assert tab1._rhythm_track_cb.isEnabled() is False
     assert tab1._rhythm_track_cb.isChecked() is False
-    assert "Combined Bass" in tab1._platform_routing_lbl.text()
+    assert "Authentic Bass" in tab1._platform_routing_lbl.text()
     cfg_rb3 = tab1.build_job_config()
     assert cfg_rb3 is not None
-    assert cfg_rb3.resolved_guitar_bass_routing() == (False, "auto")
+    assert cfg_rb3.resolved_guitar_bass_routing() == (False, "off")
+
+    # Explicit 'platform' selection routes RB3 to Combined Bass ('auto')
+    idx_plat = tab1._bass_mode_combo.findData("platform")
+    assert idx_plat >= 0
+    tab1._bass_mode_combo.setCurrentIndex(idx_plat)
+    assert "Combined Bass" in tab1._platform_routing_lbl.text()
+    cfg_rb3_plat = tab1.build_job_config()
+    assert cfg_rb3_plat is not None
+    assert cfg_rb3_plat.resolved_guitar_bass_routing() == (False, "auto")
+    tab1._bass_mode_combo.setCurrentIndex(tab1._bass_mode_combo.findData("off"))
 
     # Switching back to YARG restores Lead + Rhythm Guitar + Authentic Bass cleanly
     tab1.set_export_format("yarg_folder")
@@ -833,7 +843,7 @@ def test_ui_platform_switch_syncs_lead_rhythm_and_rb3_combined_bass_defaults(
     assert tab1._rhythm_track_cb.isChecked() is False
     cfg_no_rhy = tab1.build_job_config()
     assert cfg_no_rhy is not None
-    assert cfg_no_rhy.resolved_guitar_bass_routing() == (False, "auto")
+    assert cfg_no_rhy.resolved_guitar_bass_routing() == (False, "off")
 
     win.close()
 

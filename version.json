@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "engine_version": "8.0.0",
   "download_url": "https://github.com/7bitRocker/7BitRocker/releases",
-  "notes": "7-Bit Rocker Desktop v1.0.0 (AutoCharter Engine v8.0.0) — Multi-Platform YARG/Clone Hero/RB3 Auto-Charter, Built-In Format Converter (CON/SNG/CH/YARG), Meta DeFormer 12-Stem Smart Guitar Handoff, Orchestral Ensemble Mode, and Main-Singer Vocal Guard."
+  "notes": "7-Bit Rocker Desktop v1.0.1 (AutoCharter Engine v8.0.0) — Authentic Bass Only default, live Quality Tier badge & Ryzen 7 timing guide, universal Docker GPU + async 202 polling support, Riot animation fix, and chart routing polish."
 }

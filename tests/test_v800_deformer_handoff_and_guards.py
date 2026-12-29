@@ -612,3 +612,132 @@ def test_bridge_deformer_auto_import_prefers_df12_and_honors_explicit_bsr(
     ac.ensure_stems_and_mix(entry, stem_mode="bs_roformer_sw", stem_mode_explicit=True)
     assert (isolated_stem / ".stem_mode").read_text(encoding="utf-8").strip() == "bs_roformer_sw"
     assert not (isolated_stem / "e_guitar.wav").exists()
+
+
+def test_deformer_keys_synth_bleed_gate_rejects_guitar_shadow_and_preserves_real_keys(tmp_path: Path) -> None:
+    """DeFormer 12-stem keys_synth bleed gate rejects guitar-locked residuals while preserving real piano & synth."""
+    import guitar_and_bass as gab
+
+    sr = 22050
+    dur_s = 6.0
+    n = int(sr * dur_s)
+    t = np.arange(n, dtype=np.float32) / float(sr)
+
+    # Rhythmic bursts every 0.5s (duty ~40%) so onset coincidence is high and independent sustain is False.
+    burst_env = np.zeros(n, dtype=np.float32)
+    for k in range(int(dur_s * 2)):
+        i0 = int(k * 0.5 * sr)
+        i1 = min(n, i0 + int(0.18 * sr))
+        local = np.arange(i1 - i0, dtype=np.float32) / float(sr)
+        burst_env[i0:i1] = np.exp(-local * 14.0)
+
+    e_gtr = (0.20 * burst_env * (np.sin(2.0 * np.pi * 220.0 * t) + 0.5 * np.sin(2.0 * np.pi * 330.0 * t))).astype(np.float32)
+    zeros = np.zeros(n, dtype=np.float32)
+    loud_wind = (0.06 * np.sin(2.0 * np.pi * 392.0 * t)).astype(np.float32)
+
+    def _write_case(case_dir: Path, ks: np.ndarray, pa: np.ndarray, gtr: np.ndarray, wind: np.ndarray) -> None:
+        case_dir.mkdir(parents=True, exist_ok=True)
+        sf.write(str(case_dir / "e_guitar.wav"), gtr, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "ac_guitar.wav"), zeros, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "guitar.wav"), gtr, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "sfx.wav"), zeros, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "piano_acoustic.wav"), pa, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "keys_synth.wav"), ks, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "piano.wav"), (pa + ks).astype(np.float32), sr, subtype="PCM_16")
+        sf.write(str(case_dir / "wind.wav"), wind, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "other.wav"), wind, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "bass.wav"), zeros, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "drums.wav"), zeros, sr, subtype="PCM_16")
+        sf.write(str(case_dir / "vocals.wav"), zeros, sr, subtype="PCM_16")
+
+    # Case A: Agape/Superstition-style guitar-locked keys_synth bleed (near-silent piano_acoustic, loud wind/other)
+    case_a = tmp_path / "case_a_bleed"
+    ks_bleed = (0.30 * e_gtr).astype(np.float32)
+    pa_quiet = (0.001 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    _write_case(case_a, ks_bleed, pa_quiet, e_gtr, loud_wind)
+    res_a = gab.detect_ghost_piano_bleed(str(case_a))
+    assert res_a["is_ghost_piano"] is True
+    assert res_a["reason"] == "deformer_keys_synth_bleed"
+    assert res_a["is_deformer_keys_synth_bleed"] is True
+
+    # Case B: Bird's Eye / Fun Fun Fun-style real acoustic piano (piano_acoustic RMS >= 0.015)
+    case_b = tmp_path / "case_b_acoustic_piano"
+    pa_real = (0.03 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    _write_case(case_b, ks_bleed, pa_real, e_gtr, zeros)
+    res_b = gab.detect_ghost_piano_bleed(str(case_b))
+    assert res_b["is_ghost_piano"] is False
+    assert res_b["is_deformer_keys_synth_bleed"] is False
+
+    # Case C: Tom Sawyer / House Of The Rising Sun-style real dominant synth (rms >= 0.55 * guitar_rms)
+    case_c = tmp_path / "case_c_dominant_synth"
+    ks_dom = (0.65 * e_gtr).astype(np.float32)
+    _write_case(case_c, ks_dom, pa_quiet, e_gtr, zeros)
+    res_c = gab.detect_ghost_piano_bleed(str(case_c))
+    assert res_c["is_ghost_piano"] is False
+    assert res_c["is_deformer_keys_synth_bleed"] is False
+
+
+def test_convert_stems_to_ogg_synth_lead_routes_other_to_keys_without_double_render(tmp_path: Path) -> None:
+    """In synth_lead mode with silent piano.wav, other.wav routes to keys.ogg and is NOT double-rendered in song.ogg."""
+    import json
+    import package_song as pkg
+
+    stem_dir = tmp_path / "stems"
+    out_dir = tmp_path / "out"
+    stem_dir.mkdir()
+    out_dir.mkdir()
+
+    sr = 44100
+    n = sr * 2
+    t = np.arange(n, dtype=np.float32) / float(sr)
+    tone = (0.25 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    tone_low = (0.20 * np.sin(2.0 * np.pi * 110.0 * t)).astype(np.float32)
+    silent = np.zeros(n, dtype=np.float32)
+
+    sf.write(str(stem_dir / "drums.wav"), tone_low, sr, subtype="PCM_16")
+    sf.write(str(stem_dir / "bass.wav"), tone_low, sr, subtype="PCM_16")
+    sf.write(str(stem_dir / "guitar.wav"), tone_low, sr, subtype="PCM_16")
+    sf.write(str(stem_dir / "vocals.wav"), tone_low, sr, subtype="PCM_16")
+    sf.write(str(stem_dir / "piano.wav"), silent, sr, subtype="PCM_16")
+    sf.write(str(stem_dir / "other.wav"), tone, sr, subtype="PCM_16")
+
+    def _rms(p: Path) -> float:
+        y, _ = sf.read(str(p), dtype="float32")
+        if y.ndim > 1:
+            y = y.mean(axis=1)
+        return float(np.sqrt(np.mean(y * y)))
+
+    pkg.convert_stems_to_ogg(
+        str(stem_dir),
+        str(out_dir),
+        include_keys=True,
+        keys_mode="synth_lead",
+        reencode_audio=True,
+    )
+    keys_ogg = out_dir / "keys.ogg"
+    song_ogg = out_dir / "song.ogg"
+    assert keys_ogg.is_file()
+    assert song_ogg.is_file()
+    other_rms = _rms(stem_dir / "other.wav")
+    assert _rms(keys_ogg) > 0.7 * other_rms
+    assert _rms(song_ogg) < 0.01
+
+    manifest = json.loads((out_dir / ".ogg_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["outputs"]["keys.ogg"]["options"]["components"] == ["other.wav"]
+    assert "other.wav" not in manifest["outputs"]["song.ogg"]["options"]["components"]
+    assert manifest["outputs"]["song.ogg"]["options"]["keys_from_other"] is True
+
+    # Switching keys_mode to 'standard' with reencode_audio=False must invalidate cache and re-route cleanly.
+    pkg.convert_stems_to_ogg(
+        str(stem_dir),
+        str(out_dir),
+        include_keys=True,
+        keys_mode="standard",
+        reencode_audio=False,
+    )
+    assert _rms(keys_ogg) < 0.01
+    assert _rms(song_ogg) > 0.7 * other_rms
+    manifest_std = json.loads((out_dir / ".ogg_manifest.json").read_text(encoding="utf-8"))
+    assert manifest_std["outputs"]["keys.ogg"]["options"]["components"] == ["piano.wav"]
+    assert manifest_std["outputs"]["song.ogg"]["options"]["components"] == ["other.wav"]
+    assert manifest_std["outputs"]["song.ogg"]["options"]["keys_from_other"] is False

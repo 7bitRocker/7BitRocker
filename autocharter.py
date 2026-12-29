@@ -3087,7 +3087,7 @@ def run_pipeline_for_job(
     no_keys: bool | None = None,
     stem_mode_explicit: bool = False,
     no_bass_drought_companion: bool = False,
-    bass_companion_mode: str = "auto",
+    bass_companion_mode: str = "off",
     rhythm_track: bool = False,
     ogg_threads: int = 6,
     sync_bridge: bool = False,
@@ -3253,7 +3253,7 @@ def _run_pipeline_for_song_impl(
     no_keys: bool = False,
     stem_mode_explicit: bool = False,
     no_bass_drought_companion: bool = False,
-    bass_companion_mode: str = "auto",
+    bass_companion_mode: str = "off",
     rhythm_track: bool = False,
     ogg_threads: int = 6,
     sync_bridge: bool = False,
@@ -3664,7 +3664,7 @@ def _run_pipeline_for_song_impl(
         "no_keys": bool(no_keys),
         "no_vocals": bool(effective_no_vocals),
         "no_bass_drought_companion": bool(no_bass_drought_companion),
-        "bass_companion_mode": str(bass_companion_mode or "auto"),
+        "bass_companion_mode": str(bass_companion_mode or "off"),
         "rhythm_track": bool(rhythm_track),
         "use_whisper": bool(use_whisper),
         "lyrics_path": os.path.abspath(lyrics_path) if lyrics_path else "",
@@ -4199,8 +4199,9 @@ def _run_pipeline_for_song_impl(
             args_stage3.append("--refresh-drums")
         if no_bass_drought_companion:
             args_stage3.append("--no-bass-drought-companion")
-        if str(bass_companion_mode or "auto").strip().lower() != "auto":
-            args_stage3.extend(["--bass-companion-mode", str(bass_companion_mode).strip().lower()])
+        eff_bcm = str(bass_companion_mode or "off").strip().lower()
+        if eff_bcm != "off":
+            args_stage3.extend(["--bass-companion-mode", eff_bcm])
         if rhythm_track:
             args_stage3.append("--rhythm-track")
         if eff_df_gtr_mode != "smart_handoff":
@@ -4887,9 +4888,9 @@ def parse_args():
     )
     parser.add_argument(
         "--bass-companion-mode",
-        default="auto",
+        default="off",
         choices=["auto", "mid_only", "off"],
-        help="PART BASS Long-Drought Companion mode: 'auto' (default), 'mid_only' (rest through intro), or 'off' (authentic bass + sub-105Hz recovery only)",
+        help="PART BASS Long-Drought Companion mode: 'off' (default, authentic bass + upper-neck & sub-105Hz recovery only), 'mid_only' (rest through intro), or 'auto' (intro + mid-song companion)",
     )
     parser.add_argument(
         "--rhythm-track",
@@ -5002,7 +5003,7 @@ def _run_song_worker(payload: dict) -> tuple[str, bool, list[dict]]:
         no_keys=bool(payload.get("no_keys", False)),
         stem_mode_explicit=bool(payload.get("stem_mode_explicit", False)),
         no_bass_drought_companion=bool(payload.get("no_bass_drought_companion", False)),
-        bass_companion_mode=str(payload.get("bass_companion_mode", "auto") or "auto"),
+        bass_companion_mode=str(payload.get("bass_companion_mode", "off") or "off"),
         rhythm_track=bool(payload.get("rhythm_track", False)),
         ogg_threads=int(payload.get("ogg_threads", 6)),
         sync_bridge=bool(payload.get("sync_bridge", False)),
@@ -5087,7 +5088,7 @@ def _execute_song_batch(
                 "auto_polish": bool(getattr(args, "auto_polish", True)),
                 "auto_dial": bool(getattr(args, "auto_dial", True)),
                 "no_bass_drought_companion": bool(getattr(args, "no_bass_drought_companion", False)),
-                "bass_companion_mode": str(getattr(args, "bass_companion_mode", "auto") or "auto"),
+                "bass_companion_mode": str(getattr(args, "bass_companion_mode", "off") or "off"),
                 "rhythm_track": bool(getattr(args, "rhythm_track", False)),
                 "ogg_threads": worker_ogg_threads,
                 "sync_bridge": sync_bridge_flag,

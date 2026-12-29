@@ -17,7 +17,7 @@ def resolve_platform_guitar_bass_routing(
     instruments: Sequence[str],
     *,
     rhythm_track: bool | None = None,
-    bass_companion_mode: str = "platform",
+    bass_companion_mode: str = "off",
 ) -> tuple[bool, str]:
     """
     Resolve effective `(rhythm_track, bass_companion_mode)` for a job:
@@ -39,9 +39,9 @@ def resolve_platform_guitar_bass_routing(
     else:
         eff_rhythm = bool(rhythm_track)
 
-    raw_bm = str(bass_companion_mode or "platform").strip().lower()
+    raw_bm = str(bass_companion_mode or "off").strip().lower()
     if raw_bm not in VALID_BASS_COMPANION_MODES:
-        raw_bm = "platform"
+        raw_bm = "off"
     if raw_bm == "platform":
         # When CH/YARG emits dedicated PART RHYTHM, keep PART BASS authentic (`off`);
         # on RB3 (or when PART RHYTHM is turned off), allow combined parts in bass (`auto`).
@@ -76,7 +76,7 @@ class ChartJobConfig:
     cloud_stem_auth_token: str = ""
     cloud_stem_model: str = "bs_roformer_sw"
     rhythm_track: bool | None = None  # None -> platform default (True on YARG/CH, False on RB3)
-    bass_companion_mode: str = "platform"  # "platform" | "auto" | "mid_only" | "off"
+    bass_companion_mode: str = "off"  # "off" | "platform" | "auto" | "mid_only"
     ensemble_mode: bool = False  # Orchestral / Non-Traditional Ensemble stem routing
     group_play_drums: bool = False  # Group-Play Percussion Assist on sparse/drumless songs
 

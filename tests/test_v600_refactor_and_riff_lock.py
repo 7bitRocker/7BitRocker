@@ -99,10 +99,10 @@ def test_chart_hints_presets_expansion_and_unknown_warning(tmp_path: Path, capsy
         "piano_ballad_two_handed",
         "acoustic_duo_merge",
     }.issubset(set(raw.get("presets", {}).keys()))
-    assert len(raw.get("songs", {})) == 33
+    assert len(raw.get("songs", {})) == 34
 
     expanded = gb.load_chart_hints(root_dir=str(REPO_ROOT), input_dir=str(tmp_path))
-    assert len(expanded) == 33
+    assert len(expanded) == 34
 
     # Multi-preset list entry ("*Footprint Of Feelings*") inherits folk_piano_guitar_merge + piano_instrumental
     resolved_fpf = gb.resolve_song_chart_hints(

@@ -9,7 +9,7 @@ APP_SHORT_NAME = "7BR"
 APP_TITLE_DISPLAY = "7-BIT ROCKER"
 APP_TAGLINE = "Chart Less, Rock More"
 APP_ATTRIBUTION = "The Last Bit is Up to You"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 ENGINE_VERSION = "8.0.0"
 
 GITHUB_REPO = "7bitRocker/7BitRocker"

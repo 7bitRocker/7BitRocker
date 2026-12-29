@@ -52,9 +52,11 @@
       "synth_to_guitar": true
     },
     "*MTV Unplugged*": {
-      "bass": "rhythm_split",
       "lyrics_guard": "strict_audio_align",
       "guitar_merge_other": true
+    },
+    "*The Best Deceptions*": {
+      "bass": false
     },
     "*Broken Headlights*": {
       "preset": "acoustic_duo_merge"

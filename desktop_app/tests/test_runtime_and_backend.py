@@ -680,9 +680,12 @@ def test_platform_default_lead_rhythm_authentic_bass_for_ch_yarg_and_combined_ba
         )
         assert (rhy, bm) == (True, "off")
 
-    # RB3 never emits PART RHYTHM and defaults to Combined Bass (`auto`)
+    # RB3 never emits PART RHYTHM and defaults to Authentic Bass (`off`); explicit 'platform' resolves to 'auto'
     assert resolve_platform_guitar_bass_routing(
         "rb3_authoring", ("guitar", "bass", "drums")
+    ) == (False, "off")
+    assert resolve_platform_guitar_bass_routing(
+        "rb3_authoring", ("guitar", "bass", "drums"), bass_companion_mode="platform"
     ) == (False, "auto")
 
     # Explicit user override on YARG/CH (disabling PART RHYTHM reverts Platform Auto bass to Combined Bass)
@@ -776,7 +779,7 @@ def test_platform_default_lead_rhythm_authentic_bass_for_ch_yarg_and_combined_ba
     assert seen_calls[-1]["rhythm_track"] is True
     assert seen_calls[-1]["bass_companion_mode"] == "off"
 
-    # RB3 reuses the cached 6-stem pack without re-uploading, sets rhythm_track=False & bass_companion_mode='auto'
+    # RB3 reuses the cached 6-stem pack without re-uploading, sets rhythm_track=False & bass_companion_mode='off' by default
     eng.run(
         ChartJobConfig(
             input_path=song,
@@ -792,7 +795,7 @@ def test_platform_default_lead_rhythm_authentic_bass_for_ch_yarg_and_combined_ba
     )
     assert len(posted_bodies) == 1  # Cached 6-stem pack satisfied RB3 with zero re-upload!
     assert seen_calls[-1]["rhythm_track"] is False
-    assert seen_calls[-1]["bass_companion_mode"] == "auto"
+    assert seen_calls[-1]["bass_companion_mode"] == "off"
 
     # Honest summary: if Stage 3 auto-skipped PART RHYTHM on a single-guitar song, summary reports Guitar (not Lead + Rhythm)
     import json

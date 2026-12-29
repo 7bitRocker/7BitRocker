@@ -2283,6 +2283,7 @@ def integrate_long_drought_bass_companion(
     y_guitar_composite: np.ndarray | None = None,
     exclude_intro_bars: list[int] | set[int] | None = None,
     allow_intro_drought: bool = True,
+    allow_companion_fill: bool = True,
 ) -> tuple[list[dict], dict]:
     """
     v5.4.3 4-Stage "True Bass First + Long-Drought Companion + Velvet Handoff":
@@ -2340,6 +2341,8 @@ def integrate_long_drought_bass_companion(
     )
     empty_stats["upper_neck_notes"] = int(upper_cnt)
     empty_stats["upper_neck_bars"] = int(upper_bars)
+    if not bool(allow_companion_fill):
+        return working_bass, empty_stats
 
     bar_ticks = 4 * int(ticks_per_beat)
     has_beat_map = (

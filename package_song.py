@@ -2633,6 +2633,7 @@ def convert_stems_to_ogg(
     reencode_audio: bool = False,
     ogg_threads: int = 6,
     fold_skipped_vocals_into_song: bool = False,
+    keys_mode: str = "standard",
 ) -> int:
     """
     Upgrade 7.1 & 7.2:
@@ -2719,8 +2720,24 @@ def convert_stems_to_ogg(
     else:
         _remove_stale_ogg("drums.ogg")
 
+    piano_wav_path = os.path.join(stem_dir, "piano.wav")
+    other_wav_base = os.path.join(stem_dir, "other.wav")
+    keys_from_other = bool(
+        include_keys
+        and str(keys_mode or "").strip().lower() == "synth_lead"
+        and os.path.isfile(other_wav_base)
+        and not _stem_has_audible_signal(piano_wav_path, rms_floor=0.0020)
+        and _stem_has_audible_signal(other_wav_base, rms_floor=0.0030)
+    )
     if include_keys:
-        stem_mappings.append(("piano.wav", "keys.ogg"))
+        if keys_from_other:
+            stem_mappings.append(("other.wav", "keys.ogg"))
+            print(
+                "  [SynthLeadAudio] Routing audible other.wav -> keys.ogg (piano.wav silent); avoiding double-render in song.ogg",
+                flush=True,
+            )
+        else:
+            stem_mappings.append(("piano.wav", "keys.ogg"))
     else:
         _remove_stale_ogg("keys.ogg")
 
@@ -2754,17 +2771,34 @@ def convert_stems_to_ogg(
         folded_extra_stems.append("vocals.wav")
     want_piano_in_song_ogg = "piano.wav" in folded_extra_stems
 
-    other_wav_base = os.path.join(stem_dir, "other.wav")
-    song_component_stems: list[str] = []
-    if os.path.isfile(other_wav_base):
-        song_component_stems.append("other.wav")
-    for ex_s in folded_extra_stems:
-        if ex_s not in song_component_stems and os.path.isfile(os.path.join(stem_dir, ex_s)):
-            song_component_stems.append(ex_s)
-    if not song_component_stems:
-        song_component_stems = ["other.wav"]
+    if keys_from_other:
+        song_base_name = "piano.wav" if os.path.isfile(piano_wav_path) else "other.wav"
+        song_component_stems = []
+        if folded_extra_stems:
+            if (
+                os.path.isfile(piano_wav_path)
+                and _stem_has_audible_signal(piano_wav_path, rms_floor=0.0005)
+                and "piano.wav" not in folded_extra_stems
+            ):
+                song_component_stems.append("piano.wav")
+            for ex_s in folded_extra_stems:
+                if ex_s not in song_component_stems and os.path.isfile(os.path.join(stem_dir, ex_s)):
+                    song_component_stems.append(ex_s)
+        if not song_component_stems:
+            song_component_stems = [song_base_name]
+        stem_mappings.append((song_base_name, "song.ogg"))
+    else:
+        song_base_name = "other.wav"
+        song_component_stems = []
+        if os.path.isfile(other_wav_base):
+            song_component_stems.append("other.wav")
+        for ex_s in folded_extra_stems:
+            if ex_s not in song_component_stems and os.path.isfile(os.path.join(stem_dir, ex_s)):
+                song_component_stems.append(ex_s)
+        if not song_component_stems:
+            song_component_stems = ["other.wav"]
 
-    stem_mappings.append(("other.wav", "song.ogg"))
+        stem_mappings.append(("other.wav", "song.ogg"))
 
     ref_wav_path = os.path.join(stem_dir, "drums.wav")
     if not os.path.isfile(ref_wav_path):
@@ -2858,6 +2892,7 @@ def convert_stems_to_ogg(
                 "q": 6,
                 "folded_stems": list(folded_extra_stems),
                 "components": list(song_component_stems),
+                "keys_from_other": bool(keys_from_other),
             }
             return fps, opts
         fps = {src_name: _stem_audio_fingerprint(os.path.join(stem_dir, src_name))}
@@ -2900,7 +2935,7 @@ def convert_stems_to_ogg(
                 return False
             # For folded `song.ogg` (containing piano/drums/vocals/etc. in addition to `other.wav`),
             # lead-in may legitimately precede unfolded `other.wav` — validate Vorbis format & duration.
-            if dst_name == "song.ogg" and folded_extra_stems:
+            if dst_name == "song.ogg" and (folded_extra_stems or keys_from_other):
                 is_v_ok, o_dur = _is_valid_ogg_vorbis(cand_ogg)
                 return bool(is_v_ok and abs(o_dur - float(info.duration)) <= 0.10)
             return _ogg_matches_ref_wav(cand_ogg, os.path.join(stem_dir, src_name))
@@ -2989,7 +3024,7 @@ def convert_stems_to_ogg(
                 break
             d_ref_ogg = None
             d_ref_src_wav = None
-            for cand_ogg_fn, cand_wav_fn in (("drums.ogg", "drums.wav"), ("guitar.ogg", "guitar.wav"), ("song.ogg", "other.wav")):
+            for cand_ogg_fn, cand_wav_fn in (("drums.ogg", "drums.wav"), ("guitar.ogg", "guitar.wav"), ("song.ogg", song_base_name)):
                 cand_p = os.path.join(d, cand_ogg_fn)
                 if os.path.isfile(cand_p) and os.path.getsize(cand_p) > 10240:
                     d_ref_ogg = cand_p
@@ -3042,7 +3077,7 @@ def convert_stems_to_ogg(
         )
         folded_wav = os.path.join(stem_dir, folded_wav_name)
         folded_meta_p = f"{folded_wav}.meta.json"
-        song_fps_cur, _ = _expected_output_spec("song.ogg", "other.wav")
+        song_fps_cur, _ = _expected_output_spec("song.ogg", song_base_name)
         need_fold = not os.path.isfile(folded_wav)
         if not need_fold:
             try:
@@ -3528,6 +3563,7 @@ def main(argv: list[str] | None = None) -> int:
 
     midi_in_dir = os.path.dirname(os.path.abspath(args.midi_in))
     hint_vocals_disabled = False
+    hint_keys_mode = "standard"
     for _h_dir in (midi_in_dir, args.out_dir, args.stem_dir):
         if _h_dir and os.path.isdir(_h_dir):
             hints_cache_p = os.path.join(_h_dir, "_resolved_chart_hints.json")
@@ -3538,6 +3574,8 @@ def main(argv: list[str] | None = None) -> int:
                     if isinstance(_hobj, dict):
                         if _hobj.get("vocals") is False or _hobj.get("vocals_enabled") is False:
                             hint_vocals_disabled = True
+                        if _hobj.get("keys_mode"):
+                            hint_keys_mode = str(_hobj.get("keys_mode") or "standard").strip().lower()
                         break
                 except Exception:
                     pass
@@ -3608,6 +3646,7 @@ def main(argv: list[str] | None = None) -> int:
         reencode_audio=args.reencode_audio,
         ogg_threads=max(1, int(args.ogg_threads or 6)),
         fold_skipped_vocals_into_song=(not effective_no_vocals),
+        keys_mode=hint_keys_mode,
     )
 
     art_path = export_album_art(

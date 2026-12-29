@@ -6,7 +6,7 @@
   #define MyAppName "7-Bit Rocker"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.0.1"
 #endif
 #ifndef MyEdition
   #define MyEdition "full"

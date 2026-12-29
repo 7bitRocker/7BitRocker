@@ -496,12 +496,12 @@ class AutoCharterTab(QWidget):
         self._bass_mode_combo = QComboBox()
         self._bass_mode_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._bass_mode_combo.addItem(
-            "Platform Auto (YARG/CH: Authentic Bass · RB3: Combined Bass)",
-            "platform",
-        )
-        self._bass_mode_combo.addItem(
             "Authentic Bass Only (No Guitar Crossover)",
             "off",
+        )
+        self._bass_mode_combo.addItem(
+            "Platform Auto (YARG/CH: Authentic Bass · RB3: Combined Bass)",
+            "platform",
         )
         self._bass_mode_combo.addItem(
             "Combined Bass — Mid-Song Droughts Only",
@@ -1272,7 +1272,7 @@ class AutoCharterTab(QWidget):
         )
         fmt_spec = normalize_export_format(self.selected_export_format)
         req_rhythm = False if fmt_spec.pipeline_target == "rb3" else bool(self._rhythm_track_cb.isChecked())
-        req_bass_mode = str(self._bass_mode_combo.currentData() or "platform")
+        req_bass_mode = str(self._bass_mode_combo.currentData() or "off")
         return ChartJobConfig(
             input_path=self._source.path,
             output_dir=self._output_dir,
@@ -1317,7 +1317,7 @@ class AutoCharterTab(QWidget):
         )
         fmt_spec = normalize_export_format(self.selected_export_format)
         req_rhythm = False if fmt_spec.pipeline_target == "rb3" else bool(self._rhythm_track_cb.isChecked())
-        req_bass_mode = str(self._bass_mode_combo.currentData() or "platform")
+        req_bass_mode = str(self._bass_mode_combo.currentData() or "off")
         batch_root = self._output_dir
         configs: list[ChartJobConfig] = []
         reserved_outs: set[str] = set()
@@ -1467,7 +1467,7 @@ class AutoCharterTab(QWidget):
             self._rhythm_track_cb.setChecked(False)
             self._rhythm_track_cb.setEnabled(False)
             self._rhythm_track_cb.setToolTip(
-                "Rock Band 3 / Magma does not support PART RHYTHM — uses Combined Bass instead."
+                "Rock Band 3 / Magma does not support PART RHYTHM (default: Authentic Bass Only)."
             )
         else:
             self._rhythm_track_cb.setEnabled(has_guitar)
@@ -1483,7 +1483,7 @@ class AutoCharterTab(QWidget):
         fmt_spec = normalize_export_format(self.selected_export_format)
         is_rb3 = fmt_spec.pipeline_target == "rb3"
         req_rhy = False if is_rb3 else bool(self._rhythm_track_cb.isChecked())
-        req_bm = str(self._bass_mode_combo.currentData() or "platform")
+        req_bm = str(self._bass_mode_combo.currentData() or "off")
         eff_rhy, eff_bm = resolve_platform_guitar_bass_routing(
             export_format=self.selected_export_format,
             instruments=selected,
@@ -1749,7 +1749,7 @@ class AutoCharterTab(QWidget):
             export_format=self.selected_export_format,
             instruments=selected_keys,
             rhythm_track=(False if fmt_spec.pipeline_target == "rb3" else bool(self._rhythm_track_cb.isChecked())),
-            bass_companion_mode=str(self._bass_mode_combo.currentData() or "platform"),
+            bass_companion_mode=str(self._bass_mode_combo.currentData() or "off"),
         )
         if len(selected) == len(INSTRUMENT_KEYS):
             inst_summary = "ALL + RHYTHM" if eff_rhy else "ALL INSTRUMENTS"
