@@ -1995,11 +1995,19 @@ def _find_bridge_deformer_dir(
         return None
 
     cands = [f"{song_id}_deformer12".lower()]
+    raw_bases = [song_id]
     if audio_path:
         base_name = os.path.splitext(os.path.basename(audio_path))[0]
         cand_a = f"{base_name}_deformer12".lower()
         if cand_a not in cands:
             cands.append(cand_a)
+        raw_bases.append(base_name)
+    for rb in raw_bases:
+        stripped = re.sub(r"^\d+\s*[-.\s]\s*", "", rb.strip()).strip()
+        if stripped and stripped.lower() != rb.strip().lower():
+            cand_s = f"{stripped}_deformer12".lower()
+            if cand_s not in cands:
+                cands.append(cand_s)
 
     try:
         entries = {d.lower(): d for d in os.listdir(stems_out_root)}

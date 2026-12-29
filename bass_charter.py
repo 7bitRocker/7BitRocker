@@ -1926,6 +1926,7 @@ def recover_misrouted_bass_from_guitar(
     empty_stats: dict = {
         "recovered_notes": 0,
         "recovered_bars": 0,
+        "recovered_bar_indices": [],
         "recovered_bar_spans": [],
     }
     target_bars = sorted(set(int(m) for m in (misrouted_bars or []) if int(m) >= 0))
@@ -2255,6 +2256,7 @@ def recover_misrouted_bass_from_guitar(
     return combined, {
         "recovered_notes": len(recovered),
         "recovered_bars": len(rec_bars_set),
+        "recovered_bar_indices": sorted(int(b) for b in rec_bars_set),
         "recovered_bar_spans": spans_1idx,
     }
 

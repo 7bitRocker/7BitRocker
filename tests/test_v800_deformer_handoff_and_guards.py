@@ -613,6 +613,74 @@ def test_bridge_deformer_auto_import_prefers_df12_and_honors_explicit_bsr(
     assert (isolated_stem / ".stem_mode").read_text(encoding="utf-8").strip() == "bs_roformer_sw"
     assert not (isolated_stem / "e_guitar.wav").exists()
 
+    # Safe track-number-stripped fallback matches unnumbered `<Title>_DeFormer12` only (never cross-matches numbered versions).
+    assert ac._find_bridge_deformer_dir(str(bridge), "01 - Test Song", stem_dir=str(isolated_stem)) == str(df_dir)
+    assert (
+        ac._find_bridge_deformer_dir(
+            str(bridge),
+            "Album - 05 - Test Song",
+            audio_path=str(tmp_path / "05 - Test Song.flac"),
+            stem_dir=str(isolated_stem),
+        )
+        == str(df_dir)
+    )
+    other_df_dir = stems_out / "05 Other Song_DeFormer12"
+    other_df_dir.mkdir(parents=True)
+    for role in roles:
+        sf.write(str(other_df_dir / f"{role}.flac"), sig, sr, format="FLAC", subtype="PCM_16")
+    assert ac._find_bridge_deformer_dir(str(bridge), "18 Other Song", stem_dir=str(isolated_stem)) is None
+
+
+def test_recover_misrouted_bass_returns_bar_indices_without_type_error() -> None:
+    """Regression: recover_misrouted_bass_from_guitar returns 0-indexed recovered_bar_indices alongside int count."""
+    import bass_charter as bc
+
+    # Empty return path must include both int recovered_bars and list recovered_bar_indices.
+    ev_empty, st_empty = bc.recover_misrouted_bass_from_guitar([], [], None, None)
+    assert ev_empty == []
+    assert st_empty["recovered_bars"] == 0
+    assert st_empty["recovered_bar_indices"] == []
+
+    # Synthetic 120 BPM (0.5 s/beat, 2.0 s/bar) song with 24 bars:
+    # Bars 0..3 silent in bass with strong 110 Hz (A2) sine in y_guitar; bars 4..23 populated in bass.
+    sr = 22050
+    n_beats = 97
+    beat_times = np.arange(n_beats, dtype=np.float64) * 0.5
+    beat_ticks = np.arange(n_beats, dtype=np.int64) * 480
+    total_samples = int(beat_times[-1] * sr) + sr
+    y_guitar = np.zeros(total_samples, dtype=np.float32)
+    t_axis = np.arange(int(8.0 * sr), dtype=np.float32) / float(sr)
+    y_guitar[: len(t_axis)] = 0.6 * np.sin(2.0 * np.pi * 110.0 * t_axis)
+
+    bass_events = [
+        {"tick": int((16 + i) * 480), "raw_dur": 240, "midi": 45, "lane": 0}
+        for i in range(40)
+    ]
+    combined, stats = bc.recover_misrouted_bass_from_guitar(
+        bass_events=bass_events,
+        misrouted_bars=[0, 1, 2, 3],
+        beat_times=beat_times,
+        beat_ticks=beat_ticks,
+        y_guitar=y_guitar,
+        sr=sr,
+        ticks_per_beat=480,
+        beats_per_bar=4,
+    )
+    assert isinstance(stats["recovered_bars"], int)
+    assert isinstance(stats["recovered_bar_indices"], list)
+    assert len(stats["recovered_bar_indices"]) == stats["recovered_bars"]
+    if stats["recovered_bars"] > 0:
+        assert stats["recovered_bar_indices"] == sorted(stats["recovered_bar_indices"])
+        assert all(0 <= b <= 3 for b in stats["recovered_bar_indices"])
+        assert len(combined) > len(bass_events)
+
+    # Mirror guitar_and_bass.py extraction logic (must never raise TypeError).
+    raw_rec_bars = stats.get("recovered_bar_indices")
+    if raw_rec_bars is None:
+        rb_fallback = stats.get("recovered_bars")
+        raw_rec_bars = rb_fallback if isinstance(rb_fallback, (list, tuple, set)) else []
+    assert isinstance(set(int(b) for b in raw_rec_bars), set)
+
 
 def test_deformer_keys_synth_bleed_gate_rejects_guitar_shadow_and_preserves_real_keys(tmp_path: Path) -> None:
     """DeFormer 12-stem keys_synth bleed gate rejects guitar-locked residuals while preserving real piano & synth."""

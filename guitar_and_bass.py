@@ -3525,7 +3525,11 @@ def _compile_stage3_bass(ctx: dict, build_headers_fn) -> None:
                     ticks_per_beat=TICKS_PER_BEAT,
                     beats_per_bar=int(ctx.get("beats_per_bar", 4)),
                 )
-                misroute_recovered_bars = set(int(b) for b in (misroute_stats.get("recovered_bars") or []))
+                raw_rec_bars = misroute_stats.get("recovered_bar_indices")
+                if raw_rec_bars is None:
+                    rb_fallback = misroute_stats.get("recovered_bars")
+                    raw_rec_bars = rb_fallback if isinstance(rb_fallback, (list, tuple, set)) else []
+                misroute_recovered_bars = set(int(b) for b in raw_rec_bars)
                 if misroute_stats["recovered_notes"] > 0:
                     print(
                         f"  [BassMisrouteRescue] PART BASS: recovered +{misroute_stats['recovered_notes']} true sub-180Hz "
