@@ -836,6 +836,106 @@ def test_platform_default_lead_rhythm_authentic_bass_for_ch_yarg_and_combined_ba
     assert "(Guitar, Bass)" in res_single.summary
 
 
+def test_remote_stem_async_202_polling_and_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify HTTP 202 async job polling, same-origin auth isolation, and failure surfacing."""
+    import io
+    import zipfile
+    import requests
+    from seven_bit_rocker.backend.cloud_stem_client import fetch_remote_stems_for_audio
+
+    audio = tmp_path / "async_track.mp3"
+    audio.write_bytes(b"ID3" + b"\x00" * 64)
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        for role in ("drums", "bass", "vocals", "guitar", "piano", "other"):
+            zf.writestr(f"{role}.wav", b"RIFF" + b"\x00" * 48)
+    zip_bytes = zip_buf.getvalue()
+
+    class _FakeResp:
+        def __init__(self, status_code: int, content: bytes = b"", headers=None, json_data=None):
+            self.status_code = status_code
+            self.content = content
+            self.headers = dict(headers or {})
+            self._json = json_data
+            self.text = content.decode("utf-8", errors="replace") if content else ""
+
+        def json(self):
+            return self._json
+
+    seen_calls: list[tuple[str, str, dict]] = []
+    poll_state = {"count": 0}
+
+    def _fake_post(url, headers=None, data=None, timeout=None):
+        seen_calls.append(("POST", url, dict(headers or {})))
+        return _FakeResp(
+            202,
+            json_data={"status": "queued", "status_url": "/jobs/abc123", "retry_after": 0.05},
+        )
+
+    def _fake_get(url, headers=None, timeout=None):
+        seen_calls.append(("GET", url, dict(headers or {})))
+        if url.endswith("/jobs/abc123"):
+            poll_state["count"] += 1
+            if poll_state["count"] == 1:
+                return _FakeResp(200, json_data={"status": "processing", "retry_after": 0.05})
+            return _FakeResp(
+                200,
+                json_data={
+                    "status": "completed",
+                    "download_url": "https://cdn.example-storage.invalid/signed/stems.zip?sig=xyz",
+                    "device": "RunPod RTX 4090",
+                    "elapsed_seconds": 19.5,
+                },
+            )
+        assert url == "https://cdn.example-storage.invalid/signed/stems.zip?sig=xyz"
+        return _FakeResp(200, content=zip_bytes, headers={"Content-Type": "application/zip"})
+
+    monkeypatch.setattr(requests, "post", _fake_post)
+    monkeypatch.setattr(requests, "get", _fake_get)
+
+    dest = tmp_path / "async_out"
+    res = fetch_remote_stems_for_audio(
+        audio_path=audio,
+        dest_dir=dest,
+        endpoint_url="https://gpu.example.com/separate",
+        auth_token="my-secret-token",
+        model_key="bs_roformer_sw",
+        poll_interval_seconds=0.05,
+    )
+    assert res["cached"] is False
+    assert len(res["stems"]) == 6
+    assert res["device"] == "RunPod RTX 4090"
+    assert res["elapsed_seconds"] == pytest.approx(19.5)
+    assert (dest / ".remote_stem_cache.json").is_file()
+
+    # Auth header MUST be sent to same-origin status poll, and MUST NOT leak to cross-origin CDN download.
+    status_calls = [hdrs for m, u, hdrs in seen_calls if m == "GET" and u.endswith("/jobs/abc123")]
+    dl_calls = [hdrs for m, u, hdrs in seen_calls if m == "GET" and "example-storage.invalid" in u]
+    assert len(status_calls) == 2
+    assert all(h.get("Authorization") == "Bearer my-secret-token" for h in status_calls)
+    assert len(dl_calls) == 1
+    assert "Authorization" not in dl_calls[0]
+
+    # Failure path: 202 -> failed JSON surfaces server error clearly
+    def _fake_get_fail(url, headers=None, timeout=None):
+        return _FakeResp(200, json_data={"status": "failed", "error": "CUDA out of memory"})
+
+    monkeypatch.setattr(requests, "get", _fake_get_fail)
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        fetch_remote_stems_for_audio(
+            audio_path=audio,
+            dest_dir=tmp_path / "async_fail_out",
+            endpoint_url="https://gpu.example.com/separate",
+            auth_token="my-secret-token",
+            model_key="bs_roformer_sw",
+            poll_interval_seconds=0.05,
+        )
+
+
+
 
 
 

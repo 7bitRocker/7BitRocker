@@ -977,7 +977,7 @@ def build_local_fastapi_app(expected_bearer_token: str, model_cache_dir: str):
         return {
             "ok": True,
             "protocol": PROTOCOL_VERSION,
-            "service": "7-Bit Rocker Self-Hosted LAN GPU Stemmer",
+            "service": "7-Bit Rocker Self-Hosted GPU Stemmer",
             "device": dev,
             "models": list(ALLOWED_MODELS.keys()),
             "features": ["hybrid_bass_rescue", "deformer_12stem"],
@@ -1043,7 +1043,12 @@ def _cli_main() -> None:
     parser = argparse.ArgumentParser(description="7-Bit Rocker BYO GPU Stem Worker (Modal or Local LAN)")
     parser.add_argument("--serve-local", action="store_true", help="Run as a local/LAN FastAPI server on this PC")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host for --serve-local (use 0.0.0.0 for LAN)")
-    parser.add_argument("--port", type=int, default=8765, help="Bind port for --serve-local (default: 8765)")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("PORT", "8765")),
+        help="Bind port for --serve-local (default: $PORT or 8765)",
+    )
     parser.add_argument(
         "--token",
         default=os.environ.get("SEVENBR_WORKER_TOKEN", ""),

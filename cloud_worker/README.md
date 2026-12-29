@@ -64,6 +64,40 @@ Have a gaming desktop with an NVIDIA RTX GPU in another room and want to chart f
 
 ---
 
+## Option D: Any Cloud GPU via Docker (RunPod, Vast.ai, Lambda, Cloud Run GPU, HF Spaces)
+
+Deploy [`Dockerfile`](Dockerfile) on any GPU host that runs Docker and exposes an HTTP port:
+
+```bash
+# Build with optional Meta DeFormer 12-stem support (CC-BY-NC 4.0, personal use):
+docker build -t 7br-gpu-stemmer cloud_worker/
+
+# Or build 6-stem only (no DeFormer):
+docker build --build-arg INSTALL_DEFORMER=0 -t 7br-gpu-stemmer cloud_worker/
+
+# Run (inject your own secret token >= 8 chars; respects $PORT automatically):
+docker run --gpus all -p 8765:8765 \
+  -e SEVENBR_WORKER_TOKEN="your-secret-token-here" \
+  -v 7br_models:/models \
+  7br-gpu-stemmer
+```
+
+Then paste **`https://<your-gpu-host>/separate`** and your token into **7-Bit Rocker → `4. SETTINGS`**.
+
+---
+
+## 7-Bit Rocker Remote Stemmer HTTP Protocol (`v1`)
+
+Any custom server or adapter implementing these **2 endpoints** works directly with 7-Bit Rocker:
+
+* **Auth Headers:** `Authorization: Bearer <token>` (generic) or `Modal-Key` + `Modal-Secret` (`wk-...:ws-...`).
+* **`GET /health`** → `200 OK` JSON: `{ "ok": true, "device": "NVIDIA RTX 4090", "service": "..." }`.
+* **`POST /separate`** (`multipart/form-data`: `file=<audio>`, `model=<bs_roformer_sw|deformer_m|htdemucs_6s>`, `stem_format=flac`, `hybrid_bass_rescue=1|0`):
+  * **Synchronous:** Returns `200 OK` with `Content-Type: application/zip` containing lossless `.flac`/`.wav` stems (`drums`, `bass`, `vocals`, `guitar`, `piano`, `other`, plus optional granular DeFormer stems), with optional `X-7BR-Device` and `X-7BR-Elapsed` headers.
+  * **Optional Async (`202 Accepted`):** For serverless gateways with short HTTP timeouts, return `202` JSON `{ "status": "queued", "status_url": "/jobs/<id>", "retry_after": 2 }`. 7-Bit Rocker polls `GET status_url` until it either receives a `200 application/zip` response or JSON `{ "status": "completed", "download_url": "https://...", "device": "...", "elapsed_seconds": 19.5 }`. Auth headers are sent **only** to same-origin URLs (never leaked to presigned cross-origin storage URLs).
+
+---
+
 ## Licensing & Privacy Summary
 
 * **Zero Company Servers:** Second Chance Audio LLC operates zero cloud audio servers and collects zero telemetry. Your audio only travels to an endpoint *you* explicitly configure and control.

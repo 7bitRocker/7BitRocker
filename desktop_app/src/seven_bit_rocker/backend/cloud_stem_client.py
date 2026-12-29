@@ -12,7 +12,7 @@ import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from ..runtime.paths import SUPPORTED_AUDIO_EXTENSIONS, autocharter_repo_root
 from .interface import CancelCheck, ChartCancelledError
@@ -347,6 +347,135 @@ def _prewarm_modal_endpoint_if_applicable(
         )
 
 
+def _same_origin(url_a: str, url_b: str) -> bool:
+    """Return True strictly when two URLs share scheme, lowercase host, and effective port."""
+    pa = urlparse(url_a)
+    pb = urlparse(url_b)
+    sa, sb = (pa.scheme or "").lower(), (pb.scheme or "").lower()
+    ha, hb = (pa.hostname or "").lower(), (pb.hostname or "").lower()
+    port_a = pa.port or (443 if sa == "https" else (80 if sa == "http" else None))
+    port_b = pb.port or (443 if sb == "https" else (80 if sb == "http" else None))
+    return bool(sa and ha and sa == sb and ha == hb and port_a == port_b)
+
+
+def _sleep_cancelable(seconds: float, is_cancelled: CancelCheck | None = None) -> None:
+    waited = 0.0
+    total = max(0.0, float(seconds))
+    while waited < total:
+        if is_cancelled is not None and is_cancelled():
+            raise ChartCancelledError("Charting cancelled by user.")
+        step = min(0.25, total - waited)
+        time.sleep(step)
+        waited += step
+
+
+def _resolve_async_stem_job(
+    initial_resp: Any,
+    base_endpoint_url: str,
+    auth_headers: dict[str, str],
+    timeout_seconds: float,
+    poll_interval_seconds: float = 2.0,
+    is_cancelled: CancelCheck | None = None,
+) -> tuple[bytes, dict[str, str]]:
+    """
+    Poll an optional HTTP `202 Accepted` async separation job until it returns a `.zip` archive
+    (either directly on a `200` poll response or via a JSON `completed` payload's `download_url`).
+    Auth headers are sent ONLY to same-origin URLs so tokens never leak to presigned S3/R2/GCS URLs.
+    """
+    import requests
+
+    try:
+        init_payload = initial_resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"Remote GPU endpoint returned HTTP 202 with invalid JSON: {exc}") from exc
+    if not isinstance(init_payload, dict):
+        raise RuntimeError("Remote GPU endpoint returned HTTP 202 with non-object JSON payload.")
+
+    raw_status_url = (
+        init_payload.get("status_url")
+        or init_payload.get("poll_url")
+        or init_payload.get("url")
+        or ""
+    )
+    if not raw_status_url:
+        raise RuntimeError(
+            "Remote GPU endpoint returned HTTP 202 without a 'status_url' (or 'poll_url') field."
+        )
+    status_url = validate_remote_endpoint_url(urljoin(base_endpoint_url, str(raw_status_url)))
+    deadline = time.monotonic() + max(5.0, float(timeout_seconds))
+    default_wait = max(0.0, float(poll_interval_seconds))
+    raw_retry = init_payload.get("retry_after")
+    if isinstance(raw_retry, (int, float)) and raw_retry > 0:
+        next_wait = min(10.0, max(0.05 if poll_interval_seconds < 0.5 else 0.5, float(raw_retry)))
+    else:
+        next_wait = default_wait
+
+    while True:
+        if is_cancelled is not None and is_cancelled():
+            raise ChartCancelledError("Charting cancelled by user.")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Remote GPU async job timed out after {int(timeout_seconds)}s ({status_url})."
+            )
+        _sleep_cancelable(next_wait, is_cancelled=is_cancelled)
+
+        poll_headers = auth_headers if _same_origin(base_endpoint_url, status_url) else {}
+        poll_resp = requests.get(status_url, headers=poll_headers, timeout=(30.0, 90.0))
+        if poll_resp.status_code in (401, 403):
+            raise RuntimeError(
+                f"Remote GPU job status rejected authentication (HTTP {poll_resp.status_code})."
+            )
+        if poll_resp.status_code >= 400:
+            detail = poll_resp.text[:240].strip() if poll_resp.text else f"HTTP {poll_resp.status_code}"
+            raise RuntimeError(f"Remote GPU job status error ({poll_resp.status_code}): {detail}")
+
+        ctype = str(poll_resp.headers.get("Content-Type") or "").lower()
+        body_bytes = poll_resp.content or b""
+        if "application/zip" in ctype or body_bytes[:4] == b"PK\x03\x04":
+            return body_bytes, dict(poll_resp.headers)
+
+        try:
+            payload = poll_resp.json()
+        except Exception:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+
+        state = str(payload.get("status") or "").strip().lower()
+        if state in ("completed", "succeeded", "done", "ready"):
+            raw_dl_url = payload.get("download_url") or payload.get("result_url") or ""
+            if not raw_dl_url:
+                raise RuntimeError(
+                    "Remote GPU async job completed without a 'download_url' (or 'result_url')."
+                )
+            dl_url = validate_remote_endpoint_url(urljoin(status_url, str(raw_dl_url)))
+            dl_headers = auth_headers if _same_origin(base_endpoint_url, dl_url) else {}
+            dl_resp = requests.get(dl_url, headers=dl_headers, timeout=(30.0, 300.0))
+            if dl_resp.status_code in (401, 403):
+                raise RuntimeError(
+                    f"Remote GPU result download rejected authentication (HTTP {dl_resp.status_code})."
+                )
+            if dl_resp.status_code >= 400:
+                detail = dl_resp.text[:240].strip() if dl_resp.text else f"HTTP {dl_resp.status_code}"
+                raise RuntimeError(f"Remote GPU result download error ({dl_resp.status_code}): {detail}")
+            merged_headers = dict(dl_resp.headers)
+            if not merged_headers.get("X-7BR-Device") and payload.get("device"):
+                merged_headers["X-7BR-Device"] = str(payload["device"])
+            if not merged_headers.get("X-7BR-Elapsed") and payload.get("elapsed_seconds") is not None:
+                merged_headers["X-7BR-Elapsed"] = str(payload["elapsed_seconds"])
+            return dl_resp.content, merged_headers
+
+        if state in ("failed", "error", "cancelled"):
+            err_msg = str(payload.get("error") or payload.get("detail") or f"Job {state}")
+            raise RuntimeError(f"Remote GPU async job failed: {err_msg}")
+
+        raw_retry = payload.get("retry_after")
+        if isinstance(raw_retry, (int, float)) and raw_retry > 0:
+            next_wait = min(10.0, max(0.05 if poll_interval_seconds < 0.5 else 0.5, float(raw_retry)))
+        else:
+            next_wait = default_wait
+
+
 def fetch_remote_stems_for_audio(
     audio_path: Path,
     dest_dir: Path,
@@ -356,11 +485,12 @@ def fetch_remote_stems_for_audio(
     timeout_seconds: float = 840.0,
     hybrid_bass_rescue: bool = True,
     is_cancelled: CancelCheck | None = None,
+    poll_interval_seconds: float = 2.0,
 ) -> dict[str, Any]:
     """
-    Upload `audio_path` to the user's authenticated BYO Modal / LAN GPU stem endpoint,
-    cache the returned lossless FLAC/WAV stems inside `dest_dir`, and reuse cached stems
-    on repeat runs of the same audio + model without re-uploading.
+    Upload `audio_path` to the user's authenticated remote GPU stem endpoint (Modal, RunPod,
+    Vast.ai, Docker, or LAN), supporting both synchronous `200 application/zip` responses and
+    optional `202 Accepted` async job polling. Caches lossless FLAC/WAV stems inside `dest_dir`.
     """
     import requests
 
@@ -477,15 +607,28 @@ def fetch_remote_stems_for_audio(
         detail = resp.text[:240].strip() if resp.text else f"HTTP {resp.status_code}"
         raise RuntimeError(f"Remote GPU stem endpoint error ({resp.status_code}): {detail}")
 
-    audio_stems = extract_stem_pack_zip_safely(resp.content, dest_dir)
+    if resp.status_code == 202:
+        zip_payload, resp_headers = _resolve_async_stem_job(
+            initial_resp=resp,
+            base_endpoint_url=clean_url,
+            auth_headers=headers,
+            timeout_seconds=timeout_seconds,
+            poll_interval_seconds=poll_interval_seconds,
+            is_cancelled=is_cancelled,
+        )
+    else:
+        zip_payload = resp.content
+        resp_headers = dict(resp.headers)
+
+    audio_stems = extract_stem_pack_zip_safely(zip_payload, dest_dir)
     if len(audio_stems) < 4:
         raise RuntimeError(
             f"Remote GPU endpoint returned only {len(audio_stems)} stem(s); expected 6 separated stems."
         )
 
-    device_hdr = str(resp.headers.get("X-7BR-Device") or "Remote GPU")
+    device_hdr = str(resp_headers.get("X-7BR-Device") or "Remote GPU")
     try:
-        elapsed_hdr = float(resp.headers.get("X-7BR-Elapsed") or 0.0)
+        elapsed_hdr = float(resp_headers.get("X-7BR-Elapsed") or 0.0)
     except ValueError:
         elapsed_hdr = 0.0
 

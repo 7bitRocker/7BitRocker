@@ -292,7 +292,7 @@ class SettingsTab(QWidget):
         sc_lay.addWidget(sc_note)
 
         self._cloud_enable_cb = QCheckBox(
-            "USE CUSTOM REMOTE GPU STEM ENDPOINT FOR FULL-MIX SONGS (BYO MODAL / HOME LAN)"
+            "USE CUSTOM REMOTE GPU STEM ENDPOINT (MODAL / RUNPOD / VAST.AI / DOCKER / LAN)"
         )
         self._cloud_enable_cb.setCursor(Qt.CursorShape.PointingHandCursor)
         self._cloud_enable_cb.toggled.connect(self._on_control_changed)
@@ -306,7 +306,7 @@ class SettingsTab(QWidget):
 
         self._cloud_url_edit = QLineEdit()
         self._cloud_url_edit.setPlaceholderText(
-            "https://<your-workspace>--7-bit-rocker-gpu-stemmer-sevenbitrockerstemmer-separate.modal.run"
+            "https://<your-gpu-host>/separate  (Modal, RunPod, Vast.ai, Docker, or http://LAN-IP:8765/separate)"
         )
         self._cloud_url_edit.editingFinished.connect(self._on_control_changed)
         self._apply_input_placeholder_palette(self._cloud_url_edit)
