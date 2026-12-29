@@ -9,6 +9,7 @@ Run with a Python environment that has opencv-python, numpy, and pillow:
 
 from __future__ import annotations
 
+import argparse
 import os
 from collections import deque
 from pathlib import Path
@@ -73,20 +74,35 @@ def _key_out_background(
     h, w, _ = rgb.shape
     work = rgb.copy()
 
-    # Sample uniform backdrop color from upper corners
-    corners = np.concatenate(
-        [
-            work[4:20, 4:20].reshape(-1, 3),
-            work[4:20, w - 20 : w - 4].reshape(-1, 3),
-            work[h - 24 : h - 8, 4:20].reshape(-1, 3),
-        ],
-        axis=0,
-    )
-    bg = np.median(corners, axis=0).astype(np.float32)
-
-    # Erase faint bottom-right 'ai' corner watermark cleanly to bg color before flood-fill
+    # Sample uniform backdrop color from neutral pixels across the entire 4-edge perimeter
+    # band (resisting bright VFX like yellow/pink lightning covering small corner patches).
     wm_y0 = int(h * 0.89)
     wm_x0 = int(w * 0.89)
+    band = min(12, max(4, min(h, w) // 25))
+    perim_mask = np.zeros((h, w), dtype=bool)
+    perim_mask[:band, :] = True
+    perim_mask[h - band :, :] = True
+    perim_mask[:, :band] = True
+    perim_mask[:, w - band :] = True
+    perim_mask[wm_y0:, wm_x0:] = False
+    perim_px = work[perim_mask]
+    perim_sat = perim_px.max(axis=1).astype(np.int16) - perim_px.min(axis=1).astype(np.int16)
+    perim_luma = perim_px.mean(axis=1)
+    neutral_px = perim_px[(perim_sat <= 18) & (perim_luma >= 140)]
+    if len(neutral_px) >= 100:
+        bg = np.median(neutral_px, axis=0).astype(np.float32)
+    else:
+        corners = np.concatenate(
+            [
+                work[4:20, 4:20].reshape(-1, 3),
+                work[4:20, w - 20 : w - 4].reshape(-1, 3),
+                work[h - 24 : h - 8, 4:20].reshape(-1, 3),
+            ],
+            axis=0,
+        )
+        bg = np.median(corners, axis=0).astype(np.float32)
+
+    # Erase faint bottom-right 'ai' corner watermark cleanly to bg color before flood-fill
     work[wm_y0:, wm_x0:] = bg.astype(np.uint8)
 
     # Compute Euclidean color distance to sampled backdrop
@@ -113,8 +129,16 @@ def _key_out_background(
         sat = work.max(axis=2).astype(np.int16) - work.min(axis=2).astype(np.int16)
         inner_cand &= sat <= 14
         if is_bright_bg:
-            # On bright/cream backdrops, only remove interior pockets below the face (legs/arms)
-            # so bright white eyes and teeth are 100% preserved.
+            # On bright/cream backdrops, protect small white facial details (eyes/teeth/skull),
+            # while still removing large neutral backdrop pockets trapped behind lightning VFX.
+            large_pocket_cand = (dist <= tol_outer * 0.85) & (~bg_mask) & (sat <= 16)
+            n_lg, lbl_lg, stats_lg, _ = cv2.connectedComponentsWithStats(
+                large_pocket_cand.astype(np.uint8), connectivity=4
+            )
+            min_large_pocket = max(160, int((h * w) * 0.0015))
+            for cid in range(1, n_lg):
+                if stats_lg[cid, cv2.CC_STAT_AREA] >= min_large_pocket:
+                    bg_mask |= lbl_lg == cid
             inner_cand[: int(h * 0.48), :] = False
         n_in, lbl_in, stats, _ = cv2.connectedComponentsWithStats(
             inner_cand.astype(np.uint8), connectivity=4
@@ -222,10 +246,12 @@ def process_stills() -> dict[str, Image.Image]:
     return portraits
 
 
-def process_animations() -> dict[str, list[Image.Image]]:
+def process_animations(only_role: str | None = None) -> dict[str, list[Image.Image]]:
     """Sample & extract transparent looping animated GIFs from all 9 Veo MP4 clips."""
     sample_frames: dict[str, list[Image.Image]] = {}
     for role, (fname, rm_inner) in ANIM_MAP.items():
+        if only_role and role != only_role:
+            continue
         path = SRC_DIR / fname
         if not path.is_file():
             print(f"[WARN] Missing animation: {path}")
@@ -345,10 +371,18 @@ def build_verification_sheet(
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Import 7-Bit Rocker band assets.")
+    parser.add_argument("--only-role", default=None, help="Only regenerate animation for this role.")
+    args = parser.parse_args()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    portraits = process_stills()
-    anim_samples = process_animations()
-    build_verification_sheet(portraits, anim_samples)
+    if args.only_role:
+        anim_samples = process_animations(only_role=args.only_role)
+        portraits = {}
+    else:
+        portraits = process_stills()
+        anim_samples = process_animations()
+    if portraits:
+        build_verification_sheet(portraits, anim_samples)
     total_mb = sum(p.stat().st_size for p in OUT_DIR.glob("*")) / (1024 * 1024)
     print(f"Total assets/band/ size: {total_mb:.2f} MB")
 
