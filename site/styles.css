@@ -584,6 +584,140 @@ img {
   margin: 0 0 10px;
 }
 
+/* ---------- Quality Tiers Teaser & Comparison Table ---------- */
+.tier-teaser-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tier-mini-card {
+  padding: 14px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tier-mini-cyan {
+  border-top-color: var(--cyan);
+}
+
+.tier-mini-gold {
+  border-top-color: var(--gold);
+}
+
+.tier-mini-green {
+  border-top-color: var(--green);
+}
+
+.tier-mini-card h3 {
+  font-family: var(--font-hdr);
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  margin: 2px 0 0;
+}
+
+.tier-mini-card p {
+  margin: 0;
+  font-size: 18px;
+  color: var(--text-secondary);
+  line-height: 1.25;
+}
+
+.tier-time {
+  font-family: var(--font-hdr);
+  font-size: 10px;
+  color: var(--text-primary);
+}
+
+.tier-time.cyan,
+.txt-cyan {
+  color: var(--cyan);
+}
+
+.tier-time.gold,
+.txt-gold {
+  color: var(--gold);
+}
+
+.tier-time.green,
+.txt-green {
+  color: var(--green);
+}
+
+.tier-pill {
+  display: inline-block;
+  align-self: flex-start;
+  font-family: var(--font-hdr);
+  font-size: 7.5px;
+  letter-spacing: 0.35px;
+  padding: 4px 6px;
+  background-color: var(--bg-sunken);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-mid);
+}
+
+.tier-pill.cyan {
+  color: var(--cyan);
+  border-color: var(--cyan-dark);
+}
+
+.tier-pill.gold {
+  color: var(--gold);
+  border-color: var(--gold);
+}
+
+.tier-pill.green {
+  color: var(--green);
+  border-color: var(--green-dark);
+}
+
+.tier-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.tier-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 780px;
+  font-size: 18px;
+}
+
+.tier-table th {
+  font-family: var(--font-hdr);
+  font-size: 8px;
+  line-height: 1.4;
+  text-align: left;
+  color: var(--gold);
+  background-color: var(--bg-sunken);
+  padding: 10px 10px;
+  border: 1px solid var(--border-mid);
+}
+
+.tier-table td {
+  vertical-align: top;
+  padding: 11px 10px;
+  border: 1px solid var(--border-mid);
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.tier-table td strong {
+  color: var(--text-primary);
+  font-weight: 400;
+}
+
+.tier-table .tbl-sub {
+  font-size: 16px;
+  color: var(--text-muted);
+}
+
+.tier-table .row-flagship td {
+  background-color: rgba(255, 215, 0, 0.05);
+}
+
 /* ---------- Explore Strip ---------- */
 .explore-strip {
   padding: 18px 20px;
@@ -1093,7 +1227,8 @@ img {
 @media (max-width: 960px) {
   .features-grid,
   .cloud-grid,
-  .steps-grid {
+  .steps-grid,
+  .tier-teaser-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -1115,7 +1250,8 @@ img {
   .shots-grid,
   .features-grid,
   .cloud-grid,
-  .steps-grid {
+  .steps-grid,
+  .tier-teaser-grid {
     grid-template-columns: 1fr;
   }
 

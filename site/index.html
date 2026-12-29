@@ -54,7 +54,7 @@
             2. QUICK START &amp; DOWNLOAD
           </button>
           <button type="button" class="tab-btn" role="tab" id="tab-gpu" data-tab="gpu" aria-controls="panel-gpu" aria-selected="false">
-            3. CLOUD &amp; LAN GPU
+            3. QUALITY TIERS &amp; GPU
           </button>
           <button type="button" class="tab-btn" role="tab" id="tab-about" data-tab="about" aria-controls="panel-about" aria-selected="false">
             4. ABOUT 7BR
@@ -284,6 +284,48 @@
         </div>
       </section>
 
+      <!-- Quality & Speed Tiers Teaser -->
+      <section class="section">
+        <div class="container">
+          <div class="section-header">
+            <img class="section-star pixelated" src="assets/sprites/stage_clear_star.png" alt="">
+            <h2 class="section-title">QUALITY &amp; SPEED TIERS</h2>
+          </div>
+          <p class="section-sub">Start offline on any laptop, or level up to Studio 6-Stem and Flagship 12-Stem separation. Baseline times measured on an AMD Ryzen 7 8745HS laptop (3.5&ndash;4.5 min song).</p>
+
+          <div class="tier-teaser-grid">
+            <div class="panel tier-mini-card">
+              <span class="tier-pill">TIER 1 &middot; OFFLINE CPU</span>
+              <h3>HTDemucs 6-Stem</h3>
+              <div class="tier-time">~4&ndash;6.5 min / song</div>
+              <p>Built-in, zero setup, 100% offline.</p>
+            </div>
+            <div class="panel tier-mini-card tier-mini-cyan">
+              <span class="tier-pill cyan">TIER 2 &middot; STUDIO 6-STEM</span>
+              <h3>BS-Roformer-SW GPU</h3>
+              <div class="tier-time cyan">~1.5&ndash;2.5 min / song</div>
+              <p>Much cleaner isolation on free Colab T4 or Modal L4.</p>
+            </div>
+            <div class="panel tier-mini-card tier-mini-gold">
+              <span class="tier-pill gold">TIER 3 &middot; FLAGSHIP 12-STEM</span>
+              <h3>Meta DeFormer</h3>
+              <div class="tier-time gold">~2.5&ndash;4.5 min (H100)</div>
+              <p>Top full-mix tier: Smart Guitar Handoff + Ensemble Mode.</p>
+            </div>
+            <div class="panel tier-mini-card tier-mini-green">
+              <span class="tier-pill green">BONUS &middot; ZERO BLEED</span>
+              <h3>Real Multitrack Stems</h3>
+              <div class="tier-time green">~1&ndash;1.5 min / song</div>
+              <p>Skips separation entirely (same speed for cached re-charts).</p>
+            </div>
+          </div>
+
+          <div class="cta-row" style="margin-top:16px;">
+            <button type="button" class="btn btn-cyan btn-compact" data-open-tab="gpu">VIEW FULL TIER &amp; TIMING BREAKDOWN &rarr;</button>
+          </div>
+        </div>
+      </section>
+
       <!-- Explore More Strip -->
       <section class="section">
         <div class="container">
@@ -291,7 +333,7 @@
             <span class="explore-label">EXPLORE MORE CARTRIDGES</span>
             <div class="cta-row">
               <button type="button" class="btn btn-cyan btn-compact" data-open-tab="download">2. QUICK START &amp; DOWNLOAD</button>
-              <button type="button" class="btn btn-compact" data-open-tab="gpu">3. CLOUD &amp; LAN GPU</button>
+              <button type="button" class="btn btn-compact" data-open-tab="gpu">3. QUALITY TIERS &amp; GPU</button>
               <button type="button" class="btn btn-compact" data-open-tab="about">4. ABOUT 7BR</button>
               <button type="button" class="btn btn-gold btn-compact" data-open-tab="donate">★ 6. PIZZA FUND (DONATE!) ★</button>
             </div>
@@ -378,26 +420,86 @@ python 7br.py gui</pre>
       </section>
     </div>
 
-    <!-- ==================== TAB 3: CLOUD & LAN GPU ==================== -->
+    <!-- ==================== TAB 3: QUALITY TIERS & GPU ==================== -->
     <div id="panel-gpu" class="tab-panel" role="tabpanel" aria-labelledby="tab-gpu" hidden>
       <section class="section">
         <div class="container">
           <div class="section-header">
             <img class="section-star pixelated" src="assets/sprites/stage_clear_star.png" alt="">
-            <h2 class="section-title">OPTIONAL $0 CLOUD &amp; LAN GPU STEMMER</h2>
+            <h2 class="section-title">QUALITY TIERS, TOOLS &amp; REAL-WORLD TIMING</h2>
           </div>
-          <p class="section-sub">7-Bit Rocker runs 100% offline by default. No discrete NVIDIA GPU? Offload only Stage 1 stem separation in seconds while keeping all charting, dial tweaks, and exports local.</p>
+          <p class="section-sub">7-Bit Rocker runs 100% offline out of the box &mdash; and scales all the way up to flagship 12-stem separation when you plug in a free or BYO GPU.</p>
+
+          <div class="panel info-panel">
+            <div class="smartscreen-note" style="margin-bottom:14px;">
+              <strong>Baseline Hardware:</strong> AMD Ryzen 7 8745HS (8-core / 16-thread CPU), 32 GB RAM, integrated Radeon 780M graphics (no discrete NVIDIA GPU) &mdash; typical 3.5&ndash;4.5 minute song. <strong>Stems are cached locally after Run 1</strong>, so future difficulty dial tweaks or format re-exports skip separation and finish in <strong>~45&ndash;90 seconds</strong>.
+            </div>
+
+            <div class="tier-table-wrap">
+              <table class="tier-table">
+                <thead>
+                  <tr>
+                    <th>Tier</th>
+                    <th>Model / Input</th>
+                    <th>Where It Runs</th>
+                    <th>Stage 1 Separation</th>
+                    <th>Local DSP Charting</th>
+                    <th>Est. Total / Song</th>
+                    <th>What It Unlocks</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><span class="tier-pill">TIER 1 &middot; STANDARD</span></td>
+                    <td><strong>HTDemucs 6-Stem</strong><br><span class="tbl-sub">Offline default</span></td>
+                    <td>Any CPU / laptop</td>
+                    <td>~3&ndash;5 min</td>
+                    <td>~45&ndash;90 sec</td>
+                    <td><strong>~4&ndash;6.5 min</strong></td>
+                    <td>Solid playable EMHX full-band charts (<code>vocals</code>, <code>drums</code>, <code>bass</code>, <code>guitar</code>, <code>piano</code>, <code>other</code>). Zero setup.</td>
+                  </tr>
+                  <tr>
+                    <td><span class="tier-pill cyan">TIER 2 &middot; STUDIO 6S</span></td>
+                    <td><strong>BS-Roformer-SW</strong><br><span class="tbl-sub">Best 6-stem isolation</span></td>
+                    <td>Free Colab T4 GPU<br>BYO Modal L4 / LAN RTX</td>
+                    <td>~30&ndash;60 sec (T4)<br>~20&ndash;35 sec (L4 / RTX)</td>
+                    <td>~45&ndash;90 sec</td>
+                    <td><strong class="txt-cyan">~1.5&ndash;2.5 min</strong></td>
+                    <td>Dramatically cleaner stem separation with far less guitar, bass, and vocal bleed on dense mixes.</td>
+                  </tr>
+                  <tr class="row-flagship">
+                    <td><span class="tier-pill gold">TIER 3 &middot; FLAGSHIP 12S</span></td>
+                    <td><strong>Meta DeFormer</strong><br><span class="tbl-sub">Top full-mix tier</span></td>
+                    <td>BYO Modal H100<br>Colab A100 batch</td>
+                    <td>~1.5&ndash;3 min (H100)<br>~3&ndash;5 min (A100)</td>
+                    <td>~45&ndash;90 sec</td>
+                    <td><strong class="txt-gold">~2.5&ndash;4.5 min (H100)<br>~4&ndash;6.5 min (A100)</strong></td>
+                    <td>Splits Electric vs. Acoustic Guitar (bar-boundary <strong>Smart Guitar Handoff</strong>), Piano vs. Synth, Brass, Strings &amp; Pitched Percussion (<strong>Ensemble Mode</strong>).</td>
+                  </tr>
+                  <tr>
+                    <td><span class="tier-pill green">BONUS &middot; MULTITRACKS</span></td>
+                    <td><strong>Real Studio Stems</strong><br><span class="tbl-sub">Pre-separated WAV/FLAC</span></td>
+                    <td>Local folder drop</td>
+                    <td>0 sec (skipped)</td>
+                    <td>~45&ndash;90 sec</td>
+                    <td><strong class="txt-green">~1&ndash;1.5 min</strong></td>
+                    <td>Zero AI separation bleed &mdash; maximum accuracy and fastest turnaround straight from Step 1.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
 
           <div class="cloud-grid">
             <article class="panel cloud-card">
-              <h3>Google Colab T4 GPU</h3>
-              <p>Zero credit card, browser-based. Upload a song, separate 6 lossless FLAC stems in ~30&ndash;60s, and drag the downloaded <code>.zip</code> straight onto Step 1 in <strong>1. AUTO-CHARTER</strong>.</p>
+              <h3>Google Colab T4 / A100 GPU</h3>
+              <p>Browser-based 6-stem <strong>BS-Roformer-SW</strong> (free T4, no credit card, ~30&ndash;60s/song) or batch 12-stem <strong>Meta DeFormer</strong> (Colab A100, ~3&ndash;5 min/song in <code>AutoCharter_DeFormer_12Stem.ipynb</code>).</p>
               <a class="btn btn-cyan btn-compact" href="https://colab.research.google.com/github/7bitRocker/7BitRocker/blob/main/cloud_worker/7Bit_Rocker_Colab_GPU_Stemmer.ipynb" target="_blank" rel="noopener">OPEN COLAB NOTEBOOK</a>
             </article>
 
             <article class="panel cloud-card">
               <h3>BYO Modal GPU Worker</h3>
-              <p>Deploy your own private <code>BS-Roformer-SW</code> (L4) or <code>Meta DeFormer</code> 12-stem (H100) worker using Modal's free monthly credit tier &mdash; wired directly into <strong>4. SETTINGS</strong>.</p>
+              <p>One-click in-app separation right inside <strong>4. SETTINGS</strong>: <code>BS-Roformer-SW</code> on Modal L4 (~20&ndash;35s) and automatic routing to <code>Meta DeFormer</code> 12-stem on Modal H100 (~1.5&ndash;3 min).</p>
               <a class="btn btn-compact" href="https://github.com/7bitRocker/7BitRocker/blob/main/cloud_worker/README.md" target="_blank" rel="noopener">VIEW SETUP GUIDE</a>
             </article>
 
@@ -409,6 +511,20 @@ python 7br.py gui</pre>
           </div>
 
           <div class="panel info-panel" style="margin-top:16px;">
+            <h3 class="sub-heading">SECONDARY ACCURACY BOOSTERS (ALL TIERS)</h3>
+            <div class="shoutout-grid">
+              <div class="panel-sunken shoutout-item">
+                <strong>Vocal &amp; Harmony Alignment Cascade</strong>
+                <span><strong>Best:</strong> synced <code>.lrc</code> file &rarr; <strong>Great:</strong> plain <code>.txt</code> + offline <code>MMS_FA</code> forced alignment &rarr; <strong>Fallback:</strong> pure-DSP acoustic melody tracking.</span>
+              </div>
+              <div class="panel-sunken shoutout-item">
+                <strong>Optional CLI Power-User Add-Ons</strong>
+                <span>Unbundled from the desktop installer: <code>ADTOF-PyTorch</code> / <code>DrumScript</code> (neural drums), <code>Transkun</code> (polyphonic piano), <code>faster-whisper</code> (auto-lyrics), <code>--split-stereo-stems</code> (vintage wide stereo), and <code>--ai-advise</code>.</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel info-panel">
             <h3 class="sub-heading">PRIVACY &amp; ZERO COMPANY SERVERS</h3>
             <p style="margin:0;color:var(--text-secondary);">
               Second Chance Audio LLC operates zero cloud audio servers and collects zero telemetry. Your audio only leaves your machine if you explicitly configure your own Colab notebook, Modal account, or home LAN worker.

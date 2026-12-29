@@ -887,6 +887,24 @@ def test_ensemble_mode_and_deformer_ui_toggles(qapp: QApplication, tmp_path: Pat
     tab3._cloud_model_combo.setCurrentIndex(df_idx)
     assert AppSettings.load(cfg_path).cloud_stem_model == "deformer_m"
 
+    # Active Quality Tier badge updates cleanly across Tier 1, Tier 2, Tier 3, and Multitracks
+    assert "TIER 1" in tab1._tier_badge_lbl.text()
+    s_t2 = AppSettings.load(cfg_path)
+    s_t2.use_cloud_stem_endpoint = True
+    s_t2.cloud_stem_endpoint_url = "https://example--7br-stem-separate.modal.run"
+    s_t2.cloud_stem_model = "bs_roformer_sw"
+    tab1.apply_settings(s_t2)
+    assert "TIER 2" in tab1._tier_badge_lbl.text()
+    s_t2.cloud_stem_model = "deformer_m"
+    tab1.apply_settings(s_t2)
+    assert "TIER 3" in tab1._tier_badge_lbl.text()
+    stems_dir = tmp_path / "studio_stems"
+    stems_dir.mkdir()
+    for name in ("guitar.wav", "bass.wav", "drums.wav"):
+        (stems_dir / name).write_bytes(b"RIFF")
+    tab1.load_audio_path(stems_dir)
+    assert "MULTITRACKS" in tab1._tier_badge_lbl.text()
+
     win.close()
 
 

@@ -180,15 +180,15 @@ class SettingsTab(QWidget):
         self._local_stem_combo = QComboBox()
         self._local_stem_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._local_stem_combo.addItem(
-            "Hardware-Smart Auto (Local GPU: BS-Roformer-SW · CPU: HTDemucs 6s)",
+            "Hardware-Smart Auto (GPU: Tier 2 BS-Roformer · CPU: Tier 1 HTDemucs 6s ~3–5 min)",
             "auto",
         )
         self._local_stem_combo.addItem(
-            "Always BS-Roformer-SW (Best 6-Stem Isolation — Very Slow on CPU)",
+            "Tier 2: Always BS-Roformer-SW (Best 6-Stem Isolation — GPU Recommended)",
             "roformer",
         )
         self._local_stem_combo.addItem(
-            "Always HTDemucs 6-Stem (Fastest Local CPU Separation)",
+            "Tier 1: Always HTDemucs 6-Stem (Fastest Local CPU — ~3–5 min/song)",
             "6s",
         )
         self._local_stem_combo.currentIndexChanged.connect(self._on_control_changed)
@@ -281,8 +281,10 @@ class SettingsTab(QWidget):
         sc_lay.addWidget(sc_hdr)
 
         sc_note = QLabel(
-            "7BR runs 100% offline by default. No local NVIDIA GPU? Either use the free Google Colab "
-            "T4 GPU Stemmer ($0, no card), or connect your own Modal ($30/mo free GPU credits) / home LAN gaming PC endpoint."
+            "Tier 1 (Offline CPU HTDemucs 6s): ~4–6.5 min/song on a Ryzen 7 8745HS laptop. "
+            "Level up to Tier 2 (BS-Roformer-SW 6-Stem: ~1.5–2.5 min total on free Colab T4 / Modal L4) "
+            "or Tier 3 (Meta DeFormer 12-Stem: ~2.5–4.5 min on Modal H100 / ~4–6.5 min on Colab A100). "
+            "Real multitrack stems or cached re-charts skip separation (~1–1.5 min/song)."
         )
         sc_note.setProperty("role", "muted")
         sc_note.setWordWrap(True)

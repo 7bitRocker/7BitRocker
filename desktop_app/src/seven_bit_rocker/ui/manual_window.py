@@ -765,6 +765,19 @@ class ManualBookletWindow(QMainWindow):
             )
         )
         lay.addWidget(lyr_box)
+
+        tier_box, t_lay = _paper_box("QUALITY TIERS & PER-TRACK TIME ESTIMATES (RYZEN 7 8745HS BASELINE)", accent=_SNES_GOLD, fill="#fffbf0")
+        t_lay.addWidget(
+            _ink_label(
+                "Typical 3.5–4.5 min song (baseline: AMD Ryzen 7 8745HS CPU, 32 GB RAM, no NVIDIA GPU):\n"
+                "• Tier 1 — Standard (Offline CPU · HTDemucs 6-Stem): ~3–5 min sep + ~45–90s DSP = ~4–6.5 min\n"
+                "• Tier 2 — Studio 6-Stem (BS-Roformer-SW GPU): ~30–60s (Colab T4) / ~20–35s (Modal L4 or LAN RTX) + ~45–90s DSP = ~1.5–2.5 min\n"
+                "• Tier 3 — Flagship 12-Stem (Meta DeFormer): ~1.5–3 min (Modal H100) / ~3–5 min (Colab A100) + ~45–90s DSP = ~2.5–6.5 min\n"
+                "• Studio Multitracks / Pre-Split Stems: 0s sep + ~45–90s DSP = ~1–1.5 min (also applies to cached re-charts & dial tweaks!)",
+                size_px=18,
+            )
+        )
+        lay.addWidget(tier_box)
         lay.addStretch(1)
         return w
 

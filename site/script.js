@@ -7,6 +7,8 @@
   var VALID_TABS = ["home", "download", "gpu", "about", "license", "donate"];
   var TAB_ALIASES = {
     "cloud-gpu": "gpu",
+    tiers: "gpu",
+    "quality-tiers": "gpu",
     screenshots: "home",
     features: "home",
   };

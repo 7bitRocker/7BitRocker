@@ -192,6 +192,14 @@ class AutoCharterTab(QWidget):
         self._drop_zone.error_occurred.connect(self._show_error_banner)
         s1_layout.addWidget(self._drop_zone)
 
+        self._tier_badge_lbl = QLabel("")
+        self._tier_badge_lbl.setWordWrap(True)
+        self._tier_badge_lbl.setStyleSheet(
+            f"background-color: {Colors.BG_SUNKEN}; color: {Colors.TEXT_SECONDARY}; "
+            f"border: 1px solid {Colors.BORDER_MID}; padding: 4px 10px; font-size: 16px;"
+        )
+        s1_layout.addWidget(self._tier_badge_lbl)
+
         self._error_banner = QLabel("")
         self._error_banner.setWordWrap(True)
         self._error_banner.setStyleSheet(
@@ -798,6 +806,7 @@ class AutoCharterTab(QWidget):
         self._sync_platform_routing_controls()
         self._restore_initial_output_root()
         self._refresh_quick_dials_summary()
+        self._refresh_quality_tier_badge()
 
     # -------------------- Public Helpers for Tests / MainWindow --------------------
 
@@ -847,6 +856,38 @@ class AutoCharterTab(QWidget):
                 self._sync_platform_routing_controls()
                 self._refresh_quick_dials_summary()
                 self._update_rock_button_state()
+        self._refresh_quality_tier_badge()
+
+    def _refresh_quality_tier_badge(self) -> None:
+        """Display the active quality/separation tier and real-world per-track time estimate."""
+        src = self._source
+        if src is not None and getattr(src, "is_stems", False) and not getattr(src, "is_batch", False):
+            txt = "ACTIVE TIER: STUDIO MULTITRACKS / STEMS (SKIP SEPARATION)  ·  EST. ~1–1.5 MIN/SONG"
+            fg, bd = Colors.ACCENT_GREEN, Colors.ACCENT_GREEN_DARK
+        elif self._settings.use_cloud_stem_endpoint and str(self._settings.cloud_stem_endpoint_url or "").strip():
+            mdl = str(self._settings.cloud_stem_model or "bs_roformer_sw").strip().lower()
+            if mdl.startswith("deformer_"):
+                txt = "ACTIVE TIER: TIER 3 · FLAGSHIP 12-STEM (META DEFORMER)  ·  EST. ~2.5–4.5 MIN/SONG (H100)"
+                fg, bd = Colors.ACCENT_GOLD, Colors.ACCENT_GOLD_DARK
+            elif mdl == "htdemucs_6s":
+                txt = "ACTIVE TIER: TIER 1 · REMOTE GPU (HTDEMUCS 6S)  ·  EST. ~1.5–2 MIN/SONG"
+                fg, bd = Colors.ACCENT_CYAN, Colors.ACCENT_CYAN_DARK
+            else:
+                txt = "ACTIVE TIER: TIER 2 · STUDIO 6-STEM (BS-ROFORMER-SW GPU)  ·  EST. ~1.5–2.5 MIN/SONG"
+                fg, bd = Colors.ACCENT_CYAN, Colors.ACCENT_CYAN_DARK
+        else:
+            local_mode = str(self._settings.local_stem_mode or "auto").strip().lower()
+            if local_mode == "roformer":
+                txt = "ACTIVE TIER: TIER 2 · LOCAL BS-ROFORMER-SW (GPU ~1.5–2.5 MIN · CPU SLOWER)  ·  4. SETTINGS"
+                fg, bd = Colors.ACCENT_CYAN, Colors.ACCENT_CYAN_DARK
+            else:
+                txt = "ACTIVE TIER: TIER 1 · OFFLINE CPU (HTDEMUCS 6S)  ·  EST. ~4–6.5 MIN/SONG  ·  LEVEL UP IN 4. SETTINGS"
+                fg, bd = Colors.TEXT_SECONDARY, Colors.BORDER_MID
+        self._tier_badge_lbl.setText(txt)
+        self._tier_badge_lbl.setStyleSheet(
+            f"background-color: {Colors.BG_SUNKEN}; color: {fg}; "
+            f"border: 1px solid {bd}; padding: 4px 10px; font-size: 16px;"
+        )
 
     def _resolve_output_dir_in_root(
         self,
@@ -1502,6 +1543,7 @@ class AutoCharterTab(QWidget):
                 self._restore_initial_output_root()
             self._action_stack.setCurrentIndex(0)
             self._update_rock_button_state()
+            self._refresh_quality_tier_badge()
             return
 
         self._sfx.play("cart_load")
@@ -1584,6 +1626,7 @@ class AutoCharterTab(QWidget):
         self._platform_routing_lbl.setVisible(not info.is_compiled_album)
         self._sync_platform_routing_controls()
         self._refresh_quick_dials_summary()
+        self._refresh_quality_tier_badge()
 
         self._action_stack.setCurrentIndex(0)
         self._update_rock_button_state()

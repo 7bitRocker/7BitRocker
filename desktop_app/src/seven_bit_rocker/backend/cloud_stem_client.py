@@ -22,9 +22,9 @@ COLAB_STEMMER_GITHUB_URL = (
     "blob/main/cloud_worker/7Bit_Rocker_Colab_GPU_Stemmer.ipynb"
 )
 REMOTE_STEM_MODELS: tuple[tuple[str, str], ...] = (
-    ("bs_roformer_sw", "BS-Roformer-SW (Studio 6-Stem Quality — Recommended)"),
-    ("deformer_m", "Meta DeFormer 12-Stem (Smart Guitar Handoff / Orchestral / Brass — Modal H100 / LAN)"),
-    ("htdemucs_6s", "HTDemucs 6-Stem (Fastest GPU Turnaround)"),
+    ("bs_roformer_sw", "[Tier 2 · Studio 6-Stem] BS-Roformer-SW (~20–35s Modal L4 / ~30–60s Colab T4)"),
+    ("deformer_m", "[Tier 3 · Flagship 12-Stem] Meta DeFormer (~1.5–3 min Modal H100 / ~3–5 min Colab A100)"),
+    ("htdemucs_6s", "[Tier 1 · Fast 6-Stem] HTDemucs 6-Stem (~15–25s GPU)"),
 )
 VALID_REMOTE_STEM_MODEL_KEYS: frozenset[str] = frozenset(k for k, _ in REMOTE_STEM_MODELS) | {
     "deformer_paper_adv",
