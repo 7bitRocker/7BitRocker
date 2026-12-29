@@ -1,9 +1,88 @@
-// 7-Bit Rocker (7bitrocker.com) — Lightweight progressive enhancements
+// 7-Bit Rocker (7bitrocker.com) — Tabs & lightweight progressive enhancements
 
 (function () {
   "use strict";
 
-  // 1. Screenshot Lightbox
+  // 1. Retro SNES Tab Navigation
+  var VALID_TABS = ["home", "download", "gpu", "about", "license", "donate"];
+  var TAB_ALIASES = {
+    "cloud-gpu": "gpu",
+    screenshots: "home",
+    features: "home",
+  };
+  var tabButtons = Array.prototype.slice.call(document.querySelectorAll("[data-tab]"));
+  var tabPanels = Array.prototype.slice.call(document.querySelectorAll(".tab-panel"));
+
+  function normalizeTab(raw) {
+    var key = String(raw || "").replace(/^#/, "").trim().toLowerCase();
+    if (TAB_ALIASES[key]) key = TAB_ALIASES[key];
+    return VALID_TABS.indexOf(key) !== -1 ? key : "home";
+  }
+
+  function activateTab(rawTab, opts) {
+    var options = opts || {};
+    var tab = normalizeTab(rawTab);
+
+    tabButtons.forEach(function (btn) {
+      var active = btn.getAttribute("data-tab") === tab;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+      btn.tabIndex = active ? 0 : -1;
+    });
+
+    tabPanels.forEach(function (panel) {
+      var active = panel.id === "panel-" + tab;
+      panel.classList.toggle("is-active", active);
+      panel.hidden = !active;
+    });
+
+    if (options.updateHash !== false) {
+      var targetHash = tab === "home" ? "#home" : "#" + tab;
+      if (window.location.hash !== targetHash) {
+        if (history && history.pushState) {
+          history.pushState(null, "", targetHash);
+        } else {
+          window.location.hash = targetHash;
+        }
+      }
+    }
+
+    if (options.scrollTop) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
+  tabButtons.forEach(function (btn, idx) {
+    btn.addEventListener("click", function () {
+      activateTab(btn.getAttribute("data-tab"), { updateHash: true, scrollTop: true });
+    });
+    btn.addEventListener("keydown", function (ev) {
+      if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        var dir = ev.key === "ArrowRight" ? 1 : -1;
+        var nextIdx = (idx + dir + tabButtons.length) % tabButtons.length;
+        var nextBtn = tabButtons[nextIdx];
+        activateTab(nextBtn.getAttribute("data-tab"), { updateHash: true, scrollTop: true });
+        nextBtn.focus();
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-open-tab]").forEach(function (el) {
+    el.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      activateTab(el.getAttribute("data-open-tab"), { updateHash: true, scrollTop: true });
+    });
+  });
+
+  window.addEventListener("hashchange", function () {
+    activateTab(window.location.hash, { updateHash: false, scrollTop: true });
+  });
+
+  // Initialize active tab from URL hash on page load (default: home)
+  activateTab(window.location.hash || "home", { updateHash: false, scrollTop: false });
+
+  // 2. Screenshot Lightbox
   var lightbox = document.getElementById("lightbox");
   var lightboxImg = document.getElementById("lightbox-img");
   var lightboxCaption = document.getElementById("lightbox-caption");
@@ -56,7 +135,7 @@
     }
   });
 
-  // 2. Copy SHA-256 Buttons
+  // 3. Copy SHA-256 Buttons
   document.querySelectorAll("[data-copy-hash]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       var value = btn.getAttribute("data-copy-hash") || "";
@@ -87,7 +166,7 @@
     });
   });
 
-  // 3. Band Sprite Animation Pause / Play Toggle (respects prefers-reduced-motion)
+  // 4. Band Sprite Animation Pause / Play Toggle (respects prefers-reduced-motion)
   var bandToggle = document.getElementById("band-toggle");
   var bandImgs = Array.prototype.slice.call(document.querySelectorAll("img[data-anim][data-still]"));
   var prefersReduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -116,7 +195,7 @@
     }
   }
 
-  // 4. Progressive Enhancement: Keep download buttons pointing at the latest GitHub Release
+  // 5. Progressive Enhancement: Keep download buttons pointing at the latest GitHub Release
   fetch("https://api.github.com/repos/7bitRocker/7BitRocker/releases/latest", {
     headers: { Accept: "application/vnd.github+json" },
   })
@@ -137,15 +216,17 @@
       if (verBadge && tag) {
         verBadge.textContent = "LATEST: " + tag;
       }
-      var exeBtn = document.getElementById("dl-installer-btn");
-      if (exeBtn && exeAsset && exeAsset.browser_download_url) {
-        exeBtn.href = exeAsset.browser_download_url;
-        exeBtn.textContent = "★ DOWNLOAD FOR WINDOWS (" + tag + " INSTALLER) ★";
+      if (exeAsset && exeAsset.browser_download_url) {
+        document.querySelectorAll("[data-dl-installer]").forEach(function (btn) {
+          btn.href = exeAsset.browser_download_url;
+          btn.textContent = "★ DOWNLOAD FOR WINDOWS (" + tag + " INSTALLER) ★";
+        });
       }
-      var zipBtn = document.getElementById("dl-zip-btn");
-      if (zipBtn && zipAsset && zipAsset.browser_download_url) {
-        zipBtn.href = zipAsset.browser_download_url;
-        zipBtn.textContent = "PORTABLE ZIP (" + tag + ")";
+      if (zipAsset && zipAsset.browser_download_url) {
+        document.querySelectorAll("[data-dl-zip]").forEach(function (btn) {
+          btn.href = zipAsset.browser_download_url;
+          btn.textContent = "PORTABLE ZIP (" + tag + ")";
+        });
       }
     })
     .catch(function () {
