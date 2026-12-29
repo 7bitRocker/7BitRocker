@@ -185,6 +185,7 @@ class MainWindow(QMainWindow):
             settings_path=self._settings_path,
         )
         self.settings_tab.settings_changed.connect(self._on_settings_updated)
+        self.settings_tab.update_discovered.connect(self.update_banner.show_update)
         self.about_donate_tab = AboutDonateTab(sfx=self._sfx)
         self.shout_outs_tab = ShoutOutsTab(sfx=self._sfx)
 
@@ -209,7 +210,7 @@ class MainWindow(QMainWindow):
         f_layout.setContentsMargins(12, 6, 12, 6)
         f_layout.setSpacing(10)
 
-        self._offline_badge = QLabel("★ 100% LOCAL & OFFLINE")
+        self._offline_badge = QLabel("★ LOCAL-FIRST & PRIVATE")
         self._offline_badge.setObjectName("FooterBadge")
         f_layout.addWidget(self._offline_badge)
         self._refresh_privacy_footer_badge()
@@ -354,8 +355,11 @@ class MainWindow(QMainWindow):
                 "Full-mix Stage 1 stems use your configured Remote GPU Endpoint; Stages 2-5 DSP & dial tweaks run 100% locally."
             )
         else:
-            self._offline_badge.setText("★ 100% LOCAL & OFFLINE")
-            self._offline_badge.setToolTip("All audio separation and DSP charting run strictly on this machine.")
+            self._offline_badge.setText("★ LOCAL-FIRST & PRIVATE")
+            self._offline_badge.setToolTip(
+                "Audio separation and DSP charting run locally on this machine "
+                "(offline after one-time model download; optional GitHub release check in 4. SETTINGS)."
+            )
 
     def _on_settings_updated(self, updated: AppSettings) -> None:
         self._settings = updated

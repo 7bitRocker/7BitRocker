@@ -268,9 +268,11 @@ class UpdateInfo:
 
 
 class UpdateCheckWorker(QThread):
-    """Non-blocking startup check against GitHub version.json with strict 2-second timeout."""
+    """Non-blocking startup/manual check against GitHub version.json with strict 2-second timeout."""
 
     update_available = Signal(object)  # UpdateInfo
+    up_to_date = Signal(str)  # local_version
+    check_failed = Signal(str)  # short error summary
 
     def __init__(
         self,
@@ -302,6 +304,8 @@ class UpdateCheckWorker(QThread):
                 return
             payload = json.loads(raw)
             if not isinstance(payload, dict):
+                if not self._cancel_event.is_set():
+                    self.check_failed.emit("Invalid release manifest")
                 return
 
             remote_ver = str(
@@ -311,9 +315,13 @@ class UpdateCheckWorker(QThread):
                 or ""
             ).strip()
             if not remote_ver:
+                if not self._cancel_event.is_set():
+                    self.check_failed.emit("Invalid release manifest")
                 return
 
-            if not self._cancel_event.is_set() and is_newer_version(remote_ver, self._local_version):
+            if self._cancel_event.is_set():
+                return
+            if is_newer_version(remote_ver, self._local_version):
                 download_url = str(
                     payload.get("download_url")
                     or payload.get("releases_url")
@@ -328,8 +336,12 @@ class UpdateCheckWorker(QThread):
                 self.update_available.emit(
                     UpdateInfo(version=normalized_ver, download_url=download_url, notes=notes)
                 )
+            else:
+                self.up_to_date.emit(self._local_version)
         except Exception:
-            # 100% offline-first: fail silently with zero popups or console noise.
+            # Silent for startup checks (nothing connected to check_failed); informative for manual checks.
+            if not self._cancel_event.is_set():
+                self.check_failed.emit("Could not reach GitHub")
             return
 
 

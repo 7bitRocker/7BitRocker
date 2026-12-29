@@ -102,7 +102,7 @@ class ArcadeSplashDialog(QDialog):
         )
         top_meta.addWidget(ver_lbl)
         top_meta.addStretch(1)
-        dsp_chip = QLabel("100% LOCAL & OFFLINE")
+        dsp_chip = QLabel("LOCAL-FIRST & PRIVATE")
         dsp_chip.setStyleSheet(
             f"border: 2px solid {Colors.ACCENT_GREEN_DARK}; background-color: #0e2010; "
             f"color: {Colors.ACCENT_GREEN}; padding: 2px 8px; font-size: 16px;"

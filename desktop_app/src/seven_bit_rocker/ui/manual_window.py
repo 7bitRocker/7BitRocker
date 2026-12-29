@@ -609,8 +609,9 @@ class ManualBookletWindow(QMainWindow):
         warn_lay.addWidget(
             _ink_label(
                 "Keep this Instruction Booklet open right next to 7-Bit Rocker while charting! "
-                "Your audio files are processed 100% locally on your computer — nothing is ever "
-                "uploaded to the cloud. Turn pages anytime with ← / → or click a chapter below.",
+                "Your audio files are processed locally on your computer — nothing is ever "
+                "uploaded unless you explicitly enable a Bring-Your-Own GPU endpoint in 4. SETTINGS. "
+                "Turn pages anytime with ← / → or click a chapter below.",
                 size_px=19,
             )
         )
@@ -735,7 +736,7 @@ class ManualBookletWindow(QMainWindow):
         t_lay.addWidget(
             _ink_label(
                 "Typical 3.5–4.5 min song (baseline: AMD Ryzen 7 8745HS CPU, 32 GB RAM, no NVIDIA GPU):\n"
-                "• Tier 1 — Standard (Offline CPU · HTDemucs 6-Stem): ~3–5 min sep + ~45–90s DSP = ~4–6.5 min\n"
+                "• Tier 1 — Standard (Local CPU · HTDemucs 6-Stem): ~3–5 min sep + ~45–90s DSP = ~4–6.5 min\n"
                 "• Tier 2 — Studio 6-Stem (BS-Roformer-SW GPU): ~30–60s (Colab T4) / ~20–35s (Modal L4 or LAN RTX) + ~45–90s DSP = ~1.5–2.5 min\n"
                 "• Tier 3 — Flagship 12-Stem (Meta DeFormer): ~1.5–3 min (Modal H100) / ~3–5 min (Colab A100) + ~45–90s DSP = ~2.5–6.5 min\n"
                 "  (Requires 23+ GB VRAM + bf16 A100/H100 for full speed; free 16 GB Colab T4 drops to ~25–30+ min/song — use T4 for Tier 2 instead.)\n"
@@ -903,7 +904,7 @@ class ManualBookletWindow(QMainWindow):
             _ink_label(
                 f"• First Full-Mix Run Slow? Stem weights cache once under:\n  {local_appdata_root()}\n"
                 "• Need to Abort? Click CANCEL JOB anytime to terminate child processes cleanly.\n"
-                "• Offline Mode? 100% of charting & exports work with zero internet connection.",
+                "• Offline Mode? After the one-time local model download (HTDemucs / MMS_FA), charting & exports work completely offline. The Format Converter is always 100% offline.",
                 size_px=18,
             )
         )

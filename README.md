@@ -99,7 +99,7 @@ python 7br.py gui --direct-charter --mute
 * Offline drag-and-drop batch conversion between **YARG Folder**, **Clone Hero Folder**, **Single-File `.sng`**, and **Rock Band 3 Single CON** packages (supports unencrypted `0x0A` MOGG / raw Ogg Vorbis; cleanly refuses encrypted MOGGs).
 
 **Optional `$0` Cloud & LAN GPU Stem Separation (`4. SETTINGS` / [`cloud_worker/`](cloud_worker/README.md)):**
-* 7-Bit Rocker runs 100% offline by default, or you can point `4. SETTINGS` at a free Google Colab T4 GPU notebook ([`7Bit_Rocker_Colab_GPU_Stemmer.ipynb`](cloud_worker/7Bit_Rocker_Colab_GPU_Stemmer.ipynb)), a personal Bring-Your-Own Modal L4 GPU worker ([`modal_stem_worker.py`](cloud_worker/modal_stem_worker.py)), or a self-hosted gaming PC over LAN (`--serve-local`).
+* 7-Bit Rocker runs locally on your PC by default (offline after the one-time local model weight download; optional GitHub release check can be toggled in `4. SETTINGS`), or you can point `4. SETTINGS` at a free Google Colab T4 GPU notebook ([`7Bit_Rocker_Colab_GPU_Stemmer.ipynb`](cloud_worker/7Bit_Rocker_Colab_GPU_Stemmer.ipynb)), a personal Bring-Your-Own Modal L4 GPU worker ([`modal_stem_worker.py`](cloud_worker/modal_stem_worker.py)), or a self-hosted gaming PC over LAN (`--serve-local`).
 
 To package a standalone instant-boot Windows `onedir` release archive and one-click Inno Setup installer (`.zip` + `Setup.exe`):
 ```powershell

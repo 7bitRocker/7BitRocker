@@ -51,7 +51,7 @@ def test_splash_screen_copy_and_credits_mode(qapp: QApplication) -> None:
     assert "7-BIT ROCKER" in text_blob
     assert "Chart Less, Rock More" in text_blob
     assert "The Last Bit is Up to You" in text_blob
-    assert "100% LOCAL & OFFLINE" in text_blob
+    assert "LOCAL-FIRST & PRIVATE" in text_blob
     assert "YARG" in text_blob
     assert "Moonscraper" in text_blob
     assert "NOT neural networks" not in text_blob
@@ -323,16 +323,88 @@ def test_intro_video_dialog_two_clip_playlist_and_fade_out(qapp: QApplication) -
 
 def test_update_worker_fails_silently_when_offline(qapp: QApplication) -> None:
     emitted: list[object] = []
-    # Unreachable local port fails fast and must fail silently with zero exceptions
+    up_to_date: list[str] = []
+    failed: list[str] = []
+    # Unreachable local port fails fast and emits check_failed without raising exceptions
     worker = UpdateCheckWorker(
         url="http://127.0.0.1:9/nonexistent-version.json",
         local_version="1.0.0",
         timeout_seconds=0.3,
     )
     worker.update_available.connect(emitted.append)
+    worker.up_to_date.connect(up_to_date.append)
+    worker.check_failed.connect(failed.append)
     worker.start()
     assert worker.wait(3000) is True
+    QCoreApplication.processEvents()
     assert emitted == []
+    assert up_to_date == []
+    assert len(failed) == 1
+
+
+def test_settings_manual_update_check_button_and_banner_wiring(
+    qapp: QApplication, tmp_path: Path, monkeypatch
+) -> None:
+    import io
+    import json
+    import urllib.request
+    from seven_bit_rocker.backend.worker import UpdateInfo
+    from seven_bit_rocker.runtime.settings import AppSettings
+    from seven_bit_rocker.version import APP_VERSION
+
+    win = MainWindow(
+        engine=MockDSPEngine(step_delay_seconds=0.0),
+        sfx=SoundEffects(enabled=False),
+        settings=AppSettings(sfx_enabled=False),
+        settings_path=tmp_path / "upd_settings.json",
+        start_on_menu=False,
+        check_updates=False,
+    )
+    assert win.settings_tab._check_updates_now_btn.isEnabled() is True
+
+    # Up-to-date path updates the status label without showing banner
+    win.settings_tab._on_manual_update_up_to_date(APP_VERSION)
+    assert f"Up to date (v{APP_VERSION})." in win.settings_tab._update_status_lbl.text()
+    assert win.update_banner.isVisible() is False
+
+    # Update-available path updates status label and shows banner
+    win.settings_tab._on_manual_update_available(
+        UpdateInfo(
+            version="1.2.0",
+            download_url="https://github.com/7bitRocker/7BitRocker/releases",
+        )
+    )
+    assert "Update available: v1.2.0!" in win.settings_tab._update_status_lbl.text()
+    assert win.update_banner.isHidden() is False
+    assert "1.2.0" in win.update_banner.announced_version
+    win.close()
+
+    # Worker emits up_to_date (not update_available) when remote version equals local version
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: _FakeResp(json.dumps({"version": APP_VERSION}).encode("utf-8")),
+    )
+    avail: list[object] = []
+    same: list[str] = []
+    errs: list[str] = []
+    w = UpdateCheckWorker(url="https://example.invalid/version.json", local_version=APP_VERSION)
+    w.update_available.connect(avail.append)
+    w.up_to_date.connect(same.append)
+    w.check_failed.connect(errs.append)
+    w.start()
+    assert w.wait(3000) is True
+    QCoreApplication.processEvents()
+    assert avail == []
+    assert same == [APP_VERSION]
+    assert errs == []
 
 
 def test_wave3_retire_running_worker_safe_exit(qapp: QApplication) -> None:
@@ -385,7 +457,7 @@ def test_opt_in_cloud_gpu_settings_and_privacy_badge_sync(
     assert Colors.BG_SUNKEN in qline_block
     assert Colors.TEXT_PRIMARY in qline_block
 
-    assert "100% LOCAL & OFFLINE" in win._offline_badge.text()
+    assert "LOCAL-FIRST & PRIVATE" in win._offline_badge.text()
     assert win.settings_tab._cloud_enable_cb.isChecked() is False
 
     # Enable opt-in BYO Modal GPU endpoint in Settings -> badge & job config update transparently
@@ -407,9 +479,9 @@ def test_opt_in_cloud_gpu_settings_and_privacy_badge_sync(
     assert job_cfg.use_cloud_stem_endpoint is True
     assert job_cfg.cloud_stem_endpoint_url == "https://me--7br-separate.modal.run"
 
-    # Resetting defaults restores 100% Local & Offline immediately
+    # Resetting defaults restores Local-First & Private immediately
     win.settings_tab._reset_defaults()
-    assert "100% LOCAL & OFFLINE" in win._offline_badge.text()
+    assert "LOCAL-FIRST & PRIVATE" in win._offline_badge.text()
     win.close()
 
 

@@ -881,7 +881,7 @@ class AutoCharterTab(QWidget):
                 txt = "ACTIVE TIER: TIER 2 · LOCAL BS-ROFORMER-SW (GPU ~1.5–2.5 MIN · CPU SLOWER)  ·  4. SETTINGS"
                 fg, bd = Colors.ACCENT_CYAN, Colors.ACCENT_CYAN_DARK
             else:
-                txt = "ACTIVE TIER: TIER 1 · OFFLINE CPU (HTDEMUCS 6S)  ·  EST. ~4–6.5 MIN/SONG  ·  LEVEL UP IN 4. SETTINGS"
+                txt = "ACTIVE TIER: TIER 1 · LOCAL CPU (HTDEMUCS 6S)  ·  EST. ~4–6.5 MIN/SONG  ·  LEVEL UP IN 4. SETTINGS"
                 fg, bd = Colors.TEXT_SECONDARY, Colors.BORDER_MID
         self._tier_badge_lbl.setText(txt)
         self._tier_badge_lbl.setStyleSheet(
@@ -1829,7 +1829,7 @@ class AutoCharterTab(QWidget):
                 elif use_remote:
                     mode_str = "full mixes · Remote GPU Stemmer"
                 else:
-                    mode_str = "full mixes · Local Offline"
+                    mode_str = "full mixes · Local CPU"
                 stitch_suffix = (
                     " + continuous full album stitch"
                     if self._stitch_enable_cb.isChecked()
@@ -1844,7 +1844,7 @@ class AutoCharterTab(QWidget):
                 elif use_remote:
                     mode_str = "full mix · Remote GPU Stemmer"
                 else:
-                    mode_str = "full mix · Local Offline"
+                    mode_str = "full mix · Local CPU"
                 self._ready_hint.setText(
                     f"Ready to chart '{self._source.display_name}' ({mode_str}) -> {fmt_spec.short_label}!"
                 )

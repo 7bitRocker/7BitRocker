@@ -62,7 +62,7 @@ class StartScreenWidget(QWidget):
         rom_lbl.setStyleSheet(f"color: {Colors.TEXT_MUTED}; font-size: 17px;")
         top_meta.addWidget(rom_lbl)
         top_meta.addStretch(1)
-        dsp_lbl = QLabel("★ 100% LOCAL & OFFLINE ★")
+        dsp_lbl = QLabel("★ LOCAL-FIRST & PRIVATE ★")
         dsp_lbl.setStyleSheet(
             f"color: {Colors.ACCENT_GREEN}; background-color: #0e2010; "
             f"border: 2px solid {Colors.ACCENT_GREEN_DARK}; padding: 2px 10px; font-size: 16px;"

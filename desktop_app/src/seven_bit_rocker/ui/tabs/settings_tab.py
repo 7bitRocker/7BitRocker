@@ -31,6 +31,7 @@ from ...backend.cloud_stem_client import (
     probe_remote_stem_endpoint,
 )
 from ...backend.exporters import EXPORT_FORMATS, normalize_export_format
+from ...backend.worker import UpdateCheckWorker, UpdateInfo, retire_running_worker
 from ...runtime.paths import local_appdata_root
 from ...runtime.settings import AppSettings
 from ...runtime.sfx import SoundEffects
@@ -62,6 +63,7 @@ class SettingsTab(QWidget):
     """Retro SNES options panel persisted locally with live UI synchronization."""
 
     settings_changed = Signal(object)  # AppSettings
+    update_discovered = Signal(object)  # UpdateInfo
 
     def __init__(
         self,
@@ -76,6 +78,7 @@ class SettingsTab(QWidget):
         self._settings_path = settings_path
         self._loading = True
         self._probe_worker: _RemoteEndpointProbeWorker | None = None
+        self._manual_update_worker: UpdateCheckWorker | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -137,12 +140,27 @@ class SettingsTab(QWidget):
         self._sfx_cb.toggled.connect(self._on_control_changed)
         s1_lay.addWidget(self._sfx_cb)
 
+        updates_row = QHBoxLayout()
+        updates_row.setSpacing(10)
         self._updates_cb = QCheckBox(
             "CHECK GITHUB FOR NEW RELEASES ON LAUNCH (2s TIMEOUT, SILENT OFFLINE)"
         )
         self._updates_cb.setCursor(Qt.CursorShape.PointingHandCursor)
         self._updates_cb.toggled.connect(self._on_control_changed)
-        s1_lay.addWidget(self._updates_cb)
+        updates_row.addWidget(self._updates_cb, stretch=1)
+
+        self._check_updates_now_btn = QPushButton("CHECK NOW")
+        self._check_updates_now_btn.setProperty("btnVariant", "compact")
+        self._check_updates_now_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._check_updates_now_btn.clicked.connect(self._check_for_updates_now)
+        updates_row.addWidget(self._check_updates_now_btn)
+        s1_lay.addLayout(updates_row)
+
+        self._update_status_lbl = QLabel("")
+        self._update_status_lbl.setProperty("role", "muted")
+        self._update_status_lbl.setWordWrap(True)
+        self._update_status_lbl.hide()
+        s1_lay.addWidget(self._update_status_lbl)
 
         layout.addWidget(s1)
 
@@ -281,7 +299,7 @@ class SettingsTab(QWidget):
         sc_lay.addWidget(sc_hdr)
 
         sc_note = QLabel(
-            "Tier 1 (Offline CPU HTDemucs 6s): ~4–6.5 min/song on a Ryzen 7 8745HS laptop. "
+            "Tier 1 (Local CPU HTDemucs 6s): ~4–6.5 min/song on a Ryzen 7 8745HS laptop. "
             "Tier 2 (BS-Roformer-SW 6-Stem): ~1.5–2.5 min total on free Colab T4 / Modal L4. "
             "Tier 3 (Meta DeFormer 12-Stem — needs 23+ GB VRAM + bf16 A100/H100; avoid 16 GB T4 which takes ~25–30+ min/song): "
             "~2.5–4.5 min on Modal H100 / ~4–6.5 min on Colab A100. "
@@ -374,7 +392,7 @@ class SettingsTab(QWidget):
         sc_lay.addLayout(cloud_btns)
 
         self._cloud_status_lbl = QLabel(
-            "Status: Disabled (100% local offline processing active)."
+            "Status: Disabled (local processing active — your audio never leaves this PC)."
         )
         self._cloud_status_lbl.setProperty("role", "muted")
         self._cloud_status_lbl.setWordWrap(True)
@@ -502,7 +520,7 @@ class SettingsTab(QWidget):
         if not enabled:
             self._cloud_status_lbl.setStyleSheet("")
             self._cloud_status_lbl.setText(
-                "Status: Disabled (100% local offline processing active)."
+                "Status: Disabled (local processing active — your audio never leaves this PC)."
             )
         elif not self._cloud_url_edit.text().strip():
             self._cloud_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_GOLD};")
@@ -553,23 +571,75 @@ class SettingsTab(QWidget):
         worker.start()
 
     def shutdown_probe_worker(self) -> None:
-        """Safely detach and retire any in-flight remote health probe on window close."""
+        """Safely detach and retire any in-flight remote health probe or manual update check on window close."""
         pw = self._probe_worker
-        if pw is None:
-            return
-        self._probe_worker = None
-        for sig, slot in (
-            (pw.succeeded, self._on_probe_succeeded),
-            (pw.failed, self._on_probe_failed),
-            (pw.finished, self._on_probe_finished),
-        ):
-            try:
-                sig.disconnect(slot)
-            except (RuntimeError, TypeError):
-                pass
-        from ...backend.worker import retire_running_worker
+        if pw is not None:
+            self._probe_worker = None
+            for sig, slot in (
+                (pw.succeeded, self._on_probe_succeeded),
+                (pw.failed, self._on_probe_failed),
+                (pw.finished, self._on_probe_finished),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            retire_running_worker(pw, wait_ms=300)
 
-        retire_running_worker(pw, wait_ms=300)
+        uw = self._manual_update_worker
+        if uw is not None:
+            self._manual_update_worker = None
+            for sig, slot in (
+                (uw.update_available, self._on_manual_update_available),
+                (uw.up_to_date, self._on_manual_update_up_to_date),
+                (uw.check_failed, self._on_manual_update_failed),
+                (uw.finished, self._on_manual_update_finished),
+            ):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            retire_running_worker(uw, wait_ms=300)
+
+    def _check_for_updates_now(self) -> None:
+        self._sfx.play("button_blip")
+        if self._manual_update_worker is not None and self._manual_update_worker.isRunning():
+            return
+        self._check_updates_now_btn.setEnabled(False)
+        self._update_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_GOLD};")
+        self._update_status_lbl.setText("Checking GitHub for new releases…")
+        self._update_status_lbl.show()
+        worker = UpdateCheckWorker(parent=None)
+        worker.update_available.connect(self._on_manual_update_available)
+        worker.up_to_date.connect(self._on_manual_update_up_to_date)
+        worker.check_failed.connect(self._on_manual_update_failed)
+        worker.finished.connect(self._on_manual_update_finished)
+        self._manual_update_worker = worker
+        worker.start()
+
+    def _on_manual_update_available(self, info: UpdateInfo) -> None:
+        self._update_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_GREEN};")
+        self._update_status_lbl.setText(
+            f"Update available: v{info.version}! Click the banner above to download."
+        )
+        self._update_status_lbl.show()
+        self.update_discovered.emit(info)
+
+    def _on_manual_update_up_to_date(self, version: str) -> None:
+        self._update_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_GREEN};")
+        self._update_status_lbl.setText(f"Up to date (v{version}).")
+        self._update_status_lbl.show()
+
+    def _on_manual_update_failed(self, msg: str) -> None:
+        self._update_status_lbl.setStyleSheet(f"color: {Colors.ACCENT_GOLD};")
+        self._update_status_lbl.setText(f"Could not check right now ({msg}).")
+        self._update_status_lbl.show()
+
+    def _on_manual_update_finished(self) -> None:
+        self._check_updates_now_btn.setEnabled(True)
+        if self._manual_update_worker is not None:
+            self._manual_update_worker.deleteLater()
+            self._manual_update_worker = None
 
     def _on_probe_succeeded(self, info: dict) -> None:
         dev = info.get("device") or "Remote GPU"
