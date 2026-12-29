@@ -60,53 +60,18 @@ _CHAPTER_TABS: tuple[tuple[str, str], ...] = (
     ("STEMS", "Full Mix vs. Stems"),
     ("DIALS", "Quick Dials & Auto-Dial"),
     ("PLAY", "Export Formats & The Last Bit"),
-    ("BAND", "Meet the 7BR Band"),
+    ("BAND", "The 7BR Band"),
     ("NOTES", "Troubleshooting & Notes"),
 )
 
-_BAND_ROSTER_BIOS: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "keys",
-        "SYNTHIA",
-        "KEYS & SYNTHS",
-        "Locks onto acoustic piano hooks, organ swells, and 25-key Pro Keys viewports.",
-    ),
-    (
-        "bass",
-        "BUCK",
-        "BASS GROOVE",
-        "Guards the sub-180 Hz pocket and gives a crisp thumbs-up on every Stage Clear!",
-    ),
-    (
-        "guitar_lead",
-        "AXEL",
-        "LEAD GUITAR",
-        "Solves 5-lane Viterbi fret paths and isolates stereo solos cleanly.",
-    ),
-    (
-        "drums",
-        "7BR DRUMS",
-        "PRO DRUMS & 2X",
-        "Anchors causal rising-edge transients, 3-way Pro Cymbals, Pro Toms & fills.",
-    ),
-    (
-        "vocals_pop",
-        "MELODY",
-        "POP & HARMONY VOX",
-        "Aligns `.lrc` / `.txt` syllables and verifies pitch-accurate HARM1/HARM2 lines.",
-    ),
-    (
-        "vocals_punk",
-        "RIOT",
-        "LEAD VOCALS",
-        "Belts out the main `PART VOCALS` track with clean overdrive phrase spacing.",
-    ),
-    (
-        "guitar_rhythm",
-        "CHORD",
-        "RHYTHM GUITAR",
-        "Locks repeating bar-synchronous chord progressions and acoustic riffs.",
-    ),
+_BAND_SPRITE_ROLES: tuple[str, ...] = (
+    "keys",
+    "bass",
+    "guitar_lead",
+    "drums",
+    "vocals_pop",
+    "vocals_punk",
+    "guitar_rhythm",
 )
 
 
@@ -360,7 +325,7 @@ class ManualBookletWindow(QMainWindow):
             _BookletPaperPage(5, 7, "Export Formats & The Last Bit", self._build_formats_body())
         )
         self._pages_stack.addWidget(
-            _BookletPaperPage(6, 7, "Meet the 7-Bit Rocker Band", self._build_band_body())
+            _BookletPaperPage(6, 7, "The 7-Bit Rocker Band", self._build_band_body())
         )
         self._pages_stack.addWidget(
             _BookletPaperPage(7, 7, "Troubleshooting & Notes", self._build_notes_body())
@@ -657,7 +622,7 @@ class ManualBookletWindow(QMainWindow):
             (3, "PAGE 03 — FULL MIX VS. STEMS & LYRICS", "Best Input Prep & .LRC Sync"),
             (4, "PAGE 04 — QUICK DIALS & AUTO-DIAL", "Closed-Loop Calibration vs. 1-10"),
             (5, "PAGE 05 — EXPORT FORMATS & THE LAST BIT", "YARG, Clone Hero, .sng & RB3"),
-            (6, "PAGE 06 — MEET THE 7-BIT ROCKER BAND", "7-Member Roster & Instruments"),
+            (6, "PAGE 06 — THE 7-BIT ROCKER BAND", "7-Member Pixel Concert Lineup"),
             (7, "PAGE 07 — TROUBLESHOOTING & NOTES", "Cache Paths, Tips & Memo Pad"),
         )
         for page_idx, title_txt, sub_txt in chapters:
@@ -861,52 +826,68 @@ class ManualBookletWindow(QMainWindow):
     def _build_band_body(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(4, 6, 4, 6)
-        lay.setSpacing(7)
+        lay.setContentsMargins(4, 10, 4, 10)
+        lay.setSpacing(14)
 
         intro_lbl = _ink_label(
-            "Every member of the 7BR concert lineup takes the spotlight on stage while your track compiles:",
+            "The 7-Bit Rocker pixel band takes the spotlight on stage while your track compiles!",
             size_px=18,
         )
         lay.addWidget(intro_lbl)
 
-        for role, name, role_tag, bio in _BAND_ROSTER_BIOS:
-            card = QFrame()
-            card.setObjectName("BandBioCard")
-            card.setStyleSheet(
-                f"QFrame#BandBioCard {{ background-color: {_PAPER_HIGHLIGHT}; "
+        for row_roles in (_BAND_SPRITE_ROLES[:4], _BAND_SPRITE_ROLES[4:]):
+            row = QHBoxLayout()
+            row.setSpacing(12)
+            row.addStretch(1)
+            for role in row_roles:
+                tile = QLabel()
+                tile.setFixedSize(98, 98)
+                tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                tile.setStyleSheet(
+                    f"background-color: #161626; border: 2px solid {_INK_BLACK};"
+                )
+                png = asset_path("band", f"{role}.png")
+                if png.is_file():
+                    tile.setPixmap(
+                        QPixmap(str(png)).scaled(
+                            88,
+                            88,
+                            Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation,
+                        )
+                    )
+                row.addWidget(tile)
+            row.addStretch(1)
+            lay.addLayout(row)
+
+        stage_clear_png = asset_path("band", "bass_thumbs_up.png")
+        if stage_clear_png.is_file():
+            bonus_card = QFrame()
+            bonus_card.setObjectName("BandBonusCard")
+            bonus_card.setStyleSheet(
+                f"QFrame#BandBonusCard {{ background-color: {_PAPER_HIGHLIGHT}; "
                 f"border: 2px solid {_INK_BLACK}; }}"
             )
-            c_lay = QHBoxLayout(card)
-            c_lay.setContentsMargins(8, 5, 10, 5)
-            c_lay.setSpacing(10)
-
-            portrait = QLabel()
-            portrait.setFixedSize(56, 56)
-            portrait.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            portrait.setStyleSheet(
+            b_lay = QHBoxLayout(bonus_card)
+            b_lay.setContentsMargins(12, 10, 12, 10)
+            b_lay.addStretch(1)
+            thumbs = QLabel()
+            thumbs.setFixedSize(98, 98)
+            thumbs.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            thumbs.setStyleSheet(
                 f"background-color: #161626; border: 2px solid {_INK_BLACK};"
             )
-            png = asset_path("band", f"{role}.png")
-            if png.is_file():
-                portrait.setPixmap(
-                    QPixmap(str(png)).scaled(
-                        50,
-                        50,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
+            thumbs.setPixmap(
+                QPixmap(str(stage_clear_png)).scaled(
+                    88,
+                    88,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
                 )
-            c_lay.addWidget(portrait)
-
-            text_col = QVBoxLayout()
-            text_col.setSpacing(1)
-            text_col.addWidget(
-                _ink_label(f"{name}  ·  {role_tag}", color=_SNES_RED, size_px=17, bold=True, wrap=True)
             )
-            text_col.addWidget(_ink_label(bio, size_px=17))
-            c_lay.addLayout(text_col, stretch=1)
-            lay.addWidget(card)
+            b_lay.addWidget(thumbs)
+            b_lay.addStretch(1)
+            lay.addWidget(bonus_card)
 
         lay.addStretch(1)
         return w

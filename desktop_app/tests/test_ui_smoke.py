@@ -196,8 +196,15 @@ def test_manual_booklet_window_pages_navigation_and_notes(
     assert booklet.current_page_index == 7
 
     all_text = " ".join(lbl.text() for lbl in booklet.findChildren(QLabel))
-    for expected in ("90%", "Moonscraper", "YARG", ".sng", "7BR DRUMS", "SYNTHIA", "BUCK", "AXEL", "MELODY", "RIOT", "CHORD"):
+    for expected in ("90%", "Moonscraper", "YARG", ".sng"):
         assert expected in all_text
+    assert "7-BIT ROCKER BAND" in all_text.upper()
+    band_page = booklet._pages_stack.widget(6)
+    band_text = " ".join(lbl.text() for lbl in band_page.findChildren(QLabel)).upper()
+    for removed in ("SYNTHIA", "BUCK", "AXEL", "MELODY", "RIOT", "CHORD"):
+        assert removed not in band_text
+    for removed in ("SYNTHIA", "BUCK", "AXEL", "MELODY", "RIOT"):
+        assert removed not in all_text.upper()
 
     # Page 7 NOTES scratchpad persists locally
     assert booklet._notes_edit is not None
