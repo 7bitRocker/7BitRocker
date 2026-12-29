@@ -282,8 +282,9 @@ class SettingsTab(QWidget):
 
         sc_note = QLabel(
             "Tier 1 (Offline CPU HTDemucs 6s): ~4–6.5 min/song on a Ryzen 7 8745HS laptop. "
-            "Level up to Tier 2 (BS-Roformer-SW 6-Stem: ~1.5–2.5 min total on free Colab T4 / Modal L4) "
-            "or Tier 3 (Meta DeFormer 12-Stem: ~2.5–4.5 min on Modal H100 / ~4–6.5 min on Colab A100). "
+            "Tier 2 (BS-Roformer-SW 6-Stem): ~1.5–2.5 min total on free Colab T4 / Modal L4. "
+            "Tier 3 (Meta DeFormer 12-Stem — needs 23+ GB VRAM + bf16 A100/H100; avoid 16 GB T4 which takes ~25–30+ min/song): "
+            "~2.5–4.5 min on Modal H100 / ~4–6.5 min on Colab A100. "
             "Real multitrack stems or cached re-charts skip separation (~1–1.5 min/song)."
         )
         sc_note.setProperty("role", "muted")

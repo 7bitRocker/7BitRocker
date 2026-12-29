@@ -469,9 +469,9 @@ python 7br.py gui</pre>
                   </tr>
                   <tr class="row-flagship">
                     <td><span class="tier-pill gold">TIER 3 &middot; FLAGSHIP 12S</span></td>
-                    <td><strong>Meta DeFormer</strong><br><span class="tbl-sub">Top full-mix tier</span></td>
-                    <td>BYO Modal H100<br>Colab A100 batch</td>
-                    <td>~1.5&ndash;3 min (H100)<br>~3&ndash;5 min (A100)</td>
+                    <td><strong>Meta DeFormer</strong><br><span class="tbl-sub">Top full-mix tier<br>(23+ GB VRAM, bf16)</span></td>
+                    <td>BYO Modal H100<br>Colab A100 batch<br><span class="tbl-sub">(not recommended on T4)</span></td>
+                    <td>~1.5&ndash;3 min (H100)<br>~3&ndash;5 min (A100)<br><span class="tbl-sub">~25&ndash;30+ min (16 GB T4)</span></td>
                     <td>~45&ndash;90 sec</td>
                     <td><strong class="txt-gold">~2.5&ndash;4.5 min (H100)<br>~4&ndash;6.5 min (A100)</strong></td>
                     <td>Splits Electric vs. Acoustic Guitar (bar-boundary <strong>Smart Guitar Handoff</strong>), Piano vs. Synth, Brass, Strings &amp; Pitched Percussion (<strong>Ensemble Mode</strong>).</td>
@@ -488,12 +488,16 @@ python 7br.py gui</pre>
                 </tbody>
               </table>
             </div>
+
+            <div class="smartscreen-note" style="margin:14px 0 0;border-left-color:var(--cyan);background:rgba(0,240,255,0.06);">
+              <strong style="color:var(--cyan);">Meta DeFormer 12-Stem Hardware Note:</strong> Full-speed batched <code>bf16</code> decoding requires <strong>23+ GB VRAM</strong> on an Ampere/Hopper GPU (<strong>A100 / H100</strong>). A free <strong>16 GB Colab T4</strong> lacks native <code>bf16</code> and drops into low-VRAM chunking (~25&ndash;30+ min/song) &mdash; save the free T4 for <strong>Tier 2 BS-Roformer-SW</strong> (~30&ndash;60s/song), and use A100 or H100 for DeFormer.
+            </div>
           </div>
 
           <div class="cloud-grid">
             <article class="panel cloud-card">
               <h3>Google Colab T4 / A100 GPU</h3>
-              <p>Browser-based 6-stem <strong>BS-Roformer-SW</strong> (free T4, no credit card, ~30&ndash;60s/song) or batch 12-stem <strong>Meta DeFormer</strong> (Colab A100, ~3&ndash;5 min/song in <code>AutoCharter_DeFormer_12Stem.ipynb</code>).</p>
+              <p>Use free <strong>T4</strong> (no card) for 6-stem <strong>BS-Roformer-SW</strong> (~30&ndash;60s/song). For 12-stem <strong>Meta DeFormer</strong> (23+ GB VRAM), switch to <strong>Colab A100</strong> (~3&ndash;5 min/song) in <code>AutoCharter_DeFormer_12Stem.ipynb</code>.</p>
               <a class="btn btn-cyan btn-compact" href="https://colab.research.google.com/github/7bitRocker/7BitRocker/blob/main/cloud_worker/7Bit_Rocker_Colab_GPU_Stemmer.ipynb" target="_blank" rel="noopener">OPEN COLAB NOTEBOOK</a>
             </article>
 

@@ -773,6 +773,7 @@ class ManualBookletWindow(QMainWindow):
                 "• Tier 1 — Standard (Offline CPU · HTDemucs 6-Stem): ~3–5 min sep + ~45–90s DSP = ~4–6.5 min\n"
                 "• Tier 2 — Studio 6-Stem (BS-Roformer-SW GPU): ~30–60s (Colab T4) / ~20–35s (Modal L4 or LAN RTX) + ~45–90s DSP = ~1.5–2.5 min\n"
                 "• Tier 3 — Flagship 12-Stem (Meta DeFormer): ~1.5–3 min (Modal H100) / ~3–5 min (Colab A100) + ~45–90s DSP = ~2.5–6.5 min\n"
+                "  (Requires 23+ GB VRAM + bf16 A100/H100 for full speed; free 16 GB Colab T4 drops to ~25–30+ min/song — use T4 for Tier 2 instead.)\n"
                 "• Studio Multitracks / Pre-Split Stems: 0s sep + ~45–90s DSP = ~1–1.5 min (also applies to cached re-charts & dial tweaks!)",
                 size_px=18,
             )
