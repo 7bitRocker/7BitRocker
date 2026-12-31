@@ -375,7 +375,14 @@
           <div class="panel info-panel">
             <div class="smartscreen-note">
               <strong>Windows SmartScreen Note:</strong> Because this is an unsigned indie open-source release, Windows may show
-              <em>"Windows protected your PC"</em>. Click <strong>More info &rarr; Run anyway</strong> &mdash; you can verify both downloads with the SHA-256 checksums below.
+              <em>"Windows protected your PC"</em>. Click <strong>More info &rarr; Run anyway</strong> &mdash; you can verify both downloads with the SHA-256 checksums below, inspect them on VirusTotal, or run directly from Python source.
+            </div>
+
+            <div class="smartscreen-note" style="margin-top:12px;border-left-color:var(--cyan);background:rgba(0,240,255,0.06);">
+              <strong style="color:var(--cyan);">First-Run Model Downloads &amp; Local Cache:</strong> Zero neural weights are bundled in the installer. Runtime helpers download once on first use into <code>%LOCALAPPDATA%\7-Bit Rocker\models</code> (Windows) or <code>~/.cache/7-Bit Rocker/models</code> (macOS/Linux):
+              <strong>HTDemucs 6-Stem</strong> (<code>~52.4 MB</code>, first local CPU run),
+              <strong>MMS_FA vocal aligner</strong> (<code>~1.2 GB</code>, only when aligning plain <code>.txt</code> or desynced <code>.lrc</code> vocals),
+              and optional local CUDA <strong>BS-Roformer-SW</strong> (<code>~667 MB</code>; remote Colab/Modal workers download this in the cloud instead).
             </div>
 
             <div class="checksum-table">
@@ -540,7 +547,7 @@ python 7br.py gui</pre>
             </div>
             <div class="creator-copy">
               <h3>WHY &ldquo;7-BIT ROCKER&rdquo;?</h3>
-              <p class="creator-sub">Second Chance Audio LLC &middot; &ldquo;Chart Less, Rock More&rdquo;</p>
+              <p class="creator-sub">Maintained by <a href="https://github.com/secondchance-dev" target="_blank" rel="noopener">@secondchance-dev</a> &middot; Second Chance Audio LLC &middot; &ldquo;Chart Less, Rock More&rdquo;</p>
               <p>
                 In computing, a full byte is 8 bits. <strong>7-Bit Rocker</strong> was built to nail the first <strong>7 bits</strong> of a great rhythm-game chart automatically &mdash; tempo mapping, dynamic beat grids, 3-way Pro Drums, playable 5-fret guitar and bass flow, 25-key Pro Keys, 3-part vocal harmonies, and all four difficulties (<code>EMHX</code>). <strong>The 8th bit &mdash; the human feel, custom flourishes, and finishing touches in Moonscraper or REAPER &mdash; is up to you.</strong>
               </p>
@@ -591,48 +598,55 @@ python 7br.py gui</pre>
         <div class="container">
           <div class="section-header">
             <img class="section-star pixelated" src="assets/sprites/stage_clear_star.png" alt="">
-            <h2 class="section-title">DUAL LICENSE &amp; PROVENANCE</h2>
+            <h2 class="section-title">LICENSE (GNU AGPLv3) &amp; PROVENANCE</h2>
           </div>
 
           <div class="license-grid">
             <article class="panel license-card">
-              <h3>OPTION 1: GNU GPLv3 (COMMUNITY TIER)</h3>
+              <h3>GNU AGPLv3 (FREE &amp; OPEN SOURCE FOREVER)</h3>
               <p><strong>Copyright &copy; 2026 Second Chance Audio LLC.</strong></p>
               <p>
-                Free for individual charters, rhythm-game hobbyists, researchers, and open-source contributors to download, run, study, modify, and redistribute under the terms of the GNU General Public License v3.0.
+                Free for players, charters, researchers, and contributors to download, run, study, modify, and redistribute &mdash; including creating, sharing, or selling your own charts.
               </p>
               <p>
-                Any modified or combined software distributed under this tier must also release its complete source code under GPLv3.
+                Under <strong>AGPLv3 Section 13</strong>, anyone who distributes a modified app <em>or</em> hosts a modified version over a network (web app, SaaS, or API) must release the complete corresponding source code under AGPLv3.
               </p>
-              <a class="btn btn-cyan btn-compact" href="https://github.com/7bitRocker/7BitRocker/blob/main/LICENSE" target="_blank" rel="noopener">READ FULL GPLv3 LICENSE</a>
+              <a class="btn btn-cyan btn-compact" href="https://github.com/7bitRocker/7BitRocker/blob/main/LICENSE" target="_blank" rel="noopener">READ FULL AGPLv3 LICENSE</a>
             </article>
 
             <article class="panel license-card">
-              <h3>OPTION 2: COMMERCIAL / OEM LICENSE</h3>
-              <p><strong>Licensor: Second Chance Audio LLC</strong></p>
+              <h3>ATTRIBUTION, TRADEMARK &amp; CHART CREDIT</h3>
+              <p><strong>Preserving credit while keeping forks distinct.</strong></p>
               <p>
-                Available for studios, game developers, music tools, SaaS platforms, or commercial products that want to embed 7-Bit Rocker&rsquo;s pure-DSP charting engine into closed-source software without GPLv3 copyleft obligations.
+                Under AGPLv3 Sections 7(b) &amp; 7(e), forks and hosted derivative services must keep copyright notices, visibly credit <strong>7-Bit Rocker</strong>, and use a distinct product name and logo.
               </p>
               <p>
-                Core instrument compilers are 100% deterministic DSP built on permissive libraries (NumPy, SciPy, librosa, soundfile, pytakt, mido, requests).
+                Standalone external GPU workers under <code>cloud_worker/</code> and Colab notebooks are <strong>MIT-licensed</strong>. Charts you generate are yours &mdash; we kindly ask you to leave <code>generator</code> / <code>generator_url</code> intact in <code>song.ini</code>. Contributions follow <a href="https://github.com/7bitRocker/7BitRocker/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener"><code>CONTRIBUTING.md</code></a> (no CLA required).
               </p>
-              <a class="btn btn-compact" href="https://github.com/7bitRocker/7BitRocker/blob/main/COMMERCIAL_LICENSE.md" target="_blank" rel="noopener">VIEW COMMERCIAL TERMS</a>
+              <a class="btn btn-compact" href="https://github.com/7bitRocker/7BitRocker/blob/main/NOTICE" target="_blank" rel="noopener">VIEW NOTICE &amp; TRADEMARKS</a>
             </article>
           </div>
 
           <div class="panel info-panel" style="margin-top:16px;">
             <h3 class="sub-heading">UNBUNDLED THIRD-PARTY TOOLS &amp; ZERO NEURAL WEIGHTS</h3>
             <p style="margin:0 0 10px;color:var(--text-secondary);">
-              The 7-Bit Rocker repository contains <strong>zero bundled neural network weights or checkpoints</strong>. Optional runtime helpers remain separate under their upstream licenses:
+              The 7-Bit Rocker repository and desktop installer contain <strong>zero bundled neural network weights or checkpoints</strong>. Optional runtime helpers remain separate under their upstream licenses:
             </p>
             <ul class="license-list">
-              <li><code>Demucs</code> (<code>htdemucs_6s</code> / <code>htdemucs_ft</code>) &mdash; optional offline 6-stem separation</li>
+              <li><code>Meta DeFormer</code> (12-stem separation) by <strong>Or Tal &amp; Yossi Adi / Meta FAIR</strong> &mdash; <code>CC-BY-NC 4.0</code> personal, non-commercial use (<a href="https://github.com/facebookresearch/DeFormer" target="_blank" rel="noopener">GitHub</a> &middot; <a href="https://huggingface.co/facebook/DeFormer" target="_blank" rel="noopener">Hugging Face access form</a> &middot; <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">License</a>); strictly opt-in on your own external GPU worker with your <code>HF_TOKEN</code></li>
+              <li><code>Demucs</code> (<code>htdemucs_6s</code> / <code>htdemucs_ft</code>) &mdash; optional offline 6-stem separation (MIT code; pre-trained MUSDB weights are personal/research-only)</li>
               <li><code>BS-Roformer-SW</code> &mdash; optional remote/Colab 6-stem separation</li>
-              <li><code>Meta DeFormer</code> (<code>CC-BY-NC 4.0</code>) &mdash; strictly opt-in, user-hosted 12-stem separation (disabled in Commercial Edition)</li>
               <li><code>torchaudio MMS_FA</code> (<code>CC-BY-NC 4.0</code> weights) &mdash; optional Stage 5 CTC lyric alignment</li>
-              <li><code>ADTOF-PyTorch</code>, <code>DrumScript</code>, <code>Transkun</code> &amp; <code>faster-whisper</code> &mdash; strictly optional external tools</li>
+              <li><code>ADTOF-PyTorch</code> (<code>CC-BY-NC-SA 4.0</code> weights), <code>DrumScript</code>, <code>Transkun</code> &amp; <code>faster-whisper</code> (MIT) &mdash; strictly optional external tools</li>
               <li><code>ffmpeg</code> &amp; <code>ffprobe</code> &mdash; invoked only as external CLI subprocesses</li>
             </ul>
+          </div>
+
+          <div class="panel info-panel" style="margin-top:16px;">
+            <h3 class="sub-heading">CHART PROVENANCE METADATA</h3>
+            <p style="margin:0;color:var(--text-secondary);">
+              Every exported chart embeds lightweight, CARV-safe Track 0 MIDI tags (<code>M_COPYRIGHT</code> and <code>7br_provenance=v1|...</code> with a deterministic 12-character SHA-256 note fingerprint) plus matching <code>song.ini</code> fields (<code>generator</code>, <code>generator_url</code>, <code>provenance_id</code>) so curated databases like <strong>Chorus Encore</strong> and <strong>RhythmVerse</strong> can immediately recognize unedited auto-charts.
+            </p>
           </div>
         </div>
       </section>

@@ -237,10 +237,8 @@ def test_thread_scoped_stream_router_and_precomputed_vocals_remap(
 def test_hardware_smart_local_stem_mode_and_stem_pack_manifest_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`auto` selects `bs_roformer_sw` on CUDA + `audio_separator`, `6s` on CPU or Commercial Edition, and honors explicit overrides."""
+    """`auto` selects `bs_roformer_sw` on CUDA + `audio_separator`, `6s` on CPU, and honors explicit overrides."""
     import autocharter as ac
-
-    monkeypatch.delenv("SEVENBR_EDITION", raising=False)
 
     # 1. CPU fallback -> htdemucs_6s ("6s")
     monkeypatch.setattr(ac, "detect_local_torch_accelerator", lambda: ("cpu", "CPU"))
@@ -260,17 +258,7 @@ def test_hardware_smart_local_stem_mode_and_stem_pack_manifest_inference(
     assert ac.resolve_effective_local_stem_mode("roformer") == ("bs_roformer_sw", True)
     assert ac.resolve_effective_local_stem_mode("6s", explicit=True) == ("6s", True)
 
-    # 5. Commercial Edition guard blocks local BS-Roformer-SW execution and forces "auto" -> "6s"
-    monkeypatch.setenv("SEVENBR_EDITION", "commercial")
-    monkeypatch.setattr(ac, "has_local_audio_separator", lambda: False)
-    assert ac.resolve_effective_local_stem_mode("auto") == ("6s", False)
-    dummy_src = tmp_path / "song.wav"
-    dummy_src.write_bytes(b"RIFF")
-    with pytest.raises(RuntimeError, match="Commercial Edition"):
-        ac.separate_bs_roformer_sw_stems(str(dummy_src), str(tmp_path / "stems"))
-    monkeypatch.delenv("SEVENBR_EDITION", raising=False)
-
-    # 6. 7br_stem_pack.json manifest mode inference keeps full-mix bleed guards active on Colab / Modal stem packs
+    # 5. 7br_stem_pack.json manifest mode inference keeps full-mix bleed guards active on Colab / Modal stem packs
     studio_dir = tmp_path / "studio_multitrack"
     studio_dir.mkdir()
     assert ac._infer_raw_stems_mode(str(studio_dir)) == "multistem"

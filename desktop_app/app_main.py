@@ -27,13 +27,6 @@ install_windowed_stream_guard()
 def _maybe_dispatch_internal_subcommand(argv: list[str]) -> int | None:
     """Handle `--internal-demucs ...` inside frozen builds without launching a GUI window."""
     if len(argv) >= 2 and argv[1] == "--internal-demucs":
-        if os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial":
-            print(
-                "[7-Bit Rocker] Demucs stem separation is disabled in Commercial Edition. "
-                "Please load a pre-separated stems folder.",
-                file=sys.stderr,
-            )
-            return 2
         try:
             from demucs.separate import main as demucs_main
         except ImportError:

@@ -382,9 +382,11 @@ def test_bass_harmonic_sieve_rejects_natural_second_harmonic_double_stop():
 
 def test_portable_paths_ogg_lock_guard_donor_ini_and_scoreboard_hygiene(monkeypatch, tmp_path):
     """Verify portable binary lookups, .ogg_manifest lock guard, versioned donor ini, CSV commas, and KNOWN_METADATA resolution."""
-    # 1. Zero hardcoded username paths in binary finders
+    # 1. Zero hardcoded user-home paths in binary finders
     for fn in (pkg.find_ffmpeg_executable, pkg.find_ffprobe_executable, vh._extract_embedded_lyrics_text):
-        assert "aebur" not in inspect.getsource(fn)
+        src_low = inspect.getsource(fn).lower()
+        for bad_prefix in ("c:\\users\\", "/users/", "/home/"):
+            assert bad_prefix not in src_low
 
     # 2. convert_stems_to_ogg skips .ogg_manifest.json when PermissionError leaves existing song.ogg intact
     stem_dir = tmp_path / "stems"

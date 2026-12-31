@@ -1,13 +1,16 @@
+# SPDX-License-Identifier: MIT
 # 7-Bit Rocker Universal Remote GPU Stemmer (RunPod, Vast.ai, Lambda, Cloud Run GPU, HF Spaces, LAN)
 #
-# Build (includes optional CC-BY-NC 4.0 Meta DeFormer 12-stem support for personal use):
+# Build 6-stem default (no Meta DeFormer installed):
 #   docker build -t 7br-gpu-stemmer cloud_worker/
 #
-# Build 6-stem only (without Meta DeFormer):
-#   docker build --build-arg INSTALL_DEFORMER=0 -t 7br-gpu-stemmer cloud_worker/
+# Build with optional CC-BY-NC 4.0 Meta DeFormer 12-stem support (personal/non-commercial use):
+#   docker build --build-arg INSTALL_DEFORMER=1 -t 7br-gpu-stemmer cloud_worker/
 #
-# Run:
-#   docker run --gpus all -p 8765:8765 -e SEVENBR_WORKER_TOKEN="your-secret-token-here" \
+# Run (pass HF_TOKEN if downloading gated Meta DeFormer weights after accepting Meta's HF form):
+#   docker run --gpus all -p 8765:8765 \
+#     -e SEVENBR_WORKER_TOKEN="your-secret-token-here" \
+#     -e HF_TOKEN="hf_your_read_token" \
 #     -v 7br_models:/models 7br-gpu-stemmer
 
 FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
@@ -34,8 +37,10 @@ RUN pip install --no-cache-dir \
     "python-multipart>=0.0.9"
 
 # Optional Meta DeFormer 12-stem support (CC-BY-NC 4.0 — personal/non-commercial use only).
-# Weights are NOT baked into the image; they are downloaded to /models on first request.
-ARG INSTALL_DEFORMER=1
+# Disabled by default; pass `--build-arg INSTALL_DEFORMER=1` to include the package.
+# Weights are NOT baked into the image; users accept Meta's form at huggingface.co/facebook/DeFormer
+# and pass their personal HF_TOKEN at runtime so weights download to /models on first request.
+ARG INSTALL_DEFORMER=0
 RUN if [ "$INSTALL_DEFORMER" = "1" ]; then \
       pip install --no-cache-dir "deformer @ git+https://github.com/facebookresearch/DeFormer.git"; \
     fi

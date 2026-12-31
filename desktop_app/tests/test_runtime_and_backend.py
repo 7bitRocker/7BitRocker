@@ -267,9 +267,13 @@ def test_wave3_console_guard_dunder_streams_and_cancel_race(monkeypatch: pytest.
     assert killed == [True]
 
 
-def test_wave3_commercial_demucs_guard_and_vocals_only_routing(
+def test_wave3_missing_demucs_guard_and_vocals_only_routing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import builtins
+    import importlib.util
+    import shutil
+
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     if str(ROOT.parent) not in sys.path:
@@ -277,9 +281,31 @@ def test_wave3_commercial_demucs_guard_and_vocals_only_routing(
     import app_main
     from seven_bit_rocker.backend.autochart_engine import AutoCharterEngine
 
-    # P0-17: Commercial edition blocks --internal-demucs and uncached full-mix runs cleanly
-    monkeypatch.setenv("SEVENBR_EDITION", "commercial")
+    # Missing demucs cleanly blocks --internal-demucs and uncached full-mix runs
+    real_import = builtins.__import__
+
+    def _block_demucs_import(name, *args, **kwargs):
+        if name == "demucs" or name.startswith("demucs."):
+            raise ImportError("mocked missing demucs")
+        return real_import(name, *args, **kwargs)
+
+    real_find_spec = importlib.util.find_spec
+    real_which = shutil.which
+
+    monkeypatch.setattr(builtins, "__import__", _block_demucs_import)
     assert app_main._maybe_dispatch_internal_subcommand(["app_main.py", "--internal-demucs", "x.wav"]) == 2
+    monkeypatch.setattr(builtins, "__import__", real_import)
+
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a, **kw: None if name in ("demucs", "audio_separator") else real_find_spec(name, *a, **kw),
+    )
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda exe, *a, **kw: None if exe == "demucs" else real_which(exe, *a, **kw),
+    )
 
     mix_file = tmp_path / "full_song.mp3"
     mix_file.write_bytes(b"ID3")
@@ -293,8 +319,11 @@ def test_wave3_commercial_demucs_guard_and_vocals_only_routing(
     with pytest.raises(RuntimeError, match="Demucs"):
         eng.run(cfg_mix, on_progress=lambda _: None, is_cancelled=lambda: False)
 
+    # Restore find_spec/which before vocals-only pipeline test
+    monkeypatch.setattr(importlib.util, "find_spec", real_find_spec)
+    monkeypatch.setattr(shutil, "which", real_which)
+
     # P0-17: Vocals-only job passes parts_override="vocals" and job.vocals=True
-    monkeypatch.setenv("SEVENBR_EDITION", "full")
     stems_dir = tmp_path / "vox_stems"
     stems_dir.mkdir()
     for s in ("drums", "bass", "guitar", "other", "vocals"):
@@ -458,7 +487,7 @@ def test_colab_zip_stem_pack_ingest_and_remote_gpu_client(
     assert r2["cached"] is True
     assert post_calls["n"] == 2  # Zero duplicate upload!
 
-    # 4. Commercial Edition allows full-mix charting when opt-in Remote GPU Stem Endpoint is enabled
+    # 4. Full-mix charting works when opt-in Remote GPU Stem Endpoint is enabled (even without local Demucs)
     if str(ROOT.parent) not in sys.path:
         sys.path.insert(0, str(ROOT.parent))
     import autocharter as ac
@@ -473,7 +502,6 @@ def test_colab_zip_stem_pack_ingest_and_remote_gpu_client(
         (out_p / "song.ini").write_text("[song]\nname = CloudSong\n", encoding="utf-8")
         return True
 
-    monkeypatch.setenv("SEVENBR_EDITION", "commercial")
     monkeypatch.setattr(ac, "run_pipeline_for_job", _fake_ac_run)
     eng = AutoCharterEngine(cache_root=tmp_path / "eng_cache")
     cfg_cloud = ChartJobConfig(

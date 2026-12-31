@@ -3259,6 +3259,11 @@ def write_charter_notes_md(
                     ]
                 )
 
+    lines.extend([
+        "",
+        "---",
+        '*Generated with **7-Bit Rocker** (<https://7bitrocker.com>). If you share or publish this chart, please keep `generator` / `generator_url` intact in `song.ini` (or credit "Charted with 7-Bit Rocker") and leave `charter = 7-Bit Rocker` on unedited auto-charts.*',
+    ])
     lines.append("")
     md_path = os.path.join(out_dir, "CHARTER_NOTES.md")
     with open(md_path, "w", encoding="utf-8") as mf_out:

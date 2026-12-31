@@ -165,11 +165,9 @@ VALID_LOCAL_STEM_MODES = (
 
 
 def has_local_audio_separator() -> bool:
-    """Return True when `audio_separator` is installed and Commercial Edition mode is inactive."""
+    """Return True when `audio_separator` is installed locally."""
     import importlib.util
 
-    if os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial":
-        return False
     return importlib.util.find_spec("audio_separator") is not None
 
 
@@ -180,7 +178,7 @@ def resolve_effective_local_stem_mode(
     """
     Hardware-Smart Local Stem Separator Router:
       - `'auto'` (default): Selects `'bs_roformer_sw'` whenever a local CUDA GPU accelerator
-        is active AND `audio-separator` is installed (non-Commercial Edition); otherwise
+        is active AND `audio-separator` is installed; otherwise
         selects `'6s'` (`htdemucs_6s`) so CPU-only machines avoid a 45-minute Roformer stall.
       - `'roformer'` / `'bs_roformer_sw'`: Explicitly selects `'bs_roformer_sw'` (`explicit=True`).
       - `'6s'` / `'hybrid'` / `'split_stereo_ft'`: Preserves the requested Demucs mode and `explicit` flag.
@@ -190,8 +188,6 @@ def resolve_effective_local_stem_mode(
         return "bs_roformer_sw", True
     if m in ("6s", "hybrid", "split_stereo_ft"):
         return m, bool(explicit)
-    if os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial":
-        return "6s", False
     dev_key, _ = detect_local_torch_accelerator()
     if dev_key == "cuda" and has_local_audio_separator():
         return "bs_roformer_sw", False
@@ -1863,16 +1859,12 @@ def separate_bs_roformer_sw_stems(
     """
     Separate `src_audio` into 6 canonical WAV stems (`vocals.wav`, `drums.wav`, `bass.wav`,
     `guitar.wav`, `piano.wav`, `other.wav`) in `stem_dir` using `audio-separator` with
-    `BS-Roformer-SW.ckpt`. Honors `SEVENBR_EDITION=commercial` and `AUTOCHARTER_DEVICE`.
+    `BS-Roformer-SW.ckpt`. Honors `AUTOCHARTER_DEVICE`.
     """
     import shutil
     import tempfile
     import numpy as np
 
-    if os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial":
-        raise RuntimeError(
-            "BS-Roformer-SW has non-commercial weight provenance and cannot be executed locally in Commercial Edition."
-        )
     if not src_audio or not os.path.isfile(src_audio):
         raise FileNotFoundError(f"Audio source not found for BS-Roformer-SW separation: '{src_audio}'")
 
@@ -2072,6 +2064,89 @@ def _import_bridge_deformer_stems(src_dir: str, stem_dir: str) -> list[str]:
     return sorted(imported)
 
 
+def _rehydrate_bridge_deformer_aux_stems(src_dir: str, stem_dir: str) -> list[str] | None:
+    """
+    Fast sample-exact rehydration of pruned DeFormer granular aux WAVs (`_DEFORMER_AUX_ROLES`)
+    matching existing padded canonical WAVs (`drums.wav`, `.lead_in_pad_sec`) so valid beat grids,
+    `_adtof_drums.mid`, and `_mms_fa_emissions.npy` are preserved untouched.
+    Returns `None` when canonical WAVs, pad marker, sample rate, or length do not align cleanly.
+    """
+    import numpy as _np_df
+    import soundfile as _sf_df
+
+    if not all(os.path.isfile(os.path.join(stem_dir, f"{r}.wav")) for r in _DEFORMER_CANON_ROLES):
+        return None
+    pad_marker = os.path.join(stem_dir, ".lead_in_pad_sec")
+    if not os.path.isfile(pad_marker):
+        return None
+    try:
+        pad_sec = float(open(pad_marker, "r", encoding="utf-8").read().strip())
+        ref_info = _sf_df.info(os.path.join(stem_dir, "drums.wav"))
+    except Exception:
+        return None
+    ref_frames = int(ref_info.frames)
+    ref_sr = int(ref_info.samplerate)
+    if ref_frames <= 0 or ref_sr <= 0 or pad_sec < 0.0:
+        return None
+    pad_samples = int(round(pad_sec * ref_sr))
+
+    # Validate alignment against one granular source file before writing anything.
+    probe_src = None
+    for ext in (".wav", ".flac"):
+        cand_p = os.path.join(src_dir, f"e_guitar{ext}")
+        if os.path.isfile(cand_p):
+            probe_src = cand_p
+            break
+    if probe_src is None:
+        return None
+    try:
+        src_info = _sf_df.info(probe_src)
+    except Exception:
+        return None
+    if int(src_info.samplerate) != ref_sr:
+        return None
+    if abs((int(src_info.frames) + pad_samples) - ref_frames) > 256:
+        return None
+
+    rehydrated: list[str] = []
+    for role in _DEFORMER_AUX_ROLES:
+        dst_wav = os.path.join(stem_dir, f"{role}.wav")
+        if os.path.isfile(dst_wav):
+            continue
+        src_p = None
+        for ext in (".wav", ".flac"):
+            cand_p = os.path.join(src_dir, f"{role}{ext}")
+            if os.path.isfile(cand_p):
+                src_p = cand_p
+                break
+        if src_p is None:
+            return None
+        data, sr_r = _sf_df.read(src_p, dtype="float32", always_2d=True)
+        if int(sr_r) != ref_sr:
+            return None
+        if pad_samples > 0:
+            zeros = _np_df.zeros((pad_samples, data.shape[1]), dtype=_np_df.float32)
+            data = _np_df.concatenate([zeros, data], axis=0)
+        if len(data) < ref_frames:
+            tail = _np_df.zeros((ref_frames - len(data), data.shape[1]), dtype=_np_df.float32)
+            data = _np_df.concatenate([data, tail], axis=0)
+        elif len(data) > ref_frames:
+            data = data[:ref_frames]
+        tmp_wav = f"{dst_wav}.{os.getpid()}.tmp.wav"
+        _sf_df.write(tmp_wav, data, ref_sr, subtype="PCM_16")
+        os.replace(tmp_wav, dst_wav)
+        rehydrated.append(role)
+
+    for stale_aux in (".stem_analysis_cache.json", "_deformer_smart_guitar.wav"):
+        sp = os.path.join(stem_dir, stale_aux)
+        if os.path.isfile(sp):
+            try:
+                os.remove(sp)
+            except Exception:
+                pass
+    return sorted(rehydrated)
+
+
 def _find_bridge_roformer_sw_dir(
     bridge_root: str,
     song_id: str,
@@ -2163,7 +2238,7 @@ def ensure_stems_and_mix(
         prof_norm = str(profile or "").strip().lower()
         artist_cand = meta.get("artist") or song_entry.get("artist_hint", "")
         album_cand = meta.get("album") or song_entry.get("album_hint", "")
-        title_cand = meta.get("name") or f"{song_id} {album_cand}".strip()
+        title_cand = meta.get("name") or song_id
         try:
             album_hint_dir = str(song_entry.get("album_dir") or "").strip() or None
             h_map = load_chart_hints(root_dir=ROOT_DIR, input_dir=album_hint_dir)
@@ -2173,6 +2248,7 @@ def ensure_stems_and_mix(
                 hints_map=h_map,
                 cli_profile=prof_norm or None,
                 artist=artist_cand,
+                album=album_cand,
                 is_benchmark=bool(is_benchmark or song_entry.get("bench_idx")),
             )
         except Exception:
@@ -2255,10 +2331,27 @@ def ensure_stems_and_mix(
             bridge_root, song_id, src_audio_hint, stem_dir=stem_dir
         )
         if deformer_bridge_dir is not None:
+            missing_req_aux = not all(
+                os.path.isfile(os.path.join(stem_dir, f"{r}.wav"))
+                for r in _DEFORMER_REQUIRED_GRANULAR
+            )
+            rehydrated_aux: list[str] | None = None
             if (
+                prev_mode == "deformer_m"
+                and not reseparate
+                and os.path.isfile(os.path.join(stem_dir, "drums.wav"))
+                and missing_req_aux
+            ):
+                rehydrated_aux = _rehydrate_bridge_deformer_aux_stems(deformer_bridge_dir, stem_dir)
+                if rehydrated_aux is not None:
+                    print(
+                        f"  [DeFormer-12Stem] Rehydrated {len(rehydrated_aux)} aux stem(s) from '{deformer_bridge_dir}' -> '{stem_dir}' (preserved padded stems, sidecars & beat grid)",
+                        flush=True,
+                    )
+            if rehydrated_aux is None and (
                 prev_mode != "deformer_m"
                 or reseparate
-                or not os.path.isfile(os.path.join(stem_dir, "e_guitar.wav"))
+                or missing_req_aux
                 or not os.path.isfile(os.path.join(stem_dir, "drums.wav"))
             ):
                 imported = _import_bridge_deformer_stems(deformer_bridge_dir, stem_dir)

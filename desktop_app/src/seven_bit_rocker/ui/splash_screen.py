@@ -214,7 +214,7 @@ class ArcadeSplashDialog(QDialog):
             layout.addWidget(self._auto_hint)
         else:
             credits_footer = QLabel(
-                "Dual-Licensed (GPLv3 / Commercial) · UI powered by Qt / PySide6 (LGPLv3) · "
+                "Free & Open Source (GNU AGPLv3) · UI powered by Qt / PySide6 (LGPLv3) · "
                 "Fonts: Press Start 2P & VT323 (SIL OFL)"
             )
             credits_footer.setAlignment(Qt.AlignmentFlag.AlignCenter)

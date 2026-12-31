@@ -3,15 +3,12 @@
     Repeatable Windows build, GitHub Release ZIP, and Inno Setup installer packager for 7-Bit Rocker Desktop App.
 .EXAMPLE
     .\build_release.ps1
-    .\build_release.ps1 -Edition commercial
     .\build_release.ps1 -InstallerOnly
 #>
 param(
     [switch]$SkipTests,
     [ValidateSet("onedir", "onefile")]
     [string]$Mode = "onedir",
-    [ValidateSet("full", "commercial")]
-    [string]$Edition = "full",
     [string]$PythonExe = "",
     [switch]$SkipInstaller,
     [switch]$InstallerOnly
@@ -43,8 +40,6 @@ function Build-WindowsInstaller {
     param(
         [string]$SourceFolder,
         [string]$Version,
-        [string]$Edition,
-        [string]$Suffix,
         [string]$LicenseSrc,
         [string]$ReleaseDir,
         [string]$Root,
@@ -61,22 +56,16 @@ function Build-WindowsInstaller {
         return $null
     }
 
-    $AppId = if ($Edition -eq "commercial") {
-        "{{B7D2F4A1-8E3C-4F92-A7C1-7B1700000002}"
-    } else {
-        "{{B7D2F4A1-8E3C-4F92-A7C1-7B1700000001}"
-    }
+    $AppId = "{{B7D2F4A1-8E3C-4F92-A7C1-7B1700000001}"
     $IconFile = Join-Path $Root "assets\icons\7br_icon.ico"
     $IssPath = Join-Path $Root "installer.iss"
-    $InstallerName = "7-Bit-Rocker-Setup-v$Version$Suffix-win64.exe"
+    $InstallerName = "7-Bit-Rocker-Setup-v$Version-win64.exe"
     $InstallerPath = Join-Path $ReleaseDir $InstallerName
     if (Test-Path $InstallerPath) { Remove-Item $InstallerPath -Force }
 
     Write-Host "[7BR] Building Windows one-click installer ($InstallerName)..." -ForegroundColor Cyan
     & $Iscc `
         "/DMyAppVersion=$Version" `
-        "/DMyEdition=$Edition" `
-        "/DMyEditionSuffix=$Suffix" `
         "/DMyAppId=$AppId" `
         "/DMySourceDir=$SourceFolder" `
         "/DMyOutputDir=$ReleaseDir" `
@@ -98,14 +87,10 @@ $VersionJson = Get-Content (Join-Path $RepoRoot "version.json") -Raw | ConvertFr
 $Version = $VersionJson.version
 $ReleaseDir = Join-Path $Root "release"
 New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
-$Suffix = if ($Edition -eq "commercial") { "-commercial" } else { "" }
-$ZipName = "7-Bit-Rocker-v$Version$Suffix-win64.zip"
+$ZipName = "7-Bit-Rocker-v$Version-win64.zip"
 $ZipPath = Join-Path $ReleaseDir $ZipName
-$LicenseSrc = if ($Edition -eq "commercial") {
-    Join-Path $RepoRoot "COMMERCIAL_LICENSE.md"
-} else {
-    Join-Path $RepoRoot "LICENSE"
-}
+$LicenseSrc = Join-Path $RepoRoot "LICENSE"
+$NoticeSrc = Join-Path $RepoRoot "NOTICE"
 
 if ($InstallerOnly) {
     if (-not (Test-Path $ZipPath)) {
@@ -130,7 +115,7 @@ if ($InstallerOnly) {
         if (-not (Test-Path $ExtractedLic)) {
             throw "Expected license file '$ExpectedLicName' not found inside extracted archive: $SourceFolder"
         }
-        Build-WindowsInstaller -SourceFolder $SourceFolder -Version $Version -Edition $Edition -Suffix $Suffix -LicenseSrc $ExtractedLic -ReleaseDir $ReleaseDir -Root $Root -Required | Out-Null
+        Build-WindowsInstaller -SourceFolder $SourceFolder -Version $Version -LicenseSrc $ExtractedLic -ReleaseDir $ReleaseDir -Root $Root -Required | Out-Null
     } finally {
         if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -155,9 +140,8 @@ if (-not $SkipTests) {
     Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
 }
 
-Write-Host "[7BR] Building 7-Bit-Rocker v$Version ($Edition edition, $Mode mode)..." -ForegroundColor Yellow
+Write-Host "[7BR] Building 7-Bit-Rocker v$Version (GNU AGPLv3, $Mode mode)..." -ForegroundColor Yellow
 $env:SEVENBR_BUNDLE_MODE = $Mode
-$env:SEVENBR_EDITION = $Edition
 Push-Location $Root
 try {
     & $Python -m PyInstaller --clean --noconfirm "7-Bit-Rocker.spec"
@@ -183,11 +167,15 @@ try {
 
     if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
     $ThirdPartyText = @"
-7-Bit Rocker v$Version ($Edition edition) — Third-Party Open-Source Notices
+7-Bit Rocker v$Version (GNU AGPLv3) — Third-Party Open-Source Notices
 =========================================================================
 1. Qt for Python / PySide6: Dynamically linked under GNU LGPLv3 (https://www.qt.io/licensing/).
 2. Bundled Fonts: Press Start 2P & VT323 licensed under the SIL Open Font License 1.1.
 3. Scientific & MIDI Python Libraries: NumPy, SciPy, soundfile, librosa, pytakt, mido, pyphen, requests (BSD / MIT / ISC / Apache-2.0).
+4. Optional Unbundled Third-Party Models (zero weights bundled):
+   - Meta DeFormer 12-Stem by Or Tal & Yossi Adi / Meta FAIR (CC-BY-NC 4.0, personal/non-commercial use; https://github.com/facebookresearch/DeFormer | https://huggingface.co/facebook/DeFormer | https://creativecommons.org/licenses/by-nc/4.0/).
+   - Demucs (MIT code; personal/research MUSDB weights), torchaudio MMS_FA (CC-BY-NC 4.0 weights), ADTOF-PyTorch (CC-BY-NC-SA 4.0 weights), BS-Roformer-SW, faster-whisper (MIT).
+   See LICENSE and NOTICE for complete license, Section 7(b) attribution, and trademark terms.
 "@
 
     if ($Mode -eq "onefile") {
@@ -196,11 +184,13 @@ try {
         New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
         Copy-Item (Join-Path $Root "dist\7-Bit-Rocker.exe") -Destination $StageDir -Force
         if (Test-Path $LicenseSrc) { Copy-Item $LicenseSrc -Destination $StageDir -Force }
+        if (Test-Path $NoticeSrc) { Copy-Item $NoticeSrc -Destination $StageDir -Force }
         Set-Content -Path (Join-Path $StageDir "THIRD_PARTY_NOTICES.txt") -Value $ThirdPartyText -Encoding UTF8
         Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
     } else {
         $FolderPath = Join-Path $Root "dist\7-Bit-Rocker"
         if (Test-Path $LicenseSrc) { Copy-Item $LicenseSrc -Destination $FolderPath -Force }
+        if (Test-Path $NoticeSrc) { Copy-Item $NoticeSrc -Destination $FolderPath -Force }
         Set-Content -Path (Join-Path $FolderPath "THIRD_PARTY_NOTICES.txt") -Value $ThirdPartyText -Encoding UTF8
         Compress-Archive -Path $FolderPath -DestinationPath $ZipPath -CompressionLevel Optimal
     }
@@ -210,7 +200,7 @@ try {
     Write-Host "      $ZipPath ($ZipSizeMb MB)" -ForegroundColor Green
 
     if ($Mode -eq "onedir" -and -not $SkipInstaller) {
-        Build-WindowsInstaller -SourceFolder $FolderPath -Version $Version -Edition $Edition -Suffix $Suffix -LicenseSrc $LicenseSrc -ReleaseDir $ReleaseDir -Root $Root | Out-Null
+        Build-WindowsInstaller -SourceFolder $FolderPath -Version $Version -LicenseSrc $LicenseSrc -ReleaseDir $ReleaseDir -Root $Root | Out-Null
     }
 } finally {
     Pop-Location

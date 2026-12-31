@@ -150,7 +150,11 @@ class ShoutOutsTab(QWidget):
                 "Powers optional 12-stem separation (electric vs. acoustic guitar, piano vs. synth, "
                 "brass, strings, sfx) in the BYO Modal H100 and LAN GPU workflows."
             ),
-            citation="Meta FAIR DeFormer weights: CC-BY-NC 4.0 (personal / non-commercial research use only); unbundled.",
+            citation=(
+                "Meta FAIR DeFormer weights: CC-BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/) "
+                "for personal, non-commercial use; gated behind Meta's access form at "
+                "https://huggingface.co/facebook/DeFormer. Unbundled."
+            ),
             url="https://github.com/facebookresearch/DeFormer",
         )
         self._add_entry(
@@ -225,8 +229,8 @@ class ShoutOutsTab(QWidget):
 
         # ---- Bottom License Footer Strip ----
         lic_footer = QLabel(
-            "7-Bit Rocker © 2026 Second Chance Audio LLC (Dual-Licensed: GNU GPLv3 + Commercial). "
-            "Full notices ship in LICENSE, COMMERCIAL_LICENSE.md, and THIRD_PARTY_NOTICES.txt."
+            "7-Bit Rocker © 2026 Second Chance Audio LLC (GNU AGPLv3). "
+            "Full license, attribution & trademark notices ship in LICENSE, NOTICE, and THIRD_PARTY_NOTICES.txt."
         )
         lic_footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lic_footer.setWordWrap(True)

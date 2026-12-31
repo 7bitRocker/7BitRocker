@@ -1,6 +1,11 @@
+# SPDX-License-Identifier: MIT
 """
 7-Bit Rocker (v8.0.0) — Bring-Your-Own Cloud / LAN GPU 6-Stem & 12-Stem Worker
 ==============================================================================
+
+Standalone external HTTP worker (MIT-licensed; see `cloud_worker/LICENSE`).
+Communicates with the GNU AGPLv3 7-Bit Rocker desktop app / CLI strictly
+out-of-process over HTTP using standard audio files (`.zip` / `.wav` / `.flac`).
 
 Deploy this worker on your OWN personal Modal account (uses Modal's renewing
 $30/month free Starter GPU credits; scales to $0 when idle) OR run it on your
@@ -12,10 +17,13 @@ IMPORTANT LICENSING & PRIVACY BOUNDARIES:
      separation checkpoints (`BS-Roformer-SW.ckpt` or `htdemucs_6s.yaml`) are
      downloaded directly by that user's container into their own private
      `modal.Volume` (`7br-stem-models`).
-  2. Personal / Non-Commercial Default Checkpoints: Community checkpoints such
-     as `BS-Roformer-SW.ckpt` have unverified/non-commercial weight provenance
-     and are intended strictly for personal, non-commercial hobbyist charting.
-     Commercial Edition licensees must configure commercially cleared models.
+  2. Personal / Non-Commercial Upstream Checkpoints: Optional Meta FAIR DeFormer
+     12-stem weights (`deformer_m.pt`, `deformer_paper_adv.pt`, `deformer_s.pt`)
+     are licensed under CC-BY-NC 4.0 and gated on Hugging Face: accept Meta's
+     access form at https://huggingface.co/facebook/DeFormer and provide your
+     personal Read Token via `HF_TOKEN` (or `SEVENBR_MODAL_HF_SECRET` on Modal).
+     Community checkpoints such as `BS-Roformer-SW.ckpt` are likewise intended
+     for personal, non-commercial hobbyist use under upstream terms.
   3. Mandatory Authentication: Modal deployments enforce `requires_proxy_auth=True`
      (`Modal-Key` + `Modal-Secret` headers), and `--serve-local` enforces a
      mandatory `Authorization: Bearer <token>` secret so your endpoint is NEVER
@@ -45,6 +53,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from typing import Any
@@ -361,15 +370,40 @@ def _splice_demucs_bass_into_silent_gaps(
 
 
 def _ensure_deformer_weights(model_key: str, model_cache_dir: str) -> str:
-    """Ensure unbundled Meta DeFormer CC-BY-NC 4.0 weights exist in `model_cache_dir`."""
+    """Ensure unbundled Meta DeFormer CC-BY-NC 4.0 weights exist in `model_cache_dir`.
+
+    `facebook/DeFormer` is gated on Hugging Face: users must accept Meta's CC-BY-NC 4.0
+    access form at https://huggingface.co/facebook/DeFormer and supply their personal
+    Read Token via the `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`) environment variable.
+    """
     ckpt_name, ckpt_url = DEFORMER_MODELS[model_key]
     os.makedirs(model_cache_dir, exist_ok=True)
     ckpt_path = os.path.join(model_cache_dir, ckpt_name)
     if not os.path.isfile(ckpt_path) or os.path.getsize(ckpt_path) < 50_000_000:
+        hf_token = (
+            os.environ.get("HF_TOKEN")
+            or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+            or ""
+        ).strip()
+        headers = {"User-Agent": "7-Bit-Rocker-Worker/1.0"}
+        if hf_token:
+            headers["Authorization"] = f"Bearer {hf_token}"
+        req = urllib.request.Request(ckpt_url, headers=headers)
         tmp_fd, tmp_c = tempfile.mkstemp(prefix=f".{ckpt_name}.", suffix=".tmp", dir=model_cache_dir)
         os.close(tmp_fd)
         try:
-            urllib.request.urlretrieve(ckpt_url, tmp_c)
+            try:
+                with urllib.request.urlopen(req, timeout=600) as resp, open(tmp_c, "wb") as out_f:
+                    shutil.copyfileobj(resp, out_f)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    raise RuntimeError(
+                        f"Access denied (HTTP {exc.code}) downloading gated Meta DeFormer weights "
+                        f"'{ckpt_name}'. Accept Meta's CC-BY-NC 4.0 access form at "
+                        "https://huggingface.co/facebook/DeFormer and set your personal Hugging Face "
+                        "Read Token in the HF_TOKEN environment variable (or SEVENBR_MODAL_HF_SECRET on Modal)."
+                    ) from exc
+                raise
             if os.path.getsize(tmp_c) < 50_000_000:
                 raise RuntimeError(
                     f"Downloaded checkpoint '{ckpt_name}' is incomplete ({os.path.getsize(tmp_c)} bytes)."
@@ -796,12 +830,24 @@ try:
         )
     )
 
+    _modal_hf_secret_name = os.environ.get("SEVENBR_MODAL_HF_SECRET", "").strip()
+    _modal_hf_token = (
+        os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or ""
+    ).strip()
+    if _modal_hf_secret_name:
+        _deformer_secrets = [modal.Secret.from_name(_modal_hf_secret_name)]
+    elif _modal_hf_token:
+        _deformer_secrets = [modal.Secret.from_dict({"HF_TOKEN": _modal_hf_token})]
+    else:
+        _deformer_secrets = []
+
     @app.cls(
         image=stemmer_image,
         gpu="L4",
         timeout=900,
         scaledown_window=30,
         volumes={"/models": model_volume},
+        secrets=_deformer_secrets,
     )
     class SevenBitRockerStemmer:
         @modal.fastapi_endpoint(method="GET", label="7br-stem-health", requires_proxy_auth=True)
@@ -872,6 +918,7 @@ try:
         timeout=900,
         scaledown_window=30,
         volumes={"/models": model_volume},
+        secrets=_deformer_secrets,
     )
     class DeFormerH100Stemmer:
         """Dedicated H100 endpoint for 12-stem Meta DeFormer (`deformer_m` / `deformer_paper_adv`)."""

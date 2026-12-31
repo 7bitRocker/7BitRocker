@@ -2,7 +2,7 @@
 
 **Playability-First Automated Rhythm-Game Charting Pipeline & Desktop App for Rock Band 3 Customs (Magma/CARV), YARG, and Clone Hero**
 
-**Website:** <https://7bitrocker.com> &middot; **Downloads:** [GitHub Releases](https://github.com/7bitRocker/7BitRocker/releases/latest)
+**Website:** <https://7bitrocker.com> &middot; **Downloads:** [GitHub Releases](https://github.com/7bitRocker/7BitRocker/releases/latest) &middot; **Maintainer:** [@secondchance-dev](https://github.com/secondchance-dev) (Second Chance Audio LLC)
 
 7-Bit Rocker (`AutoCharter v8.0.0`) transforms full-mix songs or multi-stem folders into ergonomic, human-playable, 4-difficulty (`EMHX`) multi-instrument rhythm-game packages (`notes.mid` at `480` PPQN, synchronized Moonscraper `notes.chart`, single-file `.sng` archives, multi-track `.ogg` Vorbis stems, cover art `album.png`, `CHARTER_NOTES.md`, and `song.ini`) via either the retro 16-bit desktop GUI (`python 7br.py gui`) or the unified CLI (`--target rb3|yarg|clonehero`).
 
@@ -103,11 +103,21 @@ python 7br.py gui --direct-charter --mute
 
 To package a standalone instant-boot Windows `onedir` release archive and one-click Inno Setup installer (`.zip` + `Setup.exe`):
 ```powershell
-.\desktop_app\build_release.ps1                    # Full GPLv3 community edition (ZIP + Setup .exe)
-.\desktop_app\build_release.ps1 -Edition commercial # Clean-room pure-DSP OEM edition
+.\desktop_app\build_release.ps1                    # Standalone AGPLv3 release (ZIP + Setup .exe)
 .\desktop_app\build_release.ps1 -InstallerOnly     # Build Setup .exe from existing release ZIP
 .\desktop_app\build_release.ps1 -SkipInstaller     # Build portable ZIP only
 ```
+
+### First-Run Model Downloads & Local Cache
+
+No neural weights are bundled inside the installer or this repository. Required runtime helpers download once on first use and are cached locally:
+* **Desktop App cache path:** `%LOCALAPPDATA%\7-Bit Rocker\models` (Windows) or `~/.cache/7-Bit Rocker/models` (macOS/Linux)
+* **CLI (`7br.py`) cache path:** `~/.cache/torch/hub/checkpoints` (or `$TORCH_HOME`)
+* **One-time download sizes:**
+  * **`HTDemucs 6-Stem`** (`htdemucs_6s`, `5c90dfd2-34c22ccb.th`): **~52.4 MB** — downloaded once on your first local CPU run.
+  * **`torchaudio MMS_FA` vocal aligner** (`model.pt`): **~1.2 GB (`1,203.6 MB`)** — downloaded once on the first vocal track that needs CTC forced alignment from plain `.txt` or desynced `.lrc` lyrics (skipped on instrumental songs and synced `.lrc` tracks).
+  * **`BS-Roformer-SW`** (`BS-Roformer-SW.ckpt`): **~667 MB** — only downloaded locally if you run local CUDA GPU Roformer (remote Colab/Modal workers download it on the cloud GPU instead).
+* **Windows SmartScreen:** Because this is an unsigned indie open-source release, Windows Defender SmartScreen may display *"Windows protected your PC"*. You can click **More info → Run anyway**, verify the SHA-256 checksums published on [GitHub Releases](https://github.com/7bitRocker/7BitRocker/releases/latest), or run directly from Python source above.
 
 ---
 
@@ -176,20 +186,45 @@ pytest -q
 * [`tests/`](tests/) — `334` deterministic unit, CARV auditor, Drum QA, Fret & Keys QA, Human-Feel Coach, gapless album stitcher, local/GPU speedup, Ensemble Mode, DeFormer handoff, and outcome-driven regression tests across `29` test modules (`test_acoustic_blueprint_and_bass_recovery.py`, `test_ai_song_advisor_addon.py`, `test_autocharter.py`, `test_drum_playability_qa.py`, `test_dual_guitar_detection.py`, `test_ensemble_mode_and_drum_assist.py`, `test_fret_keys_qa.py`, `test_human_feel_coach.py`, `test_instrument_rules_and_profiles.py`, `test_local_speedups_and_gpu.py`, `test_loud_wall_and_macro_crescendo.py`, `test_stitch_album_gapless.py`, `test_v563_phase_a_regressions.py`, `test_v564_audit_fixes.py`, `test_v570_cli_audit_cleanup.py`, `test_v570_meter_crowd_playability.py`, `test_v600_refactor_and_riff_lock.py`, `test_v601_vintage_and_pocket_guitar.py`, `test_v611_milestone1_p0_fixes.py`, `test_v611_milestone2_plumbing_and_cache.py`, `test_v611_milestone3_performance.py`, `test_v611_milestone4_meter_and_hygiene.py`, `test_v612_wave1_routing_meter_hygiene.py`, `test_v613_wave2_guitar_lead_sustain.py`, `test_v614_stereo_solo_isolation.py`, `test_v615_playtest_fixes.py`, `test_v700_audit_wave_fixes.py`, `test_v700_licensing_and_provenance.py`, `test_v800_deformer_handoff_and_guards.py`).
 * [`requirements.txt`](requirements.txt) & [`requirements-lock.txt`](requirements-lock.txt) — Top-level and exact pinned Conda/pip dependency specifications.
 * [`research_report.md`](research_report.md) & [`AGENTS.md`](AGENTS.md) — Playability-First MIR research, official RB3 / C3 / RBN 2.0 authoring specifications, and AI agent engineering rules.
-* [`LICENSE`](LICENSE) & [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) — GNU GPLv3 community license and commercial/enterprise dual-licensing terms.
+* [`LICENSE`](LICENSE), [`NOTICE`](NOTICE) & [`cloud_worker/LICENSE`](cloud_worker/LICENSE) — GNU AGPLv3 license, Section 7(b) attribution & trademark notices, and MIT license for standalone external GPU workers.
 
 *(Note: Local audio inputs (`Test Songs/`, `Benchmark Songs/`), separated stems (`stems_demucs/`), and compiled chart packages (`Output/`, `Output_Archive/`) are intentionally excluded via [`.gitignore`](.gitignore) to keep the repository lightweight and free of copyrighted media.)*
 
 ---
 
-## License (Dual-Licensed: GNU GPLv3 + Commercial)
+## Chart Provenance & Community Database Protection
+
+To protect manual charting communities and curated databases (such as **Chorus Encore** and **RhythmVerse**) from accidental unedited auto-chart submissions, every chart generated by `7-Bit Rocker` embeds lightweight, idempotent, 100% CARV/Magma/RB3/YARG/Clone Hero-compliant provenance metadata (`stamp_score_provenance` / `extract_midi_provenance` in [`package_song.py`](package_song.py)):
+
+* **`notes.mid` (Track 0, tick `0`):**
+  * `M_COPYRIGHT`: `Generated by 7-Bit Rocker (<ver>) | Second Chance Audio LLC | https://github.com/7bitRocker/7BitRocker`
+  * `M_TEXT`: `7br_provenance=v1|engine=7-Bit Rocker|ver=<ver>|target=<target>|build=<12-hex-sha256>`
+* **`song.ini`:** `charter = 7-Bit Rocker`, `generator = 7-Bit Rocker (<ver>)`, `generator_url = https://github.com/7bitRocker/7BitRocker`, and `provenance_id = 7br:<ver>:<12-hex-sha256>`
+* **`notes.chart` (Clone Hero export):** `Charter = "7-Bit Rocker"`
+
+`<build>` is a deterministic 12-hex-char SHA-256 fingerprint computed over sorted playable `(track, tick, pitch, length)` note tuples. It lets reviewers and automated curation tools distinguish raw, unedited auto-charts from charts that have been edited or verified by a human charter (while remaining cooperative metadata rather than DRM).
+
+### Chart Credit & Community Etiquette
+The GNU AGPLv3 covers the `7-Bit Rocker` software, **not** the song charts you generate with it—your charts are yours to play, edit, share, or sell. As a courtesy to the community (and to keep curated databases clean), we kindly ask that you leave `generator` / `generator_url` intact in `song.ini` (or credit *"Charted with 7-Bit Rocker — <https://7bitrocker.com>"*) and leave `charter = 7-Bit Rocker` on unedited auto-charts.
+
+---
+
+## License (GNU AGPLv3 + Attribution & Trademark Notice)
 
 **Copyright (C) 2026 Second Chance Audio LLC.**
 
-`7-Bit Rocker` (`AutoCharter`) is offered under a **dual license**:
-1. **Open-Source Community Tier ([`LICENSE`](LICENSE) — GNU GPLv3):** Free to use, study, modify, and redistribute under the terms of the GNU General Public License v3.0. Distributed derivative or combined works must also release their full source code under GPLv3.
-2. **Commercial / Enterprise Tier ([`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md)):** Available directly from **Second Chance Audio LLC** for integrating `7-Bit Rocker`'s pure-DSP charting engine into proprietary or closed-source products without GPLv3 copyleft obligations.
+`7-Bit Rocker` (`AutoCharter`) is free and open-source software licensed exclusively under the **GNU Affero General Public License v3.0 (AGPLv3)** ([`LICENSE`](LICENSE)):
+* **Free for Players & Charters:** Download, run, modify, and use `7-Bit Rocker` freely to generate charts (including personal, shared, or commissioned charts).
+* **Anti-Wrapper Copyleft (Section 13):** Anyone who distributes a modified version—or offers a modified version over a network (web app, SaaS, or hosted API)—must publish the complete corresponding source code under **GNU AGPLv3**.
+* **Attribution & Trademark Notice ([`NOTICE`](NOTICE)):** Under AGPLv3 Section 7(b) & 7(e), forks and hosted derivative services must preserve copyright notices and visibly credit **7-Bit Rocker** (<https://7bitrocker.com>), and must use a distinct product name and logo.
+* **MIT-Licensed External GPU Workers:** Standalone BYO remote GPU helpers in [`cloud_worker/`](cloud_worker/) and the companion Colab notebooks are separately licensed under the **MIT License** ([`cloud_worker/LICENSE`](cloud_worker/LICENSE)) and communicate with `7-Bit Rocker` solely out-of-process over HTTP (`.zip`/`.wav`/`.flac`).
+
+Contributions are accepted under GNU AGPLv3 (or MIT for `cloud_worker/` and Colab notebooks) with no commercial CLA required—see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Unbundled Third-Party Neural Weights & External Tools
 * `7-Bit Rocker`'s core instrument compilers are **100% deterministic pure DSP** (not trained on community rhythm-game charts).
-* **No neural network weights are bundled in this repository.** Optional runtime tools (`Demucs`, `Meta DeFormer` (`CC-BY-NC 4.0`), `BS-Roformer-SW`, `torchaudio MMS_FA`, `ADTOF-PyTorch`, `DrumScript`, `Transkun`, `faster-whisper`) and external CLI binaries (`ffmpeg`/`ffprobe`) remain separate under their respective upstream licenses. Commercial licensees bring commercially cleared stem/alignment models or run pure-DSP + `.lrc` workflows. See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) for the full dependency and provenance breakdown.
+* **No neural network weights are bundled in this repository or desktop installer.** Optional runtime helpers remain separate under their respective upstream licenses:
+  * **`Meta DeFormer`** (12-stem separation) by **Or Tal & Yossi Adi / Meta FAIR** — **`CC-BY-NC 4.0`** for personal, non-commercial use ([GitHub](https://github.com/facebookresearch/DeFormer) &middot; [Hugging Face access form](https://huggingface.co/facebook/DeFormer) &middot; [License](https://creativecommons.org/licenses/by-nc/4.0/)). Gated behind Meta's Hugging Face form; runs strictly on the user's own external GPU worker using their personal `HF_TOKEN`.
+  * **`Demucs`** (`htdemucs_6s` / `htdemucs_ft`): MIT-licensed code; pre-trained MUSDB-trained weights are restricted to **non-commercial research/personal use** (per upstream `facebookresearch/demucs` issues [#327](https://github.com/facebookresearch/demucs/issues/327) and [#384](https://github.com/facebookresearch/demucs/issues/384)).
+  * **`BS-Roformer-SW`**, **`torchaudio MMS_FA`** (`CC-BY-NC 4.0` weights), **`ADTOF-PyTorch`** (`CC-BY-NC-SA 4.0` weights), **`DrumScript`**, **`Transkun`**, **`faster-whisper`** (MIT), and external CLI binaries (`ffmpeg`/`ffprobe`).
+* See [`NOTICE`](NOTICE) for the complete attribution, trademark, and third-party dependency breakdown.

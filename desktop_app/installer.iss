@@ -8,12 +8,6 @@
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.1"
 #endif
-#ifndef MyEdition
-  #define MyEdition "full"
-#endif
-#ifndef MyEditionSuffix
-  #define MyEditionSuffix ""
-#endif
 #ifndef MyAppId
   #define MyAppId "{{B7D2F4A1-8E3C-4F92-A7C1-7B1700000001}"
 #endif
@@ -46,7 +40,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 LicenseFile={#MyLicenseFile}
 OutputDir={#MyOutputDir}
-OutputBaseFilename=7-Bit-Rocker-Setup-v{#MyAppVersion}{#MyEditionSuffix}-win64
+OutputBaseFilename=7-Bit-Rocker-Setup-v{#MyAppVersion}-win64
 SetupIconFile={#MyIconFile}
 UninstallDisplayIcon={app}\7-Bit-Rocker.exe
 Compression=lzma2/fast

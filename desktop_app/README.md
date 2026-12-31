@@ -27,8 +27,7 @@ pytest -v desktop_app\tests
 Outputs both a portable `.zip` and (when Inno Setup 6 is installed) a one-click Windows Setup `.exe` installer (`7-Bit-Rocker-Setup-v<ver>-win64.exe`):
 
 ```powershell
-.\desktop_app\build_release.ps1                     # Full GPLv3 community edition (ZIP + Setup .exe)
-.\desktop_app\build_release.ps1 -Edition commercial # Clean-room pure-DSP commercial edition
+.\desktop_app\build_release.ps1                     # Standalone AGPLv3 release (ZIP + Setup .exe)
 .\desktop_app\build_release.ps1 -InstallerOnly      # Build Setup .exe from existing release ZIP
 .\desktop_app\build_release.ps1 -SkipInstaller      # Build portable ZIP only
 ```

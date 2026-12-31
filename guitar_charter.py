@@ -5858,10 +5858,28 @@ def _prepare_guitar_composite_audio(
         elif piano_dominance_gate and y_piano_probe is not None:
             # DeFormer 12-stem guard: canonical `piano.wav` sums `piano_acoustic + keys_synth`,
             # where ambient synth pads can play alongside real acoustic guitar without bleeding
-            # into `ac_guitar.wav`. Prefer `piano_acoustic.wav` for cross-bleed muting when present.
+            # into `ac_guitar.wav`. Narrow cross-bleed muting to `piano_acoustic.wav` ONLY on
+            # acoustic-guitar-dominant songs so electric-guitar songs still mute `keys_synth` bleed.
             y_piano_dom = y_piano_probe
             cand_pa_file = os.path.join(stem_dir_abs, "piano_acoustic.wav")
-            if blend_piano_path is None and os.path.exists(cand_pa_file):
+            cand_eg_file = os.path.join(stem_dir_abs, "e_guitar.wav")
+            cand_ag_file = os.path.join(stem_dir_abs, "ac_guitar.wav")
+            prefer_pa_only = False
+            if (
+                blend_piano_path is None
+                and os.path.exists(cand_pa_file)
+                and os.path.exists(cand_eg_file)
+                and os.path.exists(cand_ag_file)
+            ):
+                try:
+                    eg_arr, _ = _sf.read(cand_eg_file, dtype="float32", always_2d=True)
+                    ag_arr, _ = _sf.read(cand_ag_file, dtype="float32", always_2d=True)
+                    eg_rms = float(np.sqrt(np.mean(eg_arr ** 2))) if eg_arr.size > 0 else 0.0
+                    ag_rms = float(np.sqrt(np.mean(ag_arr ** 2))) if ag_arr.size > 0 else 0.0
+                    prefer_pa_only = bool(ag_rms > 1.25 * eg_rms and ag_rms >= 0.005)
+                except Exception:
+                    prefer_pa_only = False
+            if prefer_pa_only:
                 try:
                     y_piano_dom, _ = librosa.load(cand_pa_file, sr=CQT_SR, mono=True)
                 except Exception:

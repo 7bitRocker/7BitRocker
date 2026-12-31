@@ -46,7 +46,7 @@ Best for power charters who want **1-click stem separation right inside 7-Bit Ro
    * Enable **Use Custom Remote GPU Stem Endpoint for Full-Mix Songs**.
    * Paste your **`https://<workspace>--7br-stem-separate.<region>.modal.run`** URL and your **`wk-...:ws-...`** token, then click **TEST CONNECTION**.
    * Now whenever you drop an `.mp3`/`.flac` in **1. AUTO-CHARTER** and click **ROCK!**, 7-Bit Rocker separates the 6 lossless stems on your L4 GPU in ~20–30s, caches them locally, and runs all DSP charting & future difficulty dial tweaks locally!
-   * **Optional 12-Stem Orchestral Mode (`Meta DeFormer`):** Select **Meta DeFormer 12-Stem (`deformer_m`)** as your Remote Model in Settings to unlock isolated brass/wind, orchestral strings, acoustic vs electric guitar, acoustic piano vs synth, and pitched percussion stems. 7-Bit Rocker automatically routes your Modal `7br-stem-separate` URL to the dedicated H100 `7br-deformer-separate` worker deployed by `modal_stem_worker.py` (no URL edit required). Pair it with **Orchestral / Non-Traditional Ensemble Mode** in Step 3 (or `--ensemble-mode --deformer` on CLI) to chart holiday, orchestral, jazz, and film-score tracks across the full band.
+   * **Optional 12-Stem Orchestral Mode (`Meta DeFormer`):** Select **Meta DeFormer 12-Stem (`deformer_m`)** as your Remote Model in Settings to unlock isolated brass/wind, orchestral strings, acoustic vs electric guitar, acoustic piano vs synth, and pitched percussion stems. 7-Bit Rocker automatically routes your Modal `7br-stem-separate` URL to the dedicated H100 `7br-deformer-separate` worker deployed by `modal_stem_worker.py` (no URL edit required). Because `facebook/DeFormer` is gated on Hugging Face under Meta's CC-BY-NC 4.0 form, first visit <https://huggingface.co/facebook/DeFormer> to accept the access form, then deploy with your personal Read Token (`$env:HF_TOKEN="hf_..."; modal deploy cloud_worker/modal_stem_worker.py`, or create a Modal secret and set `SEVENBR_MODAL_HF_SECRET=<secret-name>`). Pair it with **Orchestral / Non-Traditional Ensemble Mode** in Step 3 (or `--ensemble-mode --deformer` on CLI) to chart holiday, orchestral, jazz, and film-score tracks across the full band.
 
 ---
 
@@ -54,7 +54,7 @@ Best for power charters who want **1-click stem separation right inside 7-Bit Ro
 
 Have a gaming desktop with an NVIDIA RTX GPU in another room and want to chart from a thin laptop over your home LAN?
 
-1. On your gaming PC (with CUDA PyTorch + `audio-separator[gpu]`, `fastapi`, `uvicorn`, `python-multipart` installed):
+1. On your gaming PC (with CUDA PyTorch + `audio-separator[gpu]`, `fastapi`, `uvicorn`, `python-multipart` installed; set `$env:HF_TOKEN="hf_..."` if using optional gated Meta DeFormer 12-stem weights):
    ```powershell
    python cloud_worker/modal_stem_worker.py --serve-local --host 0.0.0.0 --port 8765 --token my-home-lan-secret-123
    ```
@@ -69,15 +69,16 @@ Have a gaming desktop with an NVIDIA RTX GPU in another room and want to chart f
 Deploy [`Dockerfile`](Dockerfile) on any GPU host that runs Docker and exposes an HTTP port:
 
 ```bash
-# Build with optional Meta DeFormer 12-stem support (CC-BY-NC 4.0, personal use):
+# Build 6-stem default (no Meta DeFormer installed):
 docker build -t 7br-gpu-stemmer cloud_worker/
 
-# Or build 6-stem only (no DeFormer):
-docker build --build-arg INSTALL_DEFORMER=0 -t 7br-gpu-stemmer cloud_worker/
+# Or build with optional Meta DeFormer 12-stem support (CC-BY-NC 4.0, personal use):
+docker build --build-arg INSTALL_DEFORMER=1 -t 7br-gpu-stemmer cloud_worker/
 
-# Run (inject your own secret token >= 8 chars; respects $PORT automatically):
+# Run (inject your own secret token >= 8 chars; add HF_TOKEN if using DeFormer):
 docker run --gpus all -p 8765:8765 \
   -e SEVENBR_WORKER_TOKEN="your-secret-token-here" \
+  -e HF_TOKEN="hf_your_read_token" \
   -v 7br_models:/models \
   7br-gpu-stemmer
 ```
@@ -100,6 +101,8 @@ Any custom server or adapter implementing these **2 endpoints** works directly w
 
 ## Licensing & Privacy Summary
 
+* **MIT-Licensed External Adapters:** The standalone worker scripts in `cloud_worker/` (see [`LICENSE`](LICENSE)) and the companion Colab notebooks are licensed under the **MIT License** and communicate with GNU AGPLv3 **7-Bit Rocker** solely out-of-process over HTTP using standard audio archives (`.zip` / `.wav` / `.flac`).
 * **Zero Company Servers:** Second Chance Audio LLC operates zero cloud audio servers and collects zero telemetry. Your audio only travels to an endpoint *you* explicitly configure and control.
 * **Ephemeral Audio:** `modal_stem_worker.py` processes uploaded audio strictly in ephemeral container `/tmp` storage and deletes all audio files immediately before returning the response.
-* **Unbundled Third-Party Weights:** No neural checkpoints are distributed with 7-Bit Rocker. Community checkpoints (`BS-Roformer-SW.ckpt`, `htdemucs_6s.yaml`) and Meta DeFormer 12-stem checkpoints (`deformer_m.pt`, `deformer_paper_adv.pt`, `CC-BY-NC 4.0`) downloaded by a hobbyist's personal container are for **personal, non-commercial use only**. Commercial Edition licensees must point the remote stem connector at commercially licensed stem-separation models or APIs.
+* **Unbundled Third-Party Weights & Attribution:** No neural checkpoints are distributed with 7-Bit Rocker. Community checkpoints (`BS-Roformer-SW.ckpt`, `htdemucs_6s.yaml`) downloaded by a user's personal container are subject to their upstream terms.
+  * **DeFormer 12-Stem Model** by **Or Tal & Yossi Adi / Meta FAIR** — licensed under **`CC-BY-NC 4.0`** for personal, non-commercial use ([GitHub](https://github.com/facebookresearch/DeFormer) &middot; [Hugging Face access form](https://huggingface.co/facebook/DeFormer) &middot; [CC-BY-NC 4.0 License](https://creativecommons.org/licenses/by-nc/4.0/)). Requires accepting Meta's access form on Hugging Face and passing your own `HF_TOKEN`.

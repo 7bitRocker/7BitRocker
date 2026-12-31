@@ -1,0 +1,35 @@
+MIT License
+
+Copyright (c) 2026 Second Chance Audio LLC
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Scope & External Adapter Notice:
+This MIT License applies to the standalone Bring-Your-Own remote GPU worker
+files in `cloud_worker/` and the companion Colab GPU notebooks in this
+repository (`AutoCharter_DeFormer_12Stem.ipynb`,
+`AutoCharter_BS_Roformer_SW.ipynb`). They are optional external programs that
+communicate with the GNU AGPLv3 7-Bit Rocker application solely out-of-process
+over HTTP using standard audio archives (`.zip` / `.wav` / `.flac`).
+
+Optional third-party models downloaded by these workers (including Meta FAIR
+DeFormer `CC-BY-NC 4.0`, `BS-Roformer-SW`, and `htdemucs_6s`) remain subject
+to their respective upstream licenses and access terms.

@@ -82,14 +82,16 @@
       "benchmark_exempt": true
     },
     "*Sunbeams*": {
-      "preset": "guitar_band_instrumental",
+      "profile": "full_band",
       "guitar": true,
       "bass": "standard",
       "drums": true,
-      "keys_enabled": false,
-      "fold_disabled_keys_into_guitar": true,
-      "active_insts": ["guitar", "bass", "drums"],
-      "benchmark_exempt": true
+      "keys": true,
+      "keys_enabled": true,
+      "vocals": false,
+      "fold_disabled_keys_into_guitar": false,
+      "guitar_merge_other": false,
+      "active_insts": ["guitar", "bass", "drums", "keys"]
     },
     "*Fresh Snow*": {
       "preset": "guitar_band_instrumental",

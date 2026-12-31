@@ -158,8 +158,6 @@ class AutoCharterEngine:
 
         os.environ.setdefault("AUTOCHARTER_CACHE_ROOT", str(self._cache_root))
         os.environ.setdefault("TORCH_HOME", str(models_dir))
-        if os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial":
-            os.environ["AUTOCHARTER_USE_ADTOF"] = "0"
         return repo_dir
 
     def run(
@@ -230,25 +228,21 @@ class AutoCharterEngine:
                 (stem_dir_path / f"{st_name}.wav").is_file()
                 for st_name in ("drums", "bass", "guitar", "other")
             )
-            is_commercial = os.environ.get("SEVENBR_EDITION", "").strip().lower() == "commercial"
-            has_roformer = (
-                not is_commercial and importlib.util.find_spec("audio_separator") is not None
-            )
+            has_roformer = importlib.util.find_spec("audio_separator") is not None
             has_demucs = (
-                not is_commercial
-                and (importlib.util.find_spec("demucs") is not None or shutil.which("demucs") is not None)
+                importlib.util.find_spec("demucs") is not None
+                or shutil.which("demucs") is not None
             )
             if eff_local_stem == "bs_roformer_sw":
                 if not has_cached_stems and not has_roformer:
                     raise RuntimeError(
-                        "Local BS-Roformer-SW separation requires 'audio-separator' (disabled in Commercial Edition). "
+                        "Local BS-Roformer-SW separation requires 'audio-separator'. "
                         "Switch Local Stem Separator to Hardware-Smart Auto / HTDemucs 6s, or configure a Remote GPU Stem Endpoint."
                     )
             elif not has_cached_stems and not has_demucs:
                 raise RuntimeError(
-                    "Full-mix stem separation requires Demucs (included in the GPLv3 Community Edition) "
-                    "or an opt-in Remote GPU Stem Endpoint in Settings. In Commercial Edition or "
-                    "Demucs-free environments, load a pre-separated stems folder / .zip or configure a Remote GPU Stem Endpoint."
+                    "Full-mix stem separation requires Demucs or an opt-in Remote GPU Stem Endpoint in Settings. "
+                    "In Demucs-free environments, load a pre-separated stems folder / .zip or configure a Remote GPU Stem Endpoint."
                 )
 
         vocals_only = (not active_insts) and (not no_vocals)

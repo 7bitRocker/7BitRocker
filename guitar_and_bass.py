@@ -355,6 +355,7 @@ def resolve_song_chart_hints(
     is_benchmark: bool = False,
     cli_guitar_voice: str | None = None,
     cli_genre: str | None = None,
+    album: str = "",
 ) -> dict:
     """
     Upgrade 1.1:
@@ -368,7 +369,7 @@ def resolve_song_chart_hints(
     matched_keys: list[str] = []
     combined_raw: dict = {}
     song_or_title_cands = [c for c in (song_id, title) if c and str(c).strip()]
-    candidates = [c for c in (song_id, title, artist) if c and str(c).strip()]
+    candidates = [c for c in (song_id, title, artist, album) if c and str(c).strip()]
     eff_is_benchmark = bool(
         is_benchmark
         or any(has_benchmark_prefix(c) for c in song_or_title_cands)
@@ -389,7 +390,8 @@ def resolve_song_chart_hints(
                 )
                 matched_track = int(any(_pattern_matches_candidate(pat, c) for c in song_or_title_cands))
                 matched_artist = int(bool(artist and _pattern_matches_candidate(pat, artist)))
-                is_track_only = int(bool(matched_track and not matched_artist))
+                matched_album = int(bool(album and _pattern_matches_candidate(pat, album)))
+                is_track_only = int(bool(matched_track and not matched_artist and not matched_album))
                 matching_items.append(
                     (is_exact_track, is_track_only, is_exact, matched_track, clean_len, idx_ord, pat, cfg)
                 )

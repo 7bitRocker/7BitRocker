@@ -1,0 +1,92 @@
+7-Bit Rocker (AutoCharter) — Legal, Attribution & Trademark Notices
+====================================================================
+
+Copyright (C) 2026 Second Chance Audio LLC.
+Website: https://7bitrocker.com
+Repository: https://github.com/7bitRocker/7BitRocker
+
+1. License (GNU AGPLv3)
+-----------------------
+7-Bit Rocker (AutoCharter) is free and open-source software licensed under the
+GNU Affero General Public License, Version 3 (AGPLv3). See `LICENSE` for the
+complete license text.
+
+Under Section 13 of the GNU AGPLv3, if you modify 7-Bit Rocker and make it
+available to users over a computer network (including as a web app, SaaS, or
+hosted API), you must prominently offer all users interacting with it the
+Complete Corresponding Source Code of your modified version under AGPLv3.
+
+2. Additional Attribution Requirement (GNU AGPLv3 Section 7(b))
+---------------------------------------------------------------
+In accordance with Section 7(b) of the GNU AGPLv3, any distributed derivative
+work or network-accessible modified service based on 7-Bit Rocker must
+preserve the copyright notice above and display a clear, visible attribution
+to the original project in its Appropriate Legal Notices (such as its About
+screen, UI footer, CLI help/banner, or hosted web page), for example:
+
+    "Powered by 7-Bit Rocker (Second Chance Audio LLC) — https://7bitrocker.com"
+
+3. Trademark Notice (GNU AGPLv3 Section 7(e))
+---------------------------------------------
+"7-Bit Rocker", the 7-Bit Rocker logo, and associated original band artwork /
+branding are trademarks of Second Chance Audio LLC. This license does NOT grant
+permission to use these trade names, trademarks, service marks, or product
+names for endorsement, resale, or naming of forks/modified builds. Modified
+versions and redistributed forks must use a distinct product name and logo.
+
+4. External GPU Worker License Separation (MIT)
+-----------------------------------------------
+The standalone Bring-Your-Own remote GPU helper scripts under `cloud_worker/`
+and the standalone Colab notebooks (`AutoCharter_DeFormer_12Stem.ipynb`,
+`AutoCharter_BS_Roformer_SW.ipynb`) are separately licensed under the MIT
+License (see `cloud_worker/LICENSE`). They are optional external programs that
+communicate with 7-Bit Rocker solely out-of-process over HTTP using standard
+audio files (`.zip` / `.wav` / `.flac`).
+
+5. Third-Party Libraries & Assets
+---------------------------------
+- Qt for Python / PySide6: Dynamically linked under GNU LGPLv3
+  (https://www.qt.io/licensing/).
+- libsndfile (via soundfile) & soxr (via librosa): LGPL-2.1 / LGPL-2.1-or-later.
+- pyphen: Tri-licensed LGPL-2.1+ / MPL-1.1 / GPLv2+ (with pure-Python fallback).
+- Press Start 2P & VT323 fonts: SIL Open Font License (OFL) 1.1
+  (full license texts in `desktop_app/assets/fonts/`).
+- ffmpeg & ffprobe: Invoked solely as external command-line subprocesses;
+  subject to the license of the FFmpeg build used (LGPL/GPL).
+- Core Python scientific & MIDI libraries (NumPy, SciPy, librosa, pytakt,
+  mido, requests, Pillow): BSD / MIT / ISC / Apache-2.0 / HPND.
+
+6. Optional Unbundled Third-Party Models (Zero Weights Bundled)
+---------------------------------------------------------------
+This repository and the 7-Bit Rocker desktop installer contain ZERO bundled
+neural network weights or checkpoints. Optional models are downloaded directly
+by end users under each upstream author's own license:
+
+- Meta DeFormer 12-Stem (`deformer_m.pt`, `deformer_paper_adv.pt`, `deformer_s.pt`):
+  By Or Tal & Yossi Adi / Meta FAIR. Licensed under CC-BY-NC 4.0 for personal,
+  non-commercial use only. Gated on Hugging Face; users must accept Meta's
+  access form and supply their own Hugging Face Read Token (`HF_TOKEN`).
+  - Code:    https://github.com/facebookresearch/DeFormer
+  - Weights: https://huggingface.co/facebook/DeFormer
+  - License: https://creativecommons.org/licenses/by-nc/4.0/
+- Demucs (`htdemucs_6s` / `htdemucs_ft`):
+  MIT-licensed code; upstream pre-trained MUSDB weights are intended for
+  personal/research non-commercial use.
+  https://github.com/facebookresearch/demucs
+- torchaudio `MMS_FA` (optional Stage 5 CTC lyric alignment):
+  BSD-2-Clause code; CC-BY-NC 4.0 weights.
+- ADTOF-PyTorch (optional unbundled neural drum pre-transcriber):
+  Derivative weights under CC-BY-NC-SA 4.0.
+- BS-Roformer-SW (`python-audio-separator`, MIT code):
+  Optional community 6-stem checkpoint for personal, non-commercial use.
+- faster-whisper (MIT code), DrumScript, and Transkun:
+  Strictly optional external tools under their respective upstream licenses.
+
+7. User-Generated Charts & Provenance Metadata
+----------------------------------------------
+The GNU AGPLv3 covers the 7-Bit Rocker software, not the song charts you
+create with it. Charts you generate may be freely played, edited, shared, or
+sold. As community etiquette (and to protect curated databases such as Chorus
+Encore and RhythmVerse), we kindly ask that you keep `generator` /
+`generator_url` intact in `song.ini` (or credit "Charted with 7-Bit Rocker —
+https://7bitrocker.com") and leave `charter = 7-Bit Rocker` on unedited charts.

@@ -682,6 +682,181 @@ def test_recover_misrouted_bass_returns_bar_indices_without_type_error() -> None
     assert isinstance(set(int(b) for b in raw_rec_bars), set)
 
 
+def test_sunbeams_hint_enables_keys_without_folding_while_moonlit_sailor_keeps_guitar_band() -> None:
+    """`*Sunbeams*` charts its piano outro on PART KEYS without folding into guitar; other Moonlit Sailor tracks stay guitar-band."""
+    import guitar_and_bass as gab
+    from pathlib import Path as _P
+
+    hints_map = gab.load_chart_hints(root_dir=str(_P(__file__).resolve().parent.parent))
+    sb = gab.resolve_song_chart_hints(
+        song_id="01 - Sunbeams",
+        title="Sunbeams",
+        artist="Moonlit Sailor",
+        album="So Close to Life",
+        hints_map=hints_map,
+    )
+    assert sb["keys"] is True
+    assert sb["keys_enabled"] is True
+    assert sb["fold_disabled_keys_into_guitar"] is False
+    assert sb["guitar_merge_other"] is False
+    assert "keys" in sb["active_insts"]
+    assert "guitar" in sb["active_insts"]
+
+    fs = gab.resolve_song_chart_hints(
+        song_id="05 - Fresh Snow",
+        title="Fresh Snow",
+        artist="Moonlit Sailor",
+        album="So Close to Life",
+        hints_map=hints_map,
+    )
+    assert fs["keys"] is False
+    assert fs["fold_disabled_keys_into_guitar"] is True
+
+    unlisted_album = gab.resolve_song_chart_hints(
+        song_id="99 - Bonus Track",
+        title="Bonus Track",
+        artist="",
+        album="So Close to Life",
+        hints_map=hints_map,
+    )
+    assert "*So Close to Life*" in unlisted_album["matched_patterns"]
+    assert unlisted_album["fold_disabled_keys_into_guitar"] is True
+
+
+def test_piano_dominance_gate_uses_full_piano_for_e_guitar_and_pa_only_for_ac_guitar(
+    tmp_path: Path,
+) -> None:
+    """Electric-guitar DF12 songs mute keys_synth bleed via full piano.wav; acoustic-guitar DF12 songs narrow to piano_acoustic.wav."""
+    import guitar_charter as gc
+
+    sr = 22050
+    dur_s = 6.0
+    t = np.arange(int(sr * dur_s), dtype=np.float32) / float(sr)
+
+    # First 3s: soft bleed into guitar + loud synth/organ in keys_synth (piano_acoustic silent).
+    # Last 3s: loud real guitar + silent keys_synth.
+    pulse = (np.sin(2.0 * np.pi * 2.0 * t) > 0.0).astype(np.float32)
+    synth_sig = np.where(t < 3.0, 0.08 * pulse * np.sin(2.0 * np.pi * 440.0 * t), 0.0).astype(np.float32)
+    bleed_gtr = np.where(t < 3.0, 0.008 * pulse * np.sin(2.0 * np.pi * 440.0 * t), 0.12 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    silent = np.zeros_like(t)
+
+    def _run_case(name: str, e_sig: np.ndarray, a_sig: np.ndarray) -> np.ndarray:
+        cdir = tmp_path / name
+        cdir.mkdir()
+        gtr_sig = e_sig if np.max(np.abs(e_sig)) >= np.max(np.abs(a_sig)) else a_sig
+        for role, arr in (
+            ("guitar", gtr_sig),
+            ("e_guitar", e_sig),
+            ("ac_guitar", a_sig),
+            ("piano", synth_sig),
+            ("piano_acoustic", silent),
+            ("keys_synth", synth_sig),
+            ("drums", silent),
+            ("bass", silent),
+            ("vocals", silent),
+            ("other", silent),
+        ):
+            sf.write(str(cdir / f"{role}.wav"), np.column_stack([arr, arr]), sr, subtype="PCM_16")
+        ctx = gc._prepare_guitar_composite_audio(
+            wav_path=str(cdir / "guitar.wav"),
+            midi_min=36,
+            midi_max=88,
+            polyphonic_chords=True,
+            bass_emphasis=False,
+            beat_times=None,
+            blend_piano_path=None,
+            keys_other_blend_path=None,
+            banjo_other_path=None,
+            fmin_note=None,
+            n_bins=None,
+            mix_wav=None,
+            other_hook_path=None,
+            reclaim_ghost_piano=False,
+            reclaim_thumb_bass=False,
+            ghost_detector_fn=None,
+            acoustic_bleed_detector_fn=None,
+            guitar_merge_other=False,
+            fold_disabled_keys=False,
+            reclaim_drumless_transients=False,
+            piano_dominance_gate=True,
+            out_rescued_audio=None,
+            guitar_voice="auto",
+            beats_per_bar=4,
+            suppress_other_rescue=True,
+        )
+        return ctx["piano_muted_mask"]
+
+    # Electric-guitar-dominant: keys_synth MUST mute the bleed frames in the first 3s.
+    m_elec = _run_case("e_dom", bleed_gtr, silent)
+    assert m_elec is not None and bool(np.any(m_elec[: len(m_elec) // 2]))
+
+    # Acoustic-guitar-dominant: silent piano_acoustic.wav MUST NOT mute real acoustic guitar against synth pad.
+    m_ac = _run_case("ac_dom", silent, bleed_gtr)
+    assert m_ac is None or not bool(np.any(m_ac[: len(m_ac) // 2]))
+
+
+def test_bridge_deformer_aux_rehydration_preserves_grid_and_alignment(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Pruned DF12 aux WAVs rehydrate sample-exact with lead-in padding while preserving beat grid and ADTOF MIDI."""
+    import autocharter as ac
+
+    bridge = tmp_path / "Bridge"
+    df_dir = bridge / "Stems_Output" / "Pad Song_DeFormer12"
+    df_dir.mkdir(parents=True)
+    stem_dir = tmp_path / "stems"
+    stem_dir.mkdir()
+
+    sr = 44100
+    rng = np.random.default_rng(7)
+    raw_len = sr // 2
+    sig = (0.2 * rng.standard_normal((raw_len, 2))).astype(np.float32)
+    pad_sec = 0.5
+    pad_len = int(round(pad_sec * sr))
+    padded_sig = np.concatenate([np.zeros((pad_len, 2), dtype=np.float32), sig], axis=0)
+
+    roles = (
+        "vocals", "drums", "bass", "guitar", "piano", "other",
+        "e_guitar", "ac_guitar", "piano_acoustic", "keys_synth",
+        "wind", "strings", "pitched_perc", "sitar", "sfx",
+    )
+    for role in roles:
+        sf.write(str(df_dir / f"{role}.flac"), sig, sr, format="FLAC", subtype="PCM_16")
+    for role in ("vocals", "drums", "bass", "guitar", "piano", "other"):
+        sf.write(str(stem_dir / f"{role}.wav"), padded_sig, sr, subtype="PCM_16")
+
+    (stem_dir / ".stem_mode").write_text("deformer_m", encoding="utf-8")
+    (stem_dir / ".lead_in_pad_sec").write_text(f"{pad_sec:.4f}\n", encoding="utf-8")
+    (stem_dir / ".lead_in_target_sec").write_text("3.6500\n", encoding="utf-8")
+    adtof_mid = stem_dir / "_adtof_drums.mid"
+    adtof_mid.write_bytes(b"KEEP_ADTOF")
+    grid_npz = tmp_path / "Pad Song_beat_grid.npz"
+    grid_npz.write_bytes(b"KEEP_GRID")
+    mix_wav = tmp_path / "Pad Song.wav"
+    sf.write(str(mix_wav), padded_sig, sr, subtype="PCM_16")
+
+    monkeypatch.setenv("AUTOCHARTER_BRIDGE_ROOT", str(bridge))
+    monkeypatch.setattr(ac, "resolve_configured_remote_gpu_stemmer", lambda **_kw: None)
+
+    entry = {
+        "id": "Pad Song",
+        "audio_path": str(mix_wav),
+        "mix_wav": str(mix_wav),
+        "stem_dir": str(stem_dir),
+        "grid_npz": str(grid_npz),
+    }
+    ac.ensure_stems_and_mix(entry, stem_mode="auto", stem_mode_explicit=False)
+
+    assert adtof_mid.read_bytes() == b"KEEP_ADTOF"
+    assert grid_npz.read_bytes() == b"KEEP_GRID"
+    for role in ac._DEFORMER_AUX_ROLES:
+        p = stem_dir / f"{role}.wav"
+        assert p.is_file()
+        assert sf.info(str(p)).frames == len(padded_sig)
+        lead_chunk, _ = sf.read(str(p), frames=pad_len, always_2d=True, dtype="float32")
+        assert float(np.max(np.abs(lead_chunk))) < 1e-6
+
+
 def test_deformer_keys_synth_bleed_gate_rejects_guitar_shadow_and_preserves_real_keys(tmp_path: Path) -> None:
     """DeFormer 12-stem keys_synth bleed gate rejects guitar-locked residuals while preserving real piano & synth."""
     import guitar_and_bass as gab

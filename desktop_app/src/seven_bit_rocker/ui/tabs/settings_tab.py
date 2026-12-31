@@ -367,6 +367,19 @@ class SettingsTab(QWidget):
         mdl_row.addWidget(self._cloud_model_combo, stretch=1)
         sc_lay.addLayout(mdl_row)
 
+        df_attr_lbl = QLabel(
+            "Optional 12-Stem Model Attribution: DeFormer by Or Tal &amp; Yossi Adi / Meta FAIR "
+            '(<a href="https://github.com/facebookresearch/DeFormer">GitHub</a> · '
+            '<a href="https://huggingface.co/facebook/DeFormer">Hugging Face access form</a>), '
+            'licensed under <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC-BY-NC 4.0</a> '
+            "for personal, non-commercial use. Unbundled; runs only on your external GPU worker."
+        )
+        df_attr_lbl.setProperty("role", "muted")
+        df_attr_lbl.setWordWrap(True)
+        df_attr_lbl.setTextFormat(Qt.TextFormat.RichText)
+        df_attr_lbl.setOpenExternalLinks(True)
+        sc_lay.addWidget(df_attr_lbl)
+
         cloud_btns = QHBoxLayout()
         cloud_btns.setSpacing(10)
 
