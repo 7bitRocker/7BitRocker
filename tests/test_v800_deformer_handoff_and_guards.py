@@ -1175,3 +1175,49 @@ def test_transkun_quiet_bleed_guard_blocks_near_silent_pa_and_stale_drive_cache(
     monkeypatch.setenv("AUTOCHARTER_BRIDGE_ROOT", str(bridge))
     assert ks.is_piano_stem_too_quiet_for_transkun(str(real_dir / "piano.wav")) is False
     assert ks._discover_transkun_midi_path(str(real_dir / "piano.wav")) is None
+
+
+def test_guitar_auto_calibrate_onsets_floor_blocks_silent_rests_when_resting_gt_25pct() -> None:
+    """When guitar rests > 25% of the song with -70 dB bleed, stem_floor uses active frames so silent rests emit 0 onsets."""
+    sr = gc.CQT_SR
+    hop = gc.HOP_LENGTH
+    fps = float(sr) / float(hop)
+    dur_s = 20.0
+    n_frames = int(round(dur_s * fps))
+    split_f = int(round(7.0 * fps))  # 35% silent rest bleed (0..7s), 65% active guitar (7..20s)
+
+    rms = np.full(n_frames, 0.05, dtype=np.float32)
+    rms[:split_f] = 0.0003
+    # Add mild loudness variation in active region so p95 ~ 0.075
+    rms[split_f : split_f + int(1.5 * fps)] = 0.076
+
+    onset_env = np.zeros(n_frames, dtype=np.float32)
+    # Stray bleed spikes during silent rest (3.5..6.8s, all past FIRST_GEM_MIN_SEC)
+    for t_sp in (3.5, 4.5, 5.5, 6.5):
+        fi = int(round(t_sp * fps))
+        if fi < split_f:
+            onset_env[fi] = 0.90
+    # Real active guitar attacks (7.5..19.5s)
+    for t_ok in np.arange(7.5, 19.6, 0.5):
+        fi = int(round(float(t_ok) * fps))
+        if fi < n_frames:
+            onset_env[fi] = 1.0
+
+    mix_rms = np.full(n_frames, 0.15, dtype=np.float32)
+    beat_times = np.arange(0.0, dur_s + 0.5, 0.5, dtype=np.float64)
+
+    frames, _delta, prof = gc.auto_calibrate_onsets(
+        onset_env=onset_env,
+        sr=sr,
+        hop_length=hop,
+        beat_times=beat_times,
+        role="guitar",
+        intensity="standard",
+        wait=3,
+        rms=rms,
+        mix_rms=mix_rms,
+        mix_floor=0.01,
+    )
+    assert prof["stem_floor"] >= 0.0018
+    assert all(int(f) >= split_f for f in frames), f"Phantom onset(s) leaked into silent rest: {[round(float(f)/fps, 2) for f in frames if f < split_f]}"
+    assert len(frames) >= 15

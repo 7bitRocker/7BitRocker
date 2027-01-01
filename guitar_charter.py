@@ -1628,7 +1628,13 @@ def auto_calibrate_onsets(
     elif rms is not None and np.any(rms > 1e-5):
         act_rms = rms[rms > 1e-5]
         p25_rms = float(np.percentile(act_rms, 25))
-        stem_floor = p25_rms * (0.10 if role_lower == "_ai_bass_ref" else 0.15)
+        if role_lower == "guitar":
+            p95_rms = float(np.percentile(act_rms, 95))
+            active_g = act_rms[act_rms >= max(1e-4, 0.08 * p95_rms)]
+            active_p25 = float(np.percentile(active_g, 25)) if active_g.size > 0 else p25_rms
+            stem_floor = max(p25_rms * 0.15, active_p25 * 0.10, p95_rms * 0.025)
+        else:
+            stem_floor = p25_rms * (0.10 if role_lower == "_ai_bass_ref" else 0.15)
     else:
         stem_floor = 0.0
 
