@@ -3734,6 +3734,61 @@ def is_deformer_synth_dominant(piano_wav: Optional[str]) -> bool:
     return False
 
 
+def is_piano_stem_too_quiet_for_transkun(piano_wav: Optional[str]) -> bool:
+    """
+    Return True when `piano_wav` (or DeFormer `piano_acoustic.wav`) is near-silent bleed
+    where Transkun's internal normalization would hallucinate notes from stem residuals:
+      - DeFormer `piano_acoustic.wav` RMS < `0.0030` (skipped for `ensemble_*` modes)
+      - OR `piano.wav` RMS < `0.0055` while `guitar.wav` RMS >= `0.015` and `piano < 0.20 * guitar`
+    """
+    if not piano_wav or not os.path.isfile(piano_wav):
+        return False
+    stem_dir = os.path.dirname(os.path.abspath(piano_wav))
+    mode_p = os.path.join(stem_dir, ".stem_mode")
+    if os.path.isfile(mode_p):
+        try:
+            with open(mode_p, "r", encoding="utf-8") as mf:
+                if mf.read().strip().lower().startswith("ensemble_"):
+                    return False
+        except OSError:
+            pass
+
+    def _fast_rms(wav_p: str) -> Optional[float]:
+        if not os.path.isfile(wav_p):
+            return None
+        try:
+            y_raw, _ = _sf.read(wav_p, dtype="float32")
+            if y_raw.size == 0:
+                return 0.0
+            if y_raw.ndim > 1:
+                y_raw = y_raw.mean(axis=1)
+            y_ds = y_raw[::4]
+            return float(np.sqrt(np.mean(y_ds * y_ds))) if y_ds.size > 0 else 0.0
+        except Exception:
+            return None
+
+    pa_path = os.path.join(stem_dir, "piano_acoustic.wav")
+    if os.path.isfile(pa_path):
+        pa_rms = _fast_rms(pa_path)
+        if pa_rms is not None and pa_rms < 0.0030:
+            print(
+                f"  [TranskunGuard] Skipping Transkun (DeFormer piano_acoustic.wav near-silent: rms={pa_rms:.4f})",
+                flush=True,
+            )
+            return True
+
+    p_rms = _fast_rms(piano_wav)
+    g_rms = _fast_rms(os.path.join(stem_dir, "guitar.wav"))
+    if p_rms is not None and g_rms is not None:
+        if p_rms < 0.0055 and g_rms >= 0.015 and p_rms < 0.20 * g_rms:
+            print(
+                f"  [TranskunGuard] Skipping Transkun (whisper-quiet piano bleed: piano_rms={p_rms:.4f}, guitar_rms={g_rms:.4f})",
+                flush=True,
+            )
+            return True
+    return False
+
+
 def _discover_transkun_midi_path(
     piano_wav: str,
     explicit_midi_path: Optional[str] = None,
@@ -3756,6 +3811,8 @@ def _discover_transkun_midi_path(
         return None
 
     if is_deformer_synth_dominant(piano_wav):
+        return None
+    if is_piano_stem_too_quiet_for_transkun(piano_wav):
         return None
 
     stem_dir = os.path.dirname(os.path.abspath(piano_wav))
@@ -3785,6 +3842,8 @@ def _discover_transkun_midi_path(
             for fname in ("piano.mid", "_transkun_piano.mid", f"{sub}.mid"):
                 cand = os.path.join(br, sub, fname)
                 if os.path.isfile(cand) and os.path.getsize(cand) > 64:
+                    if fname == "_transkun_piano.mid" and piano_mtime > 0.0 and os.path.getmtime(cand) + 1.0 < piano_mtime:
+                        continue
                     cache_dst = os.path.join(stem_dir, "_transkun_piano.mid")
                     if os.path.isdir(stem_dir) and not os.path.isfile(cache_dst):
                         try:
@@ -4376,6 +4435,8 @@ def load_or_run_transkun_piano_midi(
         if disable_transkun or os.environ.get("AUTOCHARTER_DISABLE_TRANSKUN", "").strip().lower() in ("1", "true", "yes"):
             return [], None
         if is_deformer_synth_dominant(piano_wav):
+            return [], None
+        if is_piano_stem_too_quiet_for_transkun(piano_wav):
             return [], None
 
     midi_path = _discover_transkun_midi_path(

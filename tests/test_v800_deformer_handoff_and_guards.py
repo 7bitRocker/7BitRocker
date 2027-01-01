@@ -984,3 +984,194 @@ def test_convert_stems_to_ogg_synth_lead_routes_other_to_keys_without_double_ren
     assert manifest_std["outputs"]["keys.ogg"]["options"]["components"] == ["piano.wav"]
     assert manifest_std["outputs"]["song.ogg"]["options"]["components"] == ["other.wav"]
     assert manifest_std["outputs"]["song.ogg"]["options"]["keys_from_other"] is False
+
+
+def test_deformer_high_octave_whistle_siren_rejected_while_playable_synth_preserved(tmp_path: Path) -> None:
+    """High-octave (> G5) chordless DF12 keys_synth whistle is rejected; playable mid-range synth is preserved."""
+    import guitar_and_bass as gab
+
+    sr = 22050
+    dur_s = 6.0
+    n = int(sr * dur_s)
+    t = np.arange(n, dtype=np.float32) / float(sr)
+    zeros = np.zeros(n, dtype=np.float32)
+    gtr = (0.06 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    pa_silent = (0.0004 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+
+    def _write_case(case_dir: Path, ks_sig: np.ndarray) -> None:
+        case_dir.mkdir(parents=True, exist_ok=True)
+        for role, arr in (
+            ("e_guitar", gtr),
+            ("ac_guitar", zeros),
+            ("guitar", gtr),
+            ("sfx", zeros),
+            ("piano_acoustic", pa_silent),
+            ("keys_synth", ks_sig),
+            ("piano", (pa_silent + ks_sig).astype(np.float32)),
+            ("other", zeros),
+            ("bass", zeros),
+            ("drums", zeros),
+            ("vocals", zeros),
+        ):
+            sf.write(str(case_dir / f"{role}.wav"), arr, sr, subtype="PCM_16")
+
+    # Case A: The Distance-style F#6/G6 (~1520 Hz) whistle siren at p/g ~ 0.62
+    whistle_dir = tmp_path / "whistle"
+    whistle_sig = (0.037 * np.sin(2.0 * np.pi * 1520.0 * t)).astype(np.float32)
+    _write_case(whistle_dir, whistle_sig)
+    res_whistle = gab.detect_ghost_piano_bleed(str(whistle_dir))
+    assert res_whistle["is_ghost_piano"] is True
+    assert res_whistle["reason"] == "deformer_keys_synth_whistle"
+    assert res_whistle["is_deformer_high_whistle"] is True
+
+    # Case A2: Vibrato/dual-tone high-octave whistle (1520 Hz + 1580 Hz, trips has_polyphonic_chords=True)
+    vib_dir = tmp_path / "whistle_vib"
+    vib_sig = (0.026 * np.sin(2.0 * np.pi * 1520.0 * t) + 0.026 * np.sin(2.0 * np.pi * 1580.0 * t)).astype(np.float32)
+    _write_case(vib_dir, vib_sig)
+    res_vib = gab.detect_ghost_piano_bleed(str(vib_dir), stem_info={
+        "stem_mode": "deformer_m",
+        "guitar": {"rms": 0.042, "hi_pluck_ratio": 1.0},
+        "piano": {"rms": 0.026, "active": True, "has_polyphonic_chords": True, "has_independent_sustain": True},
+        "other": {"rms": 0.025},
+    })
+    assert res_vib["is_ghost_piano"] is True
+    assert res_vib["reason"] == "deformer_keys_synth_whistle"
+    assert res_vib["is_deformer_high_whistle"] is True
+
+    # Case B: Playable mid-range synth lead (330 Hz + 440 Hz) at p/g ~ 0.62
+    synth_dir = tmp_path / "playable_synth"
+    synth_sig = (0.026 * np.sin(2.0 * np.pi * 330.0 * t) + 0.026 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    _write_case(synth_dir, synth_sig)
+    res_synth = gab.detect_ghost_piano_bleed(str(synth_dir))
+    assert res_synth["is_ghost_piano"] is False
+    assert res_synth["is_deformer_high_whistle"] is False
+
+
+def test_deformer_whisper_bleed_rejected_even_with_self_normalized_sustain_while_real_piano_preserved(
+    tmp_path: Path,
+) -> None:
+    """Whisper-quiet DF12 bleed is rejected even with self-normalized sustain; Run Rudolph Run & vintage mixes pass."""
+    import guitar_and_bass as gab
+
+    sr = 22050
+    dur_s = 6.0
+    n = int(sr * dur_s)
+    t = np.arange(n, dtype=np.float32) / float(sr)
+    zeros = np.zeros(n, dtype=np.float32)
+
+    # First 3s guitar silent while tiny bleed plays -> triggers self-normalized has_independent_sustain=True.
+    gtr_gap = np.where(t >= 3.0, 0.062 * np.sin(2.0 * np.pi * 220.0 * t), 0.0).astype(np.float32)
+
+    def _write_case(case_dir: Path, gtr: np.ndarray, pa: np.ndarray, ks_sig: np.ndarray) -> None:
+        case_dir.mkdir(parents=True, exist_ok=True)
+        for role, arr in (
+            ("e_guitar", gtr),
+            ("ac_guitar", zeros),
+            ("guitar", gtr),
+            ("sfx", zeros),
+            ("piano_acoustic", pa),
+            ("keys_synth", ks_sig),
+            ("piano", (pa + ks_sig).astype(np.float32)),
+            ("other", zeros),
+            ("bass", zeros),
+            ("drums", zeros),
+            ("vocals", zeros),
+        ):
+            sf.write(str(case_dir / f"{role}.wav"), arr, sr, subtype="PCM_16")
+
+    # 1. I Saw Mommy-style whisper bleed (pa=0.0016, ks=0.0046, g=0.031) with silent-guitar gap
+    mommy_dir = tmp_path / "mommy_bleed"
+    pa_mom = (0.0022 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    ks_mom = (0.0065 * np.sin(2.0 * np.pi * 523.25 * t)).astype(np.float32)
+    _write_case(mommy_dir, gtr_gap, pa_mom, ks_mom)
+    res_mom = gab.detect_ghost_piano_bleed(str(mommy_dir))
+    assert res_mom["is_ghost_piano"] is True
+    assert res_mom["is_deformer_keys_synth_bleed"] is True
+
+    # 2. MTV Unplugged-style tiny mixed bleed (pa=0.004, ks=0.003, p~0.005, g~0.07)
+    unp_dir = tmp_path / "unplugged_bleed"
+    gtr_loud = (0.10 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    pa_unp = (0.0056 * np.sin(2.0 * np.pi * 392.0 * t)).astype(np.float32)
+    ks_unp = (0.0042 * np.sin(2.0 * np.pi * 493.88 * t)).astype(np.float32)
+    _write_case(unp_dir, gtr_loud, pa_unp, ks_unp)
+    res_unp = gab.detect_ghost_piano_bleed(str(unp_dir))
+    assert res_unp["is_ghost_piano"] is True
+
+    # 3. Run, Rudolph, Run-style real quiet acoustic piano (pa=0.0075, g=0.053) -> PRESERVED
+    rrr_dir = tmp_path / "rrr_real_piano"
+    gtr_rrr = (0.075 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    pa_rrr = (0.0106 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    _write_case(rrr_dir, gtr_rrr, pa_rrr, zeros)
+    res_rrr = gab.detect_ghost_piano_bleed(str(rrr_dir))
+    assert res_rrr["is_ghost_piano"] is False
+
+    # 4. Quiet vintage mix (White Christmas-style: g=0.0072, p=0.0045, p/g=0.62) -> PRESERVED
+    wc_dir = tmp_path / "white_xmas_vintage"
+    gtr_wc = (0.0102 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    pa_wc = (0.0064 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    _write_case(wc_dir, gtr_wc, pa_wc, zeros)
+    res_wc = gab.detect_ghost_piano_bleed(str(wc_dir))
+    assert res_wc["is_ghost_piano"] is False
+
+
+def test_transkun_quiet_bleed_guard_blocks_near_silent_pa_and_stale_drive_cache(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Transkun guard skips near-silent DF12 piano_acoustic.wav, whisper-quiet piano bleed, and stale Drive cache."""
+    import os
+    import time
+
+    sr = 22050
+    n = sr * 2
+    t = np.arange(n, dtype=np.float32) / float(sr)
+    zeros = np.zeros(n, dtype=np.float32)
+
+    # Case 1: DF12 near-silent piano_acoustic.wav (< 0.0030) blocks cached _transkun_piano.mid & live CLI
+    df_quiet = tmp_path / "df_quiet"
+    df_quiet.mkdir()
+    pa_tiny = (0.0020 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    ks_tiny = (0.0050 * np.sin(2.0 * np.pi * 523.25 * t)).astype(np.float32)
+    sf.write(str(df_quiet / "piano_acoustic.wav"), pa_tiny, sr, subtype="PCM_16")
+    sf.write(str(df_quiet / "keys_synth.wav"), ks_tiny, sr, subtype="PCM_16")
+    sf.write(str(df_quiet / "piano.wav"), (pa_tiny + ks_tiny).astype(np.float32), sr, subtype="PCM_16")
+    sf.write(str(df_quiet / "guitar.wav"), (0.06 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32), sr, subtype="PCM_16")
+    (df_quiet / "_transkun_piano.mid").write_bytes(b"MThd" + b"\x00" * 120)
+
+    called_cli = {"count": 0}
+    monkeypatch.setattr(ks, "_find_transkun_cli", lambda: (called_cli.__setitem__("count", called_cli["count"] + 1) or ["mock"]))
+    assert ks.is_piano_stem_too_quiet_for_transkun(str(df_quiet / "piano.wav")) is True
+    assert ks._discover_transkun_midi_path(str(df_quiet / "piano.wav")) is None
+    evs, meta = ks.load_or_run_transkun_piano_midi(
+        piano_wav=str(df_quiet / "piano.wav"),
+        time_to_tick_fn=lambda s: int(s * 960),
+        tick_to_bpm_fn=lambda _tk: 120.0,
+        run_if_missing=True,
+    )
+    assert evs == [] and meta is None and called_cli["count"] == 0
+
+    # Case 2: Non-DF12 whisper-quiet bleed (< 0.0055 and < 0.20 * guitar) blocked
+    whisper_dir = tmp_path / "whisper_bleed"
+    whisper_dir.mkdir()
+    sf.write(str(whisper_dir / "piano.wav"), (0.004 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32), sr, subtype="PCM_16")
+    sf.write(str(whisper_dir / "guitar.wav"), (0.08 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32), sr, subtype="PCM_16")
+    assert ks.is_piano_stem_too_quiet_for_transkun(str(whisper_dir / "piano.wav")) is True
+
+    # Case 3: Real acoustic piano (pa=0.015) passes AND stale Drive _transkun_piano.mid is ignored
+    bridge = tmp_path / "Bridge"
+    b_song = bridge / "stems_demucs" / "htdemucs_6s" / "real_piano"
+    b_song.mkdir(parents=True)
+    real_dir = tmp_path / "real_piano"
+    real_dir.mkdir()
+    stale_mid = b_song / "_transkun_piano.mid"
+    stale_mid.write_bytes(b"MThd" + b"\x00" * 120)
+    old_ts = time.time() - 3600.0
+    os.utime(str(stale_mid), (old_ts, old_ts))
+
+    pa_real = (0.022 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    sf.write(str(real_dir / "piano_acoustic.wav"), pa_real, sr, subtype="PCM_16")
+    sf.write(str(real_dir / "keys_synth.wav"), zeros, sr, subtype="PCM_16")
+    sf.write(str(real_dir / "piano.wav"), pa_real, sr, subtype="PCM_16")
+    sf.write(str(real_dir / "guitar.wav"), (0.06 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32), sr, subtype="PCM_16")
+    monkeypatch.setenv("AUTOCHARTER_BRIDGE_ROOT", str(bridge))
+    assert ks.is_piano_stem_too_quiet_for_transkun(str(real_dir / "piano.wav")) is False
+    assert ks._discover_transkun_midi_path(str(real_dir / "piano.wav")) is None

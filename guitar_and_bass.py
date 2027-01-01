@@ -1164,18 +1164,31 @@ def detect_ghost_piano_bleed(
         if ks_rms < 0.0:
             ks_rms = _fast_df_rms("keys_synth.wav")
 
+    p_p95 = float(p_info.get("p95", 0.0))
+    if p_p95 <= 0.0 and w_p.size > 0:
+        p_p95 = float(np.percentile(w_p, 95))
+
     need_audio_metrics = ("env_corr" not in p_info and "onset_coincidence" not in p_info)
     need_indep_check = ("has_independent_sustain" not in p_info) and _has_raw_df
     need_poly_check = (
         ("has_polyphonic_chords" not in p_info and "has_independent_sustain" not in p_info)
         and (y_piano is not None or (stem_dir and max(env_corr, onset_coincidence) >= 0.55))
     )
+    need_df_whistle_check = bool(
+        _has_raw_df
+        and mode_str != "multistem"
+        and p_active
+        and pa_rms >= 0.0
+        and pa_rms < 0.0040
+        and ks_rms >= 2.0 * max(pa_rms, 1e-6)
+    )
     if (
         mode_str != "multistem"
         and p_active
-        and g_rms >= 0.01
-        and p_rms < 0.45 * g_rms
-        and (need_audio_metrics or need_poly_check or need_indep_check)
+        and (
+            (g_rms >= 0.01 and p_rms < 0.45 * g_rms and (need_audio_metrics or need_poly_check or need_indep_check))
+            or need_df_whistle_check
+        )
     ):
         yg_arr = y_guitar
         yp_arr = y_piano
@@ -1194,6 +1207,7 @@ def detect_ghost_piano_bleed(
             hop = 256
             rp = librosa.feature.rms(y=yp_arr, hop_length=hop)[0]
             p95_p = float(np.percentile(rp, 95)) if rp.size > 0 else 0.0
+            p_p95 = max(p_p95, p95_p)
             try:
                 cqt_p = np.abs(
                     librosa.cqt(
@@ -1294,22 +1308,59 @@ def detect_ghost_piano_bleed(
                                 np.mean([np.min(np.abs(og_arr_p - p)) <= tol_frames for p in op_peaks])
                             )
 
+    is_df_high_whistle = False
+    if (
+        need_df_whistle_check
+        and yp_arr is not None
+        and len(yp_arr) > 2048
+    ):
+        try:
+            from scipy.signal import welch as _welch_df
+
+            freqs_w, psd_w = _welch_df(yp_arr, fs=sr_use, nperseg=min(2048, len(yp_arr)))
+            m_tot = (freqs_w >= 100.0) & (freqs_w <= 4500.0)
+            tot_psd = float(np.sum(psd_w[m_tot])) + 1e-12
+            lo_frac = float(np.sum(psd_w[(freqs_w >= 130.0) & (freqs_w <= 800.0)])) / tot_psd
+            hi_frac = float(np.sum(psd_w[(freqs_w >= 880.0) & (freqs_w <= 4500.0)])) / tot_psd
+            is_df_high_whistle = bool(hi_frac >= 0.85 and lo_frac <= 0.12)
+        except Exception:
+            is_df_high_whistle = False
+
     rms_ratio = p_rms / max(g_rms, 1e-6)
     if _has_raw_df:
         # On DeFormer 12-stem folders, `other.wav` is wind+strings+pitched_perc+sitar+sfx (never keyboard),
-        # so do NOT apply `has_strong_other_keys`. Reject guitar-locked `keys_synth` residuals when
-        # `piano_acoustic` is near-silent and `keys_synth` lacks independent sustain.
+        # so do NOT apply `has_strong_other_keys`. Reject:
+        #   1. Guitar-locked `keys_synth` residuals when `piano_acoustic` is near-silent and sustain is absent/inaudible.
+        #   2. Whisper-quiet DF12 bleed (even if self-normalized sustain looked high) when `piano_acoustic < 0.0055`.
+        #   3. Pure high-octave (> G5) chordless Moog whistle/siren stems (`hi_frac >= 0.85, lo_frac <= 0.12`).
         is_df_synth_only = bool(pa_rms >= 0.0 and pa_rms < 0.0060 and ks_rms >= 2.0 * max(pa_rms, 1e-6))
-        is_ghost = bool(
+        has_audible_indep_sustain = bool(has_independent_sustain and (p_rms >= 0.010 or p_p95 >= 0.018))
+        is_df_synth_bleed = bool(
             mode_str != "multistem"
             and p_active
             and is_df_synth_only
             and g_rms >= 0.015
             and p_rms < 0.45 * g_rms
-            and not has_independent_sustain
+            and not has_audible_indep_sustain
             and (p_rms < 0.22 * g_rms or max(env_corr, onset_coincidence) >= 0.65)
         )
-        reason_str = "deformer_keys_synth_bleed" if is_ghost else "independent_keys"
+        is_df_low_bleed = bool(
+            mode_str != "multistem"
+            and p_active
+            and g_rms >= 0.015
+            and pa_rms >= 0.0
+            and pa_rms < 0.0055
+            and (
+                (p_rms < 0.0065 and p_rms < 0.25 * g_rms)
+                or (p_rms < 0.12 * g_rms and (p_p95 <= 0.0 or p_p95 < 0.014))
+            )
+        )
+        is_ghost = bool(is_df_synth_bleed or is_df_low_bleed or is_df_high_whistle)
+        reason_str = (
+            "deformer_keys_synth_whistle"
+            if (is_df_high_whistle and not is_df_synth_bleed and not is_df_low_bleed)
+            else ("deformer_keys_synth_bleed" if is_ghost else "independent_keys")
+        )
     else:
         # Do not treat piano.wav as ghost guitar bleed if other.wav carries a major synth/orchestral lead (>= 65% of guitar RMS and >= 0.025)
         has_strong_other_keys = (o_rms >= 0.025) and (o_rms >= 0.65 * g_rms)
@@ -1371,6 +1422,7 @@ def detect_ghost_piano_bleed(
         "piano_acoustic_rms": pa_rms,
         "keys_synth_rms": ks_rms,
         "is_deformer_keys_synth_bleed": bool(_has_raw_df and is_ghost),
+        "is_deformer_high_whistle": bool(_has_raw_df and is_df_high_whistle),
     }
 
 
@@ -4274,6 +4326,9 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
             keys_stats.get("polish_summary") or {"riffs_locked": 0, "stutters_smoothed": 0}
         )
         k_gems_compiled = int(keys_stats.get("playable_gems", 0))
+        k_onsets_compiled = int(keys_stats.get("onset_events", k_gems_compiled))
+        song_dur_k = float(beat_times[-1] - beat_times[0]) if len(beat_times) >= 2 else 180.0
+        k_nps_overall = float(k_onsets_compiled) / max(song_dur_k, 1.0)
         total_k_bars = max(
             1,
             (int(beat_ticks[-1]) // bar_ticks_k) if len(beat_ticks) > 0 else 1,
@@ -4293,10 +4348,13 @@ def _compile_stage3_keys_and_mirror(ctx: dict, build_headers_fn) -> None:
             and routing["keys_mode"] == "standard"
             and not bool((ctx.get("preset") or {}).get("force_include_keys", False))
         )
-        if is_auto_keys_gate and k_gems_compiled < 45 and k_bar_ratio < 0.15:
+        if is_auto_keys_gate and (
+            (k_gems_compiled < 45 and k_bar_ratio < 0.15)
+            or (song_dur_k >= 90.0 and k_onsets_compiled < 60 and k_nps_overall < 0.35 and k_bar_ratio < 0.35)
+        ):
             print(
-                f"  [SparseKeysSkip] Auto-skipped sparse PART KEYS ({k_gems_compiled} gems across "
-                f"{active_k_bars}/{total_k_bars} bars = {k_bar_ratio * 100.0:.1f}%; "
+                f"  [SparseKeysSkip] Auto-skipped sparse PART KEYS ({k_onsets_compiled} onsets / {k_gems_compiled} gems across "
+                f"{active_k_bars}/{total_k_bars} bars = {k_bar_ratio * 100.0:.1f}%, {k_nps_overall:.2f} NPS; "
                 f"piano audio preserved in song.ogg without folding into guitar)",
                 flush=True,
             )
@@ -4872,9 +4930,14 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
                     )
                     continue
         if inst == "keys" and is_ghost_piano and not args.no_auto_skip_empty and not force_keys_active:
-            if ghost_info.get("reason") == "deformer_keys_synth_bleed":
+            if str(ghost_info.get("reason", "")).startswith("deformer_keys_synth_"):
+                ghost_label = (
+                    "DeFormer high-octave keys_synth whistle"
+                    if ghost_info.get("reason") == "deformer_keys_synth_whistle"
+                    else "DeFormer keys_synth bleed"
+                )
                 ghost_skipped_msg = (
-                    f"Auto-skipped DeFormer keys_synth bleed (preserved in song.ogg without polluting guitar): "
+                    f"Auto-skipped {ghost_label} (preserved in song.ogg without polluting guitar): "
                     f"PART KEYS (piano_rms={ghost_info['piano_rms']:.4f} [ac={ghost_info.get('piano_acoustic_rms', 0.0):.4f}, "
                     f"ks={ghost_info.get('keys_synth_rms', 0.0):.4f}] = "
                     f"{ghost_info['rms_ratio']*100.0:.1f}% of guitar_rms={ghost_info['guitar_rms']:.4f}, "
@@ -4943,7 +5006,7 @@ def _generate_guitar_and_bass_tracks_impl(args) -> EventList:
     # Prevent PART GUITAR from double-charting piano.wav when PART KEYS is active
     use_piano_blend = bool(
         args.lead_blend_piano
-        or is_ghost_piano
+        or reclaim_ghost_into_guitar
         or routing["fold_disabled_keys_into_guitar"]
         or (preset["lead_blend_piano"] and "keys" not in tk_lookup)
     )
