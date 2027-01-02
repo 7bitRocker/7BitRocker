@@ -619,9 +619,16 @@ def format_song_ini_version_prefix(version: str = PIPELINE_VERSION) -> str:
     return raw.upper() if raw.lower().startswith("v") else f"V{raw}"
 
 
-def format_song_ini_title(raw_name: str, version: str = PIPELINE_VERSION) -> str:
-    """Format an in-game `song.ini` title as `V<major>.<minor> Song Name` idempotently."""
+def format_song_ini_title(
+    raw_name: str,
+    version: str = PIPELINE_VERSION,
+    *,
+    include_version_prefix: bool = False,
+) -> str:
+    """Format an in-game `song.ini` title cleanly (stripping version/build tags; opt-in `V<major>.<minor>` prefix)."""
     clean = strip_version_and_build_tags(raw_name)
+    if not include_version_prefix:
+        return clean
     prefix = format_song_ini_version_prefix(version)
     return f"{prefix} {clean}" if clean else prefix
 
@@ -1762,6 +1769,8 @@ def build_musical_crowd_and_sections(
 PROVENANCE_ENGINE_NAME: str = "7-Bit Rocker"
 PROVENANCE_COPYRIGHT_OWNER: str = "Second Chance Audio LLC"
 PROVENANCE_REPO_URL: str = "https://github.com/7bitRocker/7BitRocker"
+DEFAULT_CHARTER: str = "7bitrocker.com"
+DEFAULT_LOADING_PHRASE: str = "Charted with 7-Bit Rocker - 7bitrocker.com"
 
 
 def compute_chart_provenance_fingerprint(
@@ -3261,6 +3270,9 @@ def write_song_ini(
     version_label: str = PIPELINE_VERSION,
     provenance_id: str = "",
     target: str = DEFAULT_OUTPUT_TARGET,
+    charter: str = "",
+    loading_phrase: str = "",
+    include_version_prefix: bool = False,
 ):
     """Write standard Clone Hero / YARG song.ini configuration based on included instrument tracks."""
     if active_tracks is None:
@@ -3365,21 +3377,14 @@ def write_song_ini(
     clean_year = _clean_ini_val(year)
     clean_tag = _clean_ini_val(tag)
     clean_ts = _clean_ini_val(timestamp)
-    full_name = _clean_ini_val(format_song_ini_title(clean_name_in, eff_ver))
-    charter = f"AutoCharter ({eff_ver})"
-    loading_phrase = f"AutoCharter {eff_ver} Generated Chart"
-
-    if clean_ts and clean_tag:
-        charter = f"AutoCharter ({eff_ver} | {clean_tag} | {clean_ts})"
-
-        if gem_counts:
-            counts_str = " | ".join(
-                f"{k}: {v}" for k, v in gem_counts.items() if k in ["Expert", "Hard", "Medium", "Easy"]
-            )
-            loading_phrase = f"Build: {clean_ts} ({eff_ver}) | BPM: {bpm:.1f}<br>Gems: {counts_str}"
-        else:
-            loading_phrase = f"Build: {clean_ts} ({eff_ver}) | BPM: {bpm:.1f}"
-    loading_phrase = loading_phrase.replace("\r", " ").replace("\n", "<br>")
+    full_name = _clean_ini_val(
+        format_song_ini_title(clean_name_in, eff_ver, include_version_prefix=include_version_prefix)
+    )
+    eff_charter = _clean_ini_val(charter) or DEFAULT_CHARTER
+    raw_lp = str(loading_phrase if loading_phrase is not None else "").strip()
+    eff_loading_phrase = (
+        re.sub(r"\r\n|\r|\n", "<br>", raw_lp).strip() if raw_lp else DEFAULT_LOADING_PHRASE
+    )
 
     album_track_line = ""
     if album_track is not None and str(album_track).strip() != "":
@@ -3440,7 +3445,7 @@ artist = {clean_artist}
 album = {clean_album}
 genre = {clean_genre}
 year = {clean_year}
-{album_track_line}{playlist_lines}charter = {charter}
+{album_track_line}{playlist_lines}charter = {eff_charter}
 song_length = {song_length_ms}
 preview_start_time = {preview_start_ms}
 pro_drums = {pro_drums_str}
@@ -3453,7 +3458,7 @@ diff_keys_real = {diff_kr}
 diff_vocals = {diff_v}
 diff_vocals_harm = {diff_vh}
 diff_band = {diff_band_val}
-loading_phrase = {loading_phrase}
+loading_phrase = {eff_loading_phrase}
 {provenance_lines}"""
     with open(ini_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(ini_content)

@@ -6102,11 +6102,14 @@ def test_v555_version_tagging_ogg_seeding_and_drum_monotonicity(tmp_path, monkey
     )
     ini_txt = open(ini_p, "r", encoding="utf-8").read()
     assert f"name = {pkg.format_song_ini_title('Cry', pkg.PIPELINE_VERSION)}\n" in ini_txt
-    assert "name = V8.0 Cry\n" in ini_txt
-    assert pkg.format_song_ini_title("Cry", "v7.0.0") == "V7.0 Cry"
-    assert pkg.format_song_ini_title("Cry (v6.2.0)", "v6.2.0") == "V6.2 Cry"
-    assert pkg.format_song_ini_title("V7.0 Cry", "v7.0.0") == "V7.0 Cry"
-    assert pkg.format_song_ini_title("Sleigh Ride", "v6.0.1-lr") == "V6.0.1-lr Sleigh Ride"
+    assert "name = Cry\n" in ini_txt
+    assert "charter = 7bitrocker.com\n" in ini_txt
+    assert "loading_phrase = Charted with 7-Bit Rocker - 7bitrocker.com\n" in ini_txt
+    assert f"generator = 7-Bit Rocker ({pkg.PIPELINE_VERSION})\n" in ini_txt
+    assert pkg.format_song_ini_title("Cry", "v7.0.0") == "Cry"
+    assert pkg.format_song_ini_title("Cry (v6.2.0)", "v6.2.0") == "Cry"
+    assert pkg.format_song_ini_title("V7.0 Cry", "v7.0.0") == "Cry"
+    assert pkg.format_song_ini_title("Sleigh Ride", "v6.0.1-lr", include_version_prefix=True) == "V6.0.1-lr Sleigh Ride"
     assert pkg.strip_version_and_build_tags("V7.0 Cry") == "Cry"
     assert pkg.strip_version_and_build_tags("V2 Schneider") == "V2 Schneider"
 

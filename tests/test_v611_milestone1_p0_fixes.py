@@ -102,8 +102,28 @@ def test_package_song_preserves_drum_solo_103_pro_toms_and_valid_song_ini(tmp_pa
     cp = configparser.ConfigParser(interpolation=None)
     cp.read_string(ini_text)
     lp = cp["song"]["loading_phrase"]
+    assert cp["song"]["charter"] == "7bitrocker.com"
+    assert lp == ps.DEFAULT_LOADING_PHRASE
     assert "\n" not in lp
-    assert "<br>Gems:" in lp
+
+    # Explicit multi-line loading_phrase is flattened to single-line with `<br>`
+    ini_dir_ml = tmp_path / "pkg_ml"
+    ini_dir_ml.mkdir()
+    ps.write_song_ini(
+        str(ini_dir_ml),
+        song_length_ms=60000,
+        name="Test Song",
+        artist="Test Band",
+        album="Test Album",
+        genre="Rock",
+        year="2026",
+        bpm=120.0,
+        loading_phrase="Line 1\nLine 2",
+    )
+    cp_ml = configparser.ConfigParser(interpolation=None)
+    cp_ml.read_string((ini_dir_ml / "song.ini").read_text(encoding="utf-8"))
+    assert cp_ml["song"]["loading_phrase"] == "Line 1<br>Line 2"
+    assert "\n" not in cp_ml["song"]["loading_phrase"]
 
 
 def test_lead_in_pad_short_window_prepends_and_atomic_abort(tmp_path: Path, monkeypatch) -> None:
